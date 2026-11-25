@@ -175,6 +175,50 @@ export function sanitizeHtmlContent(rawHtml: string): string {
   });
 }
 
+const SAFE_COLOR_RE = /^(?:#[0-9a-f]{3,6}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(?:0|1|0?\.\d+)\s*\)|transparent)$/i;
+const SAFE_ALIGN_RE = /^(?:left|center|right|justify)$/i;
+
+export function sanitizeDocxHtml(rawHtml: string): string {
+  const clean = DOMPurify.sanitize(rawHtml, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'style', 'meta', 'link'],
+    FORBID_ATTR: [
+      'onerror',
+      'onload',
+      'onclick',
+      'onmouseover',
+      'onfocus',
+      'onblur',
+    ],
+    ADD_ATTR: ['data-align', 'data-width', 'data-height', 'target', 'rel'],
+    ALLOWED_URI_REGEXP:
+      /^(?:(?:https?|mailto):|data:image\/(?:png|jpeg|jpg|webp|gif);base64,|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
+  });
+
+  if (typeof DOMParser === 'undefined') return clean;
+  const doc = new DOMParser().parseFromString(clean, 'text/html');
+  const styledEls = doc.body.querySelectorAll('[style]');
+  styledEls.forEach((el) => {
+    const htmlEl = el as HTMLElement;
+    const kept: string[] = [];
+    const color = htmlEl.style.color?.trim();
+    if (color && SAFE_COLOR_RE.test(color)) kept.push(`color:${color}`);
+    const bg = htmlEl.style.backgroundColor?.trim();
+    if (bg && SAFE_COLOR_RE.test(bg)) kept.push(`background-color:${bg}`);
+    const align = htmlEl.style.textAlign?.trim();
+    if (align && SAFE_ALIGN_RE.test(align)) kept.push(`text-align:${align}`);
+    if (htmlEl.tagName.toLowerCase() === 'img') {
+      kept.push('max-width:100%', 'height:auto');
+    }
+    if (kept.length > 0) {
+      htmlEl.setAttribute('style', kept.join(';'));
+    } else {
+      htmlEl.removeAttribute('style');
+    }
+  });
+  return doc.body.innerHTML;
+}
+
 export function guessMimeType(fileName: string): string {
   const ext = getExtension(fileName);
   const map: Record<string, string> = {

@@ -5,10 +5,14 @@ import type { ContentSearchHit, LocalEntry } from '../types/files';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
-const MAX_TEXT_BYTES = 1.5 * 1024 * 1024;
-const MAX_DOCX_BYTES = 6 * 1024 * 1024;
-const MAX_PDF_BYTES = 8 * 1024 * 1024;
-const MAX_PDF_PAGES = 40;
+const MAX_TEXT_BYTES = 3 * 1024 * 1024;
+const MAX_DOCX_BYTES = 12 * 1024 * 1024;
+const MAX_XLSX_BYTES = 12 * 1024 * 1024;
+const MAX_PDF_BYTES = 15 * 1024 * 1024;
+const MAX_PDF_PAGES = 60;
+
+const SPREADSHEET_EXTS = new Set(['xlsx', 'xls', 'xlsm', 'ods']);
+const EXTRA_TEXT_EXTS = new Set(['csv', 'tsv', 'svg', 'rtf', 'log', 'ini', 'env', 'sql', 'xml', 'yaml', 'yml']);
 
 type WorkerResponse =
   | { type: 'count'; count: number }
@@ -99,7 +103,7 @@ export class ContentSearchController {
     const ext = entry.extension.toLowerCase();
 
     if (
-      (entry.editorKind === 'text' || ext === 'csv') &&
+      (entry.editorKind === 'text' || EXTRA_TEXT_EXTS.has(ext)) &&
       entry.size <= MAX_TEXT_BYTES
     ) {
       const text = await readEntryAsText(entry);
@@ -111,6 +115,15 @@ export class ContentSearchController {
       const buffer = await readEntryAsArrayBuffer(entry);
       this.worker.postMessage(
         { type: 'index-docx', path: entry.path, buffer },
+        [buffer]
+      );
+      return;
+    }
+
+    if (SPREADSHEET_EXTS.has(ext) && entry.size <= MAX_XLSX_BYTES) {
+      const buffer = await readEntryAsArrayBuffer(entry);
+      this.worker.postMessage(
+        { type: 'index-xlsx', path: entry.path, buffer },
         [buffer]
       );
       return;
@@ -161,7 +174,8 @@ export class ContentSearchController {
       const ext = e.extension.toLowerCase();
       return (
         e.editorKind === 'text' ||
-        ext === 'csv' ||
+        EXTRA_TEXT_EXTS.has(ext) ||
+        SPREADSHEET_EXTS.has(ext) ||
         ext === 'docx' ||
         ext === 'pdf'
       );

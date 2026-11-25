@@ -9,21 +9,63 @@ import {
 } from 'react';
 import * as XLSX from 'xlsx';
 import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
+  ArrowDownZA,
+  ArrowUpAZ,
+  BarChart3,
+  ChevronLeft,
+  ChevronRight,
   Columns3,
+  Copy,
+  Download,
+  Loader2,
   Pin,
   Plus,
+  Redo2,
   Rows3,
   Search,
+  Sigma,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
-import { readEntryAsArrayBuffer, readEntryAsText } from '../../services/fileSystem';
+import {
+  downloadBlobAsFile,
+  readEntryAsArrayBuffer,
+  readEntryAsText,
+} from '../../services/fileSystem';
 import type { BaseEditorProps, EditorHandle } from './types';
 
 interface SheetData {
   name: string;
   rows: string[][];
 }
+
+interface CellCoord {
+  row: number;
+  col: number;
+}
+
+interface CellRange {
+  start: CellCoord;
+  end: CellCoord;
+}
+
+type FormulaVal = number | string | boolean;
+
+const ROWS_PER_PAGE = 200;
+const CHART_COLORS = ['#2563eb', '#10b981', '#f59e0b', '#8b5cf6'];
 
 function getColumnLabel(index: number): string {
   let label = '';
@@ -56,7 +98,7 @@ function parseCellRef(token: string): { row: number; col: number } | null {
 function parseNumericValue(raw: string): number | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  // Support Brazilian comma decimals if there's no dot, e.g. "12,50"
+  // Strip currency/percent spaces if pure BR number e.g. "12,50"
   const normalized =
     trimmed.includes(',') && !trimmed.includes('.')
       ? trimmed.replace(',', '.')
@@ -65,18 +107,608 @@ function parseNumericValue(raw: string): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
-// --- Deterministic, Zero-Eval Formula Engine ---
+function toNum(v: FormulaVal): number {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  const parsed = parseNumericValue(v);
+  if (parsed !== null) return parsed;
+  if (v.trim() === '') return 0;
+  throw new Error('#VALOR!');
+}
+
+function toBool(v: FormulaVal): boolean {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'number') return v !== 0;
+  const up = v.trim().toUpperCase();
+  if (up === 'VERDADEIRO' || up === 'TRUE') return true;
+  if (up === 'FALSO' || up === 'FALSE' || up === '') return false;
+  const n = parseNumericValue(v);
+  return n !== null ? n !== 0 : true;
+}
+
+function formatFormulaResult(v: FormulaVal): string {
+  if (typeof v === 'boolean') return v ? 'VERDADEIRO' : 'FALSO';
+  if (typeof v === 'string') return v;
+  if (!Number.isFinite(v)) return '#DIV/0!';
+  const rounded = Math.round(v * 1e10) / 1e10;
+  return String(rounded);
+}
+
+// --- Deterministic, Zero-Eval Formula Engine (20+ Functions + Cross-Sheet Refs) ---
+
+interface EvalContext {
+  sheets: SheetData[];
+  sheetIdx: number;
+  visited: Set<string>;
+}
+
+function resolveSheetIdxByName(
+  rawName: string,
+  sheets: SheetData[]
+): number {
+  const clean = rawName.replace(/^'|'$/g, '').trim().toLowerCase();
+  return sheets.findIndex((s) => s.name.trim().toLowerCase() === clean);
+}
+
+function splitTopLevelArgs(argsStr: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let inQuotes = false;
+  let current = '';
+
+  for (let i = 0; i < argsStr.length; i++) {
+    const ch = argsStr[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      current += ch;
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      if ((ch === ';' || ch === ',') && depth === 0) {
+        parts.push(current.trim());
+        current = '';
+        continue;
+      }
+    }
+    current += ch;
+  }
+  if (current.trim() || parts.length > 0) {
+    parts.push(current.trim());
+  }
+  return parts;
+}
+
+function resolveCellValue(
+  ctx: EvalContext,
+  targetSheetIdx: number,
+  row: number,
+  col: number
+): FormulaVal {
+  const sheet = ctx.sheets[targetSheetIdx];
+  if (!sheet) throw new Error('#REF!');
+  const raw = sheet.rows[row]?.[col] ?? '';
+  if (!raw.trim()) return '';
+  if (raw.startsWith('=')) {
+    const res = evaluateFormulaCell(ctx.sheets, targetSheetIdx, row, col, ctx.visited);
+    if (res.startsWith('#')) throw new Error(res);
+    const n = parseNumericValue(res);
+    return n !== null ? n : res;
+  }
+  const n = parseNumericValue(raw);
+  return n !== null ? n : raw;
+}
+
+function parseQualifiedRef(
+  token: string,
+  ctx: EvalContext
+): { sheetIdx: number; start: CellCoord; end?: CellCoord } | null {
+  let targetSheetIdx = ctx.sheetIdx;
+  let refPart = token.trim();
+
+  const bangIdx = refPart.indexOf('!');
+  if (bangIdx !== -1) {
+    const sheetToken = refPart.slice(0, bangIdx).trim();
+    const found = resolveSheetIdxByName(sheetToken, ctx.sheets);
+    if (found === -1) throw new Error('#REF!');
+    targetSheetIdx = found;
+    refPart = refPart.slice(bangIdx + 1).trim();
+  }
+
+  if (refPart.includes(':')) {
+    const [s, e] = refPart.split(':');
+    const start = parseCellRef(s);
+    const end = parseCellRef(e);
+    if (!start || !end) return null;
+    return { sheetIdx: targetSheetIdx, start, end };
+  }
+
+  const single = parseCellRef(refPart);
+  if (!single) return null;
+  return { sheetIdx: targetSheetIdx, start: single };
+}
+
+function collectValuesFromArgs(
+  args: string[],
+  ctx: EvalContext,
+  numericOnly: boolean
+): FormulaVal[] {
+  const out: FormulaVal[] = [];
+  for (const part of args) {
+    if (!part) continue;
+    const qRef = parseQualifiedRef(part, ctx);
+    if (qRef) {
+      const end = qRef.end ?? qRef.start;
+      const rMin = Math.min(qRef.start.row, end.row);
+      const rMax = Math.max(qRef.start.row, end.row);
+      const cMin = Math.min(qRef.start.col, end.col);
+      const cMax = Math.max(qRef.start.col, end.col);
+      for (let r = rMin; r <= rMax; r++) {
+        for (let c = cMin; c <= cMax; c++) {
+          const val = resolveCellValue(ctx, qRef.sheetIdx, r, c);
+          if (val === '') continue;
+          if (numericOnly) {
+            if (typeof val === 'number') out.push(val);
+            else if (typeof val === 'string') {
+              const n = parseNumericValue(val);
+              if (n !== null) out.push(n);
+            }
+          } else {
+            out.push(val);
+          }
+        }
+      }
+    } else {
+      const evaluated = evalExpr(part, ctx);
+      if (numericOnly) {
+        if (typeof evaluated === 'number') out.push(evaluated);
+        else if (typeof evaluated === 'string') {
+          const n = parseNumericValue(evaluated);
+          if (n !== null) out.push(n);
+        }
+      } else if (evaluated !== '') {
+        out.push(evaluated);
+      }
+    }
+  }
+  return out;
+}
+
+function matchesCriterion(val: FormulaVal, criterion: FormulaVal): boolean {
+  const critStr = String(criterion).trim();
+  const opMatch = /^(>=|<=|<>|!=|>|<|=)(.*)$/.exec(critStr);
+  if (opMatch) {
+    const op = opMatch[1];
+    const rhsRaw = opMatch[2].trim();
+    const rhsNum = parseNumericValue(rhsRaw);
+    const lhsNum =
+      typeof val === 'number' ? val : parseNumericValue(String(val));
+    if (rhsNum !== null && lhsNum !== null) {
+      if (op === '>=') return lhsNum >= rhsNum;
+      if (op === '<=') return lhsNum <= rhsNum;
+      if (op === '>') return lhsNum > rhsNum;
+      if (op === '<') return lhsNum < rhsNum;
+      if (op === '=') return lhsNum === rhsNum;
+      return lhsNum !== rhsNum;
+    }
+    const a = String(val).toLowerCase();
+    const b = rhsRaw.toLowerCase();
+    if (op === '=') return a === b;
+    if (op === '<>' || op === '!=') return a !== b;
+    return false;
+  }
+  if (typeof val === 'number' && typeof criterion === 'number') {
+    return val === criterion;
+  }
+  return String(val).trim().toLowerCase() === critStr.toLowerCase();
+}
+
+function evalFunction(
+  fnName: string,
+  argsStr: string,
+  ctx: EvalContext
+): FormulaVal {
+  const norm = fnName
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  const args = splitTopLevelArgs(argsStr);
+
+  switch (norm) {
+    case 'SOMA':
+    case 'SUM': {
+      const nums = collectValuesFromArgs(args, ctx, true) as number[];
+      return nums.reduce((acc, v) => acc + v, 0);
+    }
+    case 'MEDIA':
+    case 'AVERAGE':
+    case 'AVG': {
+      const nums = collectValuesFromArgs(args, ctx, true) as number[];
+      if (nums.length === 0) throw new Error('#DIV/0!');
+      return nums.reduce((acc, v) => acc + v, 0) / nums.length;
+    }
+    case 'MEDIANA':
+    case 'MEDIAN': {
+      const nums = (collectValuesFromArgs(args, ctx, true) as number[]).sort(
+        (a, b) => a - b
+      );
+      if (nums.length === 0) return 0;
+      const mid = Math.floor(nums.length / 2);
+      return nums.length % 2 === 0 ? (nums[mid - 1] + nums[mid]) / 2 : nums[mid];
+    }
+    case 'MIN': {
+      const nums = collectValuesFromArgs(args, ctx, true) as number[];
+      return nums.length === 0 ? 0 : Math.min(...nums);
+    }
+    case 'MAX': {
+      const nums = collectValuesFromArgs(args, ctx, true) as number[];
+      return nums.length === 0 ? 0 : Math.max(...nums);
+    }
+    case 'CONT.NUM':
+    case 'CONTNUM':
+    case 'COUNT': {
+      const nums = collectValuesFromArgs(args, ctx, true);
+      return nums.length;
+    }
+    case 'CONT.VALORES':
+    case 'CONTVALORES':
+    case 'COUNTA': {
+      const vals = collectValuesFromArgs(args, ctx, false);
+      return vals.length;
+    }
+    case 'CONT.SE':
+    case 'COUNTIF': {
+      if (args.length < 2) throw new Error('#VALOR!');
+      const vals = collectValuesFromArgs([args[0]], ctx, false);
+      const crit = evalExpr(args[1], ctx);
+      return vals.filter((v) => matchesCriterion(v, crit)).length;
+    }
+    case 'SOMA.SE':
+    case 'SUMIF': {
+      if (args.length < 2) throw new Error('#VALOR!');
+      const rangeRef = parseQualifiedRef(args[0], ctx);
+      if (!rangeRef) throw new Error('#REF!');
+      const end = rangeRef.end ?? rangeRef.start;
+      const sumRef = args[2] ? parseQualifiedRef(args[2], ctx) : rangeRef;
+      if (!sumRef) throw new Error('#REF!');
+      const crit = evalExpr(args[1], ctx);
+      const rMin = Math.min(rangeRef.start.row, end.row);
+      const rMax = Math.max(rangeRef.start.row, end.row);
+      const cMin = Math.min(rangeRef.start.col, end.col);
+      const cMax = Math.max(rangeRef.start.col, end.col);
+      const sumStartRow = Math.min(
+        sumRef.start.row,
+        (sumRef.end ?? sumRef.start).row
+      );
+      const sumStartCol = Math.min(
+        sumRef.start.col,
+        (sumRef.end ?? sumRef.start).col
+      );
+      let total = 0;
+      for (let r = rMin; r <= rMax; r++) {
+        for (let c = cMin; c <= cMax; c++) {
+          const checkVal = resolveCellValue(ctx, rangeRef.sheetIdx, r, c);
+          if (matchesCriterion(checkVal, crit)) {
+            const sVal = resolveCellValue(
+              ctx,
+              sumRef.sheetIdx,
+              sumStartRow + (r - rMin),
+              sumStartCol + (c - cMin)
+            );
+            const n = typeof sVal === 'number' ? sVal : parseNumericValue(String(sVal));
+            if (n !== null) total += n;
+          }
+        }
+      }
+      return total;
+    }
+    case 'SE':
+    case 'IF': {
+      if (args.length < 2) throw new Error('#VALOR!');
+      const cond = toBool(evalExpr(args[0], ctx));
+      if (cond) return evalExpr(args[1], ctx);
+      return args[2] !== undefined ? evalExpr(args[2], ctx) : false;
+    }
+    case 'E':
+    case 'AND':
+      return args.every((a) => toBool(evalExpr(a, ctx)));
+    case 'OU':
+    case 'OR':
+      return args.some((a) => toBool(evalExpr(a, ctx)));
+    case 'NAO':
+    case 'NOT':
+      if (args.length < 1) throw new Error('#VALOR!');
+      return !toBool(evalExpr(args[0], ctx));
+    case 'ABS':
+      return Math.abs(toNum(evalExpr(args[0] ?? '0', ctx)));
+    case 'INT':
+      return Math.floor(toNum(evalExpr(args[0] ?? '0', ctx)));
+    case 'RAIZ':
+    case 'SQRT': {
+      const v = toNum(evalExpr(args[0] ?? '0', ctx));
+      if (v < 0) throw new Error('#NUM!');
+      return Math.sqrt(v);
+    }
+    case 'POTENCIA':
+    case 'POWER': {
+      const base = toNum(evalExpr(args[0] ?? '0', ctx));
+      const exp = toNum(evalExpr(args[1] ?? '1', ctx));
+      return Math.pow(base, exp);
+    }
+    case 'MOD': {
+      const a = toNum(evalExpr(args[0] ?? '0', ctx));
+      const b = toNum(evalExpr(args[1] ?? '1', ctx));
+      if (b === 0) throw new Error('#DIV/0!');
+      return a % b;
+    }
+    case 'ARRED':
+    case 'ROUND': {
+      const num = toNum(evalExpr(args[0] ?? '0', ctx));
+      const digits = Math.trunc(toNum(evalExpr(args[1] ?? '0', ctx)));
+      const factor = Math.pow(10, digits);
+      return Math.round(num * factor) / factor;
+    }
+    case 'CONCAT':
+    case 'CONCATENAR':
+      return args.map((a) => String(evalExpr(a, ctx))).join('');
+    case 'MAIUSCULA':
+    case 'UPPER':
+      return String(evalExpr(args[0] ?? '""', ctx)).toUpperCase();
+    case 'MINUSCULA':
+    case 'LOWER':
+      return String(evalExpr(args[0] ?? '""', ctx)).toLowerCase();
+    case 'NUM.CARACT':
+    case 'LEN':
+      return String(evalExpr(args[0] ?? '""', ctx)).length;
+    case 'ARRUMAR':
+    case 'TRIM':
+      return String(evalExpr(args[0] ?? '""', ctx))
+        .replace(/\s+/g, ' ')
+        .trim();
+    default:
+      throw new Error('#NOME?');
+  }
+}
+
+function evalExpr(input: string, ctx: EvalContext): FormulaVal {
+  let pos = 0;
+  const len = input.length;
+
+  const skipSpaces = () => {
+    while (pos < len && /\s/.test(input[pos])) pos++;
+  };
+
+  const parseComparison = (): FormulaVal => {
+    let left = parseConcat();
+    while (true) {
+      skipSpaces();
+      const two = input.slice(pos, pos + 2);
+      if (two === '>=' || two === '<=' || two === '<>' || two === '!=') {
+        pos += 2;
+        const right = parseConcat();
+        if (two === '>=') left = toNum(left) >= toNum(right);
+        else if (two === '<=') left = toNum(left) <= toNum(right);
+        else left = String(left).toLowerCase() !== String(right).toLowerCase();
+      } else if (
+        pos < len &&
+        (input[pos] === '=' || input[pos] === '>' || input[pos] === '<')
+      ) {
+        const op = input[pos++];
+        const right = parseConcat();
+        if (op === '=') {
+          if (typeof left === 'number' && typeof right === 'number') {
+            left = left === right;
+          } else {
+            left =
+              String(left).trim().toLowerCase() ===
+              String(right).trim().toLowerCase();
+          }
+        } else if (op === '>') {
+          left = toNum(left) > toNum(right);
+        } else {
+          left = toNum(left) < toNum(right);
+        }
+      } else {
+        break;
+      }
+    }
+    return left;
+  };
+
+  const parseConcat = (): FormulaVal => {
+    let left = parseAddSub();
+    while (true) {
+      skipSpaces();
+      if (pos < len && input[pos] === '&') {
+        pos++;
+        const right = parseAddSub();
+        left = `${String(left)}${String(right)}`;
+      } else {
+        break;
+      }
+    }
+    return left;
+  };
+
+  const parseAddSub = (): FormulaVal => {
+    let left = parseMulDiv();
+    while (true) {
+      skipSpaces();
+      if (pos < len && (input[pos] === '+' || input[pos] === '-')) {
+        const op = input[pos++];
+        const right = parseMulDiv();
+        left = op === '+' ? toNum(left) + toNum(right) : toNum(left) - toNum(right);
+      } else {
+        break;
+      }
+    }
+    return left;
+  };
+
+  const parseMulDiv = (): FormulaVal => {
+    let left = parsePower();
+    while (true) {
+      skipSpaces();
+      if (pos < len && (input[pos] === '*' || input[pos] === '/')) {
+        const op = input[pos++];
+        const right = parsePower();
+        if (op === '/') {
+          const rNum = toNum(right);
+          if (rNum === 0) throw new Error('#DIV/0!');
+          left = toNum(left) / rNum;
+        } else {
+          left = toNum(left) * toNum(right);
+        }
+      } else {
+        break;
+      }
+    }
+    return left;
+  };
+
+  const parsePower = (): FormulaVal => {
+    let left = parseUnary();
+    skipSpaces();
+    if (pos < len && input[pos] === '^') {
+      pos++;
+      const right = parsePower();
+      left = Math.pow(toNum(left), toNum(right));
+    }
+    return left;
+  };
+
+  const parseUnary = (): FormulaVal => {
+    skipSpaces();
+    if (pos < len && input[pos] === '+') {
+      pos++;
+      return toNum(parseUnary());
+    }
+    if (pos < len && input[pos] === '-') {
+      pos++;
+      return -toNum(parseUnary());
+    }
+    return parsePrimary();
+  };
+
+  const parsePrimary = (): FormulaVal => {
+    skipSpaces();
+    if (pos >= len) throw new Error('#ERRO!');
+
+    // String literal "..."
+    if (input[pos] === '"') {
+      pos++;
+      let str = '';
+      while (pos < len) {
+        if (input[pos] === '"') {
+          if (input[pos + 1] === '"') {
+            str += '"';
+            pos += 2;
+          } else {
+            pos++;
+            return str;
+          }
+        } else {
+          str += input[pos++];
+        }
+      }
+      throw new Error('#ERRO!');
+    }
+
+    if (input[pos] === '(') {
+      pos++;
+      const val = parseComparison();
+      skipSpaces();
+      if (input[pos] !== ')') throw new Error('#ERRO!');
+      pos++;
+      return val;
+    }
+
+    // Quoted cross-sheet reference: 'Minha Aba'!A1
+    if (input[pos] === "'") {
+      const m = /^'([^']+)'!\$?([A-Za-z]+)\$?(\d+)/.exec(input.slice(pos));
+      if (!m) throw new Error('#REF!');
+      pos += m[0].length;
+      const targetIdx = resolveSheetIdxByName(m[1], ctx.sheets);
+      if (targetIdx === -1) throw new Error('#REF!');
+      return resolveCellValue(
+        ctx,
+        targetIdx,
+        parseInt(m[3], 10) - 1,
+        parseColumnIndex(m[2])
+      );
+    }
+
+    // Number literal
+    const numMatch = /^\d+(?:[.,]\d+)?/.exec(input.slice(pos));
+    if (numMatch) {
+      pos += numMatch[0].length;
+      const n = Number(numMatch[0].replace(',', '.'));
+      if (pos < len && input[pos] === '%') {
+        pos++;
+        return n / 100;
+      }
+      return n;
+    }
+
+    // Identifier: function, boolean, cross-sheet ref, or cell ref
+    const idMatch = /^\$?[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9.$_]*(?:!\$?[A-Za-z]+\$?\d+)?/.exec(
+      input.slice(pos)
+    );
+    if (idMatch) {
+      const ident = idMatch[0];
+      pos += ident.length;
+      skipSpaces();
+      if (pos < len && input[pos] === '(') {
+        pos++;
+        let depth = 1;
+        let inQuotes = false;
+        const start = pos;
+        while (pos < len && depth > 0) {
+          if (input[pos] === '"') inQuotes = !inQuotes;
+          else if (!inQuotes) {
+            if (input[pos] === '(') depth++;
+            else if (input[pos] === ')') depth--;
+          }
+          if (depth > 0) pos++;
+        }
+        if (depth !== 0) throw new Error('#ERRO!');
+        const argsStr = input.slice(start, pos);
+        pos++;
+        return evalFunction(ident, argsStr, ctx);
+      }
+
+      const upper = ident.toUpperCase();
+      if (upper === 'VERDADEIRO' || upper === 'TRUE') return true;
+      if (upper === 'FALSO' || upper === 'FALSE') return false;
+
+      const qRef = parseQualifiedRef(ident, ctx);
+      if (qRef && !qRef.end) {
+        return resolveCellValue(ctx, qRef.sheetIdx, qRef.start.row, qRef.start.col);
+      }
+      throw new Error('#NOME?');
+    }
+
+    throw new Error('#ERRO!');
+  };
+
+  const result = parseComparison();
+  skipSpaces();
+  if (pos < len) throw new Error('#ERRO!');
+  return result;
+}
 
 function evaluateFormulaCell(
-  rows: string[][],
+  sheets: SheetData[],
+  sheetIdx: number,
   rowIdx: number,
   colIdx: number,
   visited = new Set<string>()
 ): string {
-  const raw = rows[rowIdx]?.[colIdx] ?? '';
+  const raw = sheets[sheetIdx]?.rows[rowIdx]?.[colIdx] ?? '';
   if (!raw.startsWith('=')) return raw;
 
-  const key = `${rowIdx}:${colIdx}`;
+  const key = `${sheetIdx}:${rowIdx}:${colIdx}`;
   if (visited.has(key)) return '#CICLO!';
   const nextVisited = new Set(visited);
   nextVisited.add(key);
@@ -85,255 +717,14 @@ function evaluateFormulaCell(
   if (!expr) return '';
 
   try {
-    const val = evalExpression(expr, rows, nextVisited);
-    if (!Number.isFinite(val)) return '#DIV/0!';
-    const rounded = Math.round(val * 1e10) / 1e10;
-    return String(rounded);
+    const val = evalExpr(expr, { sheets, sheetIdx, visited: nextVisited });
+    return formatFormulaResult(val);
   } catch (err) {
     if (err instanceof Error && err.message.startsWith('#')) {
       return err.message;
     }
     return '#ERRO!';
   }
-}
-
-function getCellNumeric(
-  rows: string[][],
-  row: number,
-  col: number,
-  visited: Set<string>
-): number {
-  const raw = rows[row]?.[col] ?? '';
-  if (!raw.trim()) return 0;
-  const resolved = raw.startsWith('=')
-    ? evaluateFormulaCell(rows, row, col, visited)
-    : raw;
-  if (resolved.startsWith('#')) {
-    throw new Error(resolved);
-  }
-  const num = parseNumericValue(resolved);
-  return num ?? 0;
-}
-
-function collectRangeNumbers(
-  argsStr: string,
-  rows: string[][],
-  visited: Set<string>
-): number[] {
-  const values: number[] = [];
-  // Split arguments by semicolon or comma (outside nested parens)
-  const parts: string[] = [];
-  let depth = 0;
-  let current = '';
-  for (let i = 0; i < argsStr.length; i++) {
-    const ch = argsStr[i];
-    if (ch === '(') depth++;
-    else if (ch === ')') depth--;
-    if ((ch === ';' || ch === ',') && depth === 0) {
-      parts.push(current.trim());
-      current = '';
-    } else {
-      current += ch;
-    }
-  }
-  if (current.trim()) parts.push(current.trim());
-
-  for (const part of parts) {
-    if (!part) continue;
-    if (part.includes(':')) {
-      const [startStr, endStr] = part.split(':');
-      const start = parseCellRef(startStr);
-      const end = parseCellRef(endStr);
-      if (!start || !end) throw new Error('#REF!');
-      const rMin = Math.min(start.row, end.row);
-      const rMax = Math.max(start.row, end.row);
-      const cMin = Math.min(start.col, end.col);
-      const cMax = Math.max(start.col, end.col);
-      for (let r = rMin; r <= rMax; r++) {
-        for (let c = cMin; c <= cMax; c++) {
-          const cellRaw = rows[r]?.[c] ?? '';
-          if (!cellRaw.trim()) continue;
-          const resolved = cellRaw.startsWith('=')
-            ? evaluateFormulaCell(rows, r, c, visited)
-            : cellRaw;
-          if (resolved.startsWith('#')) throw new Error(resolved);
-          const n = parseNumericValue(resolved);
-          if (n !== null) values.push(n);
-        }
-      }
-    } else {
-      const ref = parseCellRef(part);
-      if (ref) {
-        const cellRaw = rows[ref.row]?.[ref.col] ?? '';
-        if (!cellRaw.trim()) continue;
-        const resolved = cellRaw.startsWith('=')
-          ? evaluateFormulaCell(rows, ref.row, ref.col, visited)
-          : cellRaw;
-        if (resolved.startsWith('#')) throw new Error(resolved);
-        const n = parseNumericValue(resolved);
-        if (n !== null) values.push(n);
-      } else {
-        const val = evalExpression(part, rows, visited);
-        if (Number.isFinite(val)) values.push(val);
-      }
-    }
-  }
-  return values;
-}
-
-function evalFunctionCall(
-  fnName: string,
-  argsStr: string,
-  rows: string[][],
-  visited: Set<string>
-): number {
-  const normalized = fnName
-    .toUpperCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-
-  const nums = collectRangeNumbers(argsStr, rows, visited);
-
-  switch (normalized) {
-    case 'SOMA':
-    case 'SUM':
-      return nums.reduce((acc, v) => acc + v, 0);
-    case 'MEDIA':
-    case 'AVERAGE':
-    case 'AVG':
-      if (nums.length === 0) throw new Error('#DIV/0!');
-      return nums.reduce((acc, v) => acc + v, 0) / nums.length;
-    case 'MIN':
-      if (nums.length === 0) return 0;
-      return Math.min(...nums);
-    case 'MAX':
-      if (nums.length === 0) return 0;
-      return Math.max(...nums);
-    case 'CONT.NUM':
-    case 'CONTNUM':
-    case 'COUNT':
-      return nums.length;
-    default:
-      throw new Error('#NOME?');
-  }
-}
-
-function evalExpression(
-  input: string,
-  rows: string[][],
-  visited: Set<string>
-): number {
-  let pos = 0;
-  const len = input.length;
-
-  const skipSpaces = () => {
-    while (pos < len && /\s/.test(input[pos])) pos++;
-  };
-
-  const parseAddSub = (): number => {
-    let left = parseMulDiv();
-    while (true) {
-      skipSpaces();
-      if (pos < len && (input[pos] === '+' || input[pos] === '-')) {
-        const op = input[pos++];
-        const right = parseMulDiv();
-        left = op === '+' ? left + right : left - right;
-      } else {
-        break;
-      }
-    }
-    return left;
-  };
-
-  const parseMulDiv = (): number => {
-    let left = parseUnary();
-    while (true) {
-      skipSpaces();
-      if (pos < len && (input[pos] === '*' || input[pos] === '/')) {
-        const op = input[pos++];
-        const right = parseUnary();
-        if (op === '/') {
-          if (right === 0) throw new Error('#DIV/0!');
-          left = left / right;
-        } else {
-          left = left * right;
-        }
-      } else {
-        break;
-      }
-    }
-    return left;
-  };
-
-  const parseUnary = (): number => {
-    skipSpaces();
-    if (pos < len && input[pos] === '+') {
-      pos++;
-      return parseUnary();
-    }
-    if (pos < len && input[pos] === '-') {
-      pos++;
-      return -parseUnary();
-    }
-    return parsePrimary();
-  };
-
-  const parsePrimary = (): number => {
-    skipSpaces();
-    if (pos >= len) throw new Error('#ERRO!');
-
-    if (input[pos] === '(') {
-      pos++;
-      const val = parseAddSub();
-      skipSpaces();
-      if (input[pos] !== ')') throw new Error('#ERRO!');
-      pos++;
-      return val;
-    }
-
-    // Number literal
-    const numMatch = /^\d+(?:[.,]\d+)?/.exec(input.slice(pos));
-    if (numMatch) {
-      pos += numMatch[0].length;
-      return Number(numMatch[0].replace(',', '.'));
-    }
-
-    // Function name or cell reference (supports accents like MÉDIA, MÍN, MÁX, CONT.NÚM)
-    const idMatch = /^\$?[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ0-9.$_]*/.exec(input.slice(pos));
-    if (idMatch) {
-      const ident = idMatch[0];
-      pos += ident.length;
-      skipSpaces();
-      if (pos < len && input[pos] === '(') {
-        // Capture balanced argument string
-        pos++;
-        let depth = 1;
-        const start = pos;
-        while (pos < len && depth > 0) {
-          if (input[pos] === '(') depth++;
-          else if (input[pos] === ')') depth--;
-          if (depth > 0) pos++;
-        }
-        if (depth !== 0) throw new Error('#ERRO!');
-        const argsStr = input.slice(start, pos);
-        pos++; // consume closing ')'
-        return evalFunctionCall(ident, argsStr, rows, visited);
-      }
-
-      const ref = parseCellRef(ident);
-      if (ref) {
-        return getCellNumeric(rows, ref.row, ref.col, visited);
-      }
-      throw new Error('#NOME?');
-    }
-
-    throw new Error('#ERRO!');
-  };
-
-  const result = parseAddSub();
-  skipSpaces();
-  if (pos < len) throw new Error('#ERRO!');
-  return result;
 }
 
 // --- CSV Delimiter helpers ---
@@ -410,7 +801,7 @@ function serializeCsvWithDelimiter(rows: string[][], delimiter: ',' | ';'): stri
 }
 
 function normalizeGrid(rawRows: unknown[][]): string[][] {
-  const minRows = Math.max(rawRows.length, 20);
+  const minRows = Math.max(rawRows.length, 24);
   let maxCols = 8;
   for (const row of rawRows) {
     if (Array.isArray(row) && row.length > maxCols) {
@@ -446,23 +837,42 @@ function trimEmptyEdges(rows: string[][]): string[][] {
   return rows.slice(0, lastRow + 1).map((r) => r.slice(0, lastCol + 1));
 }
 
+function cloneSheets(list: SheetData[]): SheetData[] {
+  return list.map((s) => ({ name: s.name, rows: s.rows.map((r) => [...r]) }));
+}
+
 export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
-  function SheetEditor({ entry, onDirtyChange, onError }, ref) {
+  function SheetEditor(
+    { entry, onDirtyChange, onError, onSaveCompanionFile },
+    ref
+  ) {
     const [sheets, setSheets] = useState<SheetData[]>([]);
     const [activeSheetIdx, setActiveSheetIdx] = useState(0);
-    const [selectedCell, setSelectedCell] = useState<{ row: number; col: number }>({
-      row: 0,
-      col: 0,
+    const [selectedCell, setSelectedCell] = useState<CellCoord>({ row: 0, col: 0 });
+    const [selectionRange, setSelectionRange] = useState<CellRange>({
+      start: { row: 0, col: 0 },
+      end: { row: 0, col: 0 },
     });
-    const [editingCell, setEditingCell] = useState<{ row: number; col: number } | null>(
-      null
-    );
+    const [editingCell, setEditingCell] = useState<CellCoord | null>(null);
     const [loading, setLoading] = useState(true);
     const [searchFilter, setSearchFilter] = useState('');
     const [freezeFirstRow, setFreezeFirstRow] = useState(true);
     const [csvDelimiter, setCsvDelimiter] = useState<',' | ';'>(',');
     const [colWidths, setColWidths] = useState<Record<number, number>>({});
+    const [pageIndex, setPageIndex] = useState(0);
 
+    // Undo / Redo history
+    const [historyPast, setHistoryPast] = useState<SheetData[][]>([]);
+    const [historyFuture, setHistoryFuture] = useState<SheetData[][]>([]);
+
+    // Pro menus & chart drawer
+    const [activeMenu, setActiveMenu] = useState<null | 'autosum' | 'export'>(null);
+    const [showChart, setShowChart] = useState(false);
+    const [chartType, setChartType] = useState<'bar' | 'line'>('bar');
+    const [renamingTabIdx, setRenamingTabIdx] = useState<number | null>(null);
+    const [renameDraft, setRenameDraft] = useState('');
+
+    const isDraggingRangeRef = useRef(false);
     const resizingRef = useRef<{
       colIdx: number;
       startX: number;
@@ -493,7 +903,6 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             });
             const parsedSheets: SheetData[] = workbook.SheetNames.map((name) => {
               const sheet = workbook.Sheets[name];
-              // Preserve formula strings prefixed with '=' when present
               const rangeRef = sheet['!ref'];
               if (!rangeRef) {
                 return { name, rows: normalizeGrid([]) };
@@ -527,7 +936,11 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
           }
           setActiveSheetIdx(0);
           setSelectedCell({ row: 0, col: 0 });
+          setSelectionRange({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
           setEditingCell(null);
+          setHistoryPast([]);
+          setHistoryFuture([]);
+          setPageIndex(0);
           onDirtyChange(false);
         } catch (err) {
           if (!cancelled) {
@@ -548,7 +961,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
       };
     }, [entry, isCsv, onDirtyChange, onError]);
 
-    // Handle column width pointer resizing
+    // Column width resizing & drag-selection pointerup
     useEffect(() => {
       const handleMove = (e: PointerEvent) => {
         if (!resizingRef.current) return;
@@ -558,6 +971,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
       };
       const handleUp = () => {
         resizingRef.current = null;
+        isDraggingRangeRef.current = false;
       };
       window.addEventListener('pointermove', handleMove);
       window.addEventListener('pointerup', handleUp);
@@ -569,21 +983,96 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
     const activeSheet = sheets[activeSheetIdx] ?? null;
 
-    // Precompute evaluated display values for the active sheet
+    const commitSheets = useCallback(
+      (updater: (prev: SheetData[]) => SheetData[]) => {
+        setSheets((prev) => {
+          setHistoryPast((past) => [...past.slice(-39), cloneSheets(prev)]);
+          setHistoryFuture([]);
+          return updater(prev);
+        });
+        onDirtyChange(true);
+      },
+      [onDirtyChange]
+    );
+
+    const handleUndo = useCallback(() => {
+      setHistoryPast((past) => {
+        if (past.length === 0) return past;
+        const previous = past[past.length - 1];
+        setSheets((curr) => {
+          setHistoryFuture((f) => [cloneSheets(curr), ...f.slice(0, 39)]);
+          return previous;
+        });
+        onDirtyChange(true);
+        return past.slice(0, -1);
+      });
+    }, [onDirtyChange]);
+
+    const handleRedo = useCallback(() => {
+      setHistoryFuture((future) => {
+        if (future.length === 0) return future;
+        const next = future[0];
+        setSheets((curr) => {
+          setHistoryPast((p) => [...p.slice(-39), cloneSheets(curr)]);
+          return next;
+        });
+        onDirtyChange(true);
+        return future.slice(1);
+      });
+    }, [onDirtyChange]);
+
+    // Precompute evaluated display values for the active sheet (supports cross-sheet refs!)
     const evaluatedGrid = useMemo<string[][]>(() => {
       if (!activeSheet) return [];
       return activeSheet.rows.map((row, rIdx) =>
         row.map((cell, cIdx) =>
           cell.startsWith('=')
-            ? evaluateFormulaCell(activeSheet.rows, rIdx, cIdx)
+            ? evaluateFormulaCell(sheets, activeSheetIdx, rIdx, cIdx)
             : cell
         )
       );
-    }, [activeSheet]);
+    }, [activeSheet, activeSheetIdx, sheets]);
+
+    const normRange = useMemo(() => {
+      return {
+        rMin: Math.min(selectionRange.start.row, selectionRange.end.row),
+        rMax: Math.max(selectionRange.start.row, selectionRange.end.row),
+        cMin: Math.min(selectionRange.start.col, selectionRange.end.col),
+        cMax: Math.max(selectionRange.start.col, selectionRange.end.col),
+      };
+    }, [selectionRange]);
+
+    // Live Excel Status Bar aggregates for selected range
+    const rangeStats = useMemo(() => {
+      if (!activeSheet) return null;
+      let totalCells = 0;
+      let nonEmpty = 0;
+      const nums: number[] = [];
+      for (let r = normRange.rMin; r <= normRange.rMax; r++) {
+        for (let c = normRange.cMin; c <= normRange.cMax; c++) {
+          totalCells++;
+          const v = (evaluatedGrid[r]?.[c] ?? '').trim();
+          if (!v) continue;
+          nonEmpty++;
+          const n = parseNumericValue(v);
+          if (n !== null) nums.push(n);
+        }
+      }
+      if (totalCells <= 1 && nums.length === 0) return null;
+      const sum = nums.reduce((a, b) => a + b, 0);
+      return {
+        nonEmpty,
+        numCount: nums.length,
+        sum,
+        avg: nums.length > 0 ? sum / nums.length : 0,
+        min: nums.length > 0 ? Math.min(...nums) : 0,
+        max: nums.length > 0 ? Math.max(...nums) : 0,
+      };
+    }, [activeSheet, evaluatedGrid, normRange]);
 
     const updateCell = useCallback(
-      (rowIdx: number, colIdx: number, value: string) => {
-        setSheets((prev) =>
+      (rowIdx: number, colIdx: number, value: string, recordHistory = false) => {
+        const apply = (prev: SheetData[]) =>
           prev.map((sheet, idx) => {
             if (idx !== activeSheetIdx) return sheet;
             const nextRows = sheet.rows.map((r, rI) =>
@@ -592,15 +1081,142 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 : r
             );
             return { ...sheet, rows: nextRows };
-          })
-        );
-        onDirtyChange(true);
+          });
+        if (recordHistory) {
+          commitSheets(apply);
+        } else {
+          setSheets(apply);
+          onDirtyChange(true);
+        }
       },
-      [activeSheetIdx, onDirtyChange]
+      [activeSheetIdx, commitSheets, onDirtyChange]
     );
 
+    const selectSingleCell = useCallback((row: number, col: number) => {
+      setSelectedCell({ row, col });
+      setSelectionRange({ start: { row, col }, end: { row, col } });
+    }, []);
+
+    // Global keyboard shortcuts for Copy / Paste / Undo / Redo / Clear Range
+    useEffect(() => {
+      const onKeyDown = (e: KeyboardEvent) => {
+        const target = e.target as HTMLElement | null;
+        const isTypingInExternalInput =
+          target &&
+          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') &&
+          !target.dataset.gridCell;
+
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !editingCell && !isTypingInExternalInput) {
+          e.preventDefault();
+          if (e.shiftKey) handleRedo();
+          else handleUndo();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !editingCell && !isTypingInExternalInput) {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !editingCell && !isTypingInExternalInput && activeSheet) {
+          const lines: string[] = [];
+          for (let r = normRange.rMin; r <= normRange.rMax; r++) {
+            const cols: string[] = [];
+            for (let c = normRange.cMin; c <= normRange.cMax; c++) {
+              cols.push(evaluatedGrid[r]?.[c] ?? '');
+            }
+            lines.push(cols.join('\t'));
+          }
+          void navigator.clipboard?.writeText(lines.join('\n')).catch(() => {});
+          return;
+        }
+        if ((e.key === 'Delete' || e.key === 'Backspace') && !editingCell && !isTypingInExternalInput && activeSheet) {
+          e.preventDefault();
+          commitSheets((prev) =>
+            prev.map((sheet, idx) => {
+              if (idx !== activeSheetIdx) return sheet;
+              return {
+                ...sheet,
+                rows: sheet.rows.map((row, rI) =>
+                  rI >= normRange.rMin && rI <= normRange.rMax
+                    ? row.map((cell, cI) =>
+                        cI >= normRange.cMin && cI <= normRange.cMax ? '' : cell
+                      )
+                    : row
+                ),
+              };
+            })
+          );
+        }
+      };
+
+      const onPaste = (e: ClipboardEvent) => {
+        if (editingCell) return;
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') &&
+          !target.dataset.gridCell
+        ) {
+          return;
+        }
+        const text = e.clipboardData?.getData('text/plain');
+        if (!text || (!text.includes('\t') && !text.includes('\n'))) return;
+        e.preventDefault();
+
+        const pastedRows = text
+          .replace(/\r\n/g, '\n')
+          .replace(/\r/g, '\n')
+          .replace(/\n$/, '')
+          .split('\n')
+          .map((line) => line.split('\t'));
+
+        commitSheets((prev) =>
+          prev.map((sheet, idx) => {
+            if (idx !== activeSheetIdx) return sheet;
+            const needRows = Math.max(
+              sheet.rows.length,
+              selectedCell.row + pastedRows.length
+            );
+            const maxPastedCols = Math.max(...pastedRows.map((r) => r.length), 0);
+            const needCols = Math.max(
+              sheet.rows[0]?.length ?? 8,
+              selectedCell.col + maxPastedCols
+            );
+            const nextRows = Array.from({ length: needRows }, (_, r) => {
+              const existing = sheet.rows[r] ?? [];
+              return Array.from({ length: needCols }, (_, c) => existing[c] ?? '');
+            });
+            pastedRows.forEach((pRow, pr) => {
+              pRow.forEach((val, pc) => {
+                nextRows[selectedCell.row + pr][selectedCell.col + pc] = val;
+              });
+            });
+            return { ...sheet, rows: nextRows };
+          })
+        );
+      };
+
+      window.addEventListener('keydown', onKeyDown);
+      window.addEventListener('paste', onPaste);
+      return () => {
+        window.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('paste', onPaste);
+      };
+    }, [
+      activeSheet,
+      activeSheetIdx,
+      commitSheets,
+      editingCell,
+      evaluatedGrid,
+      handleRedo,
+      handleUndo,
+      normRange,
+      selectedCell.col,
+      selectedCell.row,
+    ]);
+
     const addRow = () => {
-      setSheets((prev) =>
+      commitSheets((prev) =>
         prev.map((sheet, idx) => {
           if (idx !== activeSheetIdx) return sheet;
           const colCount = sheet.rows[0]?.length ?? 8;
@@ -610,27 +1226,24 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
           };
         })
       );
-      onDirtyChange(true);
     };
 
     const removeSelectedRow = () => {
       if (!activeSheet || activeSheet.rows.length <= 1) return;
-      setSheets((prev) =>
+      commitSheets((prev) =>
         prev.map((sheet, idx) => {
           if (idx !== activeSheetIdx) return sheet;
-          const nextRows = sheet.rows.filter((_, rI) => rI !== selectedCell.row);
-          return { ...sheet, rows: nextRows };
+          return {
+            ...sheet,
+            rows: sheet.rows.filter((_, rI) => rI !== selectedCell.row),
+          };
         })
       );
-      setSelectedCell((prev) => ({
-        ...prev,
-        row: Math.max(0, prev.row - 1),
-      }));
-      onDirtyChange(true);
+      selectSingleCell(Math.max(0, selectedCell.row - 1), selectedCell.col);
     };
 
     const addColumn = () => {
-      setSheets((prev) =>
+      commitSheets((prev) =>
         prev.map((sheet, idx) => {
           if (idx !== activeSheetIdx) return sheet;
           return {
@@ -639,12 +1252,11 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
           };
         })
       );
-      onDirtyChange(true);
     };
 
     const removeSelectedColumn = () => {
       if (!activeSheet || (activeSheet.rows[0]?.length ?? 0) <= 1) return;
-      setSheets((prev) =>
+      commitSheets((prev) =>
         prev.map((sheet, idx) => {
           if (idx !== activeSheetIdx) return sheet;
           return {
@@ -655,30 +1267,225 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
           };
         })
       );
-      setSelectedCell((prev) => ({
-        ...prev,
-        col: Math.max(0, prev.col - 1),
-      }));
-      onDirtyChange(true);
+      selectSingleCell(selectedCell.row, Math.max(0, selectedCell.col - 1));
+    };
+
+    const sortByActiveColumn = (direction: 'asc' | 'desc') => {
+      if (!activeSheet) return;
+      const col = selectedCell.col;
+      commitSheets((prev) =>
+        prev.map((sheet, idx) => {
+          if (idx !== activeSheetIdx) return sheet;
+          const startIdx = freezeFirstRow ? 1 : 0;
+          const header = sheet.rows.slice(0, startIdx);
+          const body = sheet.rows.slice(startIdx);
+          const nonEmpty = body.filter((r) => r.some((c) => c.trim() !== ''));
+          const empty = body.filter((r) => !r.some((c) => c.trim() !== ''));
+          nonEmpty.sort((a, b) => {
+            const av = (a[col] ?? '').trim();
+            const bv = (b[col] ?? '').trim();
+            const an = parseNumericValue(av);
+            const bn = parseNumericValue(bv);
+            let cmp = 0;
+            if (an !== null && bn !== null) {
+              cmp = an - bn;
+            } else {
+              cmp = av.localeCompare(bv, 'pt-BR', { numeric: true, sensitivity: 'base' });
+            }
+            return direction === 'asc' ? cmp : -cmp;
+          });
+          return { ...sheet, rows: [...header, ...nonEmpty, ...empty] };
+        })
+      );
+    };
+
+    const insertAutoFormula = (fnName: string) => {
+      setActiveMenu(null);
+      if (!activeSheet) return;
+      const { row, col } = selectedCell;
+      // Detect contiguous numeric block above active cell
+      let startRow = row - 1;
+      while (startRow >= 0) {
+        const val = (evaluatedGrid[startRow]?.[col] ?? '').trim();
+        if (parseNumericValue(val) !== null) {
+          startRow--;
+        } else {
+          break;
+        }
+      }
+      startRow++;
+      const colLetter = getColumnLabel(col);
+      let refExpr = '';
+      if (startRow < row) {
+        refExpr = `${colLetter}${startRow + 1}:${colLetter}${row}`;
+      } else {
+        // Fallback: check cells to the left on same row
+        let startCol = col - 1;
+        while (startCol >= 0) {
+          const val = (evaluatedGrid[row]?.[startCol] ?? '').trim();
+          if (parseNumericValue(val) !== null) startCol--;
+          else break;
+        }
+        startCol++;
+        if (startCol < col) {
+          refExpr = `${getColumnLabel(startCol)}${row + 1}:${getColumnLabel(col - 1)}${row + 1}`;
+        } else {
+          refExpr = `${colLetter}1:${colLetter}${Math.max(1, row)}`;
+        }
+      }
+      updateCell(row, col, `=${fnName}(${refExpr})`, true);
     };
 
     const addNewTab = () => {
       if (isCsv) return;
-      const newIdx = sheets.length + 1;
-      const name = `Planilha${newIdx}`;
-      setSheets((prev) => [...prev, { name, rows: normalizeGrid([]) }]);
+      const name = `Planilha${sheets.length + 1}`;
+      commitSheets((prev) => [...prev, { name, rows: normalizeGrid([]) }]);
       setActiveSheetIdx(sheets.length);
-      setSelectedCell({ row: 0, col: 0 });
-      onDirtyChange(true);
+      selectSingleCell(0, 0);
+      setPageIndex(0);
+    };
+
+    const duplicateActiveTab = () => {
+      if (isCsv || !activeSheet) return;
+      const copyName = `${activeSheet.name.slice(0, 24)} (Cópia)`;
+      commitSheets((prev) => [
+        ...prev,
+        { name: copyName, rows: activeSheet.rows.map((r) => [...r]) },
+      ]);
+      setActiveSheetIdx(sheets.length);
+      setPageIndex(0);
+    };
+
+    const commitTabRename = (idx: number) => {
+      const nextName = renameDraft.trim().slice(0, 31);
+      setRenamingTabIdx(null);
+      if (!nextName || nextName === sheets[idx]?.name) return;
+      commitSheets((prev) =>
+        prev.map((s, i) => (i === idx ? { ...s, name: nextName } : s))
+      );
     };
 
     const deleteTab = (idxToRemove: number) => {
       if (isCsv || sheets.length <= 1) return;
-      setSheets((prev) => prev.filter((_, i) => i !== idxToRemove));
+      commitSheets((prev) => prev.filter((_, i) => i !== idxToRemove));
       setActiveSheetIdx((curr) =>
         curr >= idxToRemove ? Math.max(0, curr - 1) : curr
       );
-      onDirtyChange(true);
+      setPageIndex(0);
+    };
+
+    const buildXlsxBytes = useCallback(
+      (bookType: XLSX.BookType = 'xlsx'): Uint8Array => {
+        const wb = XLSX.utils.book_new();
+        for (let sIdx = 0; sIdx < sheets.length; sIdx++) {
+          const sheet = sheets[sIdx];
+          const trimmed = trimEmptyEdges(sheet.rows);
+          const ws: XLSX.WorkSheet = {};
+          const rowCount = trimmed.length;
+          const colCount = Math.max(...trimmed.map((r) => r.length), 1);
+
+          for (let r = 0; r < rowCount; r++) {
+            for (let c = 0; c < trimmed[r].length; c++) {
+              const raw = trimmed[r][c];
+              if (!raw) continue;
+              const addr = XLSX.utils.encode_cell({ r, c });
+              if (raw.startsWith('=')) {
+                const computed = evaluateFormulaCell(sheets, sIdx, r, c);
+                const numVal = parseNumericValue(computed);
+                ws[addr] =
+                  numVal !== null
+                    ? { t: 'n', f: raw.slice(1), v: numVal }
+                    : { t: 's', f: raw.slice(1), v: computed };
+              } else {
+                const numVal = parseNumericValue(raw);
+                ws[addr] =
+                  numVal !== null && !raw.includes(',')
+                    ? { t: 'n', v: numVal }
+                    : { t: 's', v: raw };
+              }
+            }
+          }
+          ws['!ref'] = XLSX.utils.encode_range({
+            s: { r: 0, c: 0 },
+            e: { r: Math.max(0, rowCount - 1), c: Math.max(0, colCount - 1) },
+          });
+          XLSX.utils.book_append_sheet(wb, ws, sheet.name.slice(0, 31));
+        }
+        const out = XLSX.write(wb, { bookType, type: 'array' });
+        return new Uint8Array(out);
+      },
+      [sheets]
+    );
+
+    const handleQuickExport = async (format: 'xlsx' | 'csv-comma' | 'csv-semi' | 'json') => {
+      setActiveMenu(null);
+      const base = entry.name.replace(/\.(xlsx|xls|ods|csv)$/i, '');
+      try {
+        if (format === 'xlsx') {
+          const bytes = buildXlsxBytes('xlsx');
+          const name = `${base}.xlsx`;
+          if (onSaveCompanionFile) {
+            await onSaveCompanionFile(
+              name,
+              bytes,
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            );
+          } else {
+            downloadBlobAsFile(
+              bytes,
+              name,
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            );
+          }
+        } else if (format === 'csv-comma' || format === 'csv-semi') {
+          const delim = format === 'csv-semi' ? ';' : ',';
+          const trimmed = trimEmptyEdges(activeSheet?.rows ?? [['']]);
+          const evalRows = trimmed.map((row, rI) =>
+            row.map((val, cI) =>
+              val.startsWith('=')
+                ? evaluateFormulaCell(sheets, activeSheetIdx, rI, cI)
+                : val
+            )
+          );
+          const csvText = serializeCsvWithDelimiter(evalRows, delim);
+          const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8' });
+          const name = `${base}_${activeSheet?.name || 'aba'}.csv`;
+          if (onSaveCompanionFile) {
+            await onSaveCompanionFile(name, blob, 'text/csv;charset=utf-8');
+          } else {
+            downloadBlobAsFile(blob, name, 'text/csv;charset=utf-8');
+          }
+        } else {
+          const trimmed = trimEmptyEdges(evaluatedGrid);
+          const headers = (trimmed[0] ?? []).map(
+            (h, i) => h.trim() || `Coluna_${getColumnLabel(i)}`
+          );
+          const records = trimmed.slice(1).map((row) => {
+            const obj: Record<string, string | number> = {};
+            headers.forEach((h, i) => {
+              const raw = row[i] ?? '';
+              const n = parseNumericValue(raw);
+              obj[h] = n !== null && raw.trim() !== '' ? n : raw;
+            });
+            return obj;
+          });
+          const blob = new Blob([JSON.stringify(records, null, 2)], {
+            type: 'application/json;charset=utf-8',
+          });
+          const name = `${base}.json`;
+          if (onSaveCompanionFile) {
+            await onSaveCompanionFile(name, blob, 'application/json;charset=utf-8');
+          } else {
+            downloadBlobAsFile(blob, name, 'application/json;charset=utf-8');
+          }
+        }
+      } catch (err) {
+        onError(
+          err instanceof Error
+            ? `Erro ao exportar planilha: ${err.message}`
+            : 'Falha ao exportar planilha.'
+        );
+      }
     };
 
     useImperativeHandle(
@@ -687,59 +1494,22 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
         async getPayload() {
           if (isCsv) {
             const trimmed = trimEmptyEdges(sheets[0]?.rows ?? [['']]);
-            // Export evaluated values for CSV
             const evalRows = trimmed.map((row, rI) =>
               row.map((val, cI) =>
                 val.startsWith('=')
-                  ? evaluateFormulaCell(sheets[0]?.rows ?? [['']], rI, cI)
+                  ? evaluateFormulaCell(sheets, 0, rI, cI)
                   : val
               )
             );
             return serializeCsvWithDelimiter(evalRows, csvDelimiter);
           }
 
-          const wb = XLSX.utils.book_new();
-          for (const sheet of sheets) {
-            const trimmed = trimEmptyEdges(sheet.rows);
-            const ws: XLSX.WorkSheet = {};
-            const rowCount = trimmed.length;
-            const colCount = Math.max(...trimmed.map((r) => r.length), 1);
-
-            for (let r = 0; r < rowCount; r++) {
-              for (let c = 0; c < trimmed[r].length; c++) {
-                const raw = trimmed[r][c];
-                if (!raw) continue;
-                const addr = XLSX.utils.encode_cell({ r, c });
-                if (raw.startsWith('=')) {
-                  const computed = evaluateFormulaCell(sheet.rows, r, c);
-                  const numVal = parseNumericValue(computed);
-                  ws[addr] =
-                    numVal !== null
-                      ? { t: 'n', f: raw.slice(1), v: numVal }
-                      : { t: 's', f: raw.slice(1), v: computed };
-                } else {
-                  const numVal = parseNumericValue(raw);
-                  ws[addr] =
-                    numVal !== null && !raw.includes(',')
-                      ? { t: 'n', v: numVal }
-                      : { t: 's', v: raw };
-                }
-              }
-            }
-            ws['!ref'] = XLSX.utils.encode_range({
-              s: { r: 0, c: 0 },
-              e: { r: Math.max(0, rowCount - 1), c: Math.max(0, colCount - 1) },
-            });
-            XLSX.utils.book_append_sheet(wb, ws, sheet.name.slice(0, 31));
-          }
-
           const ext = entry.extension.toLowerCase();
           const bookType: XLSX.BookType = ext === 'xls' ? 'biff8' : 'xlsx';
-          const out = XLSX.write(wb, { bookType, type: 'array' });
-          return new Uint8Array(out);
+          return buildXlsxBytes(bookType);
         },
       }),
-      [csvDelimiter, entry.extension, isCsv, sheets]
+      [buildXlsxBytes, csvDelimiter, entry.extension, isCsv, sheets]
     );
 
     const activeCellRaw =
@@ -757,19 +1527,80 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
         .map((row, idx) => ({ row, idx }))
         .filter(
           ({ row, idx }) =>
+            (freezeFirstRow && idx === 0) ||
             row.some((cell) => cell.toLowerCase().includes(q)) ||
             (evaluatedGrid[idx] ?? []).some((cell) =>
               cell.toLowerCase().includes(q)
             )
         )
         .map(({ idx }) => idx);
-    }, [activeSheet, evaluatedGrid, searchFilter]);
+    }, [activeSheet, evaluatedGrid, freezeFirstRow, searchFilter]);
+
+    const totalPages = Math.max(1, Math.ceil(visibleRowIndices.length / ROWS_PER_PAGE));
+    const safePageIdx = Math.min(pageIndex, totalPages - 1);
+
+    const pagedRowIndices = useMemo(() => {
+      if (visibleRowIndices.length <= ROWS_PER_PAGE + 50) return visibleRowIndices;
+      const start = safePageIdx * ROWS_PER_PAGE;
+      const slice = visibleRowIndices.slice(start, start + ROWS_PER_PAGE);
+      if (freezeFirstRow && visibleRowIndices[0] === 0 && !slice.includes(0)) {
+        return [0, ...slice];
+      }
+      return slice;
+    }, [freezeFirstRow, safePageIdx, visibleRowIndices]);
+
+    // Quick Chart auto-series extraction
+    const chartModel = useMemo(() => {
+      if (!showChart || evaluatedGrid.length < 2) return null;
+      const headerRow = evaluatedGrid[0] ?? [];
+      const dataRows = evaluatedGrid
+        .slice(1, 51)
+        .filter((r) => r.some((c) => c.trim() !== ''));
+      if (dataRows.length === 0) return null;
+
+      // Identify numeric columns (excluding col 0 which is typically the label)
+      const numericCols: { idx: number; label: string }[] = [];
+      for (let c = 0; c < Math.min(colCount, 20); c++) {
+        let numHits = 0;
+        for (const r of dataRows.slice(0, 12)) {
+          if (parseNumericValue(r[c] ?? '') !== null) numHits++;
+        }
+        if (numHits >= Math.max(1, Math.ceil(Math.min(dataRows.length, 12) * 0.5))) {
+          numericCols.push({
+            idx: c,
+            label: (headerRow[c] ?? '').trim() || `Col ${getColumnLabel(c)}`,
+          });
+        }
+      }
+      const labelCol =
+        numericCols.some((nc) => nc.idx === 0) && numericCols.length > 1
+          ? -1
+          : 0;
+      const series = numericCols
+        .filter((nc) => nc.idx !== labelCol)
+        .slice(0, 4);
+      if (series.length === 0) return null;
+
+      const data = dataRows.map((row, idx) => {
+        const entryObj: Record<string, string | number> = {
+          name:
+            labelCol >= 0 && (row[labelCol] ?? '').trim()
+              ? (row[labelCol] ?? '').trim().slice(0, 22)
+              : `Linha ${idx + 2}`,
+        };
+        for (const s of series) {
+          entryObj[s.label] = parseNumericValue(row[s.idx] ?? '') ?? 0;
+        }
+        return entryObj;
+      });
+      return { data, series };
+    }, [colCount, evaluatedGrid, showChart]);
 
     if (loading) {
       return (
-        <div className="flex flex-col h-full p-6 gap-3 animate-pulse">
-          <div className="h-9 bg-slate-200 dark:bg-slate-800 rounded-md w-full" />
-          <div className="flex-1 bg-slate-100 dark:bg-slate-800/50 rounded-md" />
+        <div className="flex flex-col items-center justify-center h-full gap-2 bg-white dark:bg-slate-900 text-sm text-slate-500 dark:text-slate-400">
+          <Loader2 className="w-5 h-5 animate-spin text-emerald-600" />
+          <span>Carregando planilha...</span>
         </div>
       );
     }
@@ -777,12 +1608,33 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
     return (
       <div className="flex flex-col h-full bg-white dark:bg-slate-900">
         {/* Sheet Action Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80">
-          <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80 shrink-0">
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={historyPast.length === 0}
+              className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40"
+              title="Desfazer (Ctrl+Z)"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={historyFuture.length === 0}
+              className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40"
+              title="Refazer (Ctrl+Y)"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+
+            <div className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-0.5" />
+
             <button
               type="button"
               onClick={addRow}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap"
             >
               <Rows3 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
               <span>+ Linha</span>
@@ -790,7 +1642,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             <button
               type="button"
               onClick={addColumn}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap"
             >
               <Columns3 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
               <span>+ Coluna</span>
@@ -798,39 +1650,153 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             <button
               type="button"
               onClick={removeSelectedRow}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 whitespace-nowrap"
               title={`Remover linha ${selectedCell.row + 1}`}
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>Linha {selectedCell.row + 1}</span>
+              <span>L{selectedCell.row + 1}</span>
             </button>
             <button
               type="button"
               onClick={removeSelectedColumn}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 whitespace-nowrap"
               title={`Remover coluna ${getColumnLabel(selectedCell.col)}`}
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>Col {getColumnLabel(selectedCell.col)}</span>
+              <span>{getColumnLabel(selectedCell.col)}</span>
+            </button>
+
+            <div className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-0.5" />
+
+            {/* AutoSum Menu */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() =>
+                  setActiveMenu((m) => (m === 'autosum' ? null : 'autosum'))
+                }
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap"
+                title="Inserir fórmula rápida na célula ativa"
+              >
+                <Sigma className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>AutoSoma</span>
+              </button>
+              {activeMenu === 'autosum' && (
+                <div className="absolute left-0 top-full mt-1 z-30 w-44 p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg text-xs">
+                  {[
+                    { fn: 'SOMA', label: 'Soma (=SOMA)' },
+                    { fn: 'MÉDIA', label: 'Média (=MÉDIA)' },
+                    { fn: 'MEDIANA', label: 'Mediana (=MEDIANA)' },
+                    { fn: 'MÍN', label: 'Mínimo (=MÍN)' },
+                    { fn: 'MÁX', label: 'Máximo (=MÁX)' },
+                    { fn: 'CONT.NÚM', label: 'Contar números' },
+                  ].map((item) => (
+                    <button
+                      key={item.fn}
+                      type="button"
+                      onClick={() => insertAutoFormula(item.fn)}
+                      className="w-full text-left px-2.5 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => sortByActiveColumn('asc')}
+              className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+              title={`Ordenar coluna ${getColumnLabel(selectedCell.col)} (A → Z / Menor → Maior)`}
+            >
+              <ArrowUpAZ className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => sortByActiveColumn('desc')}
+              className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+              title={`Ordenar coluna ${getColumnLabel(selectedCell.col)} (Z → A / Maior → Menor)`}
+            >
+              <ArrowDownZA className="w-3.5 h-3.5" />
             </button>
 
             <button
               type="button"
               onClick={() => setFreezeFirstRow((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
                 freezeFirstRow
                   ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
               }`}
               title="Congelar primeira linha ao rolar"
             >
               <Pin className="w-3.5 h-3.5" />
-              <span>Congelar 1ª linha</span>
+              <span className="hidden md:inline">Congelar 1ª</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setShowChart((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                showChart
+                  ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+              title="Gerar gráfico rápido a partir da planilha"
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span>Gráfico</span>
+            </button>
+
+            {/* Quick Export Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() =>
+                  setActiveMenu((m) => (m === 'export' ? null : 'export'))
+                }
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Exportar</span>
+              </button>
+              {activeMenu === 'export' && (
+                <div className="absolute left-0 top-full mt-1 z-30 w-44 p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg text-xs">
+                  <button
+                    type="button"
+                    onClick={() => void handleQuickExport('xlsx')}
+                    className="w-full text-left px-2.5 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                  >
+                    Excel (.xlsx)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleQuickExport('csv-semi')}
+                    className="w-full text-left px-2.5 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                  >
+                    CSV BR (separador ;)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleQuickExport('csv-comma')}
+                    className="w-full text-left px-2.5 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                  >
+                    CSV Padrão (separador ,)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleQuickExport('json')}
+                    className="w-full text-left px-2.5 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                  >
+                    Dados JSON (.json)
+                  </button>
+                </div>
+              )}
+            </div>
 
             {isCsv && (
               <div className="inline-flex items-center gap-1 ml-1 text-xs text-slate-500 dark:text-slate-400">
-                <span>Separador:</span>
                 <div className="flex items-center rounded-md border border-slate-200 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-800">
                   <button
                     type="button"
@@ -838,11 +1804,12 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                       setCsvDelimiter(',');
                       onDirtyChange(true);
                     }}
-                    className={`px-2 py-1 font-mono text-xs ${
+                    className={`px-2 py-0.5 font-mono text-xs ${
                       csvDelimiter === ','
                         ? 'bg-blue-600 text-white'
                         : 'text-slate-600 dark:text-slate-300'
                     }`}
+                    title="Separador vírgula"
                   >
                     ,
                   </button>
@@ -852,11 +1819,12 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                       setCsvDelimiter(';');
                       onDirtyChange(true);
                     }}
-                    className={`px-2 py-1 font-mono text-xs ${
+                    className={`px-2 py-0.5 font-mono text-xs ${
                       csvDelimiter === ';'
                         ? 'bg-blue-600 text-white'
                         : 'text-slate-600 dark:text-slate-300'
                     }`}
+                    title="Separador ponto e vírgula"
                   >
                     ;
                   </button>
@@ -865,14 +1833,17 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             )}
           </div>
 
-          <div className="relative w-52">
+          <div className="relative w-48">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchFilter}
-              onChange={(e) => setSearchFilter(e.target.value)}
+              onChange={(e) => {
+                setSearchFilter(e.target.value);
+                setPageIndex(0);
+              }}
               placeholder="Filtrar linhas..."
-              className="w-full pl-8 pr-7 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-full pl-8 pr-7 py-1 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
             {searchFilter && (
               <button
@@ -887,9 +1858,11 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
         </div>
 
         {/* Formula Bar */}
-        <div className="flex items-center gap-2 px-4 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-          <div className="w-16 text-center font-mono text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 py-1 rounded border border-slate-200 dark:border-slate-700 tabular-nums shrink-0">
-            {activeCellAddress}
+        <div className="flex items-center gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
+          <div className="min-w-16 px-2 text-center font-mono text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 py-1 rounded border border-slate-200 dark:border-slate-700 tabular-nums shrink-0">
+            {normRange.rMin !== normRange.rMax || normRange.cMin !== normRange.cMax
+              ? `${getColumnLabel(normRange.cMin)}${normRange.rMin + 1}:${getColumnLabel(normRange.cMax)}${normRange.rMax + 1}`
+              : activeCellAddress}
           </div>
           <span className="text-xs font-mono text-slate-400 select-none shrink-0">
             fx
@@ -900,7 +1873,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             onChange={(e) =>
               updateCell(selectedCell.row, selectedCell.col, e.target.value)
             }
-            placeholder="Valor ou fórmula (=SOMA(A1:A10), =MÉDIA(B1:B5), =MÍN, =MÁX, =CONT.NÚM)..."
+            placeholder="Valor ou fórmula (=SOMA, =MÉDIA, =SE, =SOMA.SE, =CONT.SE, =ARRED, =CONCAT, Aba!A1)..."
             className="flex-1 px-2.5 py-1 text-xs font-mono bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none focus:bg-slate-50 dark:focus:bg-slate-800/60 rounded"
           />
           {activeCellRaw.startsWith('=') && (
@@ -910,20 +1883,111 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
           )}
         </div>
 
+        {/* Quick Chart Drawer */}
+        {showChart && (
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 shrink-0">
+            <div className="flex items-center justify-between mb-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  Visualização Rápida ({activeSheet?.name})
+                </span>
+                <div className="inline-flex rounded border border-slate-200 dark:border-slate-700 overflow-hidden text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setChartType('bar')}
+                    className={`px-2 py-0.5 ${
+                      chartType === 'bar'
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Barras
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChartType('line')}
+                    className={`px-2 py-0.5 ${
+                      chartType === 'line'
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Linhas
+                  </button>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowChart(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {chartModel ? (
+              <div className="h-52 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  {chartType === 'bar' ? (
+                    <BarChart data={chartModel.data}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#cbd5e1" opacity={0.4} />
+                      <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                      <YAxis tick={{ fontSize: 11 }} />
+                      <Tooltip />
+                      <Legend wrapperStyle={{ fontSize: '11px' }} />
+                      {chartModel.series.map((s, idx) => (
+                        <Bar
+                          key={s.label}
+                          dataKey={s.label}
+                          fill={CHART_COLORS[idx % CHART_COLORS.length]}
+                          radius={[3, 3, 0, 0]}
+                        />
+                      ))}
+                    </BarChart>
+                  ) : (
+                    <LineChart data={chartModel.data}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#cbd5e1" opacity={0.4} />
+                      <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                      <YAxis tick={{ fontSize: 11 }} />
+                      <Tooltip />
+                      <Legend wrapperStyle={{ fontSize: '11px' }} />
+                      {chartModel.series.map((s, idx) => (
+                        <Line
+                          key={s.label}
+                          type="monotone"
+                          dataKey={s.label}
+                          stroke={CHART_COLORS[idx % CHART_COLORS.length]}
+                          strokeWidth={2}
+                          dot={{ r: 3 }}
+                        />
+                      ))}
+                    </LineChart>
+                  )}
+                </ResponsiveContainer>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500 py-4 text-center">
+                Adicione cabeçalhos na linha 1 e pelo menos uma coluna numérica para gerar o gráfico automaticamente.
+              </p>
+            )}
+          </div>
+        )}
+
         {/* Spreadsheet Grid */}
-        <div className="flex-1 overflow-auto relative">
+        <div className="flex-1 overflow-auto relative select-none">
           <table className="border-collapse table-fixed">
             <thead className="sticky top-0 z-20">
               <tr>
                 <th className="w-12 h-8 bg-slate-100 dark:bg-slate-800 border-b border-r border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-400 select-none sticky left-0 z-30" />
                 {Array.from({ length: colCount }).map((_, cIdx) => {
                   const width = colWidths[cIdx] ?? 136;
+                  const inSelectedCols =
+                    cIdx >= normRange.cMin && cIdx <= normRange.cMax;
                   return (
                     <th
                       key={cIdx}
                       style={{ width: `${width}px`, minWidth: `${width}px` }}
                       className={`relative h-8 px-2 text-xs font-mono font-semibold border-b border-r border-slate-200 dark:border-slate-700 select-none ${
-                        selectedCell.col === cIdx
+                        inSelectedCols
                           ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                       }`}
@@ -947,9 +2011,11 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
               </tr>
             </thead>
             <tbody>
-              {visibleRowIndices.map((rIdx) => {
+              {pagedRowIndices.map((rIdx) => {
                 const row = activeSheet!.rows[rIdx];
                 const isFrozenRow = freezeFirstRow && rIdx === 0;
+                const inSelectedRows =
+                  rIdx >= normRange.rMin && rIdx <= normRange.rMax;
                 return (
                   <tr
                     key={rIdx}
@@ -959,7 +2025,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   >
                     <td
                       className={`w-12 h-8 text-center text-xs font-mono tabular-nums border-b border-r border-slate-200 dark:border-slate-700 select-none sticky left-0 z-10 ${
-                        selectedCell.row === rIdx
+                        inSelectedRows
                           ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold'
                           : isFrozenRow
                             ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold'
@@ -969,8 +2035,13 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                       {rIdx + 1}
                     </td>
                     {row.map((cellVal, cIdx) => {
-                      const isSelected =
+                      const isPrimarySelected =
                         selectedCell.row === rIdx && selectedCell.col === cIdx;
+                      const isInRange =
+                        rIdx >= normRange.rMin &&
+                        rIdx <= normRange.rMax &&
+                        cIdx >= normRange.cMin &&
+                        cIdx <= normRange.cMax;
                       const isEditing =
                         editingCell?.row === rIdx && editingCell?.col === cIdx;
                       const displayVal =
@@ -981,24 +2052,49 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                         !isEditing &&
                         cellVal.startsWith('=') &&
                         displayVal.startsWith('#');
+                      const isNumericDisplay =
+                        !isEditing &&
+                        displayVal.trim() !== '' &&
+                        parseNumericValue(displayVal) !== null;
                       const width = colWidths[cIdx] ?? 136;
 
                       return (
                         <td
                           key={cIdx}
                           style={{ width: `${width}px`, minWidth: `${width}px` }}
+                          onMouseDown={(e) => {
+                            if (e.shiftKey) {
+                              setSelectionRange((prev) => ({
+                                start: prev.start,
+                                end: { row: rIdx, col: cIdx },
+                              }));
+                              setSelectedCell({ row: rIdx, col: cIdx });
+                            } else {
+                              isDraggingRangeRef.current = true;
+                              selectSingleCell(rIdx, cIdx);
+                            }
+                          }}
+                          onMouseEnter={() => {
+                            if (isDraggingRangeRef.current) {
+                              setSelectionRange((prev) => ({
+                                start: prev.start,
+                                end: { row: rIdx, col: cIdx },
+                              }));
+                            }
+                          }}
                           className={`p-0 border-b border-r border-slate-200 dark:border-slate-800 ${
-                            isSelected
+                            isPrimarySelected
                               ? 'ring-2 ring-inset ring-blue-500 z-10 relative'
-                              : ''
-                          } ${
-                            isFrozenRow
-                              ? 'bg-slate-50 dark:bg-slate-900/95'
-                              : 'bg-white dark:bg-slate-950'
+                              : isInRange
+                                ? 'bg-blue-50/70 dark:bg-blue-950/40'
+                                : isFrozenRow
+                                  ? 'bg-slate-50 dark:bg-slate-900/95'
+                                  : 'bg-white dark:bg-slate-950'
                           }`}
                         >
                           <input
                             type="text"
+                            data-grid-cell="true"
                             value={displayVal}
                             onFocus={() => {
                               setSelectedCell({ row: rIdx, col: cIdx });
@@ -1017,16 +2113,28 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') {
                                 e.preventDefault();
-                                setSelectedCell({
-                                  row: Math.min(
-                                    activeSheet!.rows.length - 1,
-                                    rIdx + 1
-                                  ),
-                                  col: cIdx,
-                                });
+                                const nextRow = e.shiftKey
+                                  ? Math.max(0, rIdx - 1)
+                                  : Math.min(activeSheet!.rows.length - 1, rIdx + 1);
+                                selectSingleCell(nextRow, cIdx);
+                                setEditingCell(null);
+                                (e.target as HTMLInputElement).blur();
+                              } else if (e.key === 'Tab') {
+                                e.preventDefault();
+                                const nextCol = e.shiftKey
+                                  ? Math.max(0, cIdx - 1)
+                                  : Math.min(colCount - 1, cIdx + 1);
+                                selectSingleCell(rIdx, nextCol);
+                                setEditingCell(null);
+                                (e.target as HTMLInputElement).blur();
+                              } else if (e.key === 'Escape') {
+                                setEditingCell(null);
+                                (e.target as HTMLInputElement).blur();
                               }
                             }}
                             className={`w-full h-8 px-2 text-xs bg-transparent focus:outline-none tabular-nums ${
+                              isNumericDisplay ? 'text-right' : 'text-left'
+                            } ${
                               isFormulaError
                                 ? 'text-red-600 dark:text-red-400 font-semibold'
                                 : isFrozenRow
@@ -1044,27 +2152,51 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
           </table>
         </div>
 
-        {/* Bottom Sheet Tabs */}
-        <div className="flex items-center justify-between gap-4 px-3 py-1.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+        {/* Bottom Sheet Tabs + Live Excel Status Bar + Pagination */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-1.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 shrink-0">
           <div className="flex items-center gap-1 overflow-x-auto">
             {sheets.map((sheet, idx) => {
               const active = idx === activeSheetIdx;
+              const isRenaming = renamingTabIdx === idx;
               return (
                 <div
                   key={`${sheet.name}-${idx}`}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 border border-slate-200 dark:border-slate-700 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800/60'
                   }`}
                   onClick={() => {
                     setActiveSheetIdx(idx);
-                    setSelectedCell({ row: 0, col: 0 });
+                    selectSingleCell(0, 0);
                     setEditingCell(null);
+                    setPageIndex(0);
                   }}
+                  onDoubleClick={() => {
+                    if (isCsv) return;
+                    setRenamingTabIdx(idx);
+                    setRenameDraft(sheet.name);
+                  }}
+                  title={isCsv ? sheet.name : 'Duplo clique para renomear aba'}
                 >
-                  <span>{sheet.name}</span>
-                  {!isCsv && sheets.length > 1 && (
+                  {isRenaming ? (
+                    <input
+                      type="text"
+                      value={renameDraft}
+                      autoFocus
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onBlur={() => commitTabRename(idx)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') commitTabRename(idx);
+                        if (e.key === 'Escape') setRenamingTabIdx(null);
+                      }}
+                      className="w-24 px-1 py-0 text-xs rounded border border-blue-400 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    />
+                  ) : (
+                    <span>{sheet.name}</span>
+                  )}
+                  {!isCsv && sheets.length > 1 && !isRenaming && (
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1082,21 +2214,71 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             })}
 
             {!isCsv && (
-              <button
-                type="button"
-                onClick={addNewTab}
-                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-800 rounded-md whitespace-nowrap"
-                title="Adicionar nova aba"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Nova aba</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={addNewTab}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-800 rounded-md whitespace-nowrap"
+                  title="Adicionar nova aba"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Nova aba</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={duplicateActiveTab}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-800 rounded-md whitespace-nowrap"
+                  title="Duplicar aba atual"
+                >
+                  <Copy className="w-3 h-3" />
+                </button>
+              </>
             )}
           </div>
 
-          <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap hidden sm:inline">
-            {activeSheet?.rows.length ?? 0} linhas · {colCount} colunas
-          </span>
+          <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 tabular-nums ml-auto">
+            {rangeStats && (
+              <div className="hidden lg:flex items-center gap-2.5 px-2.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200">
+                <span>Contagem: <strong>{rangeStats.nonEmpty}</strong></span>
+                {rangeStats.numCount > 0 && (
+                  <>
+                    <span>Soma: <strong>{Math.round(rangeStats.sum * 100) / 100}</strong></span>
+                    <span>Média: <strong>{Math.round(rangeStats.avg * 100) / 100}</strong></span>
+                    <span>Mín: <strong>{Math.round(rangeStats.min * 100) / 100}</strong></span>
+                    <span>Máx: <strong>{Math.round(rangeStats.max * 100) / 100}</strong></span>
+                  </>
+                )}
+              </div>
+            )}
+
+            {totalPages > 1 && (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={safePageIdx === 0}
+                  onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+                  className="p-0.5 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-40"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <span>
+                  Pág. {safePageIdx + 1}/{totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safePageIdx >= totalPages - 1}
+                  onClick={() => setPageIndex((p) => Math.min(totalPages - 1, p + 1))}
+                  className="p-0.5 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-40"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            <span className="whitespace-nowrap hidden sm:inline">
+              {activeSheet?.rows.length ?? 0} linhas · {colCount} cols
+            </span>
+          </div>
         </div>
       </div>
     );
