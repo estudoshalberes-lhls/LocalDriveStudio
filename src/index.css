@@ -112,18 +112,19 @@
 }
 
 .ld-prose p {
-  margin-bottom: 0.75rem;
+  margin-bottom: 0.65rem;
+  min-height: 1.5em;
 }
 
 .ld-prose ul {
   list-style-type: disc;
-  padding-left: 1.5rem;
+  padding-left: 1.75rem;
   margin-bottom: 0.75rem;
 }
 
 .ld-prose ol {
   list-style-type: decimal;
-  padding-left: 1.5rem;
+  padding-left: 1.75rem;
   margin-bottom: 0.75rem;
 }
 
@@ -216,6 +217,29 @@
 
 .dark .ld-prose a {
   color: #60a5fa;
+}
+
+/* Selectable PDF Text Layer (Acrobat Reader mode) */
+.ld-pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+}
+
+.ld-pdf-text-layer span {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.ld-pdf-text-layer span::selection {
+  background: rgba(37, 99, 235, 0.32);
+  color: transparent;
 }
 
 /* Transparency checkerboard for MediaViewer */

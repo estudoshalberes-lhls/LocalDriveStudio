@@ -269,7 +269,17 @@ function VirtualizedListRow({
   onTargetDrop,
 }: RowComponentProps<ListRowData>) {
   const entry = entries[index];
-  if (!entry) return null;
+  if (!entry) {
+    // Trailing empty workspace canvas so right-click outside files always has room even in full folders
+    return (
+      <div
+        {...ariaAttributes}
+        style={style}
+        className="w-full h-full"
+        aria-hidden="true"
+      />
+    );
+  }
 
   const isDropTarget =
     entry.kind === 'directory' && dropTargetPath === entry.path;
@@ -348,7 +358,17 @@ function VirtualizedGridRow({
   onTargetDrop,
 }: RowComponentProps<GridRowData>) {
   const row = rows[index];
-  if (!row) return null;
+  if (!row) {
+    // Trailing empty workspace canvas in grid view
+    return (
+      <div
+        {...ariaAttributes}
+        style={style}
+        className="w-full h-full"
+        aria-hidden="true"
+      />
+    );
+  }
 
   const colsClass = GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4';
   const compact = density === 'compact';
@@ -570,6 +590,7 @@ export const FileExplorer = memo(function FileExplorer({
   const listRef = useListRef(null);
   const gridRef = useListRef(null);
   const viewportContainerRef = useRef<HTMLDivElement>(null);
+  const floatingMenuRef = useRef<HTMLDivElement>(null);
   const [gridCols, setGridCols] = useState<number>(4);
 
   // Keep latest values in refs for stable drag/click callbacks
@@ -609,23 +630,45 @@ export const FileExplorer = memo(function FileExplorer({
     return () => ro.disconnect();
   }, [permissionMode]);
 
-  // Close floating menu on outside click, right-click elsewhere, Escape, or window resize
+  // Close floating menu on outside pointerdown (fires BEFORE contextmenu so right-clicking elsewhere seamlessly repositions!), Escape, or window resize
   useEffect(() => {
     if (!floatingMenu) return;
     const close = () => setFloatingMenu(null);
+    const onPointerDown = (e: PointerEvent) => {
+      if (floatingMenuRef.current?.contains(e.target as Node)) return;
+      close();
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close();
     };
-    document.addEventListener('click', close);
-    document.addEventListener('contextmenu', close);
+    document.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKey);
     window.addEventListener('resize', close);
     return () => {
-      document.removeEventListener('click', close);
-      document.removeEventListener('contextmenu', close);
+      document.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', close);
     };
+  }, [floatingMenu]);
+
+  // Clamp rendered floating menu cleanly inside viewport bounds after paint
+  useEffect(() => {
+    const el = floatingMenuRef.current;
+    if (!floatingMenu || !el) return;
+    const rect = el.getBoundingClientRect();
+    let nextLeft = floatingMenu.left;
+    let nextTop = floatingMenu.top;
+    if (rect.right > window.innerWidth - 8) {
+      nextLeft = Math.max(8, window.innerWidth - rect.width - 8);
+    }
+    if (rect.bottom > window.innerHeight - 8) {
+      nextTop = Math.max(8, window.innerHeight - rect.height - 8);
+    }
+    if (nextLeft !== floatingMenu.left || nextTop !== floatingMenu.top) {
+      setFloatingMenu((curr) =>
+        curr ? { ...curr, left: nextLeft, top: nextTop } : null
+      );
+    }
   }, [floatingMenu]);
 
   const tagById = useMemo(() => {
@@ -944,9 +987,12 @@ export const FileExplorer = memo(function FileExplorer({
   const handleWorkspaceContextMenu = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       if (permissionMode !== 'granted' && permissionMode !== 'fallback') return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('input, textarea, select')) return;
       e.preventDefault();
+      e.stopPropagation();
       const menuWidth = 296;
-      const estimatedHeight = 430;
+      const estimatedHeight = 460;
       const left = Math.max(
         8,
         Math.min(e.clientX, window.innerWidth - menuWidth - 8)
@@ -1096,7 +1142,7 @@ export const FileExplorer = memo(function FileExplorer({
     (index: number, data: ListRowData) => {
       const compact = data.density === 'compact';
       const entry = data.entries[index];
-      if (!entry) return compact ? 36 : 44;
+      if (!entry) return 148;
       const hasHit =
         data.searchMode === 'content' && data.contentHitMap.has(entry.path);
       const hasSubPath = data.isGlobalQuery && Boolean(entry.parentPath);
@@ -1108,7 +1154,7 @@ export const FileExplorer = memo(function FileExplorer({
 
   const getListRowKey = useCallback(
     (index: number, data: ListRowData) =>
-      data.entries[index]?.path ?? String(index),
+      data.entries[index]?.path ?? '__workspace-trailing-spacer__',
     []
   );
 
@@ -1116,7 +1162,7 @@ export const FileExplorer = memo(function FileExplorer({
     (index: number, data: GridRowData) => {
       const compact = data.density === 'compact';
       const row = data.rows[index];
-      if (!row) return compact ? 56 : 66;
+      if (!row) return 148;
       if (row.type === 'section-header') return row.isSecond ? 40 : 30;
       if (row.type === 'folder-row') return compact ? 56 : 66;
       if (row.hasImage) {
@@ -1131,7 +1177,7 @@ export const FileExplorer = memo(function FileExplorer({
 
   const getGridRowKey = useCallback(
     (index: number, data: GridRowData) =>
-      data.rows[index]?.id ?? String(index),
+      data.rows[index]?.id ?? '__workspace-trailing-spacer__',
     []
   );
 
@@ -1324,6 +1370,7 @@ export const FileExplorer = memo(function FileExplorer({
   return (
     <div
       className="relative flex-1 flex flex-col min-w-0 min-h-0 bg-white dark:bg-slate-900"
+      onContextMenu={handleWorkspaceContextMenu}
       onDragEnter={handleContainerDragEnter}
       onDragOver={handleContainerDragOver}
       onDragLeave={handleContainerDragLeave}
@@ -1692,7 +1739,6 @@ export const FileExplorer = memo(function FileExplorer({
       {/* Main virtualized file viewport */}
       <div
         ref={viewportContainerRef}
-        onContextMenu={handleWorkspaceContextMenu}
         className="flex-1 min-h-0 flex flex-col px-4 sm:px-6 pt-3 pb-2"
       >
         {loading && entries.length === 0 ? (
@@ -1837,7 +1883,7 @@ export const FileExplorer = memo(function FileExplorer({
                 listRef={listRef}
                 className="h-full w-full"
                 defaultHeight={520}
-                rowCount={entries.length}
+                rowCount={entries.length + 1}
                 rowHeight={getListRowHeight}
                 rowKey={getListRowKey}
                 rowComponent={VirtualizedListRow}
@@ -1856,7 +1902,7 @@ export const FileExplorer = memo(function FileExplorer({
               listRef={gridRef}
               className="h-full w-full"
               defaultHeight={520}
-              rowCount={gridRows.length}
+              rowCount={gridRows.length + 1}
               rowHeight={getGridRowHeight}
               rowKey={getGridRowKey}
               rowComponent={VirtualizedGridRow}
@@ -1911,10 +1957,14 @@ export const FileExplorer = memo(function FileExplorer({
       {/* Floating Item Context Menu */}
       {floatingMenu?.kind === 'item' && (
         <div
+          ref={floatingMenuRef}
           className="fixed w-60 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 shadow-xl py-1.5 z-50 select-none"
           style={{ top: floatingMenu.top, left: floatingMenu.left }}
           onClick={(e) => e.stopPropagation()}
-          onContextMenu={(e) => e.preventDefault()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
         >
           <button
             type="button"
@@ -2141,10 +2191,14 @@ export const FileExplorer = memo(function FileExplorer({
 
         return (
           <div
+            ref={floatingMenuRef}
             className="fixed w-[296px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 shadow-xl py-1.5 z-50 select-none"
             style={{ top: floatingMenu.top, left: floatingMenu.left }}
             onClick={(e) => e.stopPropagation()}
-            onContextMenu={(e) => e.preventDefault()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
           >
             {/* Nova pasta */}
             <button
@@ -2511,6 +2565,28 @@ export const FileExplorer = memo(function FileExplorer({
               </button>
             )}
 
+            {entries.length > 0 && (
+              <button
+                type="button"
+                onMouseEnter={() => setSub(null)}
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onToggleSelectAll();
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+              >
+                <span className="flex items-center gap-3">
+                  <Check className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                  <span>
+                    {allSelected ? 'Desmarcar todos' : 'Selecionar todos'}
+                  </span>
+                </span>
+                <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                  Ctrl+A
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
               onMouseEnter={() => setSub(null)}
@@ -2523,6 +2599,12 @@ export const FileExplorer = memo(function FileExplorer({
               <RefreshCw className="w-4 h-4 text-slate-500 dark:text-slate-400" />
               <span>Atualizar pasta</span>
             </button>
+
+            {!canMutate && (
+              <div className="mt-1 px-3.5 pt-1.5 pb-1 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-400 dark:text-slate-500 leading-snug">
+                Modo fallback: conecte a pasta diretamente para criar pastas e arquivos no HD.
+              </div>
+            )}
           </div>
         );
       })()}

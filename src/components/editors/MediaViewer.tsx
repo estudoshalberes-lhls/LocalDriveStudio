@@ -10,8 +10,11 @@ import {
 import {
   Camera,
   Check,
+  ClipboardCopy,
+  Columns2,
   Copy,
   Crop,
+  Expand,
   Eye,
   FlipHorizontal2,
   FlipVertical2,
@@ -19,14 +22,25 @@ import {
   Info,
   Lock,
   Maximize2,
+  Minimize2,
+  Pause,
+  PictureInPicture2,
   Pipette,
+  Play,
   Repeat,
   RotateCcw,
   RotateCw,
   Scaling,
+  SkipBack,
+  SkipForward,
   SlidersHorizontal,
+  StepBack,
+  StepForward,
+  SunMedium,
   Undo2,
   Unlock,
+  Volume2,
+  VolumeX,
   X,
   ZoomIn,
   ZoomOut,
@@ -65,6 +79,8 @@ interface ExifMetadata {
   dateTime?: string;
   orientation?: number;
 }
+
+type BackdropMode = 'checker' | 'light' | 'dark' | 'black';
 
 const DEFAULT_FILTERS: ImageFilters = {
   brightness: 100,
@@ -108,7 +124,21 @@ const CROP_RATIOS: { label: string; ratio: number | null }[] = [
   { label: 'A4', ratio: 210 / 297 },
 ];
 
+const VIDEO_SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+
 const EDITABLE_IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp']);
+
+function formatMediaTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
 
 function buildCssFilterString(f: ImageFilters): string {
   const parts: string[] = [];
@@ -146,10 +176,8 @@ function parseJpegExif(buffer: ArrayBuffer): ExifMetadata | null {
       const marker = view.getUint16(offset, false);
       offset += 2;
       if (marker === 0xffe1) {
-        // APP1 EXIF
         const segLen = view.getUint16(offset, false);
         if (offset + segLen > view.byteLength) return null;
-        // Check "Exif\0\0"
         if (
           view.getUint32(offset + 2, false) !== 0x45786966 ||
           view.getUint16(offset + 6, false) !== 0x0000
@@ -166,7 +194,10 @@ function parseJpegExif(buffer: ArrayBuffer): ExifMetadata | null {
         const meta: ExifMetadata = {};
 
         const readAscii = (valOffset: number, count: number): string => {
-          const start = count <= 4 ? valOffset : tiffStart + view.getUint32(valOffset, littleEndian);
+          const start =
+            count <= 4
+              ? valOffset
+              : tiffStart + view.getUint32(valOffset, littleEndian);
           if (start < 0 || start + count > view.byteLength) return '';
           let str = '';
           for (let i = 0; i < count; i++) {
@@ -211,8 +242,14 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
     ref
   ) {
     const [sourceUrl, setSourceUrl] = useState<string | null>(null);
+    const [loading, setLoading] = useState(true);
+
+    // Image state
     const [zoom, setZoom] = useState(100);
     const [fitMode, setFitMode] = useState(true);
+    const [pan, setPan] = useState({ x: 0, y: 0 });
+    const [isPanning, setIsPanning] = useState(false);
+    const [backdrop, setBackdrop] = useState<BackdropMode>('checker');
     const [rotation, setRotation] = useState(0);
     const [flipH, setFlipH] = useState(false);
     const [flipV, setFlipV] = useState(false);
@@ -220,13 +257,15 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
       null
     );
     const [exif, setExif] = useState<ExifMetadata | null>(null);
-    const [loading, setLoading] = useState(true);
 
     // Non-destructive filters & compare
     const [filters, setFilters] = useState<ImageFilters>(DEFAULT_FILTERS);
     const [showAdjustPanel, setShowAdjustPanel] = useState(false);
     const [comparingOriginal, setComparingOriginal] = useState(false);
+    const [splitCompare, setSplitCompare] = useState(false);
+    const [splitPct, setSplitPct] = useState(50);
     const [showInfoPanel, setShowInfoPanel] = useState(false);
+    const [copiedImage, setCopiedImage] = useState(false);
 
     // Quality & Export controls
     const [exportQuality, setExportQuality] = useState(0.9);
@@ -258,14 +297,48 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
     });
     const [appliedCrop, setAppliedCrop] = useState<CropBox | null>(null);
 
-    // Video & Audio playback controls
+    // Pro Video & Audio player state
     const videoRef = useRef<HTMLVideoElement>(null);
+    const videoStageRef = useRef<HTMLDivElement>(null);
+    const imageStageRef = useRef<HTMLDivElement>(null);
     const audioRef = useRef<HTMLAudioElement>(null);
+    const timelineRef = useRef<HTMLDivElement>(null);
+    const hudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
     const [playbackRate, setPlaybackRate] = useState(1);
     const [loopMedia, setLoopMedia] = useState(false);
+    const [isPlaying, setIsPlaying] = useState(false);
+    const [currentTime, setCurrentTime] = useState(0);
+    const [duration, setDuration] = useState(0);
+    const [bufferedEnd, setBufferedEnd] = useState(0);
+    const [volume, setVolume] = useState(1);
+    const [muted, setMuted] = useState(false);
+    const [showRemaining, setShowRemaining] = useState(false);
+    const [isFullscreen, setIsFullscreen] = useState(false);
+    const [hudVisible, setHudVisible] = useState(true);
+    const [hoverTime, setHoverTime] = useState<{ pct: number; time: number } | null>(
+      null
+    );
+    const [isScrubbing, setIsScrubbing] = useState(false);
+    const [videoDims, setVideoDims] = useState<{ w: number; h: number } | null>(
+      null
+    );
+    const [videoRotation, setVideoRotation] = useState(0);
+    const [videoBrightness, setVideoBrightness] = useState(100);
+    const [videoContrast, setVideoContrast] = useState(100);
+    const [showVideoTune, setShowVideoTune] = useState(false);
+    const [loopA, setLoopA] = useState<number | null>(null);
+    const [loopB, setLoopB] = useState<number | null>(null);
 
     const imgRef = useRef<HTMLImageElement>(null);
     const cropContainerRef = useRef<HTMLDivElement>(null);
+    const panDragRef = useRef<{
+      startX: number;
+      startY: number;
+      origX: number;
+      origY: number;
+    } | null>(null);
+    const splitDraggingRef = useRef(false);
     const cropDragRef = useRef<{
       mode: 'move' | 'resize';
       startX: number;
@@ -287,6 +360,7 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
         setLoading(true);
         setZoom(100);
         setFitMode(true);
+        setPan({ x: 0, y: 0 });
         setRotation(0);
         setFlipH(false);
         setFlipV(false);
@@ -295,6 +369,7 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
         setExif(null);
         setAppliedCrop(null);
         setCropMode(false);
+        setSplitCompare(false);
         setShowResize(false);
         setShowAdjustPanel(false);
         setShowExportPanel(false);
@@ -302,6 +377,17 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
         setEyedropperMode(false);
         setSampledColor(null);
         setEstimatedSize(null);
+        setIsPlaying(false);
+        setCurrentTime(0);
+        setDuration(0);
+        setBufferedEnd(0);
+        setVideoDims(null);
+        setVideoRotation(0);
+        setVideoBrightness(100);
+        setVideoContrast(100);
+        setShowVideoTune(false);
+        setLoopA(null);
+        setLoopB(null);
         onDirtyChange(false);
 
         try {
@@ -336,19 +422,30 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
       };
     }, [entry, ext, onDirtyChange, onError]);
 
-    // Sync video/audio speed & loop
+    // Sync video/audio speed & loop & volume
     useEffect(() => {
       if (videoRef.current) {
         videoRef.current.playbackRate = playbackRate;
         videoRef.current.loop = loopMedia;
+        videoRef.current.volume = volume;
+        videoRef.current.muted = muted;
       }
       if (audioRef.current) {
         audioRef.current.playbackRate = playbackRate;
         audioRef.current.loop = loopMedia;
       }
-    }, [loopMedia, playbackRate]);
+    }, [loopMedia, muted, playbackRate, volume]);
 
-    // Pointer listeners for interactive crop box move/resize (respecting aspect ratio preset)
+    // Track browser fullscreen state
+    useEffect(() => {
+      const onFsChange = () => {
+        setIsFullscreen(Boolean(document.fullscreenElement));
+      };
+      document.addEventListener('fullscreenchange', onFsChange);
+      return () => document.removeEventListener('fullscreenchange', onFsChange);
+    }, []);
+
+    // Pointer listeners for interactive crop box move/resize
     useEffect(() => {
       if (!cropMode) return;
       const handleMove = (e: PointerEvent) => {
@@ -404,6 +501,234 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
         window.removeEventListener('pointerup', handleUp);
       };
     }, [cropMode, cropRatio]);
+
+    // Pointer listeners for zoomed image drag-to-pan and split comparison slider
+    useEffect(() => {
+      const onPointerMove = (e: PointerEvent) => {
+        if (panDragRef.current) {
+          setPan({
+            x: panDragRef.current.origX + (e.clientX - panDragRef.current.startX),
+            y: panDragRef.current.origY + (e.clientY - panDragRef.current.startY),
+          });
+        } else if (splitDraggingRef.current && cropContainerRef.current) {
+          const rect = cropContainerRef.current.getBoundingClientRect();
+          if (rect.width > 0) {
+            const pct = Math.max(
+              0,
+              Math.min(100, ((e.clientX - rect.left) / rect.width) * 100)
+            );
+            setSplitPct(pct);
+          }
+        }
+      };
+      const onPointerUp = () => {
+        if (panDragRef.current) {
+          panDragRef.current = null;
+          setIsPanning(false);
+        }
+        splitDraggingRef.current = false;
+      };
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      return () => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+      };
+    }, []);
+
+    const revealVideoHud = useCallback(() => {
+      setHudVisible(true);
+      if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
+      hudTimerRef.current = setTimeout(() => {
+        if (videoRef.current && !videoRef.current.paused) {
+          setHudVisible(false);
+        }
+      }, 2800);
+    }, []);
+
+    useEffect(() => {
+      return () => {
+        if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
+      };
+    }, []);
+
+    const toggleVideoPlay = useCallback(() => {
+      const v = videoRef.current;
+      if (!v) return;
+      if (v.paused) {
+        void v.play().catch(() => {});
+      } else {
+        v.pause();
+      }
+      revealVideoHud();
+    }, [revealVideoHud]);
+
+    const seekVideoRelative = useCallback(
+      (deltaSec: number) => {
+        const v = videoRef.current;
+        if (!v || !Number.isFinite(v.duration)) return;
+        const next = Math.max(0, Math.min(v.duration, v.currentTime + deltaSec));
+        v.currentTime = next;
+        setCurrentTime(next);
+        revealVideoHud();
+      },
+      [revealVideoHud]
+    );
+
+    const stepVideoFrame = useCallback(
+      (direction: -1 | 1) => {
+        const v = videoRef.current;
+        if (!v || !Number.isFinite(v.duration)) return;
+        v.pause();
+        const frameDuration = 1 / 30;
+        const next = Math.max(
+          0,
+          Math.min(v.duration, v.currentTime + direction * frameDuration)
+        );
+        v.currentTime = next;
+        setCurrentTime(next);
+        setHudVisible(true);
+      },
+      []
+    );
+
+    const toggleFullscreen = useCallback(async () => {
+      try {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen();
+        } else {
+          const target = isVideo ? videoStageRef.current : imageStageRef.current;
+          await target?.requestFullscreen();
+        }
+      } catch {
+        // Ignore fullscreen restriction
+      }
+    }, [isVideo]);
+
+    const togglePictureInPicture = useCallback(async () => {
+      const v = videoRef.current;
+      if (!v) return;
+      try {
+        if (document.pictureInPictureElement) {
+          await document.exitPictureInPicture();
+        } else if (document.pictureInPictureEnabled) {
+          await v.requestPictureInPicture();
+        }
+      } catch {
+        // Ignore PiP failure
+      }
+    }, []);
+
+    // Video timeline scrubbing pointer listeners
+    const seekByClientX = useCallback((clientX: number) => {
+      const bar = timelineRef.current;
+      const v = videoRef.current;
+      if (!bar || !v || !Number.isFinite(v.duration) || v.duration <= 0) return;
+      const rect = bar.getBoundingClientRect();
+      const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const targetTime = pct * v.duration;
+      v.currentTime = targetTime;
+      setCurrentTime(targetTime);
+    }, []);
+
+    useEffect(() => {
+      if (!isScrubbing) return;
+      const onMove = (e: PointerEvent) => seekByClientX(e.clientX);
+      const onUp = () => setIsScrubbing(false);
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      return () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+    }, [isScrubbing, seekByClientX]);
+
+    const markEdited = useCallback(() => {
+      if (isEditableImage) onDirtyChange(true);
+    }, [isEditableImage, onDirtyChange]);
+
+    // Keyboard shortcuts for both Video Player & Image Viewer
+    useEffect(() => {
+      const onKeyDown = (e: KeyboardEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+        if (isVideo) {
+          const k = e.key.toLowerCase();
+          if (e.key === ' ' || k === 'k') {
+            e.preventDefault();
+            toggleVideoPlay();
+          } else if (e.key === 'ArrowLeft' || k === 'j') {
+            e.preventDefault();
+            seekVideoRelative(k === 'j' ? -10 : -5);
+          } else if (e.key === 'ArrowRight' || k === 'l') {
+            e.preventDefault();
+            seekVideoRelative(k === 'l' ? 10 : 5);
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setMuted(false);
+            setVolume((vol) => Math.min(1, Math.round((vol + 0.1) * 10) / 10));
+          } else if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setVolume((vol) => Math.max(0, Math.round((vol - 0.1) * 10) / 10));
+          } else if (k === 'm') {
+            e.preventDefault();
+            setMuted((m) => !m);
+          } else if (k === 'f') {
+            e.preventDefault();
+            void toggleFullscreen();
+          } else if (e.key === ',') {
+            e.preventDefault();
+            stepVideoFrame(-1);
+          } else if (e.key === '.') {
+            e.preventDefault();
+            stepVideoFrame(1);
+          }
+        } else if (isImage) {
+          const k = e.key.toLowerCase();
+          if (e.key === '+' || e.key === '=') {
+            e.preventDefault();
+            setFitMode(false);
+            setZoom((z) => Math.min(400, z + 25));
+          } else if (e.key === '-') {
+            e.preventDefault();
+            setFitMode(false);
+            setZoom((z) => Math.max(25, z - 25));
+          } else if (e.key === '0') {
+            e.preventDefault();
+            setFitMode(true);
+            setZoom(100);
+            setPan({ x: 0, y: 0 });
+          } else if (k === 'r') {
+            e.preventDefault();
+            setRotation((r) => (r + 90) % 360);
+            markEdited();
+          } else if (k === 'f') {
+            e.preventDefault();
+            void toggleFullscreen();
+          }
+        }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+    }, [
+      isImage,
+      isVideo,
+      markEdited,
+      seekVideoRelative,
+      stepVideoFrame,
+      toggleFullscreen,
+      toggleVideoPlay,
+    ]);
 
     const cssFilterStr = useMemo(() => buildCssFilterString(filters), [filters]);
 
@@ -520,10 +845,6 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
       [entry, isEditableImage, renderEditedBlob]
     );
 
-    const markEdited = () => {
-      if (isEditableImage) onDirtyChange(true);
-    };
-
     const handleResetEdits = () => {
       setRotation(0);
       setFlipH(false);
@@ -531,11 +852,34 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
       setFilters(DEFAULT_FILTERS);
       setAppliedCrop(null);
       setCropMode(false);
+      setSplitCompare(false);
+      setPan({ x: 0, y: 0 });
       if (dimensions) {
         setTargetW(dimensions.w);
         setTargetH(dimensions.h);
       }
       onDirtyChange(false);
+    };
+
+    const handleCopyImageToClipboard = async () => {
+      try {
+        const blob = await renderEditedBlob('image/png');
+        if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+          await navigator.clipboard.write([
+            new ClipboardItem({ 'image/png': blob }),
+          ]);
+          setCopiedImage(true);
+          setTimeout(() => setCopiedImage(false), 2000);
+        } else {
+          onError('Seu navegador não suporta copiar imagens para a área de transferência.');
+        }
+      } catch (err) {
+        onError(
+          err instanceof Error
+            ? `Não foi possível copiar a imagem: ${err.message}`
+            : 'Falha ao copiar imagem.'
+        );
+      }
     };
 
     const handleConvertFormat = async (format: 'png' | 'jpg' | 'webp') => {
@@ -619,12 +963,24 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
       const video = videoRef.current;
       if (!video || !video.videoWidth || !video.videoHeight) return;
       try {
+        const swap = videoRotation === 90 || videoRotation === 270;
         const canvas = document.createElement('canvas');
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
+        canvas.width = swap ? video.videoHeight : video.videoWidth;
+        canvas.height = swap ? video.videoWidth : video.videoHeight;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        ctx.save();
+        ctx.filter = `brightness(${videoBrightness}%) contrast(${videoContrast}%)`;
+        ctx.translate(canvas.width / 2, canvas.height / 2);
+        ctx.rotate((videoRotation * Math.PI) / 180);
+        ctx.drawImage(
+          video,
+          -video.videoWidth / 2,
+          -video.videoHeight / 2,
+          video.videoWidth,
+          video.videoHeight
+        );
+        ctx.restore();
         const blob = await new Promise<Blob>((resolve, reject) => {
           canvas.toBlob(
             (b) => (b ? resolve(b) : reject(new Error('Falha ao capturar quadro'))),
@@ -665,6 +1021,21 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
       setCropMode(false);
     };
 
+    const backdropClass =
+      backdrop === 'checker'
+        ? 'ld-checkerboard'
+        : backdrop === 'light'
+          ? 'bg-white'
+          : backdrop === 'dark'
+            ? 'bg-slate-800'
+            : 'bg-black';
+
+    const canPanImage =
+      !fitMode && !cropMode && !eyedropperMode && !splitCompare;
+
+    const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+    const bufferedPct = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
+
     return (
       <div className="flex flex-col h-full bg-slate-100 dark:bg-slate-950">
         {isImage && (
@@ -679,7 +1050,7 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                     setZoom((z) => Math.max(25, z - 25));
                   }}
                   className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                  title="Reduzir zoom"
+                  title="Reduzir zoom (-)"
                   aria-label="Reduzir zoom"
                 >
                   <ZoomOut className="w-4 h-4" />
@@ -694,7 +1065,7 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                     setZoom((z) => Math.min(400, z + 25));
                   }}
                   className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                  title="Aumentar zoom"
+                  title="Aumentar zoom (+)"
                   aria-label="Aumentar zoom"
                 >
                   <ZoomIn className="w-4 h-4" />
@@ -704,13 +1075,14 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                   onClick={() => {
                     setFitMode((f) => !f);
                     setZoom(100);
+                    setPan({ x: 0, y: 0 });
                   }}
                   className={`p-1.5 rounded-md transition-colors ${
                     fitMode
                       ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
-                  title={fitMode ? 'Mostrar em 100% real' : 'Ajustar à tela'}
+                  title={fitMode ? 'Mostrar em 100% real (0)' : 'Ajustar à tela (0)'}
                   aria-label="Alternar ajuste à tela"
                 >
                   <Maximize2 className="w-4 h-4" />
@@ -736,7 +1108,7 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                     markEdited();
                   }}
                   className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                  title="Girar 90° direita"
+                  title="Girar 90° direita (R)"
                 >
                   <RotateCw className="w-4 h-4" />
                 </button>
@@ -798,9 +1170,11 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                         const next = !cropMode;
                         closeAllSubPanels();
                         setCropMode(next);
+                        setSplitCompare(false);
                         if (next) {
                           setFitMode(true);
                           setZoom(100);
+                          setPan({ x: 0, y: 0 });
                           setCropBox(
                             appliedCrop ?? {
                               xPct: 0.1,
@@ -852,25 +1226,73 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                       }`}
                     >
                       <ImageDown className="w-3.5 h-3.5" />
-                      <span>Comprimir / Converter</span>
+                      <span>Converter</span>
                     </button>
                   </>
                 )}
+
+                <div className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-1" />
+
+                {/* Backdrop Switcher */}
+                <div
+                  className="inline-flex items-center gap-1 px-1 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                  title="Fundo da tela"
+                >
+                  {(
+                    [
+                      ['checker', 'Quadriculado', 'ld-checkerboard'],
+                      ['light', 'Branco', 'bg-white'],
+                      ['dark', 'Escuro', 'bg-slate-700'],
+                      ['black', 'Preto', 'bg-black'],
+                    ] as [BackdropMode, string, string][]
+                  ).map(([mode, label, swatch]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setBackdrop(mode)}
+                      title={`Fundo: ${label}`}
+                      aria-label={`Fundo ${label}`}
+                      className={`w-4 h-4 rounded-xs border transition-transform ${swatch} ${
+                        backdrop === mode
+                          ? 'border-blue-600 ring-1 ring-blue-500 scale-110'
+                          : 'border-slate-300 dark:border-slate-600'
+                      }`}
+                    />
+                  ))}
+                </div>
 
                 <button
                   type="button"
                   onClick={() => {
                     setEyedropperMode((v) => !v);
                     setCropMode(false);
+                    setSplitCompare(false);
                   }}
                   className={`p-1.5 rounded-md border transition-colors ${
                     eyedropperMode
                       ? 'border-blue-400 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
                       : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
-                  title="Conta-gotas: clique na imagem para inspecionar cor HEX/RGB"
+                  title="Conta-gotas: clique na imagem para capturar cor HEX/RGB"
                 >
                   <Pipette className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleCopyImageToClipboard()}
+                  className={`p-1.5 rounded-md transition-colors ${
+                    copiedImage
+                      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                  title="Copiar imagem para a área de transferência"
+                >
+                  {copiedImage ? (
+                    <Check className="w-4 h-4" />
+                  ) : (
+                    <ClipboardCopy className="w-4 h-4" />
+                  )}
                 </button>
 
                 <button
@@ -886,8 +1308,40 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                   <Info className="w-4 h-4" />
                 </button>
 
+                <button
+                  type="button"
+                  onClick={() => void toggleFullscreen()}
+                  className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  title="Tela cheia (F)"
+                >
+                  {isFullscreen ? (
+                    <Minimize2 className="w-4 h-4" />
+                  ) : (
+                    <Expand className="w-4 h-4" />
+                  )}
+                </button>
+
                 {hasPendingTransforms && (
                   <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSplitCompare((v) => !v);
+                        setCropMode(false);
+                        setFitMode(true);
+                        setZoom(100);
+                        setPan({ x: 0, y: 0 });
+                      }}
+                      className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs rounded-md border transition-colors whitespace-nowrap ${
+                        splitCompare
+                          ? 'border-blue-400 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                      title="Comparar Antes / Depois lado a lado"
+                    >
+                      <Columns2 className="w-3.5 h-3.5" />
+                      <span>Antes/Depois</span>
+                    </button>
                     <button
                       type="button"
                       onPointerDown={() => setComparingOriginal(true)}
@@ -897,7 +1351,7 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                       title="Segure para ver a imagem original"
                     >
                       <Eye className="w-3.5 h-3.5" />
-                      <span>Original</span>
+                      <span className="hidden xl:inline">Original</span>
                     </button>
                     <button
                       type="button"
@@ -906,7 +1360,7 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                       title="Desfazer todas as edições na imagem"
                     >
                       <Undo2 className="w-3.5 h-3.5" />
-                      <span>Resetar</span>
+                      <span className="hidden xl:inline">Resetar</span>
                     </button>
                   </>
                 )}
@@ -1122,14 +1576,14 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                   <span className="text-slate-500 dark:text-slate-400">
                     Salvar cópia como:
                   </span>
-                  {(['png', 'jpg', 'webp'] as const).map((fmt) => (
+                  {(['png', 'jpg', 'webp'] as const).map((fmtOpt) => (
                     <button
-                      key={fmt}
+                      key={fmtOpt}
                       type="button"
-                      onClick={() => void handleConvertFormat(fmt)}
+                      onClick={() => void handleConvertFormat(fmtOpt)}
                       className="px-2.5 py-1 font-mono uppercase text-[11px] font-medium rounded-md border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:bg-blue-600 hover:text-white transition-colors"
                     >
-                      .{fmt}
+                      .{fmtOpt}
                     </button>
                   ))}
                   <button
@@ -1382,14 +1836,19 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
 
         {/* Viewport */}
         <div
-          className="flex-1 overflow-auto flex items-center justify-center p-6"
+          ref={isImage ? imageStageRef : undefined}
+          className={`flex-1 overflow-auto flex items-center justify-center p-4 sm:p-6 ${
+            isImage && isFullscreen ? 'bg-black' : ''
+          }`}
           onWheel={(e) => {
-            if (isImage && (e.ctrlKey || e.metaKey)) {
-              e.preventDefault();
-              setFitMode(false);
-              setZoom((z) =>
-                Math.max(25, Math.min(400, z + (e.deltaY < 0 ? 15 : -15)))
-              );
+            if (isImage && (e.ctrlKey || e.metaKey || !fitMode)) {
+              if (e.ctrlKey || e.metaKey) {
+                e.preventDefault();
+                setFitMode(false);
+                setZoom((z) =>
+                  Math.max(25, Math.min(400, z + (e.deltaY < 0 ? 15 : -15)))
+                );
+              }
             }
           }}
         >
@@ -1402,7 +1861,32 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
               Pré-visualização indisponível para este arquivo.
             </p>
           ) : isImage ? (
-            <div className="ld-checkerboard rounded-lg border border-slate-200 dark:border-slate-800 p-2 overflow-hidden">
+            <div
+              className={`${backdropClass} rounded-xl border border-slate-200 dark:border-slate-800 p-2 overflow-hidden shadow-sm max-w-full`}
+              onPointerDown={(e) => {
+                if (!canPanImage) return;
+                e.preventDefault();
+                setIsPanning(true);
+                panDragRef.current = {
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  origX: pan.x,
+                  origY: pan.y,
+                };
+              }}
+              onDoubleClick={() => {
+                if (cropMode || eyedropperMode) return;
+                if (fitMode) {
+                  setFitMode(false);
+                  setZoom(150);
+                  setPan({ x: 0, y: 0 });
+                } else {
+                  setFitMode(true);
+                  setZoom(100);
+                  setPan({ x: 0, y: 0 });
+                }
+              }}
+            >
               <div ref={cropContainerRef} className="relative inline-block">
                 <img
                   ref={imgRef}
@@ -1422,22 +1906,68 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                   }}
                   style={{
                     transform:
-                      cropMode || comparingOriginal
+                      cropMode || comparingOriginal || splitCompare
                         ? undefined
-                        : `scale(${((fitMode ? 100 : zoom) / 100) * (flipH ? -1 : 1)}, ${((fitMode ? 100 : zoom) / 100) * (flipV ? -1 : 1)}) rotate(${rotation}deg)`,
+                        : `translate(${pan.x}px, ${pan.y}px) scale(${((fitMode ? 100 : zoom) / 100) * (flipH ? -1 : 1)}, ${((fitMode ? 100 : zoom) / 100) * (flipV ? -1 : 1)}) rotate(${rotation}deg)`,
                     filter: comparingOriginal ? 'none' : cssFilterStr,
                     clipPath:
-                      !cropMode && !comparingOriginal && appliedCrop
+                      !cropMode && !comparingOriginal && !splitCompare && appliedCrop
                         ? `inset(${appliedCrop.yPct * 100}% ${(1 - appliedCrop.xPct - appliedCrop.wPct) * 100}% ${(1 - appliedCrop.yPct - appliedCrop.hPct) * 100}% ${appliedCrop.xPct * 100}%)`
                         : undefined,
-                    transition: 'transform 140ms cubic-bezier(0.16, 1, 0.3, 1)',
+                    transition: isPanning
+                      ? 'none'
+                      : 'transform 140ms cubic-bezier(0.16, 1, 0.3, 1)',
                   }}
                   className={`${
                     fitMode
-                      ? 'max-w-full max-h-[66vh] object-contain'
+                      ? 'max-w-full max-h-[68vh] object-contain'
                       : 'max-w-none'
-                  } block select-none ${eyedropperMode ? 'cursor-crosshair' : ''}`}
+                  } block select-none ${
+                    eyedropperMode
+                      ? 'cursor-crosshair'
+                      : canPanImage
+                        ? isPanning
+                          ? 'cursor-grabbing'
+                          : 'cursor-grab'
+                        : 'cursor-zoom-in'
+                  }`}
                 />
+
+                {/* Interactive Split Before / After Overlay */}
+                {splitCompare && !cropMode && (
+                  <>
+                    <img
+                      src={sourceUrl}
+                      alt=""
+                      draggable={false}
+                      aria-hidden="true"
+                      style={{
+                        clipPath: `inset(0 ${100 - splitPct}% 0 0)`,
+                      }}
+                      className="pointer-events-none absolute inset-0 w-full h-full object-contain select-none"
+                    />
+                    <div
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        splitDraggingRef.current = true;
+                      }}
+                      style={{ left: `${splitPct}%` }}
+                      className="absolute inset-y-0 -translate-x-1/2 w-7 cursor-ew-resize flex items-center justify-center z-10 select-none touch-none"
+                      title="Arraste para comparar Original e Editada"
+                    >
+                      <div className="w-0.5 h-full bg-white shadow-[0_0_6px_rgba(0,0,0,0.75)]" />
+                      <div className="absolute w-7 h-7 rounded-full bg-white text-slate-900 shadow-lg border border-slate-300 flex items-center justify-center text-[10px] font-bold">
+                        ↔
+                      </div>
+                    </div>
+                    <span className="pointer-events-none absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-black/70 text-white text-[10px] font-medium">
+                      Original
+                    </span>
+                    <span className="pointer-events-none absolute top-2.5 right-2.5 px-2 py-0.5 rounded bg-blue-600/85 text-white text-[10px] font-medium">
+                      Editada
+                    </span>
+                  </>
+                )}
 
                 {cropMode && (
                   <div className="absolute inset-0 bg-slate-950/45 select-none touch-none">
@@ -1490,57 +2020,478 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
               </div>
             </div>
           ) : isVideo ? (
-            <div className="w-full max-w-4xl space-y-3">
-              <video
-                ref={videoRef}
-                src={sourceUrl}
-                controls
-                className="w-full max-h-[68vh] rounded-lg bg-black border border-slate-200 dark:border-slate-800"
-              />
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs">
-                <div className="flex items-center gap-2 text-slate-500 dark:text-slate-400 tabular-nums">
-                  <span>{entry.mimeType || 'Vídeo'}</span>
-                  <span>·</span>
+            <div className="w-full max-w-5xl space-y-2.5">
+              {/* Pro Cinema Video Stage */}
+              <div
+                ref={videoStageRef}
+                onMouseMove={revealVideoHud}
+                onMouseLeave={() => {
+                  if (isPlaying && !showVideoTune) setHudVisible(false);
+                }}
+                className={`relative bg-black overflow-hidden select-none flex items-center justify-center ${
+                  isFullscreen
+                    ? 'w-screen h-screen rounded-none'
+                    : 'w-full aspect-video max-h-[70vh] rounded-xl border border-slate-200 dark:border-slate-800 shadow-lg'
+                }`}
+              >
+                <video
+                  ref={videoRef}
+                  src={sourceUrl}
+                  playsInline
+                  onClick={toggleVideoPlay}
+                  onDoubleClick={() => void toggleFullscreen()}
+                  onPlay={() => {
+                    setIsPlaying(true);
+                    revealVideoHud();
+                  }}
+                  onPause={() => {
+                    setIsPlaying(false);
+                    setHudVisible(true);
+                  }}
+                  onLoadedMetadata={(e) => {
+                    const v = e.currentTarget;
+                    setDuration(v.duration || 0);
+                    setVideoDims({ w: v.videoWidth, h: v.videoHeight });
+                  }}
+                  onTimeUpdate={(e) => {
+                    const v = e.currentTarget;
+                    const t = v.currentTime;
+                    if (
+                      loopA !== null &&
+                      loopB !== null &&
+                      loopB > loopA &&
+                      t >= loopB
+                    ) {
+                      v.currentTime = loopA;
+                      setCurrentTime(loopA);
+                      return;
+                    }
+                    setCurrentTime(t);
+                  }}
+                  onProgress={(e) => {
+                    const v = e.currentTarget;
+                    if (v.buffered.length > 0) {
+                      setBufferedEnd(v.buffered.end(v.buffered.length - 1));
+                    }
+                  }}
+                  onVolumeChange={(e) => {
+                    setVolume(e.currentTarget.volume);
+                    setMuted(e.currentTarget.muted);
+                  }}
+                  style={{
+                    transform:
+                      videoRotation !== 0
+                        ? `rotate(${videoRotation}deg) scale(${videoRotation === 90 || videoRotation === 270 ? 0.62 : 1})`
+                        : undefined,
+                    filter:
+                      videoBrightness !== 100 || videoContrast !== 100
+                        ? `brightness(${videoBrightness}%) contrast(${videoContrast}%)`
+                        : undefined,
+                  }}
+                  className="w-full h-full object-contain cursor-pointer transition-transform duration-200"
+                />
+
+                {/* Center Play Badge when paused */}
+                {!isPlaying && (
+                  <button
+                    type="button"
+                    onClick={toggleVideoPlay}
+                    aria-label="Reproduzir vídeo"
+                    className="absolute inset-0 m-auto w-16 h-16 rounded-full bg-black/65 hover:bg-blue-600/90 text-white backdrop-blur-xs flex items-center justify-center shadow-2xl transition-colors"
+                  >
+                    <Play className="w-7 h-7 fill-current ml-1" />
+                  </button>
+                )}
+
+                {/* Video Brightness/Contrast Popover */}
+                {showVideoTune && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute bottom-20 right-4 z-30 w-60 p-3 rounded-xl bg-slate-950/92 text-white border border-white/15 shadow-2xl space-y-2.5 text-xs backdrop-blur-md"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold">Imagem do Vídeo</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVideoBrightness(100);
+                          setVideoContrast(100);
+                          setVideoRotation(0);
+                        }}
+                        className="text-[11px] text-blue-400 hover:underline"
+                      >
+                        Resetar
+                      </button>
+                    </div>
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[11px] text-slate-300 tabular-nums">
+                        <span>Brilho</span>
+                        <span>{videoBrightness}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={50}
+                        max={180}
+                        value={videoBrightness}
+                        onChange={(e) => setVideoBrightness(Number(e.target.value))}
+                        className="w-full accent-blue-500"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[11px] text-slate-300 tabular-nums">
+                        <span>Contraste</span>
+                        <span>{videoContrast}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={50}
+                        max={180}
+                        value={videoContrast}
+                        onChange={(e) => setVideoContrast(Number(e.target.value))}
+                        className="w-full accent-blue-500"
+                      />
+                    </label>
+                    <div className="flex items-center justify-between pt-1 border-t border-white/10">
+                      <span className="text-[11px] text-slate-300">Rotação</span>
+                      <button
+                        type="button"
+                        onClick={() => setVideoRotation((r) => (r + 90) % 360)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-[11px] font-mono tabular-nums"
+                      >
+                        <RotateCw className="w-3 h-3" />
+                        <span>{videoRotation}°</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Auto-hiding Pro Bottom HUD Overlay with measured dark scrim */}
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className={`absolute inset-x-0 bottom-0 pt-10 pb-2.5 px-3.5 bg-gradient-to-t from-black/90 via-black/55 to-transparent text-white transition-opacity duration-200 ${
+                    hudVisible || !isPlaying || isScrubbing || showVideoTune
+                      ? 'opacity-100'
+                      : 'opacity-0 pointer-events-none'
+                  }`}
+                >
+                  {/* Interactive Timeline Scrubber */}
+                  <div
+                    ref={timelineRef}
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      setIsScrubbing(true);
+                      seekByClientX(e.clientX);
+                    }}
+                    onPointerMove={(e) => {
+                      const bar = timelineRef.current;
+                      if (!bar || duration <= 0) return;
+                      const rect = bar.getBoundingClientRect();
+                      const pct = Math.max(
+                        0,
+                        Math.min(1, (e.clientX - rect.left) / rect.width)
+                      );
+                      setHoverTime({ pct: pct * 100, time: pct * duration });
+                    }}
+                    onPointerLeave={() => setHoverTime(null)}
+                    className="group relative h-5 flex items-center cursor-pointer touch-none"
+                  >
+                    {/* Hover timestamp pill */}
+                    {hoverTime && (
+                      <div
+                        style={{ left: `${hoverTime.pct}%` }}
+                        className="pointer-events-none absolute -top-7 -translate-x-1/2 px-1.5 py-0.5 rounded bg-black/90 border border-white/15 text-[10px] font-mono tabular-nums text-white"
+                      >
+                        {formatMediaTime(hoverTime.time)}
+                      </div>
+                    )}
+
+                    {/* Track */}
+                    <div className="relative w-full h-1.5 group-hover:h-2 rounded-full bg-white/25 overflow-hidden transition-all">
+                      {/* Buffered */}
+                      <div
+                        className="absolute inset-y-0 left-0 bg-white/35"
+                        style={{ width: `${bufferedPct}%` }}
+                      />
+                      {/* A-B Loop Range Highlight */}
+                      {loopA !== null && loopB !== null && duration > 0 && loopB > loopA && (
+                        <div
+                          className="absolute inset-y-0 bg-amber-400/75"
+                          style={{
+                            left: `${(loopA / duration) * 100}%`,
+                            width: `${((loopB - loopA) / duration) * 100}%`,
+                          }}
+                        />
+                      )}
+                      {/* Played */}
+                      <div
+                        className="absolute inset-y-0 left-0 bg-blue-500"
+                        style={{ width: `${progressPct}%` }}
+                      />
+                    </div>
+
+                    {/* Scrubber Thumb */}
+                    <div
+                      style={{ left: `${progressPct}%` }}
+                      className="pointer-events-none absolute -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-md scale-0 group-hover:scale-100 transition-transform"
+                    />
+                  </div>
+
+                  {/* Controls Row */}
+                  <div className="flex items-center justify-between gap-2 mt-1">
+                    <div className="flex items-center gap-1 sm:gap-1.5">
+                      <button
+                        type="button"
+                        onClick={toggleVideoPlay}
+                        className="p-1.5 rounded-lg hover:bg-white/15 transition-colors"
+                        title={isPlaying ? 'Pausar (Espaço)' : 'Reproduzir (Espaço)'}
+                        aria-label={isPlaying ? 'Pausar' : 'Reproduzir'}
+                      >
+                        {isPlaying ? (
+                          <Pause className="w-4 h-4 fill-current" />
+                        ) : (
+                          <Play className="w-4 h-4 fill-current" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => seekVideoRelative(-10)}
+                        className="p-1.5 rounded-lg hover:bg-white/15 transition-colors"
+                        title="Voltar 10 segundos (J)"
+                      >
+                        <SkipBack className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => seekVideoRelative(10)}
+                        className="p-1.5 rounded-lg hover:bg-white/15 transition-colors"
+                        title="Avançar 10 segundos (L)"
+                      >
+                        <SkipForward className="w-4 h-4" />
+                      </button>
+
+                      {/* Frame-by-frame stepping */}
+                      <button
+                        type="button"
+                        onClick={() => stepVideoFrame(-1)}
+                        className="hidden sm:inline-flex p-1.5 rounded-lg hover:bg-white/15 transition-colors"
+                        title="Voltar 1 quadro (,)"
+                      >
+                        <StepBack className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => stepVideoFrame(1)}
+                        className="hidden sm:inline-flex p-1.5 rounded-lg hover:bg-white/15 transition-colors"
+                        title="Avançar 1 quadro (.)"
+                      >
+                        <StepForward className="w-3.5 h-3.5" />
+                      </button>
+
+                      {/* Volume */}
+                      <div className="flex items-center gap-1 ml-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setMuted((m) => !m)}
+                          className="p-1.5 rounded-lg hover:bg-white/15 transition-colors"
+                          title={muted ? 'Ativar som (M)' : 'Silenciar (M)'}
+                        >
+                          {muted || volume === 0 ? (
+                            <VolumeX className="w-4 h-4 text-red-400" />
+                          ) : (
+                            <Volume2 className="w-4 h-4" />
+                          )}
+                        </button>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          value={muted ? 0 : volume}
+                          onChange={(e) => {
+                            const val = Number(e.target.value);
+                            setVolume(val);
+                            setMuted(val === 0);
+                          }}
+                          aria-label="Volume"
+                          className="hidden md:block w-16 accent-blue-500 cursor-pointer"
+                        />
+                      </div>
+
+                      {/* Timecode */}
+                      <button
+                        type="button"
+                        onClick={() => setShowRemaining((r) => !r)}
+                        className="ml-1 text-[11px] font-mono tabular-nums text-slate-200 hover:text-white whitespace-nowrap"
+                        title="Clique para alternar tempo decorrido / restante"
+                      >
+                        {showRemaining
+                          ? `-${formatMediaTime(Math.max(0, duration - currentTime))}`
+                          : formatMediaTime(currentTime)}{' '}
+                        / {formatMediaTime(duration)}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      {/* A-B Loop Controls */}
+                      <div className="hidden lg:inline-flex items-center gap-0.5 mr-1 px-1.5 py-0.5 rounded-lg bg-white/10 text-[10px] font-mono">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLoopA(currentTime);
+                            if (loopB !== null && loopB <= currentTime) {
+                              setLoopB(null);
+                            }
+                          }}
+                          className={`px-1.5 py-0.5 rounded transition-colors ${
+                            loopA !== null
+                              ? 'bg-amber-400 text-slate-950 font-semibold'
+                              : 'hover:bg-white/15 text-slate-200'
+                          }`}
+                          title="Marcar início do trecho A-B"
+                        >
+                          A{loopA !== null ? ` ${formatMediaTime(loopA)}` : ''}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (loopA === null) {
+                              setLoopA(0);
+                            }
+                            setLoopB(currentTime);
+                          }}
+                          className={`px-1.5 py-0.5 rounded transition-colors ${
+                            loopB !== null
+                              ? 'bg-amber-400 text-slate-950 font-semibold'
+                              : 'hover:bg-white/15 text-slate-200'
+                          }`}
+                          title="Marcar fim do trecho A-B"
+                        >
+                          B{loopB !== null ? ` ${formatMediaTime(loopB)}` : ''}
+                        </button>
+                        {(loopA !== null || loopB !== null) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLoopA(null);
+                              setLoopB(null);
+                            }}
+                            className="p-0.5 text-slate-300 hover:text-white"
+                            title="Limpar loop A-B"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Speed */}
+                      <select
+                        value={playbackRate}
+                        onChange={(e) => setPlaybackRate(Number(e.target.value))}
+                        aria-label="Velocidade de reprodução"
+                        className="h-7 px-1.5 rounded-md bg-white/10 hover:bg-white/20 text-[11px] font-mono text-white focus:outline-none cursor-pointer"
+                      >
+                        {VIDEO_SPEEDS.map((r) => (
+                          <option key={r} value={r} className="bg-slate-900 text-white">
+                            {r}x
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        onClick={() => setLoopMedia((l) => !l)}
+                        className={`p-1.5 rounded-lg transition-colors ${
+                          loopMedia
+                            ? 'bg-blue-600 text-white'
+                            : 'hover:bg-white/15 text-slate-200'
+                        }`}
+                        title="Repetir vídeo continuamente"
+                      >
+                        <Repeat className="w-3.5 h-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowVideoTune((s) => !s)}
+                        className={`p-1.5 rounded-lg transition-colors ${
+                          showVideoTune ||
+                          videoBrightness !== 100 ||
+                          videoContrast !== 100 ||
+                          videoRotation !== 0
+                            ? 'bg-blue-600 text-white'
+                            : 'hover:bg-white/15 text-slate-200'
+                        }`}
+                        title="Ajustes de brilho, contraste e rotação"
+                      >
+                        <SunMedium className="w-4 h-4" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleCaptureVideoFrame()}
+                        className="p-1.5 rounded-lg hover:bg-white/15 text-slate-200 transition-colors"
+                        title="Capturar quadro atual em PNG"
+                      >
+                        <Camera className="w-4 h-4" />
+                      </button>
+
+                      {typeof document !== 'undefined' &&
+                        'pictureInPictureEnabled' in document && (
+                          <button
+                            type="button"
+                            onClick={() => void togglePictureInPicture()}
+                            className="hidden sm:inline-flex p-1.5 rounded-lg hover:bg-white/15 text-slate-200 transition-colors"
+                            title="Picture-in-Picture (janela flutuante)"
+                          >
+                            <PictureInPicture2 className="w-4 h-4" />
+                          </button>
+                        )}
+
+                      <button
+                        type="button"
+                        onClick={() => void toggleFullscreen()}
+                        className="p-1.5 rounded-lg hover:bg-white/15 text-slate-200 transition-colors"
+                        title="Tela cheia (F)"
+                      >
+                        {isFullscreen ? (
+                          <Minimize2 className="w-4 h-4" />
+                        ) : (
+                          <Expand className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Clean Video Info & Shortcut Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+                <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                  {videoDims && videoDims.w > 0 && (
+                    <>
+                      <span className="font-medium text-slate-700 dark:text-slate-200">
+                        {videoDims.w} × {videoDims.h} px
+                      </span>
+                      <span aria-hidden="true">·</span>
+                    </>
+                  )}
+                  <span>{formatMediaTime(duration)}</span>
+                  <span aria-hidden="true">·</span>
                   <span>{formatBytes(entry.size)}</span>
-                  <span className="hidden sm:inline">·</span>
+                  <span aria-hidden="true" className="hidden sm:inline">·</span>
                   <span className="hidden sm:inline">
                     {formatDate(entry.lastModified)}
                   </span>
                 </div>
-                <div className="flex items-center gap-2">
-                  <select
-                    value={playbackRate}
-                    onChange={(e) => setPlaybackRate(Number(e.target.value))}
-                    aria-label="Velocidade de reprodução"
-                    className="h-7 px-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono"
-                  >
-                    {[0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => (
-                      <option key={r} value={r}>
-                        {r}x
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => setLoopMedia((l) => !l)}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-xs ${
-                      loopMedia
-                        ? 'border-blue-400 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                    }`}
-                    title="Repetir continuamente"
-                  >
-                    <Repeat className="w-3.5 h-3.5" />
-                    <span>Loop</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleCaptureVideoFrame()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 font-medium"
-                  >
-                    <Camera className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                    <span>Capturar quadro (PNG)</span>
-                  </button>
+                <div className="hidden md:flex items-center gap-2 text-[11px] text-slate-400">
+                  <span>Espaço: Play/Pause</span>
+                  <span>·</span>
+                  <span>J / L: ±10s</span>
+                  <span>·</span>
+                  <span>, / .: ±1 quadro</span>
+                  <span>·</span>
+                  <span>F: Tela cheia</span>
                 </div>
               </div>
             </div>

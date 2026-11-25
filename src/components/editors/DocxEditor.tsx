@@ -34,11 +34,10 @@ import {
   FileCode2,
   FileDown,
   FileText,
-  Heading1,
-  Heading2,
-  Heading3,
   Highlighter,
   ImagePlus,
+  IndentDecrease,
+  IndentIncrease,
   Italic,
   Link2,
   List,
@@ -49,13 +48,14 @@ import {
   Palette,
   Pilcrow,
   Plus,
-  Quote,
+  Printer,
   Redo2,
   RemoveFormatting,
   Replace,
   Search,
   Strikethrough,
   Table2,
+  Trash2,
   Underline,
   Undo2,
   X,
@@ -74,6 +74,8 @@ interface InlineStyle {
   strike?: boolean;
   colorHex?: string; // 6-digit hex without '#'
   highlightHex?: string; // 6-digit hex without '#'
+  fontFamily?: string;
+  fontSizeHalfPt?: number; // docx uses half-points (e.g., 11pt -> 22)
 }
 
 interface OutlineItem {
@@ -82,14 +84,59 @@ interface OutlineItem {
   text: string;
 }
 
+interface ActiveFormattingState {
+  blockTag: 'P' | 'H1' | 'H2' | 'H3' | 'BLOCKQUOTE';
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strike: boolean;
+  align: 'left' | 'center' | 'right' | 'justify';
+  fontFamily: string;
+  fontSizePt: number;
+  lineHeight: string;
+  firstLineIndent: boolean;
+  inTable: boolean;
+}
+
+const DEFAULT_ACTIVE_FMT: ActiveFormattingState = {
+  blockTag: 'P',
+  bold: false,
+  italic: false,
+  underline: false,
+  strike: false,
+  align: 'left',
+  fontFamily: 'Arial',
+  fontSizePt: 11,
+  lineHeight: '1.5',
+  firstLineIndent: false,
+  inTable: false,
+};
+
+const FONT_FAMILIES = [
+  'Arial',
+  'Times New Roman',
+  'Georgia',
+  'Verdana',
+  'Courier New',
+  'DM Sans',
+] as const;
+
+const LINE_HEIGHT_OPTIONS = [
+  { label: 'Simples (1,0)', value: '1' },
+  { label: '1,15 (Padrão Docs)', value: '1.15' },
+  { label: '1,5 (ABNT)', value: '1.5' },
+  { label: 'Duplo (2,0)', value: '2' },
+] as const;
+
 const TEXT_COLORS = [
-  { label: 'Padrão', value: '#0f172a' },
-  { label: 'Azul', value: '#1d4ed8' },
+  { label: 'Preto', value: '#0f172a' },
+  { label: 'Cinza escuro', value: '#475569' },
+  { label: 'Azul Docs', value: '#1a73e8' },
+  { label: 'Azul marinho', value: '#1e3a8a' },
   { label: 'Vermelho', value: '#dc2626' },
   { label: 'Verde', value: '#047857' },
   { label: 'Roxo', value: '#7c3aed' },
   { label: 'Laranja', value: '#c2410c' },
-  { label: 'Cinza', value: '#475569' },
 ];
 
 const HIGHLIGHT_COLORS = [
@@ -101,7 +148,7 @@ const HIGHLIGHT_COLORS = [
   { label: 'Laranja', value: '#fed7aa' },
 ];
 
-const ZOOM_LEVELS = [85, 100, 115, 130] as const;
+const ZOOM_LEVELS = [75, 90, 100, 115, 125, 150] as const;
 
 function cssColorToHex6(raw: string | null | undefined): string | undefined {
   if (!raw) return undefined;
@@ -122,6 +169,76 @@ function cssColorToHex6(raw: string | null | undefined): string | undefined {
     return `${toHex(Number(rgbMatch[1]))}${toHex(Number(rgbMatch[2]))}${toHex(Number(rgbMatch[3]))}`.toUpperCase();
   }
   return undefined;
+}
+
+function parseCssLengthToTwips(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  const trimmed = raw.trim().toLowerCase();
+  const match = trimmed.match(/^(-?\d+(?:\.\d+)?)(cm|mm|in|pt|px|em|rem)$/);
+  if (!match) return 0;
+  const val = parseFloat(match[1]);
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  const unit = match[2];
+  switch (unit) {
+    case 'cm':
+      return Math.round(val * 566.93);
+    case 'mm':
+      return Math.round(val * 56.693);
+    case 'in':
+      return Math.round(val * 1440);
+    case 'pt':
+      return Math.round(val * 20);
+    case 'px':
+      return Math.round(val * 15);
+    case 'em':
+    case 'rem':
+      return Math.round(val * 240);
+    default:
+      return 0;
+  }
+}
+
+function parseCssLengthToCm(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  const trimmed = raw.trim().toLowerCase();
+  const match = trimmed.match(/^(-?\d+(?:\.\d+)?)(cm|mm|in|pt|px|em|rem)$/);
+  if (!match) return 0;
+  const val = parseFloat(match[1]);
+  if (!Number.isFinite(val) || val <= 0) return 0;
+  switch (match[2]) {
+    case 'cm':
+      return val;
+    case 'mm':
+      return val / 10;
+    case 'in':
+      return val * 2.54;
+    case 'pt':
+      return (val / 72) * 2.54;
+    case 'px':
+      return (val / 96) * 2.54;
+    case 'em':
+    case 'rem':
+      return val * 0.42;
+    default:
+      return 0;
+  }
+}
+
+function parseCssFontSizePt(raw: string | null | undefined): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  const m = trimmed.match(/^(\d+(?:\.\d+)?)(pt|px)$/);
+  if (!m) return undefined;
+  const num = parseFloat(m[1]);
+  if (!Number.isFinite(num) || num <= 0) return undefined;
+  const pt = m[2] === 'px' ? Math.round(num * 0.75) : Math.round(num);
+  return Math.max(8, Math.min(72, pt));
+}
+
+function cleanFontFamilyName(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined;
+  const first = raw.split(',')[0]?.replace(/['"]/g, '').trim();
+  return first || undefined;
 }
 
 function base64DataUrlToBytes(dataUrl: string): {
@@ -168,6 +285,8 @@ function collectInlineChildren(
             : undefined,
           strike: inherited.strike,
           color: inherited.colorHex,
+          font: inherited.fontFamily,
+          size: inherited.fontSizeHalfPt,
           shading: inherited.highlightHex
             ? {
                 type: ShadingType.CLEAR,
@@ -189,6 +308,10 @@ function collectInlineChildren(
   const tag = el.tagName.toLowerCase();
 
   if (tag === 'br') {
+    // Ignore trailing placeholder <br> inside empty paragraphs
+    if (el.parentElement && el.parentElement.childNodes.length === 1) {
+      return children;
+    }
     children.push(new TextRun({ break: 1 }));
     return children;
   }
@@ -199,6 +322,10 @@ function collectInlineChildren(
   const ownHighlight =
     cssColorToHex6(el.style?.backgroundColor) ||
     (tag === 'mark' ? 'FEF08A' : undefined);
+  const ownFont =
+    cleanFontFamilyName(el.style?.fontFamily) ||
+    cleanFontFamilyName(el.getAttribute('face'));
+  const ownPt = parseCssFontSizePt(el.style?.fontSize);
 
   const nextStyle: InlineStyle = {
     bold: inherited.bold || tag === 'strong' || tag === 'b',
@@ -208,6 +335,8 @@ function collectInlineChildren(
       inherited.strike || tag === 's' || tag === 'del' || tag === 'strike',
     colorHex: ownColor ?? inherited.colorHex,
     highlightHex: ownHighlight ?? inherited.highlightHex,
+    fontFamily: ownFont ?? inherited.fontFamily,
+    fontSizeHalfPt: ownPt ? ownPt * 2 : inherited.fontSizeHalfPt,
   };
 
   if (tag === 'a') {
@@ -225,6 +354,8 @@ function collectInlineChildren(
               underline: { type: UnderlineType.SINGLE },
               bold: nextStyle.bold,
               italics: nextStyle.italics,
+              font: nextStyle.fontFamily,
+              size: nextStyle.fontSizeHalfPt,
             }),
           ],
         })
@@ -254,6 +385,31 @@ function resolveAlignment(
   if (alignAttr === 'justify') return AlignmentType.JUSTIFIED;
   if (alignAttr === 'left') return AlignmentType.LEFT;
   return undefined;
+}
+
+function resolveParagraphIndentAndSpacing(el: HTMLElement): {
+  indent?: { firstLine?: number; left?: number };
+  spacing?: { line?: number; after?: number };
+} {
+  const firstLine = parseCssLengthToTwips(el.style?.textIndent);
+  const left =
+    parseCssLengthToTwips(el.style?.marginLeft) +
+    parseCssLengthToTwips(el.style?.paddingLeft);
+  const indent =
+    firstLine > 0 || left > 0
+      ? {
+          firstLine: firstLine > 0 ? firstLine : undefined,
+          left: left > 0 ? left : undefined,
+        }
+      : undefined;
+
+  const lhRaw = parseFloat(el.style?.lineHeight || '');
+  const spacing =
+    Number.isFinite(lhRaw) && lhRaw >= 0.8 && lhRaw <= 3.5
+      ? { line: Math.round(lhRaw * 240), after: 120 }
+      : { after: 120 };
+
+  return { indent, spacing };
 }
 
 function buildImageParagraph(
@@ -444,10 +600,18 @@ function htmlToDocxChildren(sanitizedHtml: string): (Paragraph | Table)[] {
         return;
       }
 
-      const runs = collectInlineChildren(el);
+      const ownFont = cleanFontFamilyName(el.style?.fontFamily);
+      const ownPt = parseCssFontSizePt(el.style?.fontSize);
+      const runs = collectInlineChildren(el, {
+        fontFamily: ownFont,
+        fontSizeHalfPt: ownPt ? ownPt * 2 : undefined,
+      });
+      const { indent, spacing } = resolveParagraphIndentAndSpacing(el);
       blocks.push(
         new Paragraph({
           alignment,
+          indent,
+          spacing,
           children: runs.length > 0 ? runs : [new TextRun('')],
         })
       );
@@ -477,7 +641,8 @@ function wrapPdfLines(
   text: string,
   font: Awaited<ReturnType<PDFDocument['embedFont']>>,
   fontSize: number,
-  maxWidth: number
+  maxWidth: number,
+  firstLineMaxWidth?: number
 ): string[] {
   const safe = toWinAnsiSafe(text).replace(/\s+/g, ' ').trim();
   if (!safe) return [''];
@@ -486,8 +651,9 @@ function wrapPdfLines(
   let current = '';
 
   for (const word of words) {
+    const limit = lines.length === 0 && firstLineMaxWidth ? firstLineMaxWidth : maxWidth;
     const candidate = current ? `${current} ${word}` : word;
-    if (font.widthOfTextAtSize(candidate, fontSize) <= maxWidth) {
+    if (font.widthOfTextAtSize(candidate, fontSize) <= limit) {
       current = candidate;
     } else {
       if (current) lines.push(current);
@@ -506,8 +672,8 @@ async function exportHtmlToPdfBytes(sanitizedHtml: string): Promise<Uint8Array> 
 
   const pageWidth = 595.28; // A4
   const pageHeight = 841.89;
-  const marginX = 54;
-  const marginTop = 58;
+  const marginX = 56;
+  const marginTop = 60;
   const marginBottom = 56;
   const contentWidth = pageWidth - marginX * 2;
 
@@ -528,6 +694,8 @@ async function exportHtmlToPdfBytes(sanitizedHtml: string): Promise<Uint8Array> 
       bold?: boolean;
       italic?: boolean;
       indent?: number;
+      firstLineIndent?: number;
+      lineHeightFactor?: number;
       spaceAfter?: number;
       color?: ReturnType<typeof rgb>;
       quoteBar?: boolean;
@@ -535,14 +703,21 @@ async function exportHtmlToPdfBytes(sanitizedHtml: string): Promise<Uint8Array> 
   ) => {
     const font = opts.bold ? boldFont : opts.italic ? italicFont : regularFont;
     const indent = opts.indent ?? 0;
-    const lineHeight = opts.size * 1.44;
-    const lines = wrapPdfLines(text, font, opts.size, contentWidth - indent);
+    const firstIndent = opts.firstLineIndent ?? 0;
+    const lineHeight = opts.size * (opts.lineHeightFactor ?? 1.44);
+    const lines = wrapPdfLines(
+      text,
+      font,
+      opts.size,
+      Math.max(80, contentWidth - indent),
+      Math.max(80, contentWidth - indent - firstIndent)
+    );
     const startY = cursorY;
-    for (const line of lines) {
+    lines.forEach((line, idx) => {
       ensureSpace(lineHeight);
       if (line) {
         page.drawText(line, {
-          x: marginX + indent,
+          x: marginX + indent + (idx === 0 ? firstIndent : 0),
           y: cursorY - opts.size,
           size: opts.size,
           font,
@@ -550,7 +725,7 @@ async function exportHtmlToPdfBytes(sanitizedHtml: string): Promise<Uint8Array> 
         });
       }
       cursorY -= lineHeight;
-    }
+    });
     if (opts.quoteBar && startY > cursorY) {
       page.drawRectangle({
         x: marginX + indent - 10,
@@ -659,10 +834,7 @@ async function exportHtmlToPdfBytes(sanitizedHtml: string): Promise<Uint8Array> 
     }
     if (tag === 'table') {
       const rows = Array.from(el.querySelectorAll('tr'));
-      const maxCols = Math.max(
-        1,
-        ...rows.map((tr) => tr.children.length)
-      );
+      const maxCols = Math.max(1, ...rows.map((tr) => tr.children.length));
       const colW = contentWidth / maxCols;
 
       for (const tr of rows) {
@@ -753,6 +925,15 @@ async function exportHtmlToPdfBytes(sanitizedHtml: string): Promise<Uint8Array> 
     }
 
     const text = (el.textContent ?? '').trim();
+    const firstLinePt = parseCssLengthToCm(el.style?.textIndent) * 28.35;
+    const leftIndentPt =
+      (parseCssLengthToCm(el.style?.marginLeft) +
+        parseCssLengthToCm(el.style?.paddingLeft)) *
+      28.35;
+    const sizePt = parseCssFontSizePt(el.style?.fontSize) ?? 11;
+    const lh = parseFloat(el.style?.lineHeight || '');
+    const lhFactor = Number.isFinite(lh) && lh >= 1 && lh <= 3 ? lh : 1.44;
+
     if (text) {
       const hasOnlyBold =
         el.querySelector('strong,b') !== null &&
@@ -763,11 +944,17 @@ async function exportHtmlToPdfBytes(sanitizedHtml: string): Promise<Uint8Array> 
         el.textContent?.trim() ===
           (el.querySelector('em,i')?.textContent ?? '').trim();
       drawTextBlock(text, {
-        size: 11,
+        size: sizePt,
         bold: hasOnlyBold,
         italic: hasOnlyItalic,
+        indent: leftIndentPt,
+        firstLineIndent: firstLinePt,
+        lineHeightFactor: lhFactor,
         spaceAfter: 6,
       });
+    } else if (tag === 'p') {
+      ensureSpace(14);
+      cursorY -= 14;
     }
   };
 
@@ -775,7 +962,6 @@ async function exportHtmlToPdfBytes(sanitizedHtml: string): Promise<Uint8Array> 
     await walkNode(child);
   }
 
-  // Subtle footer page numbers
   const allPages = pdfDoc.getPages();
   allPages.forEach((p, idx) => {
     const label = `${idx + 1} / ${allPages.length}`;
@@ -831,6 +1017,72 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function ensureParagraphWrapper(root: HTMLElement): void {
+  // Make sure editor always starts with at least one real <p>
+  if (!root.innerHTML.trim()) {
+    root.innerHTML = '<p><br></p>';
+    return;
+  }
+  // Wrap any stray top-level text nodes into <p> elements
+  const children = Array.from(root.childNodes);
+  for (const child of children) {
+    if (child.nodeType === Node.TEXT_NODE && (child.textContent ?? '').length > 0) {
+      const p = document.createElement('p');
+      root.insertBefore(p, child);
+      p.appendChild(child);
+    }
+  }
+}
+
+function getSelectedBlockElements(root: HTMLElement): HTMLElement[] {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return [];
+  const range = sel.getRangeAt(0);
+  if (!root.contains(range.commonAncestorContainer)) return [];
+
+  const blockSelector = 'p, h1, h2, h3, h4, blockquote, li, div';
+  const findClosestBlock = (node: Node | null): HTMLElement | null => {
+    let curr: Node | null = node;
+    while (curr && curr !== root) {
+      if (
+        curr.nodeType === Node.ELEMENT_NODE &&
+        (curr as HTMLElement).matches(blockSelector)
+      ) {
+        return curr as HTMLElement;
+      }
+      curr = curr.parentNode;
+    }
+    return null;
+  };
+
+  if (range.collapsed) {
+    const b = findClosestBlock(range.startContainer);
+    return b ? [b] : [];
+  }
+
+  const found: HTMLElement[] = [];
+  const allBlocks = Array.from(
+    root.querySelectorAll<HTMLElement>('p, h1, h2, h3, h4, blockquote, li')
+  );
+  for (const block of allBlocks) {
+    if (range.intersectsNode(block)) {
+      found.push(block);
+    }
+  }
+  if (found.length === 0) {
+    const fallback = findClosestBlock(range.startContainer);
+    if (fallback) found.push(fallback);
+  }
+  return found;
+}
+
 export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
   function DocxEditor(
     { entry, onDirtyChange, onError, onSaveCompanionFile },
@@ -848,8 +1100,9 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const [warnings, setWarnings] = useState<string[]>([]);
     const [outline, setOutline] = useState<OutlineItem[]>([]);
 
-    // Pro Studio UI controls
+    // Google Docs Studio UI controls
     const [showOutline, setShowOutline] = useState(true);
+    const [showRuler, setShowRuler] = useState(true);
     const [focusMode, setFocusMode] = useState(false);
     const [zoomPct, setZoomPct] = useState<(typeof ZOOM_LEVELS)[number]>(100);
     const [showFindBar, setShowFindBar] = useState(false);
@@ -857,11 +1110,11 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const [replaceQuery, setReplaceQuery] = useState('');
     const [findCount, setFindCount] = useState(0);
     const [activePopover, setActivePopover] = useState<
-      null | 'color' | 'highlight' | 'link' | 'table' | 'export'
+      null | 'color' | 'highlight' | 'link' | 'table' | 'export' | 'spacing'
     >(null);
     const [linkUrl, setLinkUrl] = useState('https://');
     const [linkLabel, setLinkLabel] = useState('');
-    const [inTable, setInTable] = useState(false);
+    const [fmt, setFmt] = useState<ActiveFormattingState>(DEFAULT_ACTIVE_FMT);
 
     const updateDocumentStats = useCallback(() => {
       const root = editorRef.current;
@@ -888,6 +1141,95 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       setOutline(nextOutline);
     }, []);
 
+    const syncFormattingState = useCallback(() => {
+      const root = editorRef.current;
+      const sel = window.getSelection();
+      if (!root || !sel || sel.rangeCount === 0) return;
+      const anchor = sel.anchorNode;
+      if (!anchor || !root.contains(anchor)) return;
+
+      const el =
+        anchor.nodeType === Node.ELEMENT_NODE
+          ? (anchor as HTMLElement)
+          : anchor.parentElement;
+      if (!el) return;
+
+      const block = el.closest('p,h1,h2,h3,h4,blockquote,li,div') as HTMLElement | null;
+      const rawTag = block && block !== root ? block.tagName.toUpperCase() : 'P';
+      const blockTag: ActiveFormattingState['blockTag'] =
+        rawTag === 'H1' || rawTag === 'H2' || rawTag === 'H3' || rawTag === 'BLOCKQUOTE'
+          ? rawTag
+          : 'P';
+
+      const computed = window.getComputedStyle(el);
+      const blockComputed = block && block !== root ? window.getComputedStyle(block) : computed;
+
+      const rawAlign = (
+        block?.style.textAlign ||
+        block?.dataset.align ||
+        blockComputed.textAlign ||
+        'left'
+      ).toLowerCase();
+      const align: ActiveFormattingState['align'] =
+        rawAlign === 'center'
+          ? 'center'
+          : rawAlign === 'right'
+            ? 'right'
+            : rawAlign === 'justify'
+              ? 'justify'
+              : 'left';
+
+      const detectedFont = cleanFontFamilyName(el.style.fontFamily || computed.fontFamily) || 'Arial';
+      const matchedFont =
+        FONT_FAMILIES.find((f) => f.toLowerCase() === detectedFont.toLowerCase()) || 'Arial';
+
+      const detectedPt =
+        parseCssFontSizePt(el.style.fontSize) ||
+        parseCssFontSizePt(computed.fontSize) ||
+        11;
+
+      const lhStyle = block?.style.lineHeight || '1.5';
+      const firstLineIndent =
+        Boolean(block && parseCssLengthToCm(block.style.textIndent) >= 0.4);
+
+      let bold = false;
+      let italic = false;
+      let underline = false;
+      let strike = false;
+      try {
+        bold = document.queryCommandState('bold');
+        italic = document.queryCommandState('italic');
+        underline = document.queryCommandState('underline');
+        strike = document.queryCommandState('strikeThrough');
+      } catch {
+        // Ignore queryCommandState exceptions in restricted contexts
+      }
+
+      setFmt({
+        blockTag,
+        bold,
+        italic,
+        underline,
+        strike,
+        align,
+        fontFamily: matchedFont,
+        fontSizePt: detectedPt,
+        lineHeight: lhStyle,
+        firstLineIndent,
+        inTable: Boolean(el.closest('table')),
+      });
+    }, []);
+
+    // Track live selection changes inside the editor
+    useEffect(() => {
+      const onSelectionChange = () => {
+        syncFormattingState();
+      };
+      document.addEventListener('selectionchange', onSelectionChange);
+      return () =>
+        document.removeEventListener('selectionchange', onSelectionChange);
+    }, [syncFormattingState]);
+
     useEffect(() => {
       let cancelled = false;
       async function loadDocx() {
@@ -898,9 +1240,15 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
           const result = await mammoth.convertToHtml({ arrayBuffer });
           if (cancelled) return;
 
-          const cleanHtml = sanitizeDocxHtml(result.value || '<p></p>');
+          const cleanHtml = sanitizeDocxHtml(result.value || '<p><br></p>');
           if (editorRef.current) {
-            editorRef.current.innerHTML = cleanHtml || '<p></p>';
+            editorRef.current.innerHTML = cleanHtml || '<p><br></p>';
+            ensureParagraphWrapper(editorRef.current);
+          }
+          try {
+            document.execCommand('defaultParagraphSeparator', false, 'p');
+          } catch {
+            // Best-effort
           }
           setWarnings(
             result.messages
@@ -960,18 +1308,27 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       setFindCount(matches ? matches.length : 0);
     }, [findQuery, charCount]);
 
-    const checkCursorContext = useCallback(() => {
+    const saveCurrentSelection = useCallback(() => {
+      const root = editorRef.current;
       const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0) {
-        setInTable(false);
-        return;
+      if (root && sel && sel.rangeCount > 0 && root.contains(sel.anchorNode)) {
+        savedSelectionRef.current = sel.getRangeAt(0).cloneRange();
       }
-      const anchor = sel.anchorNode;
-      const el =
-        anchor?.nodeType === Node.ELEMENT_NODE
-          ? (anchor as HTMLElement)
-          : anchor?.parentElement;
-      setInTable(Boolean(el?.closest('table')));
+    }, []);
+
+    const restoreSavedSelection = useCallback(() => {
+      const root = editorRef.current;
+      if (!root) return;
+      root.focus();
+      const sel = window.getSelection();
+      if (savedSelectionRef.current && sel) {
+        try {
+          sel.removeAllRanges();
+          sel.addRange(savedSelectionRef.current);
+        } catch {
+          // Ignore stale range
+        }
+      }
     }, []);
 
     useImperativeHandle(
@@ -994,12 +1351,148 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       []
     );
 
-    const execCommand = (command: string, value?: string) => {
-      editorRef.current?.focus();
-      document.execCommand(command, false, value);
+    const execCommand = useCallback(
+      (command: string, value?: string) => {
+        const root = editorRef.current;
+        if (!root) return;
+        root.focus();
+        try {
+          document.execCommand('defaultParagraphSeparator', false, 'p');
+        } catch {
+          // Ignore
+        }
+        document.execCommand(command, false, value);
+        ensureParagraphWrapper(root);
+        onDirtyChange(true);
+        updateDocumentStats();
+        syncFormattingState();
+      },
+      [onDirtyChange, syncFormattingState, updateDocumentStats]
+    );
+
+    const applyBlockStyle = (tag: ActiveFormattingState['blockTag']) => {
+      restoreSavedSelection();
+      execCommand('formatBlock', tag);
+    };
+
+    const applyFontFamily = (family: string) => {
+      restoreSavedSelection();
+      const root = editorRef.current;
+      if (!root) return;
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
+        document.execCommand('fontName', false, family);
+        // Normalize legacy <font face="..."> to clean <span style="font-family:...">
+        root.querySelectorAll('font[face]').forEach((fEl) => {
+          const span = document.createElement('span');
+          span.style.fontFamily = fEl.getAttribute('face') || family;
+          while (fEl.firstChild) span.appendChild(fEl.firstChild);
+          fEl.parentNode?.replaceChild(span, fEl);
+        });
+      } else {
+        const blocks = getSelectedBlockElements(root);
+        blocks.forEach((b) => {
+          b.style.fontFamily = family;
+        });
+      }
       onDirtyChange(true);
-      updateDocumentStats();
-      checkCursorContext();
+      syncFormattingState();
+    };
+
+    const applyFontSizePt = (nextPt: number) => {
+      const clamped = Math.max(8, Math.min(72, Math.round(nextPt)));
+      const root = editorRef.current;
+      if (!root) return;
+      root.focus();
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && !sel.isCollapsed && root.contains(sel.anchorNode)) {
+        // Use execCommand fontSize sentinel 7 then convert to exact pt span
+        document.execCommand('fontSize', false, '7');
+        root.querySelectorAll('font[size="7"]').forEach((fEl) => {
+          const span = document.createElement('span');
+          span.style.fontSize = `${clamped}pt`;
+          while (fEl.firstChild) span.appendChild(fEl.firstChild);
+          fEl.parentNode?.replaceChild(span, fEl);
+        });
+      } else {
+        const blocks = getSelectedBlockElements(root);
+        blocks.forEach((b) => {
+          b.style.fontSize = `${clamped}pt`;
+        });
+      }
+      onDirtyChange(true);
+      syncFormattingState();
+    };
+
+    const toggleFirstLineParagraphIndent = useCallback(() => {
+      const root = editorRef.current;
+      if (!root) return;
+      root.focus();
+      ensureParagraphWrapper(root);
+      const blocks = getSelectedBlockElements(root);
+      if (blocks.length === 0) return;
+
+      const allIndented = blocks.every(
+        (b) => parseCssLengthToCm(b.style.textIndent) >= 0.4
+      );
+      blocks.forEach((b) => {
+        if (allIndented) {
+          b.style.textIndent = '';
+          b.removeAttribute('data-indent');
+        } else {
+          b.style.textIndent = '1.25cm';
+          b.setAttribute('data-indent', '1.25cm');
+        }
+      });
+      onDirtyChange(true);
+      syncFormattingState();
+    }, [onDirtyChange, syncFormattingState]);
+
+    const stepBlockMarginIndent = useCallback(
+      (deltaCm: number) => {
+        const root = editorRef.current;
+        if (!root) return;
+        root.focus();
+        const sel = window.getSelection();
+        const anchor = sel?.anchorNode;
+        const anchorEl =
+          anchor?.nodeType === Node.ELEMENT_NODE
+            ? (anchor as HTMLElement)
+            : anchor?.parentElement;
+        if (anchorEl?.closest('li')) {
+          execCommand(deltaCm > 0 ? 'indent' : 'outdent');
+          return;
+        }
+        const blocks = getSelectedBlockElements(root);
+        if (blocks.length === 0) return;
+        blocks.forEach((b) => {
+          const current = parseCssLengthToCm(b.style.marginLeft);
+          const next = Math.max(0, Math.min(7.5, Math.round((current + deltaCm) * 100) / 100));
+          b.style.marginLeft = next > 0 ? `${next}cm` : '';
+        });
+        onDirtyChange(true);
+        syncFormattingState();
+      },
+      [execCommand, onDirtyChange, syncFormattingState]
+    );
+
+    const applyLineHeight = (lh: string) => {
+      const root = editorRef.current;
+      if (!root) return;
+      root.focus();
+      const blocks = getSelectedBlockElements(root);
+      if (blocks.length > 0) {
+        blocks.forEach((b) => {
+          b.style.lineHeight = lh;
+        });
+      } else {
+        root.querySelectorAll<HTMLElement>('p, li, blockquote').forEach((b) => {
+          b.style.lineHeight = lh;
+        });
+      }
+      setActivePopover(null);
+      onDirtyChange(true);
+      syncFormattingState();
     };
 
     const setAlignment = (align: 'left' | 'center' | 'right' | 'justify') => {
@@ -1010,18 +1503,133 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         justify: 'justifyFull',
       };
       execCommand(cmdMap[align]);
-      const sel = window.getSelection();
-      const anchor = sel?.anchorNode;
-      const block =
-        anchor?.nodeType === Node.ELEMENT_NODE
-          ? (anchor as HTMLElement).closest('p,h1,h2,h3,h4,div,blockquote')
-          : anchor?.parentElement?.closest('p,h1,h2,h3,h4,div,blockquote');
-      if (block && block !== editorRef.current) {
-        block.setAttribute('data-align', align);
+      const root = editorRef.current;
+      if (!root) return;
+      const blocks = getSelectedBlockElements(root);
+      blocks.forEach((b) => {
+        b.style.textAlign = align;
+        b.setAttribute('data-align', align);
+      });
+      syncFormattingState();
+    };
+
+    // Rock-solid keyboard handling for paragraphs, Tab indentation, tables, and Enter inside quotes
+    const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const root = editorRef.current;
+      if (!root) return;
+
+      // Tab / Shift+Tab: indent paragraph (1.25cm ABNT/Docs), indent list item, or move between table cells
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const sel = window.getSelection();
+        const anchor = sel?.anchorNode;
+        const anchorEl =
+          anchor?.nodeType === Node.ELEMENT_NODE
+            ? (anchor as HTMLElement)
+            : anchor?.parentElement;
+
+        // Table cell navigation
+        const cell = anchorEl?.closest('td, th') as HTMLTableCellElement | null;
+        if (cell) {
+          const table = cell.closest('table');
+          if (table) {
+            const cells = Array.from(table.querySelectorAll<HTMLElement>('td, th'));
+            const idx = cells.indexOf(cell);
+            const nextCell = cells[e.shiftKey ? idx - 1 : idx + 1];
+            if (nextCell && sel) {
+              const r = document.createRange();
+              r.selectNodeContents(nextCell);
+              r.collapse(false);
+              sel.removeAllRanges();
+              sel.addRange(r);
+              syncFormattingState();
+            }
+          }
+          return;
+        }
+
+        // List item indentation
+        if (anchorEl?.closest('li')) {
+          execCommand(e.shiftKey ? 'outdent' : 'indent');
+          return;
+        }
+
+        // Paragraph first-line indent (1.25cm) then left-margin steps
+        ensureParagraphWrapper(root);
+        const blocks = getSelectedBlockElements(root);
+        if (blocks.length === 0) return;
+
+        blocks.forEach((b) => {
+          const firstCm = parseCssLengthToCm(b.style.textIndent);
+          const leftCm = parseCssLengthToCm(b.style.marginLeft);
+          if (e.shiftKey) {
+            if (leftCm > 0.1) {
+              const nextLeft = Math.max(0, Math.round((leftCm - 1.25) * 100) / 100);
+              b.style.marginLeft = nextLeft > 0 ? `${nextLeft}cm` : '';
+            } else if (firstCm > 0.1) {
+              b.style.textIndent = '';
+              b.removeAttribute('data-indent');
+            }
+          } else {
+            if (firstCm < 0.4) {
+              b.style.textIndent = '1.25cm';
+              b.setAttribute('data-indent', '1.25cm');
+            } else {
+              const nextLeft = Math.min(6.25, Math.round((leftCm + 1.25) * 100) / 100);
+              b.style.marginLeft = `${nextLeft}cm`;
+            }
+          }
+        });
+        onDirtyChange(true);
+        syncFormattingState();
+        return;
+      }
+
+      // Enter inside empty blockquote exits quote cleanly into a fresh <p>
+      if (e.key === 'Enter' && !e.shiftKey) {
+        try {
+          document.execCommand('defaultParagraphSeparator', false, 'p');
+        } catch {
+          // Ignore
+        }
+        const sel = window.getSelection();
+        const anchor = sel?.anchorNode;
+        const anchorEl =
+          anchor?.nodeType === Node.ELEMENT_NODE
+            ? (anchor as HTMLElement)
+            : anchor?.parentElement;
+        const quote = anchorEl?.closest('blockquote');
+        if (quote && !(quote.textContent ?? '').trim()) {
+          e.preventDefault();
+          execCommand('formatBlock', 'P');
+        }
+      }
+    };
+
+    const handleEditorPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+      const htmlData = e.clipboardData.getData('text/html');
+      const plainData = e.clipboardData.getData('text/plain');
+      if (!htmlData && !plainData) return;
+
+      e.preventDefault();
+      if (htmlData) {
+        const clean = sanitizeDocxHtml(htmlData);
+        execCommand('insertHTML', clean);
+      } else {
+        const lines = plainData.replace(/\r\n/g, '\n').split('\n');
+        if (lines.length <= 1) {
+          execCommand('insertText', plainData);
+        } else {
+          const html = lines
+            .map((line) => `<p>${line ? escapeHtml(line) : '<br>'}</p>`)
+            .join('');
+          execCommand('insertHTML', html);
+        }
       }
     };
 
     const handleInsertTable = (rowsCount: number, colsCount: number) => {
+      restoreSavedSelection();
       const headerCells = Array.from(
         { length: colsCount },
         (_, i) => `<th>Coluna ${i + 1}</th>`
@@ -1033,7 +1641,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         ).join('');
         return `<tr>${tds}</tr>`;
       }).join('');
-      const html = `<table><thead><tr>${headerCells}</tr></thead><tbody>${bodyRows}</tbody></table><p></p>`;
+      const html = `<table><thead><tr>${headerCells}</tr></thead><tbody>${bodyRows}</tbody></table><p><br></p>`;
       execCommand('insertHTML', html);
       setActivePopover(null);
     };
@@ -1060,6 +1668,27 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       updateDocumentStats();
     };
 
+    const handleRemoveTableRow = () => {
+      const sel = window.getSelection();
+      const anchor = sel?.anchorNode;
+      const el =
+        anchor?.nodeType === Node.ELEMENT_NODE
+          ? (anchor as HTMLElement)
+          : anchor?.parentElement;
+      const tr = el?.closest('tr');
+      const table = el?.closest('table');
+      if (!tr || !table) return;
+      const totalRows = table.querySelectorAll('tr').length;
+      if (totalRows <= 1) {
+        table.remove();
+      } else {
+        tr.remove();
+      }
+      onDirtyChange(true);
+      updateDocumentStats();
+      syncFormattingState();
+    };
+
     const handleAddTableColumn = () => {
       const sel = window.getSelection();
       const anchor = sel?.anchorNode;
@@ -1083,14 +1712,9 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
     };
 
     const openLinkPopover = () => {
+      saveCurrentSelection();
       const sel = window.getSelection();
-      if (sel && sel.rangeCount > 0) {
-        savedSelectionRef.current = sel.getRangeAt(0).cloneRange();
-        setLinkLabel(sel.toString());
-      } else {
-        savedSelectionRef.current = null;
-        setLinkLabel('');
-      }
+      setLinkLabel(sel ? sel.toString() : '');
       setLinkUrl('https://');
       setActivePopover((prev) => (prev === 'link' ? null : 'link'));
     };
@@ -1101,16 +1725,8 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         onError('Informe uma URL válida começando com https://, http:// ou mailto:.');
         return;
       }
-      editorRef.current?.focus();
-      const sel = window.getSelection();
-      if (savedSelectionRef.current && sel) {
-        sel.removeAllRanges();
-        sel.addRange(savedSelectionRef.current);
-      }
-      const label = (linkLabel.trim() || url)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
+      restoreSavedSelection();
+      const label = escapeHtml(linkLabel.trim() || url);
       const safeHref = url.replace(/"/g, '&quot;');
       execCommand(
         'insertHTML',
@@ -1126,9 +1742,10 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       e.target.value = '';
       if (!file) return;
       try {
+        restoreSavedSelection();
         const { dataUrl, width, height } =
           await rasterImageFileToPngOrJpgDataUrl(file);
-        const imgTag = `<p><img src="${dataUrl}" width="${width}" height="${height}" alt="${file.name.replace(/"/g, '')}" style="max-width:100%;height:auto;" /></p>`;
+        const imgTag = `<p><img src="${dataUrl}" width="${width}" height="${height}" alt="${file.name.replace(/"/g, '')}" style="max-width:100%;height:auto;" /></p><p><br></p>`;
         execCommand('insertHTML', imgTag);
       } catch (err) {
         onError(
@@ -1176,6 +1793,31 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       }
     };
 
+    const handlePrintDocument = () => {
+      const safeHtml = sanitizeDocxHtml(editorRef.current?.innerHTML ?? '<p></p>');
+      const iframe = document.createElement('iframe');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      document.body.appendChild(iframe);
+      const doc = iframe.contentDocument;
+      if (!doc) {
+        iframe.remove();
+        return;
+      }
+      doc.open();
+      doc.write(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><title>${escapeHtml(entry.name)}</title><style>@page{size:A4;margin:2.5cm}body{font-family:Arial,system-ui,sans-serif;font-size:11pt;line-height:1.5;color:#0f172a}p{margin:0 0 0.7em;min-height:1.2em}h1{font-size:20pt;margin:0.8em 0 0.4em}h2{font-size:16pt;margin:0.8em 0 0.4em}h3{font-size:13pt;margin:0.6em 0 0.3em}table{border-collapse:collapse;width:100%;margin:0.8em 0}td,th{border:1px solid #cbd5e1;padding:6px 10px;text-align:left}th{background:#f1f5f9}blockquote{border-left:3px solid #94a3b8;margin:0.8em 0;padding-left:1em;color:#475569;font-style:italic}img{max-width:100%;height:auto}</style></head><body>${safeHtml}</body></html>`);
+      doc.close();
+      setTimeout(() => {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+        setTimeout(() => iframe.remove(), 1500);
+      }, 150);
+    };
+
     const handleExportPdf = async () => {
       if (exportingPdf) return;
       setExportingPdf(true);
@@ -1215,7 +1857,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         }
       } else {
         const bodyHtml = sanitizeDocxHtml(editorRef.current?.innerHTML ?? '<p></p>');
-        const fullHtml = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><title>${baseName}</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:780px;margin:2rem auto;padding:0 1.5rem;line-height:1.6;color:#0f172a}table{border-collapse:collapse;width:100%;margin:1rem 0}td,th{border:1px solid #cbd5e1;padding:6px 10px;text-align:left}th{background:#f1f5f9}blockquote{border-left:3px solid #94a3b8;margin-left:0;padding-left:1rem;color:#475569}</style></head><body>${bodyHtml}</body></html>`;
+        const fullHtml = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><title>${escapeHtml(baseName)}</title><style>body{font-family:Arial,system-ui,-apple-system,sans-serif;max-width:780px;margin:2rem auto;padding:0 1.5rem;line-height:1.6;color:#0f172a}table{border-collapse:collapse;width:100%;margin:1rem 0}td,th{border:1px solid #cbd5e1;padding:6px 10px;text-align:left}th{background:#f1f5f9}blockquote{border-left:3px solid #94a3b8;margin-left:0;padding-left:1rem;color:#475569}</style></head><body>${bodyHtml}</body></html>`;
         const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
         if (onSaveCompanionFile) {
           await onSaveCompanionFile(`${baseName}.html`, blob, 'text/html;charset=utf-8');
@@ -1227,495 +1869,700 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
     const readingMinutes = Math.max(1, Math.ceil(wordCount / 200));
 
-    const toolbarBtnClass =
-      'p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
+    const keepFocus = (e: React.MouseEvent) => {
+      e.preventDefault();
+    };
+
+    const toolBtn = (active = false) =>
+      `p-1.5 rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+        active
+          ? 'bg-[#d3e3fd] text-[#041e49] dark:bg-blue-900/70 dark:text-blue-200'
+          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+      }`;
+
+    const pageWidthPx = Math.round((816 * zoomPct) / 100);
 
     return (
-      <div className="flex flex-col h-full bg-slate-100 dark:bg-slate-950">
-        {/* Top Toolbar */}
-        <div className="relative flex items-center flex-wrap gap-1 px-3 py-1.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0">
-          {!focusMode && (
-            <>
-              <button
-                type="button"
-                onClick={() => execCommand('undo')}
-                className={toolbarBtnClass}
-                title="Desfazer (Ctrl+Z)"
-                aria-label="Desfazer"
-              >
-                <Undo2 className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => execCommand('redo')}
-                className={toolbarBtnClass}
-                title="Refazer (Ctrl+Y)"
-                aria-label="Refazer"
-              >
-                <Redo2 className="w-4 h-4" />
-              </button>
-
-              <div className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-0.5" />
-
-              <button
-                type="button"
-                onClick={() => execCommand('formatBlock', 'P')}
-                className={toolbarBtnClass}
-                title="Parágrafo normal"
-              >
-                <Pilcrow className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => execCommand('formatBlock', 'H1')}
-                className={toolbarBtnClass}
-                title="Título 1"
-              >
-                <Heading1 className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => execCommand('formatBlock', 'H2')}
-                className={toolbarBtnClass}
-                title="Título 2"
-              >
-                <Heading2 className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => execCommand('formatBlock', 'H3')}
-                className={toolbarBtnClass}
-                title="Título 3"
-              >
-                <Heading3 className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => execCommand('formatBlock', 'BLOCKQUOTE')}
-                className={toolbarBtnClass}
-                title="Citação"
-              >
-                <Quote className="w-4 h-4" />
-              </button>
-
-              <div className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-0.5" />
-
-              <button
-                type="button"
-                onClick={() => execCommand('bold')}
-                className={toolbarBtnClass}
-                title="Negrito (Ctrl+B)"
-              >
-                <Bold className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => execCommand('italic')}
-                className={toolbarBtnClass}
-                title="Itálico (Ctrl+I)"
-              >
-                <Italic className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => execCommand('underline')}
-                className={toolbarBtnClass}
-                title="Sublinhado (Ctrl+U)"
-              >
-                <Underline className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => execCommand('strikeThrough')}
-                className={toolbarBtnClass}
-                title="Tachado"
-              >
-                <Strikethrough className="w-4 h-4" />
-              </button>
-
-              {/* Text Color Popover */}
-              <div className="relative">
+      <div className="flex flex-col h-full bg-[#f9fbfd] dark:bg-slate-950">
+        {/* Google Docs Style Rounded Formatting Bar */}
+        <div className="px-3 py-2 bg-[#f9fbfd] dark:bg-slate-950 border-b border-slate-200/90 dark:border-slate-800 shrink-0">
+          <div className="relative flex items-center flex-wrap gap-0.5 px-2.5 py-1 rounded-2xl bg-[#edf2fa] dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+            {!focusMode && (
+              <>
                 <button
                   type="button"
-                  onClick={() =>
-                    setActivePopover((p) => (p === 'color' ? null : 'color'))
-                  }
-                  className={toolbarBtnClass}
-                  title="Cor do texto"
+                  onMouseDown={keepFocus}
+                  onClick={() => execCommand('undo')}
+                  className={toolBtn()}
+                  title="Desfazer (Ctrl+Z)"
+                  aria-label="Desfazer"
                 >
-                  <Palette className="w-4 h-4" />
+                  <Undo2 className="w-4 h-4" />
                 </button>
-                {activePopover === 'color' && (
-                  <div className="absolute left-0 top-full mt-1 z-30 p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg flex items-center gap-1.5">
-                    {TEXT_COLORS.map((c) => (
-                      <button
-                        key={c.value}
-                        type="button"
-                        title={c.label}
-                        onClick={() => {
-                          execCommand('foreColor', c.value);
-                          setActivePopover(null);
-                        }}
-                        className="w-5 h-5 rounded-full border border-slate-300 dark:border-slate-600 hover:scale-110 transition-transform"
-                        style={{ backgroundColor: c.value }}
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Highlight Color Popover */}
-              <div className="relative">
                 <button
                   type="button"
-                  onClick={() =>
-                    setActivePopover((p) =>
-                      p === 'highlight' ? null : 'highlight'
+                  onMouseDown={keepFocus}
+                  onClick={() => execCommand('redo')}
+                  className={toolBtn()}
+                  title="Refazer (Ctrl+Y)"
+                  aria-label="Refazer"
+                >
+                  <Redo2 className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrintDocument}
+                  className={toolBtn()}
+                  title="Imprimir documento"
+                  aria-label="Imprimir"
+                >
+                  <Printer className="w-4 h-4" />
+                </button>
+
+                <div className="w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
+
+                {/* Zoom */}
+                <select
+                  value={zoomPct}
+                  onChange={(e) =>
+                    setZoomPct(Number(e.target.value) as (typeof ZOOM_LEVELS)[number])
+                  }
+                  aria-label="Zoom do documento"
+                  className="h-7 px-1.5 text-xs font-medium rounded-md bg-transparent hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 tabular-nums focus:outline-none"
+                >
+                  {ZOOM_LEVELS.map((z) => (
+                    <option key={z} value={z} className="bg-white dark:bg-slate-900">
+                      {z}%
+                    </option>
+                  ))}
+                </select>
+
+                <div className="w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
+
+                {/* Google Docs Style Dropdown */}
+                <select
+                  value={fmt.blockTag}
+                  onMouseDown={saveCurrentSelection}
+                  onChange={(e) =>
+                    applyBlockStyle(
+                      e.target.value as ActiveFormattingState['blockTag']
                     )
                   }
-                  className={toolbarBtnClass}
-                  title="Realçar texto (marca-texto)"
+                  aria-label="Estilo do parágrafo"
+                  className="h-7 px-2 text-xs font-medium rounded-md bg-transparent hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none max-w-[126px]"
                 >
-                  <Highlighter className="w-4 h-4" />
-                </button>
-                {activePopover === 'highlight' && (
-                  <div className="absolute left-0 top-full mt-1 z-30 p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg flex items-center gap-1.5">
-                    {HIGHLIGHT_COLORS.map((c) => (
-                      <button
-                        key={c.value}
-                        type="button"
-                        title={c.label}
-                        onClick={() => {
-                          execCommand('hiliteColor', c.value);
-                          setActivePopover(null);
-                        }}
-                        className="w-5 h-5 rounded border border-slate-300 dark:border-slate-600 hover:scale-110 transition-transform flex items-center justify-center text-[10px]"
-                        style={{
-                          backgroundColor:
-                            c.value === 'transparent' ? '#ffffff' : c.value,
-                        }}
-                      >
-                        {c.value === 'transparent' ? '×' : ''}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+                  <option value="P" className="bg-white dark:bg-slate-900">
+                    Texto normal
+                  </option>
+                  <option value="H1" className="bg-white dark:bg-slate-900">
+                    Título 1
+                  </option>
+                  <option value="H2" className="bg-white dark:bg-slate-900">
+                    Título 2
+                  </option>
+                  <option value="H3" className="bg-white dark:bg-slate-900">
+                    Título 3
+                  </option>
+                  <option value="BLOCKQUOTE" className="bg-white dark:bg-slate-900">
+                    Citação
+                  </option>
+                </select>
 
-              <div className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-0.5" />
+                <div className="w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
 
-              <button
-                type="button"
-                onClick={() => execCommand('insertUnorderedList')}
-                className={toolbarBtnClass}
-                title="Lista com marcadores"
-              >
-                <List className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => execCommand('insertOrderedList')}
-                className={toolbarBtnClass}
-                title="Lista numerada"
-              >
-                <ListOrdered className="w-4 h-4" />
-              </button>
-
-              <div className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-0.5" />
-
-              <button
-                type="button"
-                onClick={() => setAlignment('left')}
-                className={toolbarBtnClass}
-                title="Alinhar à esquerda"
-              >
-                <AlignLeft className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setAlignment('center')}
-                className={toolbarBtnClass}
-                title="Centralizar"
-              >
-                <AlignCenter className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setAlignment('right')}
-                className={toolbarBtnClass}
-                title="Alinhar à direita"
-              >
-                <AlignRight className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setAlignment('justify')}
-                className={toolbarBtnClass}
-                title="Justificar"
-              >
-                <AlignJustify className="w-4 h-4" />
-              </button>
-
-              <div className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-0.5" />
-
-              {/* Insert Table Menu */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setActivePopover((p) => (p === 'table' ? null : 'table'))
-                  }
-                  className={toolbarBtnClass}
-                  title="Inserir tabela"
+                {/* Font Family */}
+                <select
+                  value={fmt.fontFamily}
+                  onMouseDown={saveCurrentSelection}
+                  onChange={(e) => applyFontFamily(e.target.value)}
+                  aria-label="Fonte"
+                  className="h-7 px-2 text-xs font-medium rounded-md bg-transparent hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none max-w-[118px]"
                 >
-                  <Table2 className="w-4 h-4" />
-                </button>
-                {activePopover === 'table' && (
-                  <div className="absolute left-0 top-full mt-1 z-30 p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg w-44 space-y-1 text-xs">
-                    <p className="px-1.5 py-0.5 font-medium text-slate-500 dark:text-slate-400">
-                      Inserir tabela
-                    </p>
-                    {[
-                      { r: 2, c: 2, label: 'Tabela 2 × 2' },
-                      { r: 3, c: 3, label: 'Tabela 3 × 3' },
-                      { r: 4, c: 4, label: 'Tabela 4 × 4' },
-                      { r: 5, c: 3, label: 'Tabela 5 × 3' },
-                    ].map((opt) => (
-                      <button
-                        key={opt.label}
-                        type="button"
-                        onClick={() => handleInsertTable(opt.r, opt.c)}
-                        className="w-full text-left px-2 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+                  {FONT_FAMILIES.map((font) => (
+                    <option key={font} value={font} className="bg-white dark:bg-slate-900">
+                      {font}
+                    </option>
+                  ))}
+                </select>
 
-              {inTable && (
-                <>
+                <div className="w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
+
+                {/* Google Docs Font Size Stepper (- [11] +) */}
+                <div className="inline-flex items-center gap-0.5">
                   <button
                     type="button"
-                    onClick={handleAddTableRow}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300"
-                    title="Adicionar linha abaixo na tabela atual"
+                    onMouseDown={keepFocus}
+                    onClick={() => applyFontSizePt(fmt.fontSizePt - 1)}
+                    className="w-6 h-6 flex items-center justify-center rounded hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                    title="Diminuir tamanho da fonte"
+                    aria-label="Diminuir fonte"
                   >
-                    <Plus className="w-3 h-3" />
-                    <span>Linha</span>
+                    <Minus className="w-3 h-3" />
                   </button>
+                  <span
+                    className="w-7 h-6 flex items-center justify-center rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-medium text-slate-800 dark:text-slate-100 tabular-nums"
+                    title="Tamanho da fonte (pt)"
+                  >
+                    {fmt.fontSizePt}
+                  </span>
                   <button
                     type="button"
-                    onClick={handleAddTableColumn}
-                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300"
-                    title="Adicionar coluna à direita na tabela atual"
+                    onMouseDown={keepFocus}
+                    onClick={() => applyFontSizePt(fmt.fontSizePt + 1)}
+                    className="w-6 h-6 flex items-center justify-center rounded hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                    title="Aumentar tamanho da fonte"
+                    aria-label="Aumentar fonte"
                   >
                     <Plus className="w-3 h-3" />
-                    <span>Coluna</span>
                   </button>
-                </>
-              )}
+                </div>
 
-              {/* Link Popover */}
-              <div className="relative">
+                <div className="w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
+
+                {/* B / I / U / S */}
                 <button
                   type="button"
-                  onClick={openLinkPopover}
-                  className={toolbarBtnClass}
-                  title="Inserir link"
+                  onMouseDown={keepFocus}
+                  onClick={() => execCommand('bold')}
+                  className={toolBtn(fmt.bold)}
+                  title="Negrito (Ctrl+B)"
                 >
-                  <Link2 className="w-4 h-4" />
+                  <Bold className="w-4 h-4" />
                 </button>
-                {activePopover === 'link' && (
-                  <div className="absolute left-0 top-full mt-1 z-30 p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg w-72 space-y-2 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-slate-800 dark:text-slate-100">
-                        Inserir link
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setActivePopover(null)}
-                        className="text-slate-400 hover:text-slate-600"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
+                <button
+                  type="button"
+                  onMouseDown={keepFocus}
+                  onClick={() => execCommand('italic')}
+                  className={toolBtn(fmt.italic)}
+                  title="Itálico (Ctrl+I)"
+                >
+                  <Italic className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={keepFocus}
+                  onClick={() => execCommand('underline')}
+                  className={toolBtn(fmt.underline)}
+                  title="Sublinhado (Ctrl+U)"
+                >
+                  <Underline className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={keepFocus}
+                  onClick={() => execCommand('strikeThrough')}
+                  className={toolBtn(fmt.strike)}
+                  title="Tachado"
+                >
+                  <Strikethrough className="w-4 h-4" />
+                </button>
+
+                {/* Text Color Popover */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onMouseDown={keepFocus}
+                    onClick={() =>
+                      setActivePopover((p) => (p === 'color' ? null : 'color'))
+                    }
+                    className={toolBtn(activePopover === 'color')}
+                    title="Cor do texto"
+                  >
+                    <Palette className="w-4 h-4" />
+                  </button>
+                  {activePopover === 'color' && (
+                    <div className="absolute left-0 top-full mt-1.5 z-30 p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg flex items-center gap-1.5">
+                      {TEXT_COLORS.map((c) => (
+                        <button
+                          key={c.value}
+                          type="button"
+                          title={c.label}
+                          onMouseDown={keepFocus}
+                          onClick={() => {
+                            execCommand('foreColor', c.value);
+                            setActivePopover(null);
+                          }}
+                          className="w-5 h-5 rounded-full border border-slate-300 dark:border-slate-600 hover:scale-110 transition-transform"
+                          style={{ backgroundColor: c.value }}
+                        />
+                      ))}
                     </div>
-                    <input
-                      type="text"
-                      value={linkLabel}
-                      onChange={(e) => setLinkLabel(e.target.value)}
-                      placeholder="Texto do link"
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                    />
-                    <input
-                      type="url"
-                      value={linkUrl}
-                      onChange={(e) => setLinkUrl(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') confirmInsertLink();
-                      }}
-                      placeholder="https://exemplo.com"
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-mono"
-                    />
+                  )}
+                </div>
+
+                {/* Highlight Color Popover */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onMouseDown={keepFocus}
+                    onClick={() =>
+                      setActivePopover((p) =>
+                        p === 'highlight' ? null : 'highlight'
+                      )
+                    }
+                    className={toolBtn(activePopover === 'highlight')}
+                    title="Cor de destaque (marca-texto)"
+                  >
+                    <Highlighter className="w-4 h-4" />
+                  </button>
+                  {activePopover === 'highlight' && (
+                    <div className="absolute left-0 top-full mt-1.5 z-30 p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg flex items-center gap-1.5">
+                      {HIGHLIGHT_COLORS.map((c) => (
+                        <button
+                          key={c.value}
+                          type="button"
+                          title={c.label}
+                          onMouseDown={keepFocus}
+                          onClick={() => {
+                            execCommand('hiliteColor', c.value);
+                            setActivePopover(null);
+                          }}
+                          className="w-5 h-5 rounded border border-slate-300 dark:border-slate-600 hover:scale-110 transition-transform flex items-center justify-center text-[10px]"
+                          style={{
+                            backgroundColor:
+                              c.value === 'transparent' ? '#ffffff' : c.value,
+                          }}
+                        >
+                          {c.value === 'transparent' ? '×' : ''}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
+
+                {/* Alignment */}
+                <button
+                  type="button"
+                  onMouseDown={keepFocus}
+                  onClick={() => setAlignment('left')}
+                  className={toolBtn(fmt.align === 'left')}
+                  title="Alinhar à esquerda"
+                >
+                  <AlignLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={keepFocus}
+                  onClick={() => setAlignment('center')}
+                  className={toolBtn(fmt.align === 'center')}
+                  title="Centralizar"
+                >
+                  <AlignCenter className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={keepFocus}
+                  onClick={() => setAlignment('right')}
+                  className={toolBtn(fmt.align === 'right')}
+                  title="Alinhar à direita"
+                >
+                  <AlignRight className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={keepFocus}
+                  onClick={() => setAlignment('justify')}
+                  className={toolBtn(fmt.align === 'justify')}
+                  title="Justificar"
+                >
+                  <AlignJustify className="w-4 h-4" />
+                </button>
+
+                <div className="w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
+
+                {/* Paragraph First-Line Indent (1.25cm ABNT/Docs) + Line Spacing */}
+                <button
+                  type="button"
+                  onMouseDown={keepFocus}
+                  onClick={toggleFirstLineParagraphIndent}
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    fmt.firstLineIndent
+                      ? 'bg-[#d3e3fd] text-[#041e49] dark:bg-blue-900/70 dark:text-blue-200'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800'
+                  }`}
+                  title="Recuo de parágrafo na 1ª linha (1,25 cm) — também funciona com a tecla Tab"
+                >
+                  <Pilcrow className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">Parágrafo</span>
+                </button>
+
+                {/* Line Spacing Popover */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onMouseDown={keepFocus}
+                    onClick={() =>
+                      setActivePopover((p) => (p === 'spacing' ? null : 'spacing'))
+                    }
+                    className={`px-2 py-1 text-[11px] font-medium rounded-md tabular-nums transition-colors ${
+                      activePopover === 'spacing'
+                        ? 'bg-[#d3e3fd] text-[#041e49] dark:bg-blue-900/70 dark:text-blue-200'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800'
+                    }`}
+                    title="Espaçamento entre linhas"
+                  >
+                    ↕ {fmt.lineHeight}
+                  </button>
+                  {activePopover === 'spacing' && (
+                    <div className="absolute left-0 top-full mt-1.5 z-30 w-44 p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg text-xs">
+                      <p className="px-2 py-1 text-[11px] font-medium text-slate-400">
+                        Espaçamento entre linhas
+                      </p>
+                      {LINE_HEIGHT_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onMouseDown={keepFocus}
+                          onClick={() => applyLineHeight(opt.value)}
+                          className={`w-full text-left px-2.5 py-1.5 rounded-lg transition-colors ${
+                            fmt.lineHeight === opt.value
+                              ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium'
+                              : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Lists & Block Indent */}
+                <button
+                  type="button"
+                  onMouseDown={keepFocus}
+                  onClick={() => execCommand('insertUnorderedList')}
+                  className={toolBtn()}
+                  title="Lista com marcadores"
+                >
+                  <List className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={keepFocus}
+                  onClick={() => execCommand('insertOrderedList')}
+                  className={toolBtn()}
+                  title="Lista numerada"
+                >
+                  <ListOrdered className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={keepFocus}
+                  onClick={() => stepBlockMarginIndent(-1.25)}
+                  className={toolBtn()}
+                  title="Diminuir recuo (Shift+Tab)"
+                >
+                  <IndentDecrease className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={keepFocus}
+                  onClick={() => stepBlockMarginIndent(1.25)}
+                  className={toolBtn()}
+                  title="Aumentar recuo"
+                >
+                  <IndentIncrease className="w-4 h-4" />
+                </button>
+
+                <div className="w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
+
+                {/* Insert Table Menu */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onMouseDown={saveCurrentSelection}
+                    onClick={() =>
+                      setActivePopover((p) => (p === 'table' ? null : 'table'))
+                    }
+                    className={toolBtn(activePopover === 'table')}
+                    title="Inserir tabela"
+                  >
+                    <Table2 className="w-4 h-4" />
+                  </button>
+                  {activePopover === 'table' && (
+                    <div className="absolute left-0 top-full mt-1.5 z-30 p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg w-44 space-y-1 text-xs">
+                      <p className="px-1.5 py-0.5 font-medium text-slate-500 dark:text-slate-400">
+                        Inserir tabela
+                      </p>
+                      {[
+                        { r: 2, c: 2, label: 'Tabela 2 × 2' },
+                        { r: 3, c: 3, label: 'Tabela 3 × 3' },
+                        { r: 4, c: 4, label: 'Tabela 4 × 4' },
+                        { r: 5, c: 3, label: 'Tabela 5 × 3' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          onClick={() => handleInsertTable(opt.r, opt.c)}
+                          className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {fmt.inTable && (
+                  <>
                     <button
                       type="button"
-                      onClick={confirmInsertLink}
-                      className="w-full py-1.5 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium"
+                      onMouseDown={keepFocus}
+                      onClick={handleAddTableRow}
+                      className="inline-flex items-center gap-0.5 px-2 py-1 text-[11px] font-medium rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300"
+                      title="Adicionar linha abaixo na tabela"
                     >
-                      Aplicar link
+                      <Plus className="w-3 h-3" />
+                      <span>Linha</span>
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={keepFocus}
+                      onClick={handleAddTableColumn}
+                      className="inline-flex items-center gap-0.5 px-2 py-1 text-[11px] font-medium rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300"
+                      title="Adicionar coluna à direita na tabela"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Coluna</span>
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={keepFocus}
+                      onClick={handleRemoveTableRow}
+                      className="p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-md"
+                      title="Remover linha atual da tabela"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
+
+                {/* Link Popover */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onMouseDown={keepFocus}
+                    onClick={openLinkPopover}
+                    className={toolBtn(activePopover === 'link')}
+                    title="Inserir link"
+                  >
+                    <Link2 className="w-4 h-4" />
+                  </button>
+                  {activePopover === 'link' && (
+                    <div className="absolute left-0 top-full mt-1.5 z-30 p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg w-72 space-y-2 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-800 dark:text-slate-100">
+                          Inserir link
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setActivePopover(null)}
+                          className="text-slate-400 hover:text-slate-600"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={linkLabel}
+                        onChange={(e) => setLinkLabel(e.target.value)}
+                        placeholder="Texto do link"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                      />
+                      <input
+                        type="url"
+                        value={linkUrl}
+                        onChange={(e) => setLinkUrl(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') confirmInsertLink();
+                        }}
+                        placeholder="https://exemplo.com"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-mono"
+                      />
+                      <button
+                        type="button"
+                        onClick={confirmInsertLink}
+                        className="w-full py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium"
+                      >
+                        Aplicar link
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <input
+                  ref={imageInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  onChange={(e) => void handleInsertImageFile(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onMouseDown={saveCurrentSelection}
+                  onClick={() => imageInputRef.current?.click()}
+                  className={toolBtn()}
+                  title="Inserir imagem local no documento"
+                >
+                  <ImagePlus className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onMouseDown={keepFocus}
+                  onClick={() => execCommand('removeFormat')}
+                  className={toolBtn()}
+                  title="Limpar formatação"
+                >
+                  <RemoveFormatting className="w-4 h-4" />
+                </button>
+              </>
+            )}
+
+            <div className="ml-auto flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setShowOutline((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg transition-colors ${
+                  showOutline
+                    ? 'bg-[#d3e3fd] text-[#041e49] dark:bg-blue-900/70 dark:text-blue-200'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                }`}
+                title="Mostrar/ocultar estrutura de tópicos"
+              >
+                <ListTree className="w-3.5 h-3.5" />
+                <span className="hidden 2xl:inline">Estrutura</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowRuler((v) => !v)}
+                className={`hidden sm:inline-flex items-center px-2 py-1 text-[11px] font-medium rounded-lg transition-colors ${
+                  showRuler
+                    ? 'bg-[#d3e3fd] text-[#041e49] dark:bg-blue-900/70 dark:text-blue-200'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                }`}
+                title="Mostrar/ocultar régua horizontal"
+              >
+                Régua
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowFindBar((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg transition-colors ${
+                  showFindBar
+                    ? 'bg-[#d3e3fd] text-[#041e49] dark:bg-blue-900/70 dark:text-blue-200'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                }`}
+                title="Localizar e substituir (Ctrl+F)"
+              >
+                <Search className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFocusMode((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg transition-colors ${
+                  focusMode
+                    ? 'bg-[#d3e3fd] text-[#041e49] dark:bg-blue-900/70 dark:text-blue-200'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                }`}
+                title="Alternar modo foco"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+              </button>
+
+              {/* Export dropdown */}
+              <div className="relative">
+                <button
+                  type="button"
+                  disabled={loading || exportingPdf}
+                  onClick={() =>
+                    setActivePopover((p) => (p === 'export' ? null : 'export'))
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 whitespace-nowrap"
+                >
+                  {exportingPdf ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileDown className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                  )}
+                  <span>Exportar</span>
+                </button>
+                {activePopover === 'export' && (
+                  <div className="absolute right-0 top-full mt-1.5 z-30 w-48 p-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg text-xs space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleExportPdf()}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                    >
+                      <FileDown className="w-3.5 h-3.5 text-red-600" />
+                      <span>PDF (A4 paginado)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportHtmlOrTxt('html')}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                    >
+                      <FileCode2 className="w-3.5 h-3.5 text-blue-600" />
+                      <span>Página Web (.html)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleExportHtmlOrTxt('txt')}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Texto puro (.txt)</span>
                     </button>
                   </div>
                 )}
               </div>
-
-              <input
-                ref={imageInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                onChange={(e) => void handleInsertImageFile(e)}
-                className="hidden"
-              />
-              <button
-                type="button"
-                onClick={() => imageInputRef.current?.click()}
-                className={toolbarBtnClass}
-                title="Inserir imagem local no documento"
-              >
-                <ImagePlus className="w-4 h-4" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => execCommand('insertHorizontalRule')}
-                className={toolbarBtnClass}
-                title="Inserir separador"
-              >
-                <Minus className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => execCommand('removeFormat')}
-                className={toolbarBtnClass}
-                title="Limpar formatação"
-              >
-                <RemoveFormatting className="w-4 h-4" />
-              </button>
-            </>
-          )}
-
-          <div className="ml-auto flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setShowOutline((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border transition-colors ${
-                showOutline
-                  ? 'border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-              title="Mostrar/ocultar sumário de títulos"
-            >
-              <ListTree className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Sumário</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowFindBar((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border transition-colors ${
-                showFindBar
-                  ? 'border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-              title="Localizar e substituir (Ctrl+F)"
-            >
-              <Search className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Localizar</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setFocusMode((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border transition-colors ${
-                focusMode
-                  ? 'border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-              title="Alternar modo leitura sem distrações"
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">
-                {focusMode ? 'Editar' : 'Foco'}
-              </span>
-            </button>
-
-            <select
-              value={zoomPct}
-              onChange={(e) =>
-                setZoomPct(Number(e.target.value) as (typeof ZOOM_LEVELS)[number])
-              }
-              aria-label="Zoom do documento"
-              className="px-2 py-1 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 tabular-nums"
-            >
-              {ZOOM_LEVELS.map((z) => (
-                <option key={z} value={z}>
-                  {z}%
-                </option>
-              ))}
-            </select>
-
-            {/* Export dropdown */}
-            <div className="relative">
-              <button
-                type="button"
-                disabled={loading || exportingPdf}
-                onClick={() =>
-                  setActivePopover((p) => (p === 'export' ? null : 'export'))
-                }
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
-              >
-                {exportingPdf ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <FileDown className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
-                )}
-                <span>Exportar</span>
-              </button>
-              {activePopover === 'export' && (
-                <div className="absolute right-0 top-full mt-1 z-30 w-48 p-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg text-xs space-y-0.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleExportPdf()}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
-                  >
-                    <FileDown className="w-3.5 h-3.5 text-red-600" />
-                    <span>PDF (A4 paginado)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleExportHtmlOrTxt('html')}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
-                  >
-                    <FileCode2 className="w-3.5 h-3.5 text-blue-600" />
-                    <span>Página Web (.html)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleExportHtmlOrTxt('txt')}
-                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
-                  >
-                    <FileText className="w-3.5 h-3.5 text-slate-500" />
-                    <span>Texto puro (.txt)</span>
-                  </button>
-                </div>
-              )}
             </div>
           </div>
         </div>
 
+        {/* Google Docs Horizontal Ruler (cm) */}
+        {showRuler && !focusMode && !loading && (
+          <div className="hidden sm:flex items-center justify-center bg-white dark:bg-slate-900 border-b border-slate-200/90 dark:border-slate-800 h-6 select-none overflow-hidden shrink-0">
+            <div
+              className="relative h-full flex items-center text-[9px] font-mono text-slate-400 dark:text-slate-500"
+              style={{ width: `${pageWidthPx}px` }}
+            >
+              {/* Shaded left/right page margins */}
+              <div className="absolute inset-y-0 left-0 w-[72px] bg-slate-100 dark:bg-slate-800/80 border-r border-slate-200 dark:border-slate-700" />
+              <div className="absolute inset-y-0 right-0 w-[72px] bg-slate-100 dark:bg-slate-800/80 border-l border-slate-200 dark:border-slate-700" />
+              {/* First-line indent indicator triangle */}
+              <div
+                className="absolute top-0.5 w-2.5 h-1.5 bg-blue-500 rounded-xs transition-all"
+                style={{
+                  left: fmt.firstLineIndent ? `${72 + 44}px` : '72px',
+                }}
+                title={
+                  fmt.firstLineIndent
+                    ? 'Recuo de 1ª linha ativo (1,25 cm)'
+                    : 'Sem recuo de 1ª linha (pressione Tab ou clique em Parágrafo)'
+                }
+              />
+              <div className="relative z-10 w-full flex justify-between px-[72px]">
+                {Array.from({ length: 17 }, (_, cm) => (
+                  <div key={cm} className="flex flex-col items-center">
+                    <span>{cm}</span>
+                    <span className="w-px h-1.5 bg-slate-300 dark:bg-slate-600" />
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Find & Replace Bar */}
         {showFindBar && (
-          <div className="flex flex-wrap items-center gap-2 px-4 py-2 bg-slate-50 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 text-xs shrink-0">
+          <div className="flex flex-wrap items-center gap-2 px-4 py-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-xs shrink-0">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
@@ -1724,7 +2571,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 onChange={(e) => setFindQuery(e.target.value)}
                 placeholder="Localizar no documento..."
                 autoFocus
-                className="w-48 pl-8 pr-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                className="w-48 pl-8 pr-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100"
               />
             </div>
             <span className="text-slate-500 dark:text-slate-400 tabular-nums min-w-[78px]">
@@ -1739,14 +2586,14 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 value={replaceQuery}
                 onChange={(e) => setReplaceQuery(e.target.value)}
                 placeholder="Substituir por..."
-                className="w-44 pl-8 pr-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                className="w-44 pl-8 pr-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100"
               />
             </div>
             <button
               type="button"
               disabled={findCount === 0}
               onClick={() => replaceInEditorTextNodes(false)}
-              className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40"
+              className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40"
             >
               Substituir 1ª
             </button>
@@ -1754,7 +2601,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
               type="button"
               disabled={findCount === 0}
               onClick={() => replaceInEditorTextNodes(true)}
-              className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium disabled:opacity-40"
+              className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium disabled:opacity-40"
             >
               Substituir todas
             </button>
@@ -1775,16 +2622,16 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
           </div>
         )}
 
-        {/* Main Workspace: Outline + Paper Canvas */}
+        {/* Main Workspace: Google Docs Left Document Outline + A4 Paper Sheet */}
         <div className="flex-1 flex min-h-0 overflow-hidden">
-          {showOutline && !loading && (
-            <aside className="hidden lg:flex flex-col w-56 shrink-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 overflow-y-auto p-3">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2 px-1">
-                Sumário ({outline.length})
+          {showOutline && !focusMode && !loading && (
+            <aside className="hidden lg:flex flex-col w-56 shrink-0 bg-[#f9fbfd] dark:bg-slate-950 border-r border-slate-200/80 dark:border-slate-800 overflow-y-auto p-3.5">
+              <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2 px-1">
+                Estrutura do documento
               </div>
               {outline.length === 0 ? (
-                <p className="text-xs text-slate-400 px-1 leading-relaxed">
-                  Use H1, H2 ou H3 para gerar a navegação automática do documento.
+                <p className="text-xs text-slate-400 dark:text-slate-500 px-1 leading-relaxed">
+                  Os títulos (Título 1, 2 ou 3) adicionados ao documento aparecerão aqui.
                 </p>
               ) : (
                 <nav className="space-y-0.5">
@@ -1793,8 +2640,8 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                       key={`${item.index}-${item.text}`}
                       type="button"
                       onClick={() => scrollToHeading(item.index)}
-                      className="w-full text-left py-1.5 px-2 rounded-md text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white truncate transition-colors"
-                      style={{ paddingLeft: `${(item.level - 1) * 10 + 8}px` }}
+                      className="w-full text-left py-1.5 px-2 rounded-lg text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white truncate transition-colors"
+                      style={{ paddingLeft: `${(item.level - 1) * 12 + 8}px` }}
                       title={item.text}
                     >
                       {item.text}
@@ -1805,17 +2652,26 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
             </aside>
           )}
 
-          {/* Document paper canvas */}
-          <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6">
+          {/* Document A4 Paper Canvas */}
+          <div
+            className="flex-1 overflow-y-auto px-4 sm:px-8 py-6"
+            onClick={(e) => {
+              // Clicking the paper desk outside the text focuses the editor cleanly
+              if (e.target === e.currentTarget) {
+                editorRef.current?.focus();
+              }
+            }}
+          >
             <div
-              className="mx-auto min-h-[calc(100%-1rem)] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-8 sm:px-14 py-10 transition-all"
+              className="mx-auto min-h-[1056px] bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.08),0_4px_16px_rgba(15,23,42,0.04)] rounded-[2px] px-10 sm:px-[72px] py-12 sm:py-[72px] transition-all"
               style={{
-                maxWidth: `${Math.round((820 * zoomPct) / 100)}px`,
+                width: '100%',
+                maxWidth: `${pageWidthPx}px`,
                 fontSize: `${zoomPct}%`,
               }}
             >
               {loading ? (
-                <div className="flex flex-col items-center justify-center py-24 gap-2 text-sm text-slate-500 dark:text-slate-400">
+                <div className="flex flex-col items-center justify-center py-28 gap-2 text-sm text-slate-500 dark:text-slate-400">
                   <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
                   <span>Carregando documento Word...</span>
                 </div>
@@ -1825,13 +2681,29 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 ref={editorRef}
                 contentEditable={!loading}
                 suppressContentEditableWarning
-                onKeyUp={checkCursorContext}
-                onMouseUp={checkCursorContext}
+                onFocus={() => {
+                  try {
+                    document.execCommand('defaultParagraphSeparator', false, 'p');
+                  } catch {
+                    // Ignore
+                  }
+                  if (editorRef.current) {
+                    ensureParagraphWrapper(editorRef.current);
+                  }
+                  syncFormattingState();
+                }}
+                onKeyDown={handleEditorKeyDown}
+                onPaste={handleEditorPaste}
+                onKeyUp={syncFormattingState}
+                onMouseUp={syncFormattingState}
                 onInput={() => {
+                  if (editorRef.current) {
+                    ensureParagraphWrapper(editorRef.current);
+                  }
                   onDirtyChange(true);
                   updateDocumentStats();
                 }}
-                className={`ld-prose text-slate-900 dark:text-slate-100 outline-none min-h-[520px] ${
+                className={`ld-prose text-slate-900 dark:text-slate-100 outline-none min-h-[820px] ${
                   loading ? 'hidden' : 'block'
                 }`}
                 aria-label="Editor de documento Word"
@@ -1842,16 +2714,18 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
         {/* Compact Status Bar */}
         <div className="flex items-center justify-between px-4 py-1.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             <span>{wordCount} palavras</span>
             <span aria-hidden="true">·</span>
             <span>{charCount} caracteres</span>
             <span aria-hidden="true" className="hidden sm:inline">·</span>
-            <span className="hidden sm:inline">{paragraphCount} blocos</span>
+            <span className="hidden sm:inline">{paragraphCount} parágrafos</span>
           </div>
           <div className="flex items-center gap-3">
             <span>~{readingMinutes} min de leitura</span>
-            <span className="hidden sm:inline text-slate-400">Ctrl+F buscar · Ctrl+S salvar</span>
+            <span className="hidden md:inline text-slate-400">
+              Tab: recuo de parágrafo · Enter: novo parágrafo · Ctrl+S salvar
+            </span>
           </div>
         </div>
       </div>

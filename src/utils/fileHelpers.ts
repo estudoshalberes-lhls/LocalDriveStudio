@@ -177,6 +177,9 @@ export function sanitizeHtmlContent(rawHtml: string): string {
 
 const SAFE_COLOR_RE = /^(?:#[0-9a-f]{3,6}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(?:0|1|0?\.\d+)\s*\)|transparent)$/i;
 const SAFE_ALIGN_RE = /^(?:left|center|right|justify)$/i;
+const SAFE_LENGTH_RE = /^-?\d+(?:\.\d+)?(?:px|pt|em|rem|cm|mm|%)$/i;
+const SAFE_LINE_HEIGHT_RE = /^(?:\d+(?:\.\d+)?(?:px|pt|em|rem|%)?|normal)$/i;
+const SAFE_FONT_FAMILY_RE = /^[a-z0-9\s,"'\-]+$/i;
 
 export function sanitizeDocxHtml(rawHtml: string): string {
   const clean = DOMPurify.sanitize(rawHtml, {
@@ -190,7 +193,7 @@ export function sanitizeDocxHtml(rawHtml: string): string {
       'onfocus',
       'onblur',
     ],
-    ADD_ATTR: ['data-align', 'data-width', 'data-height', 'target', 'rel'],
+    ADD_ATTR: ['data-align', 'data-width', 'data-height', 'data-indent', 'target', 'rel'],
     ALLOWED_URI_REGEXP:
       /^(?:(?:https?|mailto):|data:image\/(?:png|jpeg|jpg|webp|gif);base64,|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
   });
@@ -207,6 +210,30 @@ export function sanitizeDocxHtml(rawHtml: string): string {
     if (bg && SAFE_COLOR_RE.test(bg)) kept.push(`background-color:${bg}`);
     const align = htmlEl.style.textAlign?.trim();
     if (align && SAFE_ALIGN_RE.test(align)) kept.push(`text-align:${align}`);
+    const textIndent = htmlEl.style.textIndent?.trim();
+    if (textIndent && SAFE_LENGTH_RE.test(textIndent)) {
+      kept.push(`text-indent:${textIndent}`);
+    }
+    const marginLeft = htmlEl.style.marginLeft?.trim();
+    if (marginLeft && SAFE_LENGTH_RE.test(marginLeft)) {
+      kept.push(`margin-left:${marginLeft}`);
+    }
+    const paddingLeft = htmlEl.style.paddingLeft?.trim();
+    if (paddingLeft && SAFE_LENGTH_RE.test(paddingLeft)) {
+      kept.push(`padding-left:${paddingLeft}`);
+    }
+    const lineHeight = htmlEl.style.lineHeight?.trim();
+    if (lineHeight && SAFE_LINE_HEIGHT_RE.test(lineHeight)) {
+      kept.push(`line-height:${lineHeight}`);
+    }
+    const fontSize = htmlEl.style.fontSize?.trim();
+    if (fontSize && SAFE_LENGTH_RE.test(fontSize)) {
+      kept.push(`font-size:${fontSize}`);
+    }
+    const fontFamily = htmlEl.style.fontFamily?.trim();
+    if (fontFamily && SAFE_FONT_FAMILY_RE.test(fontFamily)) {
+      kept.push(`font-family:${fontFamily}`);
+    }
     if (htmlEl.tagName.toLowerCase() === 'img') {
       kept.push('max-width:100%', 'height:auto');
     }
