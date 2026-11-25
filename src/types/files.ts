@@ -19,6 +19,8 @@ export type SidebarSection = 'drive' | 'recent' | 'favorites';
 
 export type ViewMode = 'list' | 'grid';
 
+export type ListDensity = 'comfortable' | 'compact';
+
 export type SortField = 'name' | 'category' | 'size' | 'lastModified';
 
 export type SortDirection = 'asc' | 'desc';
@@ -113,6 +115,8 @@ export interface WorkspacePreferences {
   viewMode: ViewMode;
   sortField: SortField;
   sortDirection: SortDirection;
+  density: ListDensity;
+  sidebarCollapsed: boolean;
 }
 
 export interface ToastAction {

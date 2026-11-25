@@ -23,6 +23,8 @@ const DEFAULT_PREFS: WorkspacePreferences = {
   viewMode: 'list',
   sortField: 'name',
   sortDirection: 'asc',
+  density: 'comfortable',
+  sidebarCollapsed: false,
 };
 
 function openDatabase(): Promise<IDBDatabase> {

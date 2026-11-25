@@ -8,7 +8,9 @@ import {
 } from 'react';
 import {
   Archive,
+  ArrowDown,
   ArrowDownAZ,
+  ArrowUp,
   ArrowUpAZ,
   Check,
   ChevronRight,
@@ -32,6 +34,8 @@ import {
   PanelRight,
   Pencil,
   RefreshCw,
+  Rows2,
+  Rows3,
   ShieldAlert,
   Star,
   TextCursorInput,
@@ -50,6 +54,7 @@ import type {
   FileAnnotationMeta,
   FileTag,
   FilterCategory,
+  ListDensity,
   LocalEntry,
   PermissionMode,
   SearchMode,
@@ -57,8 +62,9 @@ import type {
   SortDirection,
   SortField,
   ViewMode,
+  WorkspaceRecord,
 } from '../types/files';
-import { isImageExtension } from '../utils/fileHelpers';
+import { formatBytes, isImageExtension } from '../utils/fileHelpers';
 import { FileExplorerItem } from './FileExplorerItem';
 
 export interface FileExplorerProps {
@@ -78,8 +84,10 @@ export interface FileExplorerProps {
   permissionMode: PermissionMode;
   fsApiSupported: boolean;
   viewMode: ViewMode;
+  density: ListDensity;
   sortField: SortField;
   sortDirection: SortDirection;
+  workspaces: WorkspaceRecord[];
   favorites: Set<string>;
   selectedPaths: Set<string>;
   focusedEntryPath: string | null;
@@ -115,10 +123,13 @@ export interface FileExplorerProps {
   onImportExternalFiles: (files: File[]) => Promise<void>;
   transferringPath: string | null;
   onChangeViewMode: (mode: ViewMode) => void;
+  onChangeDensity: (density: ListDensity) => void;
   onChangeSortField: (field: SortField) => void;
   onToggleSortDirection: () => void;
+  onColumnSort: (field: SortField) => void;
   onRefresh: () => void;
   onConnectFolder: () => void;
+  onSelectWorkspace: (ws: WorkspaceRecord) => void;
   onFallbackFolder: () => void;
   onFallbackFiles: () => void;
   onReauthorize: () => void;
@@ -149,6 +160,7 @@ function computeGridCols(width: number): number {
 }
 
 interface SharedVirtualRowData {
+  density: ListDensity;
   favorites: Set<string>;
   selectedPaths: Set<string>;
   focusedEntryPath: string | null;
@@ -165,6 +177,7 @@ interface SharedVirtualRowData {
   contentHitMap: Map<string, ContentSearchHit>;
   openMenuPath: string | null;
   onItemClick: (e: React.MouseEvent, entry: LocalEntry) => void;
+  onContextMenu: (e: React.MouseEvent, entry: LocalEntry) => void;
   onOpenEntry: (entry: LocalEntry) => void;
   onToggleSelect: (
     entry: LocalEntry,
@@ -206,6 +219,7 @@ function VirtualizedListRow({
   index,
   style,
   entries,
+  density,
   favorites,
   selectedPaths,
   focusedEntryPath,
@@ -221,6 +235,7 @@ function VirtualizedListRow({
   contentHitMap,
   openMenuPath,
   onItemClick,
+  onContextMenu,
   onOpenEntry,
   onToggleSelect,
   onFocusEntry,
@@ -245,6 +260,7 @@ function VirtualizedListRow({
       <FileExplorerItem
         entry={entry}
         variant="list"
+        density={density}
         isFavorite={favorites.has(entry.path)}
         isSelected={selectedPaths.has(entry.path)}
         isFocused={focusedEntryPath === entry.path}
@@ -259,6 +275,7 @@ function VirtualizedListRow({
         tagById={tagById}
         contentHit={contentHit}
         onItemClick={onItemClick}
+        onContextMenu={onContextMenu}
         onOpenEntry={onOpenEntry}
         onToggleSelect={onToggleSelect}
         onFocusEntry={onFocusEntry}
@@ -280,6 +297,7 @@ function VirtualizedGridRow({
   style,
   rows,
   gridCols,
+  density,
   favorites,
   selectedPaths,
   focusedEntryPath,
@@ -296,6 +314,7 @@ function VirtualizedGridRow({
   contentHitMap,
   openMenuPath,
   onItemClick,
+  onContextMenu,
   onOpenEntry,
   onToggleSelect,
   onFocusEntry,
@@ -311,15 +330,16 @@ function VirtualizedGridRow({
   if (!row) return null;
 
   const colsClass = GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4';
+  const compact = density === 'compact';
 
   if (row.type === 'section-header') {
     return (
       <div
         {...ariaAttributes}
         style={style}
-        className={`flex items-end pb-2 ${row.isSecond ? 'pt-4' : 'pt-1'}`}
+        className={`flex items-end pb-1.5 ${row.isSecond ? 'pt-3.5' : 'pt-1'}`}
       >
-        <h2 className="text-xs font-medium text-slate-500 dark:text-slate-400">
+        <h2 className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
           {row.title} ({row.count})
         </h2>
       </div>
@@ -328,13 +348,20 @@ function VirtualizedGridRow({
 
   if (row.type === 'folder-row') {
     return (
-      <div {...ariaAttributes} style={style} className="pb-3">
-        <div className={`grid ${colsClass} gap-3 h-full`}>
+      <div
+        {...ariaAttributes}
+        style={style}
+        className={compact ? 'pb-2.5' : 'pb-3'}
+      >
+        <div
+          className={`grid ${colsClass} ${compact ? 'gap-2.5' : 'gap-3'} h-full`}
+        >
           {row.items.map((folder) => (
             <FileExplorerItem
               key={folder.path}
               entry={folder}
               variant="grid-folder"
+              density={density}
               isFavorite={false}
               isSelected={selectedPaths.has(folder.path)}
               isFocused={detailsOpen && focusedEntryPath === folder.path}
@@ -348,6 +375,7 @@ function VirtualizedGridRow({
               entryMeta={annotationsMap[folder.path]}
               tagById={tagById}
               onItemClick={onItemClick}
+              onContextMenu={onContextMenu}
               onOpenEntry={onOpenEntry}
               onToggleSelect={onToggleSelect}
               onFocusEntry={onFocusEntry}
@@ -367,8 +395,14 @@ function VirtualizedGridRow({
 
   // row.type === 'file-row'
   return (
-    <div {...ariaAttributes} style={style} className="pb-3.5">
-      <div className={`grid ${colsClass} gap-3.5 h-full`}>
+    <div
+      {...ariaAttributes}
+      style={style}
+      className={compact ? 'pb-2.5' : 'pb-3.5'}
+    >
+      <div
+        className={`grid ${colsClass} ${compact ? 'gap-2.5' : 'gap-3.5'} h-full`}
+      >
         {row.items.map((file) => {
           const contentHit =
             searchMode === 'content' ? contentHitMap.get(file.path) : undefined;
@@ -377,6 +411,7 @@ function VirtualizedGridRow({
               key={file.path}
               entry={file}
               variant="grid-file"
+              density={density}
               isFavorite={favorites.has(file.path)}
               isSelected={selectedPaths.has(file.path)}
               isFocused={focusedEntryPath === file.path}
@@ -391,6 +426,7 @@ function VirtualizedGridRow({
               tagById={tagById}
               contentHit={contentHit}
               onItemClick={onItemClick}
+              onContextMenu={onContextMenu}
               onOpenEntry={onOpenEntry}
               onToggleSelect={onToggleSelect}
               onFocusEntry={onFocusEntry}
@@ -432,8 +468,10 @@ export const FileExplorer = memo(function FileExplorer({
   permissionMode,
   fsApiSupported,
   viewMode,
+  density,
   sortField,
   sortDirection,
+  workspaces,
   favorites,
   selectedPaths,
   focusedEntryPath,
@@ -462,10 +500,13 @@ export const FileExplorer = memo(function FileExplorer({
   onImportExternalFiles,
   transferringPath,
   onChangeViewMode,
+  onChangeDensity,
   onChangeSortField,
   onToggleSortDirection,
+  onColumnSort,
   onRefresh,
   onConnectFolder,
+  onSelectWorkspace,
   onFallbackFolder,
   onFallbackFiles,
   onReauthorize,
@@ -525,7 +566,7 @@ export const FileExplorer = memo(function FileExplorer({
     return () => ro.disconnect();
   }, [permissionMode]);
 
-  // Close floating menu on outside click, Escape, or window resize
+  // Close floating menu on outside click, right-click elsewhere, Escape, or window resize
   useEffect(() => {
     if (!floatingMenu) return;
     const close = () => setFloatingMenu(null);
@@ -533,10 +574,12 @@ export const FileExplorer = memo(function FileExplorer({
       if (e.key === 'Escape') close();
     };
     document.addEventListener('click', close);
+    document.addEventListener('contextmenu', close);
     window.addEventListener('keydown', onKey);
     window.addEventListener('resize', close);
     return () => {
       document.removeEventListener('click', close);
+      document.removeEventListener('contextmenu', close);
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', close);
     };
@@ -556,18 +599,29 @@ export const FileExplorer = memo(function FileExplorer({
     [currentPath]
   );
 
-  const { folders, files } = useMemo(() => {
+  const { folders, files, totalFileBytes, selectedBytes } = useMemo(() => {
     const fDirs: LocalEntry[] = [];
     const fFiles: LocalEntry[] = [];
+    let bytes = 0;
+    let selBytes = 0;
     for (const item of entries) {
       if (item.kind === 'directory') {
         fDirs.push(item);
       } else {
         fFiles.push(item);
+        bytes += item.size;
+        if (selectedPaths.has(item.path)) {
+          selBytes += item.size;
+        }
       }
     }
-    return { folders: fDirs, files: fFiles };
-  }, [entries]);
+    return {
+      folders: fDirs,
+      files: fFiles,
+      totalFileBytes: bytes,
+      selectedBytes: selBytes,
+    };
+  }, [entries, selectedPaths]);
 
   const isGlobalQuery = useMemo(
     () =>
@@ -807,8 +861,8 @@ export const FileExplorer = memo(function FileExplorer({
       setFloatingMenu((curr) => {
         if (curr?.entry.path === entry.path) return null;
         const rect = buttonEl.getBoundingClientRect();
-        const menuWidth = 196;
-        const estimatedHeight = entry.kind === 'file' ? 285 : 170;
+        const menuWidth = 204;
+        const estimatedHeight = entry.kind === 'file' ? 290 : 175;
         const left = Math.max(
           8,
           Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8)
@@ -822,6 +876,26 @@ export const FileExplorer = memo(function FileExplorer({
       });
     },
     []
+  );
+
+  const handleItemContextMenu = useCallback(
+    (e: React.MouseEvent, entry: LocalEntry) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onFocusEntry(entry);
+      const menuWidth = 204;
+      const estimatedHeight = entry.kind === 'file' ? 290 : 175;
+      const left = Math.max(
+        8,
+        Math.min(e.clientX, window.innerWidth - menuWidth - 8)
+      );
+      const top = Math.max(
+        8,
+        Math.min(e.clientY, window.innerHeight - estimatedHeight - 8)
+      );
+      setFloatingMenu({ entry, top, left });
+    },
+    [onFocusEntry]
   );
 
   // External OS file drag-and-drop handlers
@@ -884,6 +958,7 @@ export const FileExplorer = memo(function FileExplorer({
   // Memoized react-window rowProps & sizing helpers
   const sharedRowData = useMemo<SharedVirtualRowData>(
     () => ({
+      density,
       favorites,
       selectedPaths,
       focusedEntryPath,
@@ -900,6 +975,7 @@ export const FileExplorer = memo(function FileExplorer({
       contentHitMap,
       openMenuPath: floatingMenu?.entry.path ?? null,
       onItemClick: handleItemClick,
+      onContextMenu: handleItemContextMenu,
       onOpenEntry,
       onToggleSelect: onToggleSelectEntry,
       onFocusEntry,
@@ -915,6 +991,7 @@ export const FileExplorer = memo(function FileExplorer({
       annotationsMap,
       canMutate,
       contentHitMap,
+      density,
       detailsOpen,
       draggedPathSet,
       dropTarget?.path,
@@ -924,6 +1001,7 @@ export const FileExplorer = memo(function FileExplorer({
       handleDragEnd,
       handleDragStart,
       handleItemClick,
+      handleItemContextMenu,
       handleOpenMenu,
       handleTargetDragLeave,
       handleTargetDragOver,
@@ -953,11 +1031,13 @@ export const FileExplorer = memo(function FileExplorer({
 
   const getListRowHeight = useCallback(
     (index: number, data: ListRowData) => {
+      const compact = data.density === 'compact';
       const entry = data.entries[index];
-      if (!entry) return 44;
+      if (!entry) return compact ? 36 : 44;
       const hasHit =
         data.searchMode === 'content' && data.contentHitMap.has(entry.path);
       const hasSubPath = data.isGlobalQuery && Boolean(entry.parentPath);
+      if (compact) return hasHit || hasSubPath ? 50 : 36;
       return hasHit || hasSubPath ? 58 : 44;
     },
     []
@@ -971,11 +1051,16 @@ export const FileExplorer = memo(function FileExplorer({
 
   const getGridRowHeight = useCallback(
     (index: number, data: GridRowData) => {
+      const compact = data.density === 'compact';
       const row = data.rows[index];
-      if (!row) return 68;
-      if (row.type === 'section-header') return row.isSecond ? 44 : 32;
-      if (row.type === 'folder-row') return 66;
-      if (row.hasImage) return row.hasHit ? 268 : 248;
+      if (!row) return compact ? 56 : 66;
+      if (row.type === 'section-header') return row.isSecond ? 40 : 30;
+      if (row.type === 'folder-row') return compact ? 56 : 66;
+      if (row.hasImage) {
+        if (compact) return row.hasHit ? 244 : 224;
+        return row.hasHit ? 268 : 248;
+      }
+      if (compact) return row.hasHit ? 134 : 114;
       return row.hasHit ? 148 : 126;
     },
     []
@@ -1044,8 +1129,40 @@ export const FileExplorer = memo(function FileExplorer({
             )}
           </div>
 
+          {/* Quick reconnect cards for previously connected local workspaces */}
+          {workspaces.length > 0 && (
+            <div className="mt-10 pt-8 border-t border-slate-200 dark:border-slate-800">
+              <h2 className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Pastas conectadas recentemente
+              </h2>
+              <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {workspaces.slice(0, 6).map((ws) => (
+                  <button
+                    key={ws.id}
+                    type="button"
+                    onClick={() => onSelectWorkspace(ws)}
+                    className="group flex items-center gap-3 p-3.5 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-blue-300 dark:hover:border-blue-700 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors text-left"
+                  >
+                    <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                      <HardDrive className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                        {ws.name}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Clique para reconectar
+                      </p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 shrink-0 transition-colors" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Supported formats overview */}
-          <div className="mt-14 pt-10 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+          <div className="mt-12 pt-10 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
             <div>
               <FileText className="w-5 h-5 text-blue-600 dark:text-blue-400" />
               <h2 className="mt-3 text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -1298,6 +1415,39 @@ export const FileExplorer = memo(function FileExplorer({
           <div
             className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800"
             role="group"
+            aria-label="Densidade da lista"
+          >
+            <button
+              type="button"
+              onClick={() => onChangeDensity('comfortable')}
+              className={`p-1.5 rounded-md transition-colors ${
+                density === 'comfortable'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+              title="Densidade confortável"
+              aria-label="Densidade confortável"
+            >
+              <Rows2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeDensity('compact')}
+              className={`p-1.5 rounded-md transition-colors ${
+                density === 'compact'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+              title="Densidade compacta"
+              aria-label="Densidade compacta"
+            >
+              <Rows3 className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div
+            className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800"
+            role="group"
             aria-label="Modo de visualização"
           >
             <button
@@ -1519,8 +1669,8 @@ export const FileExplorer = memo(function FileExplorer({
         ) : viewMode === 'list' ? (
           /* VIRTUALIZED LIST VIEW */
           <div className="flex-1 min-h-0 flex flex-col">
-            {/* Sticky column header aligned with virtualized rows */}
-            <div className="flex items-center border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400 py-2.5 shrink-0 select-none">
+            {/* Sticky clickable sortable column header aligned with virtualized rows */}
+            <div className="flex items-center border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400 py-2 shrink-0 select-none">
               <div className="pl-2 pr-1 w-9 shrink-0">
                 <button
                   type="button"
@@ -1539,13 +1689,81 @@ export const FileExplorer = memo(function FileExplorer({
                   {allSelected && <Check className="w-3 h-3" />}
                 </button>
               </div>
-              <div className="flex-1 min-w-0 pl-2 pr-4">Nome</div>
-              <div className="w-36 px-3 hidden md:block shrink-0">Tipo</div>
+              <div className="flex-1 min-w-0 pl-2 pr-4">
+                <button
+                  type="button"
+                  onClick={() => onColumnSort('name')}
+                  className={`inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-100 transition-colors ${
+                    sortField === 'name'
+                      ? 'text-slate-900 dark:text-slate-100 font-semibold'
+                      : ''
+                  }`}
+                >
+                  <span>Nome</span>
+                  {sortField === 'name' &&
+                    (sortDirection === 'asc' ? (
+                      <ArrowUp className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+                    ) : (
+                      <ArrowDown className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+                    ))}
+                </button>
+              </div>
+              <div className="w-36 px-3 hidden md:block shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onColumnSort('category')}
+                  className={`inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-100 transition-colors ${
+                    sortField === 'category'
+                      ? 'text-slate-900 dark:text-slate-100 font-semibold'
+                      : ''
+                  }`}
+                >
+                  <span>Tipo</span>
+                  {sortField === 'category' &&
+                    (sortDirection === 'asc' ? (
+                      <ArrowUp className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+                    ) : (
+                      <ArrowDown className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+                    ))}
+                </button>
+              </div>
               <div className="w-40 px-3 hidden sm:block shrink-0">
-                Última modificação
+                <button
+                  type="button"
+                  onClick={() => onColumnSort('lastModified')}
+                  className={`inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-100 transition-colors ${
+                    sortField === 'lastModified'
+                      ? 'text-slate-900 dark:text-slate-100 font-semibold'
+                      : ''
+                  }`}
+                >
+                  <span>Última modificação</span>
+                  {sortField === 'lastModified' &&
+                    (sortDirection === 'asc' ? (
+                      <ArrowUp className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+                    ) : (
+                      <ArrowDown className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+                    ))}
+                </button>
               </div>
               <div className="w-24 px-3 text-right hidden sm:block shrink-0">
-                Tamanho
+                <button
+                  type="button"
+                  onClick={() => onColumnSort('size')}
+                  className={`inline-flex items-center justify-end gap-1 hover:text-slate-900 dark:hover:text-slate-100 transition-colors ${
+                    sortField === 'size'
+                      ? 'text-slate-900 dark:text-slate-100 font-semibold'
+                      : ''
+                  }`}
+                >
+                  {sortField === 'size' &&
+                    (sortDirection === 'asc' ? (
+                      <ArrowUp className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+                    ) : (
+                      <ArrowDown className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+                    ))}
+                  <span>Tamanho</span>
+                </button>
               </div>
               <div className="pl-2 pr-1 w-28 text-right shrink-0">Ações</div>
             </div>
@@ -1588,12 +1806,51 @@ export const FileExplorer = memo(function FileExplorer({
         )}
       </div>
 
+      {/* Discreet Folder Summary Footer */}
+      <footer className="shrink-0 border-t border-slate-200/90 dark:border-slate-800 px-4 sm:px-6 py-2 bg-slate-50/70 dark:bg-slate-950/60 text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between gap-3 select-none">
+        <div className="flex items-center gap-1.5 tabular-nums truncate">
+          <span>
+            {folders.length} {folders.length === 1 ? 'pasta' : 'pastas'}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            {files.length} {files.length === 1 ? 'arquivo' : 'arquivos'}
+          </span>
+          {files.length > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>{formatBytes(totalFileBytes)}</span>
+            </>
+          )}
+          {selectedPaths.size > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="font-medium text-blue-600 dark:text-blue-400">
+                {selectedPaths.size}{' '}
+                {selectedPaths.size === 1 ? 'selecionado' : 'selecionados'}
+                {selectedBytes > 0 ? ` (${formatBytes(selectedBytes)})` : ''}
+              </span>
+            </>
+          )}
+        </div>
+        <div className="hidden lg:flex items-center gap-1.5 text-slate-400 dark:text-slate-500 whitespace-nowrap">
+          <span>Botão direito: ações</span>
+          <span aria-hidden="true">·</span>
+          <span>Espaço: prévia</span>
+          <span aria-hidden="true">·</span>
+          <span>/ : buscar</span>
+          <span aria-hidden="true">·</span>
+          <span>Ctrl+K: comandos</span>
+        </div>
+      </footer>
+
       {/* Single floating context menu anchored outside virtualized overflow */}
       {floatingMenu && (
         <div
-          className="fixed w-48 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg py-1 z-50"
+          className="fixed w-52 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg py-1 z-50"
           style={{ top: floatingMenu.top, left: floatingMenu.left }}
           onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
         >
           <button
             type="button"

@@ -66,6 +66,7 @@ import type {
   FileAnnotationMeta,
   FileTag,
   FilterCategory,
+  ListDensity,
   LocalEntry,
   NewFileType,
   PermissionMode,
@@ -96,9 +97,12 @@ export default function App() {
   // Preferences & UI state
   const [theme, setTheme] = useState<ThemeMode>('light');
   const [viewMode, setViewMode] = useState<ViewMode>('list');
+  const [density, setDensity] = useState<ListDensity>('comfortable');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sortField, setSortField] = useState<SortField>('name');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Connected workspaces & filesystem state
   const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>([]);
@@ -226,18 +230,22 @@ export default function App() {
     (next: {
       theme?: ThemeMode;
       viewMode?: ViewMode;
+      density?: ListDensity;
+      sidebarCollapsed?: boolean;
       sortField?: SortField;
       sortDirection?: SortDirection;
     }) => {
       const merged = {
         theme: next.theme ?? theme,
         viewMode: next.viewMode ?? viewMode,
+        density: next.density ?? density,
+        sidebarCollapsed: next.sidebarCollapsed ?? sidebarCollapsed,
         sortField: next.sortField ?? sortField,
         sortDirection: next.sortDirection ?? sortDirection,
       };
       void savePreferences(merged);
     },
-    [sortDirection, sortField, theme, viewMode]
+    [density, sidebarCollapsed, sortDirection, sortField, theme, viewMode]
   );
 
   // Load current directory contents from real disk handle or fallback tree
@@ -385,6 +393,8 @@ export default function App() {
       if (cancelled) return;
       setTheme(prefs.theme);
       setViewMode(prefs.viewMode);
+      setDensity(prefs.density ?? 'comfortable');
+      setSidebarCollapsed(Boolean(prefs.sidebarCollapsed));
       setSortField(prefs.sortField);
       setSortDirection(prefs.sortDirection);
       setFavorites(savedFavs);
@@ -1655,6 +1665,14 @@ export default function App() {
         return;
       }
 
+      // Press '/' to jump directly into the top search bar
+      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
       if (displayedEntries.length === 0) return;
 
       if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -1744,9 +1762,10 @@ export default function App() {
     return selectedEntries[0] ?? null;
   }, [focusedEntryPath, indexedByPath, selectedEntries]);
 
-  // Stable refs & memoized callbacks so React.memo(FileExplorer) skips unrelated re-renders
+  // Stable refs & memoized callbacks so React.memo(FileExplorer/Sidebar) skip unrelated re-renders
   const latestActionsRef = useRef({
     handleConnectLocalFolder,
+    handleSelectWorkspace,
     handleReauthorize,
     handleBatchDownloadZip,
     handleBatchFavorite,
@@ -1756,11 +1775,14 @@ export default function App() {
     focusedEntryPath,
     displayedEntries,
     selectedEntries,
+    sortField,
     sortDirection,
+    sidebarCollapsed,
     persistPrefs,
   });
   latestActionsRef.current = {
     handleConnectLocalFolder,
+    handleSelectWorkspace,
     handleReauthorize,
     handleBatchDownloadZip,
     handleBatchFavorite,
@@ -1770,7 +1792,9 @@ export default function App() {
     focusedEntryPath,
     displayedEntries,
     selectedEntries,
+    sortField,
     sortDirection,
+    sidebarCollapsed,
     persistPrefs,
   };
 
@@ -1854,6 +1878,17 @@ export default function App() {
     latestActionsRef.current.persistPrefs({ viewMode: mode });
   }, []);
 
+  const handleChangeDensityStable = useCallback((next: ListDensity) => {
+    setDensity(next);
+    latestActionsRef.current.persistPrefs({ density: next });
+  }, []);
+
+  const handleToggleSidebarCollapse = useCallback(() => {
+    const next = !latestActionsRef.current.sidebarCollapsed;
+    setSidebarCollapsed(next);
+    latestActionsRef.current.persistPrefs({ sidebarCollapsed: next });
+  }, []);
+
   const handleChangeSortFieldStable = useCallback((field: SortField) => {
     setSortField(field);
     latestActionsRef.current.persistPrefs({ sortField: field });
@@ -1866,6 +1901,22 @@ export default function App() {
     latestActionsRef.current.persistPrefs({ sortDirection: next });
   }, []);
 
+  const handleColumnSortStable = useCallback((field: SortField) => {
+    if (latestActionsRef.current.sortField === field) {
+      const nextDir: SortDirection =
+        latestActionsRef.current.sortDirection === 'asc' ? 'desc' : 'asc';
+      setSortDirection(nextDir);
+      latestActionsRef.current.persistPrefs({ sortDirection: nextDir });
+    } else {
+      setSortField(field);
+      setSortDirection('asc');
+      latestActionsRef.current.persistPrefs({
+        sortField: field,
+        sortDirection: 'asc',
+      });
+    }
+  }, []);
+
   const handleRefreshStable = useCallback(() => {
     void loadDirectoryContents(currentPathRef.current);
     if (rootHandleRef.current) {
@@ -1875,6 +1926,10 @@ export default function App() {
 
   const handleConnectFolderStable = useCallback(() => {
     void latestActionsRef.current.handleConnectLocalFolder();
+  }, []);
+
+  const handleSelectWorkspaceStable = useCallback((ws: WorkspaceRecord) => {
+    void latestActionsRef.current.handleSelectWorkspace(ws);
   }, []);
 
   const handleFallbackFolderStable = useCallback(() => {
@@ -1932,8 +1987,10 @@ export default function App() {
         recentCount={recents.filter((r) => indexedByPath.has(r.path)).length}
         favoritesCount={favorites.filter((p) => indexedByPath.has(p)).length}
         isOpenMobile={mobileMenuOpen}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={handleToggleSidebarCollapse}
         onCloseMobile={() => setMobileMenuOpen(false)}
-        onSelectWorkspace={(ws) => void handleSelectWorkspace(ws)}
+        onSelectWorkspace={handleSelectWorkspaceStable}
         onRemoveWorkspace={(id) => void handleRemoveWorkspace(id)}
         onSelectSection={(sec) => {
           setActiveSection(sec);
@@ -1971,6 +2028,7 @@ export default function App() {
           onSearchModeChange={setSearchMode}
           contentIndexing={contentIndexing}
           indexedContentCount={indexedContentCount}
+          searchInputRef={searchInputRef}
           theme={theme}
           onToggleTheme={() => {
             const next = theme === 'dark' ? 'light' : 'dark';
@@ -2008,8 +2066,10 @@ export default function App() {
             permissionMode={permissionMode}
             fsApiSupported={fsApiSupported}
             viewMode={viewMode}
+            density={density}
             sortField={sortField}
             sortDirection={sortDirection}
+            workspaces={workspaces}
             favorites={favoritesSet}
             selectedPaths={selectedPaths}
             focusedEntryPath={focusedEntryPath}
@@ -2038,10 +2098,13 @@ export default function App() {
             onImportExternalFiles={handleImportExternalFiles}
             transferringPath={transferringPath}
             onChangeViewMode={handleChangeViewModeStable}
+            onChangeDensity={handleChangeDensityStable}
             onChangeSortField={handleChangeSortFieldStable}
             onToggleSortDirection={handleToggleSortDirectionStable}
+            onColumnSort={handleColumnSortStable}
             onRefresh={handleRefreshStable}
             onConnectFolder={handleConnectFolderStable}
+            onSelectWorkspace={handleSelectWorkspaceStable}
             onFallbackFolder={handleFallbackFolderStable}
             onFallbackFiles={handleFallbackFilesStable}
             onReauthorize={handleReauthorizeStable}

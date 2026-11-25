@@ -13,6 +13,7 @@ import type {
   ContentSearchHit,
   FileAnnotationMeta,
   FileTag,
+  ListDensity,
   LocalEntry,
 } from '../types/files';
 import {
@@ -25,8 +26,10 @@ import { FileTypeIcon } from './FileTypeIcon';
 
 const GridImageThumbnail = memo(function GridImageThumbnail({
   entry,
+  compact,
 }: {
   entry: LocalEntry;
+  compact: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const entryRef = useRef(entry);
@@ -84,7 +87,7 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
   return (
     <div
       ref={containerRef}
-      className="mt-2.5 h-28 w-full rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0"
+      className={`${compact ? 'mt-2 h-24' : 'mt-2.5 h-28'} w-full rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
     >
       {thumbUrl && !failed ? (
         <img
@@ -98,7 +101,7 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
         <FileTypeIcon
           category={entry.category}
           extension={entry.extension}
-          className="w-8 h-8 opacity-60"
+          className="w-7 h-7 opacity-60"
         />
       )}
     </div>
@@ -108,6 +111,7 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
 export interface FileExplorerItemProps {
   entry: LocalEntry;
   variant: 'list' | 'grid-folder' | 'grid-file';
+  density: ListDensity;
   isFavorite: boolean;
   isSelected: boolean;
   isFocused: boolean;
@@ -122,6 +126,7 @@ export interface FileExplorerItemProps {
   tagById: Map<string, FileTag>;
   contentHit?: ContentSearchHit;
   onItemClick: (e: React.MouseEvent, entry: LocalEntry) => void;
+  onContextMenu: (e: React.MouseEvent, entry: LocalEntry) => void;
   onOpenEntry: (entry: LocalEntry) => void;
   onToggleSelect: (
     entry: LocalEntry,
@@ -147,6 +152,7 @@ export interface FileExplorerItemProps {
 export const FileExplorerItem = memo(function FileExplorerItem({
   entry,
   variant,
+  density,
   isFavorite,
   isSelected,
   isFocused,
@@ -161,6 +167,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   tagById,
   contentHit,
   onItemClick,
+  onContextMenu,
   onOpenEntry,
   onToggleSelect,
   onFocusEntry,
@@ -172,6 +179,8 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   onTargetDragLeave,
   onTargetDrop,
 }: FileExplorerItemProps) {
+  const isCompact = density === 'compact';
+
   const entryTags = useMemo(() => {
     const tagIds = entryMeta?.tags;
     if (!tagIds || tagIds.length === 0) return [];
@@ -208,7 +217,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         e.stopPropagation();
         onOpenMenu(entry, e.currentTarget);
       }}
-      className={`p-1.5 rounded-md transition-colors ${
+      className={`${isCompact ? 'p-1' : 'p-1.5'} rounded-md transition-colors ${
         isMenuOpen
           ? 'text-slate-900 dark:text-slate-100 bg-slate-200/80 dark:bg-slate-700'
           : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -242,13 +251,16 @@ export const FileExplorerItem = memo(function FileExplorerItem({
             : undefined
         }
         onClick={(e) => onItemClick(e, entry)}
+        onContextMenu={(e) => onContextMenu(e, entry)}
         onDoubleClick={() => onOpenEntry(entry)}
-        className={`group flex items-center h-full w-full border-b border-slate-100 dark:border-slate-800/80 cursor-pointer transition-colors select-none ${
+        className={`group flex items-center h-full w-full border-b border-slate-100 dark:border-slate-800/70 cursor-pointer transition-colors select-none rounded-md ${
           isDropTarget
             ? 'bg-blue-50 dark:bg-blue-950/60 ring-2 ring-inset ring-blue-500'
-            : isSelected || isFocused
-              ? 'bg-blue-50/70 dark:bg-blue-950/40'
-              : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+            : isSelected
+              ? 'bg-blue-50/80 dark:bg-blue-950/45'
+              : isFocused
+                ? 'bg-slate-100/85 dark:bg-slate-800/70 ring-1 ring-inset ring-blue-500/35'
+                : 'hover:bg-slate-50/90 dark:hover:bg-slate-800/50'
         } ${isDragging || isTransferring ? 'opacity-45' : ''}`}
       >
         {/* Checkbox */}
@@ -276,21 +288,27 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         </div>
 
         {/* Name + Icon + Tags + Snippet */}
-        <div className="flex-1 min-w-0 pl-2 pr-4 flex items-center gap-3">
+        <div className="flex-1 min-w-0 pl-2 pr-4 flex items-center gap-2.5">
           {isTransferring ? (
-            <Loader2 className="w-5 h-5 text-blue-600 dark:text-blue-400 animate-spin shrink-0" />
+            <Loader2
+              className={`${isCompact ? 'w-4 h-4' : 'w-5 h-5'} text-blue-600 dark:text-blue-400 animate-spin shrink-0`}
+            />
           ) : isEncrypted ? (
-            <Lock className="w-5 h-5 text-amber-500 shrink-0" />
+            <Lock
+              className={`${isCompact ? 'w-4 h-4' : 'w-5 h-5'} text-amber-500 shrink-0`}
+            />
           ) : (
             <FileTypeIcon
               category={entry.category}
               extension={entry.extension}
-              className="w-5 h-5"
+              className={isCompact ? 'w-4 h-4' : 'w-5 h-5'}
             />
           )}
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+              <span
+                className={`${isCompact ? 'text-[13px]' : 'text-sm'} font-medium text-slate-900 dark:text-slate-100 truncate`}
+              >
                 {entry.name}
               </span>
               {entryTags.length > 0 && (
@@ -363,7 +381,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
                 e.stopPropagation();
                 onFocusEntry(entry, true);
               }}
-              className="p-1.5 rounded-md text-slate-300 dark:text-slate-600 opacity-0 group-hover:opacity-100 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className={`${isCompact ? 'p-1' : 'p-1.5'} rounded-md text-slate-300 dark:text-slate-600 opacity-0 group-hover:opacity-100 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors`}
               title="Prévia rápida e detalhes"
               aria-label={`Ver detalhes de ${entry.name}`}
             >
@@ -376,7 +394,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
                   e.stopPropagation();
                   onToggleFavorite(entry);
                 }}
-                className={`p-1.5 rounded-md transition-colors ${
+                className={`${isCompact ? 'p-1' : 'p-1.5'} rounded-md transition-colors ${
                   isFavorite
                     ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/50'
                     : 'text-slate-300 dark:text-slate-600 opacity-0 group-hover:opacity-100 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -414,13 +432,14 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         onDragLeave={(e) => onTargetDragLeave(e, entry.path)}
         onDrop={(e) => onTargetDrop(e, entry.path)}
         onClick={(e) => onItemClick(e, entry)}
+        onContextMenu={(e) => onContextMenu(e, entry)}
         onDoubleClick={() => onOpenEntry(entry)}
-        className={`group flex items-center justify-between gap-2 px-3.5 py-3 rounded-xl border cursor-pointer transition-colors h-full select-none ${
+        className={`group flex items-center justify-between gap-2 ${isCompact ? 'px-3 py-2' : 'px-3.5 py-2.5'} rounded-xl border cursor-pointer transition-colors h-full select-none ${
           isDropTarget
             ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 ring-2 ring-blue-500/40'
             : isSelected || isFocused
               ? 'border-blue-400 dark:border-blue-600 bg-blue-50/70 dark:bg-blue-950/40'
-              : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+              : 'border-slate-200/90 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-100/80 dark:hover:bg-slate-800/70'
         } ${isDragging || isTransferring ? 'opacity-45' : ''}`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
@@ -448,7 +467,9 @@ export const FileExplorerItem = memo(function FileExplorerItem({
             <FileTypeIcon category="folder" className="w-5 h-5" />
           )}
           <div className="min-w-0">
-            <span className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate block">
+            <span
+              className={`${isCompact ? 'text-[13px]' : 'text-sm'} font-medium text-slate-900 dark:text-slate-100 truncate block`}
+            >
               {entry.name}
             </span>
             {isDropTarget && (
@@ -470,11 +491,12 @@ export const FileExplorerItem = memo(function FileExplorerItem({
       onDragStart={(e) => onDragStart(e, entry)}
       onDragEnd={onDragEnd}
       onClick={(e) => onItemClick(e, entry)}
+      onContextMenu={(e) => onContextMenu(e, entry)}
       onDoubleClick={() => onOpenEntry(entry)}
-      className={`group flex flex-col justify-between p-3.5 rounded-xl border cursor-pointer transition-colors h-full select-none ${
+      className={`group flex flex-col justify-between ${isCompact ? 'p-3' : 'p-3.5'} rounded-xl border cursor-pointer transition-colors h-full select-none ${
         isSelected || isFocused
-          ? 'border-blue-400 dark:border-blue-600 bg-blue-50/60 dark:bg-blue-950/30'
-          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-50/50 dark:hover:bg-slate-800/40'
+          ? 'border-blue-400 dark:border-blue-600 bg-blue-50/60 dark:bg-blue-950/35'
+          : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-50/70 dark:hover:bg-slate-800/50'
       } ${isDragging || isTransferring ? 'opacity-45' : ''}`}
     >
       <div className="flex items-start justify-between gap-2">
@@ -497,7 +519,9 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           >
             {isSelected && <Check className="w-3 h-3" />}
           </button>
-          <div className="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+          <div
+            className={`${isCompact ? 'w-8 h-8' : 'w-9 h-9'} rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0`}
+          >
             {isTransferring ? (
               <Loader2 className="w-4 h-4 text-blue-600 dark:text-blue-400 animate-spin" />
             ) : isEncrypted ? (
@@ -545,12 +569,12 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         </div>
       </div>
 
-      {isImgFile && <GridImageThumbnail entry={entry} />}
+      {isImgFile && <GridImageThumbnail entry={entry} compact={isCompact} />}
 
-      <div className="mt-2.5 min-w-0">
+      <div className={`${isCompact ? 'mt-2' : 'mt-2.5'} min-w-0`}>
         <div className="flex items-center gap-1.5 min-w-0">
           <span
-            className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate"
+            className={`${isCompact ? 'text-[13px]' : 'text-sm'} font-medium text-slate-900 dark:text-slate-100 truncate`}
             title={entry.name}
           >
             {entry.name}

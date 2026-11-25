@@ -1,4 +1,7 @@
+import { memo, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronRight,
   Clock,
   FileCode2,
   FileSpreadsheet,
@@ -10,6 +13,9 @@ import {
   Image as ImageIcon,
   Layers,
   Lock,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PieChart as PieChartIcon,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -42,6 +48,8 @@ interface SidebarProps {
   indexing: boolean;
   recentCount: number;
   favoritesCount: number;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
   isOpenMobile: boolean;
   onCloseMobile: () => void;
   onSelectWorkspace: (workspace: WorkspaceRecord) => void;
@@ -55,7 +63,7 @@ interface SidebarProps {
   onReauthorize: () => void;
 }
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   rootName,
   workspaces,
   activeWorkspaceId,
@@ -70,6 +78,8 @@ export function Sidebar({
   indexing,
   recentCount,
   favoritesCount,
+  collapsed,
+  onToggleCollapse,
   isOpenMobile,
   onCloseMobile,
   onSelectWorkspace,
@@ -82,6 +92,11 @@ export function Sidebar({
   onFallbackFolder,
   onReauthorize,
 }: SidebarProps) {
+  const [openWorkspaces, setOpenWorkspaces] = useState(true);
+  const [openFilters, setOpenFilters] = useState(true);
+  const [openTags, setOpenTags] = useState(true);
+  const [openStorage, setOpenStorage] = useState(true);
+
   const navItems: {
     id: SidebarSection;
     label: string;
@@ -186,18 +201,148 @@ export function Sidebar({
     }
   };
 
+  // Compact desktop icon rail when sidebar is collapsed
+  const collapsedRail = (
+    <div className="flex flex-col items-center h-full w-[68px] bg-slate-50 dark:bg-slate-950 border-r border-slate-200/90 dark:border-slate-800 py-3 gap-2">
+      <button
+        type="button"
+        onClick={onToggleCollapse}
+        className="w-10 h-10 rounded-xl bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center transition-colors"
+        title="Expandir barra lateral"
+        aria-label="Expandir barra lateral"
+      >
+        <PanelLeftOpen className="w-4 h-4" />
+      </button>
+
+      <button
+        type="button"
+        onClick={onConnectFolder}
+        className="w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 flex items-center justify-center transition-colors"
+        title="Conectar Pasta Local"
+        aria-label="Conectar Pasta Local"
+      >
+        <FolderPlus className="w-4 h-4" />
+      </button>
+
+      <div className="w-8 border-t border-slate-200 dark:border-slate-800 my-1" />
+
+      <nav className="flex-1 flex flex-col items-center gap-1 overflow-y-auto w-full px-2">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = activeSection === item.id && !activeTagId;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                onSelectTag(null);
+                onSelectSection(item.id);
+              }}
+              title={item.label}
+              aria-label={item.label}
+              className={`w-10 h-10 rounded-lg flex items-center justify-center transition-colors ${
+                active
+                  ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+            </button>
+          );
+        })}
+
+        <div className="w-8 border-t border-slate-200 dark:border-slate-800 my-1.5" />
+
+        {filterItems.slice(1).map((item) => {
+          const Icon = item.icon;
+          const active = activeFilter === item.id && !activeTagId;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                onSelectTag(null);
+                onSelectFilter(item.id);
+              }}
+              title={item.label}
+              aria-label={item.label}
+              className={`w-10 h-9 rounded-lg flex items-center justify-center transition-colors ${
+                active
+                  ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
+                  : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/70'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+            </button>
+          );
+        })}
+      </nav>
+
+      {rootName && (
+        <button
+          type="button"
+          onClick={onOpenStorageAnalyzer}
+          title="Analisar armazenamento e duplicados"
+          aria-label="Analisar armazenamento e duplicados"
+          className="w-10 h-10 rounded-lg text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center justify-center transition-colors"
+        >
+          <PieChartIcon className="w-4 h-4" />
+        </button>
+      )}
+
+      <div
+        className="w-10 h-10 rounded-lg flex items-center justify-center"
+        title={
+          permissionMode === 'granted'
+            ? `Leitura e escrita ativa (${rootName})`
+            : permissionMode === 'fallback'
+              ? 'Modo fallback (somente leitura)'
+              : permissionMode === 'prompt' || permissionMode === 'denied'
+                ? 'Clique para reconectar pasta'
+                : 'Nenhuma pasta conectada'
+        }
+      >
+        {permissionMode === 'granted' ? (
+          <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+        ) : permissionMode === 'prompt' || permissionMode === 'denied' ? (
+          <button
+            type="button"
+            onClick={onReauthorize}
+            className="w-10 h-10 rounded-lg bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center hover:bg-amber-100 dark:hover:bg-amber-900/60"
+            aria-label="Reautorizar pasta local"
+          >
+            <RefreshCw className="w-4 h-4" />
+          </button>
+        ) : permissionMode === 'fallback' ? (
+          <Lock className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+        ) : (
+          <HardDrive className="w-4 h-4 text-slate-400" />
+        )}
+      </div>
+    </div>
+  );
+
   const sidebarContent = (
-    <div className="flex flex-col h-full w-64 bg-slate-50 dark:bg-slate-950 border-r border-slate-200 dark:border-slate-800">
+    <div className="flex flex-col h-full w-64 bg-slate-50/95 dark:bg-slate-950 border-r border-slate-200/90 dark:border-slate-800">
       {/* Brand header */}
-      <div className="flex items-center justify-between px-5 h-16 shrink-0">
+      <div className="flex items-center justify-between px-4 h-16 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white shrink-0">
             <HardDrive className="w-4 h-4" />
           </div>
-          <span className="font-display text-base font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
+          <span className="font-display text-[15px] font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
             LocalDrive Studio
           </span>
         </div>
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors shrink-0"
+          title="Recolher barra lateral"
+          aria-label="Recolher barra lateral"
+        >
+          <PanelLeftClose className="w-4 h-4" />
+        </button>
         <button
           type="button"
           onClick={onCloseMobile}
@@ -209,14 +354,14 @@ export function Sidebar({
       </div>
 
       {/* Primary CTA */}
-      <div className="px-4 pb-3 space-y-1.5 shrink-0">
+      <div className="px-3.5 pb-3 space-y-1.5 shrink-0">
         <button
           type="button"
           onClick={() => {
             onConnectFolder();
             onCloseMobile();
           }}
-          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-xs transition-colors whitespace-nowrap"
+          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-xl bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap"
         >
           <FolderPlus className="w-4 h-4 shrink-0" />
           <span>Conectar Pasta Local</span>
@@ -236,54 +381,66 @@ export function Sidebar({
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 overflow-y-auto px-3 space-y-5 pb-3">
-        {/* Multi-workspaces switcher */}
+      <nav className="flex-1 overflow-y-auto px-3 space-y-4 pb-3">
+        {/* Multi-workspaces switcher (collapsible) */}
         {workspaces.length > 0 && (
           <div>
-            <div className="px-3 pb-1 text-xs font-medium text-slate-500 dark:text-slate-400">
-              Espaços de Trabalho ({workspaces.length})
-            </div>
-            <div className="space-y-0.5">
-              {workspaces.map((ws) => {
-                const isActive =
-                  ws.id === activeWorkspaceId && permissionMode !== 'fallback';
-                return (
-                  <div
-                    key={ws.id}
-                    className={`group flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
-                      isActive
-                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium'
-                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSelectWorkspace(ws);
-                        onCloseMobile();
-                      }}
-                      className="flex items-center gap-2 min-w-0 flex-1 text-left"
-                      title={`Alternar para pasta local "${ws.name}"`}
+            <button
+              type="button"
+              onClick={() => setOpenWorkspaces((o) => !o)}
+              className="w-full flex items-center justify-between px-2.5 pb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+            >
+              <span>Espaços de Trabalho ({workspaces.length})</span>
+              {openWorkspaces ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+            </button>
+            {openWorkspaces && (
+              <div className="space-y-0.5">
+                {workspaces.map((ws) => {
+                  const isActive =
+                    ws.id === activeWorkspaceId &&
+                    permissionMode !== 'fallback';
+                  return (
+                    <div
+                      key={ws.id}
+                      className={`group flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
+                        isActive
+                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                      }`}
                     >
-                      <Folder className="w-3.5 h-3.5 shrink-0" />
-                      <span className="truncate">{ws.name}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRemoveWorkspace(ws.id);
-                      }}
-                      className="p-0.5 rounded opacity-0 group-hover:opacity-100 text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-opacity"
-                      title="Remover atalho da lista (não apaga a pasta do HD)"
-                      aria-label={`Remover espaço de trabalho ${ws.name}`}
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectWorkspace(ws);
+                          onCloseMobile();
+                        }}
+                        className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                        title={`Alternar para pasta local "${ws.name}"`}
+                      >
+                        <Folder className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{ws.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRemoveWorkspace(ws.id);
+                        }}
+                        className="p-0.5 rounded opacity-0 group-hover:opacity-100 text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-opacity"
+                        title="Remover atalho da lista (não apaga a pasta do HD)"
+                        aria-label={`Remover espaço de trabalho ${ws.name}`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -320,54 +477,74 @@ export function Sidebar({
           })}
         </div>
 
-        {/* Category filters */}
+        {/* Category filters (collapsible) */}
         <div>
-          <div className="px-3 pb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
-            Filtrar por tipo
-          </div>
-          <div className="space-y-0.5">
-            {filterItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeFilter === item.id && !activeTagId;
-              const count = categoryCounts[item.id];
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectTag(null);
-                    onSelectFilter(item.id);
-                    onCloseMobile();
-                  }}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-sm transition-colors ${
-                    active
-                      ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-medium'
-                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  {rootName && count > 0 && (
-                    <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
-                      {count}
+          <button
+            type="button"
+            onClick={() => setOpenFilters((o) => !o)}
+            className="w-full flex items-center justify-between px-2.5 pb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+          >
+            <span>Filtrar por tipo</span>
+            {openFilters ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" />
+            )}
+          </button>
+          {openFilters && (
+            <div className="space-y-0.5">
+              {filterItems.map((item) => {
+                const Icon = item.icon;
+                const active = activeFilter === item.id && !activeTagId;
+                const count = categoryCounts[item.id];
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectTag(null);
+                      onSelectFilter(item.id);
+                      onCloseMobile();
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-sm transition-colors ${
+                      active
+                        ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-medium'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
                     </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+                    {rootName && count > 0 && (
+                      <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        {/* Custom Tags filter */}
+        {/* Custom Tags filter (collapsible) */}
         {rootName && tags.length > 0 && (
           <div>
-            <div className="px-3 pb-1.5 flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
-              <span className="inline-flex items-center gap-1.5">
+            <div className="px-2.5 pb-1.5 flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+              <button
+                type="button"
+                onClick={() => setOpenTags((o) => !o)}
+                className="flex items-center gap-1.5 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+              >
                 <Tag className="w-3 h-3" />
-                Etiquetas
-              </span>
+                <span>Etiquetas</span>
+                {openTags ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                )}
+              </button>
               {activeTagId && (
                 <button
                   type="button"
@@ -378,63 +555,94 @@ export function Sidebar({
                 </button>
               )}
             </div>
-            <div className="space-y-0.5">
-              {tags.map((tag) => {
-                const active = activeTagId === tag.id;
-                const count = tagCounts[tag.id] ?? 0;
-                return (
-                  <button
-                    key={tag.id}
-                    type="button"
-                    onClick={() => {
-                      onSelectTag(active ? null : tag.id);
-                      onCloseMobile();
-                    }}
-                    className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs transition-colors ${
-                      active
-                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium'
-                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: tag.color }}
-                      />
-                      <span className="truncate">{tag.name}</span>
-                    </span>
-                    {count > 0 && (
-                      <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-                        {count}
+            {openTags && (
+              <div className="space-y-0.5">
+                {tags.map((tag) => {
+                  const active = activeTagId === tag.id;
+                  const count = tagCounts[tag.id] ?? 0;
+                  return (
+                    <button
+                      key={tag.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectTag(active ? null : tag.id);
+                        onCloseMobile();
+                      }}
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs transition-colors ${
+                        active
+                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: tag.color }}
+                        />
+                        <span className="truncate">{tag.name}</span>
                       </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+                      {count > 0 && (
+                        <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                          {count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </nav>
 
-      {/* Storage usage pie chart by file type + Analyzer trigger */}
+      {/* Collapsible storage usage section */}
       {rootName && (
-        <StorageUsageChart
-          indexedEntries={indexedEntries}
-          indexing={indexing}
-          onSelectFilter={(filter) => {
-            onSelectTag(null);
-            onSelectFilter(filter);
-            onCloseMobile();
-          }}
-          onOpenAnalyzer={() => {
-            onOpenStorageAnalyzer();
-            onCloseMobile();
-          }}
-        />
+        <div className="border-t border-slate-200 dark:border-slate-800 shrink-0">
+          {!openStorage ? (
+            <button
+              type="button"
+              onClick={() => setOpenStorage(true)}
+              className="w-full flex items-center justify-between px-4 py-2.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 transition-colors"
+            >
+              <span className="inline-flex items-center gap-2">
+                <PieChartIcon className="w-3.5 h-3.5 text-slate-400" />
+                <span>Uso de armazenamento</span>
+              </span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          ) : (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setOpenStorage(false)}
+                className="absolute top-3 right-3 z-10 p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
+                title="Recolher gráfico de armazenamento"
+                aria-label="Recolher gráfico de armazenamento"
+              >
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+              <div className="[&>div]:border-t-0 [&>div>div:first-child]:pr-5">
+                <StorageUsageChart
+                  indexedEntries={indexedEntries}
+                  indexing={indexing}
+                  onSelectFilter={(filter) => {
+                    onSelectTag(null);
+                    onSelectFilter(filter);
+                    onCloseMobile();
+                  }}
+                  onOpenAnalyzer={() => {
+                    onOpenStorageAnalyzer();
+                    onCloseMobile();
+                  }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
       )}
 
       {/* Bottom local disk permission summary */}
-      <div className="p-4 border-t border-slate-200 dark:border-slate-800 shrink-0">
+      <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 shrink-0">
         {renderPermissionStatus()}
       </div>
     </div>
@@ -442,7 +650,9 @@ export function Sidebar({
 
   return (
     <>
-      <aside className="hidden lg:block shrink-0">{sidebarContent}</aside>
+      <aside className="hidden lg:block shrink-0">
+        {collapsed ? collapsedRail : sidebarContent}
+      </aside>
 
       {isOpenMobile && (
         <div className="fixed inset-0 z-40 lg:hidden flex">
@@ -456,4 +666,4 @@ export function Sidebar({
       )}
     </>
   );
-}
+});
