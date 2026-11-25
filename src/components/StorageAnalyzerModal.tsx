@@ -236,6 +236,8 @@ export function StorageAnalyzerModal({
     () => entries.filter((e) => e.kind === 'file'),
     [entries]
   );
+  const fileEntriesRef = useRef<LocalEntry[]>(fileEntries);
+  fileEntriesRef.current = fileEntries;
 
   const entryByPath = useMemo(() => {
     const map = new Map<string, LocalEntry>();
@@ -316,6 +318,7 @@ export function StorageAnalyzerModal({
   const runScan = useCallback(
     async (mode: DuplicateMode) => {
       const token = ++scanTokenRef.current;
+      const snapshotFiles = fileEntriesRef.current;
       setScanning(true);
       setGroups([]);
       setSelectedToDelete(new Set());
@@ -326,7 +329,7 @@ export function StorageAnalyzerModal({
         if (mode === 'similar-name') {
           setScanStage('Analisando nomes e versões similares...');
           const buckets = new Map<string, LocalEntry[]>();
-          for (const f of fileEntries) {
+          for (const f of snapshotFiles) {
             const key = normalizeSimilarBaseName(f.name);
             if (!key) continue;
             const list = buckets.get(key) ?? [];
@@ -362,7 +365,7 @@ export function StorageAnalyzerModal({
 
         if (mode === 'visual') {
           setScanStage('Calculando impressão visual (dHash 64-bit) de imagens...');
-          const images = fileEntries
+          const images = snapshotFiles
             .filter(
               (f) =>
                 isImageExtension(f.extension.toLowerCase()) &&
@@ -434,7 +437,7 @@ export function StorageAnalyzerModal({
         // Exact SHA-256 3-stage pipeline
         setScanStage('Etapa 1/3: Agrupando por tamanho exato...');
         const bySize = new Map<number, LocalEntry[]>();
-        for (const file of fileEntries) {
+        for (const file of snapshotFiles) {
           if (file.size <= 0 || file.size > MAX_EXACT_FILE_BYTES) continue;
           const bucket = bySize.get(file.size) ?? [];
           bucket.push(file);
@@ -601,7 +604,7 @@ export function StorageAnalyzerModal({
         }
       }
     },
-    [fileEntries]
+    []
   );
 
   useEffect(() => {
@@ -680,12 +683,49 @@ export function StorageAnalyzerModal({
     setConfirmBulkOpen(false);
   };
 
+  const pruneDeletedPathsFromGroups = useCallback(
+    (deletedPaths: Set<string>) => {
+      setGroups((prev) =>
+        prev
+          .map((g) => {
+            const remaining = g.entries.filter(
+              (item) => !deletedPaths.has(item.path)
+            );
+            if (remaining.length < 2) return null;
+            const reclaim = remaining
+              .slice(1)
+              .reduce((sum, item) => sum + item.size, 0);
+            const badge =
+              dupMode === 'exact'
+                ? `${remaining.length} cópias idênticas · ${formatBytes(remaining[0].size)} cada`
+                : dupMode === 'visual'
+                  ? `${remaining.length} fotos semelhantes`
+                  : `${remaining.length} versões/cópias similares`;
+            return {
+              ...g,
+              entries: remaining,
+              reclaimableBytes: reclaim,
+              badge,
+            };
+          })
+          .filter((g): g is UnifiedDupGroup => g !== null)
+      );
+      setSelectedToDelete((prev) => {
+        const next = new Set(prev);
+        for (const p of deletedPaths) next.delete(p);
+        return next;
+      });
+    },
+    [dupMode]
+  );
+
   const handleBulkDeleteConfirmed = async () => {
     if (!canMutate || selectedEntriesList.length === 0 || deleting) return;
     setDeleting(true);
     try {
+      const deletedSet = new Set(selectedEntriesList.map((e) => e.path));
       await onDeleteEntries(selectedEntriesList);
-      setSelectedToDelete(new Set());
+      pruneDeletedPathsFromGroups(deletedSet);
       setConfirmBulkOpen(false);
     } finally {
       setDeleting(false);
@@ -697,11 +737,7 @@ export function StorageAnalyzerModal({
     setDeleting(true);
     try {
       await onDeleteEntries([entry]);
-      setSelectedToDelete((prev) => {
-        const next = new Set(prev);
-        next.delete(entry.path);
-        return next;
-      });
+      pruneDeletedPathsFromGroups(new Set([entry.path]));
     } finally {
       setDeleting(false);
     }

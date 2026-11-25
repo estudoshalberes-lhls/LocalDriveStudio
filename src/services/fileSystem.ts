@@ -1,4 +1,4 @@
-import { Document, Packer, Paragraph } from 'docx';
+import { Document, HeadingLevel, Packer, Paragraph, TextRun } from 'docx';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import type {
@@ -521,41 +521,107 @@ export async function writeEntryToDisk(
   }
 }
 
+export type FileTemplateKind = 'blank' | 'report' | 'meeting' | 'budget';
+
 export async function generateInitialFileContent(
   type: NewFileType,
-  title: string
+  title: string,
+  template: FileTemplateKind = 'blank'
 ): Promise<Blob | Uint8Array | string> {
+  const today = new Intl.DateTimeFormat('pt-BR').format(new Date());
+
   switch (type) {
     case 'txt':
-      return '';
+      return `${title}\n${'='.repeat(Math.min(48, Math.max(8, title.length)))}\nCriado em: ${today}\n\n`;
     case 'md':
-      return `# ${title}\n\nEscreva suas anotações aqui.\n`;
+      return `# ${title}\n\n_Criado em ${today}_\n\n## Notas\n\n- Escreva suas anotações aqui.\n`;
     case 'csv':
-      return 'Coluna A,Coluna B,Coluna C\n,,\n';
+      return 'Item;Categoria;Quantidade;Valor;Observações\n;;;;\n';
     case 'xlsx': {
       const wb = XLSX.utils.book_new();
-      const ws = XLSX.utils.aoa_to_sheet([
-        ['Item', 'Categoria', 'Valor', 'Observações'],
-        ['', '', '', ''],
-      ]);
-      XLSX.utils.book_append_sheet(wb, ws, 'Planilha1');
+      if (template === 'budget') {
+        const ws: XLSX.WorkSheet = XLSX.utils.aoa_to_sheet([
+          ['Descrição', 'Categoria', 'Data', 'Valor (R$)', 'Status'],
+          ['Receita / Entrada', 'Receitas', today, 5000, 'Confirmado'],
+          ['Despesa Fixa', 'Operacional', today, -1200, 'Pago'],
+          ['Serviços / Ferramentas', 'Operacional', today, -350, 'Pendente'],
+          ['Total Geral', '', '', '', ''],
+        ]);
+        ws['D5'] = { t: 'n', f: 'SOMA(D2:D4)', v: 3450 };
+        XLSX.utils.book_append_sheet(wb, ws, 'Financeiro');
+      } else {
+        const ws = XLSX.utils.aoa_to_sheet([
+          ['Item', 'Categoria', 'Valor', 'Observações'],
+          ['', '', '', ''],
+        ]);
+        XLSX.utils.book_append_sheet(wb, ws, 'Planilha1');
+      }
       const arrayBuf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
       return new Uint8Array(arrayBuf);
     }
     case 'docx': {
-      const doc = new Document({
-        sections: [
-          {
+      let children: Paragraph[];
+      if (template === 'report') {
+        children = [
+          new Paragraph({
+            heading: HeadingLevel.HEADING_1,
+            children: [new TextRun({ text: title, bold: true })],
+          }),
+          new Paragraph({
             children: [
-              new Paragraph({
-                text: title,
-              }),
-              new Paragraph({
-                text: '',
-              }),
+              new TextRun({ text: `Data: ${today}`, italics: true, color: '475569' }),
             ],
-          },
-        ],
+          }),
+          new Paragraph({
+            heading: HeadingLevel.HEADING_2,
+            children: [new TextRun({ text: '1. Resumo Executivo', bold: true })],
+          }),
+          new Paragraph({
+            text: 'Descreva aqui os principais objetivos, contexto e resultados do relatório.',
+          }),
+          new Paragraph({
+            heading: HeadingLevel.HEADING_2,
+            children: [new TextRun({ text: '2. Principais Pontos', bold: true })],
+          }),
+          new Paragraph({ bullet: { level: 0 }, text: 'Ponto chave 1' }),
+          new Paragraph({ bullet: { level: 0 }, text: 'Ponto chave 2' }),
+          new Paragraph({
+            heading: HeadingLevel.HEADING_2,
+            children: [new TextRun({ text: '3. Próximos Passos', bold: true })],
+          }),
+          new Paragraph({ text: '' }),
+        ];
+      } else if (template === 'meeting') {
+        children = [
+          new Paragraph({
+            heading: HeadingLevel.HEADING_1,
+            children: [new TextRun({ text: `Ata de Reunião — ${title}`, bold: true })],
+          }),
+          new Paragraph({ text: `Data: ${today} · Participantes: ` }),
+          new Paragraph({
+            heading: HeadingLevel.HEADING_2,
+            children: [new TextRun({ text: 'Pauta', bold: true })],
+          }),
+          new Paragraph({ bullet: { level: 0 }, text: 'Tópico 1' }),
+          new Paragraph({ bullet: { level: 0 }, text: 'Tópico 2' }),
+          new Paragraph({
+            heading: HeadingLevel.HEADING_2,
+            children: [new TextRun({ text: 'Decisões e Encaminhamentos', bold: true })],
+          }),
+          new Paragraph({ bullet: { level: 0 }, text: 'Ação — Responsável — Prazo' }),
+        ];
+      } else {
+        children = [
+          new Paragraph({
+            text: title,
+          }),
+          new Paragraph({
+            text: '',
+          }),
+        ];
+      }
+      const doc = new Document({
+        sections: [{ children }],
       });
       return await Packer.toBlob(doc);
     }
@@ -566,7 +632,8 @@ export async function createFileInDirectory(
   dirHandle: ExtendedFileSystemDirectoryHandle,
   parentPath: string,
   rawName: string,
-  fileType: NewFileType
+  fileType: NewFileType,
+  template: FileTemplateKind = 'blank'
 ): Promise<LocalEntry> {
   const perm = await requestHandlePermission(dirHandle, 'readwrite');
   if (perm !== 'granted') {
@@ -589,7 +656,7 @@ export async function createFileInDirectory(
 
   const title = fileName.slice(0, fileName.length - expectedExt.length);
   const fileHandle = await dirHandle.getFileHandle(fileName, { create: true });
-  const content = await generateInitialFileContent(fileType, title);
+  const content = await generateInitialFileContent(fileType, title, template);
 
   const writable = await fileHandle.createWritable();
   await writable.write(content as FileSystemWriteChunkType);
@@ -621,6 +688,69 @@ export async function createFolderInDirectory(
     create: true,
   });
   return await buildEntryFromHandle(newDirHandle, parentPath);
+}
+
+export async function createProjectInDirectory(
+  dirHandle: ExtendedFileSystemDirectoryHandle,
+  parentPath: string,
+  rawProjectName: string
+): Promise<LocalEntry> {
+  const perm = await requestHandlePermission(dirHandle, 'readwrite');
+  if (perm !== 'granted') {
+    throw new FileSystemWriteError(
+      'Permissão de escrita necessária para criar um novo projeto no HD local.',
+      'permission-denied'
+    );
+  }
+
+  const projectName = rawProjectName.trim();
+  const validationError = validateEntryName(projectName);
+  if (validationError) {
+    throw new Error(validationError);
+  }
+
+  const projectDir = await dirHandle.getDirectoryHandle(projectName, {
+    create: true,
+  });
+  const projectPath = parentPath ? `${parentPath}/${projectName}` : projectName;
+  const today = new Intl.DateTimeFormat('pt-BR').format(new Date());
+
+  // Create README.md
+  const readmeHandle = await projectDir.getFileHandle('README.md', {
+    create: true,
+  });
+  const readmeWritable = await readmeHandle.createWritable();
+  await readmeWritable.write(
+    `# ${projectName}\n\nCriado em ${today}.\n\n## Estrutura\n\n- \`Documentos/\` — relatórios, atas e especificações\n- \`Planilhas/\` — orçamento e cronograma\n- \`Midia/\` — imagens, vídeos e anexos\n\n## Checklist Inicial\n\n- [ ] Definir escopo principal\n- [ ] Organizar entregáveis\n- [ ] Revisar cronograma\n`
+  );
+  await readmeWritable.close();
+
+  // Create structured subfolders and starter files
+  const docsDir = await projectDir.getDirectoryHandle('Documentos', {
+    create: true,
+  });
+  await createFileInDirectory(
+    docsDir,
+    `${projectPath}/Documentos`,
+    `Escopo_${projectName}`,
+    'docx',
+    'report'
+  );
+
+  const sheetsDir = await projectDir.getDirectoryHandle('Planilhas', {
+    create: true,
+  });
+  await createFileInDirectory(
+    sheetsDir,
+    `${projectPath}/Planilhas`,
+    `Controle_${projectName}`,
+    'xlsx',
+    'budget'
+  );
+
+  await projectDir.getDirectoryHandle('Midia', { create: true });
+
+  return await buildEntryFromHandle(projectDir, parentPath);
 }
 
 export async function renameEntryInDirectory(
@@ -963,6 +1093,87 @@ export async function importExternalFilesToDirectory(
   }
 
   return { imported, failed };
+}
+
+export async function importExternalFolderToDirectory(
+  dirHandle: ExtendedFileSystemDirectoryHandle,
+  parentPath: string,
+  files: File[]
+): Promise<{ importedCount: number; folderName: string; failed: { name: string; error: string }[] }> {
+  const perm = await requestHandlePermission(dirHandle, 'readwrite');
+  if (perm !== 'granted') {
+    throw new FileSystemWriteError(
+      'Permissão de escrita necessária para carregar pastas para o HD local.',
+      'permission-denied'
+    );
+  }
+
+  let importedCount = 0;
+  let rootFolderName = 'Pasta importada';
+  const failed: { name: string; error: string }[] = [];
+  const dirCache = new Map<string, ExtendedFileSystemDirectoryHandle>();
+  dirCache.set('', dirHandle);
+
+  const ensureSubDir = async (
+    segments: string[]
+  ): Promise<ExtendedFileSystemDirectoryHandle> => {
+    let runningKey = '';
+    let current = dirHandle;
+    for (const rawSeg of segments) {
+      const seg = rawSeg.replace(/[<>:"/\\|?*]/g, '_').trim();
+      if (!seg || seg === '.' || seg === '..') continue;
+      runningKey = runningKey ? `${runningKey}/${seg}` : seg;
+      const cached = dirCache.get(runningKey);
+      if (cached) {
+        current = cached;
+      } else {
+        current = await current.getDirectoryHandle(seg, { create: true });
+        dirCache.set(runningKey, current);
+      }
+    }
+    return current;
+  };
+
+  for (const file of files) {
+    if (file.name === '.DS_Store' || file.name === 'Thumbs.db') continue;
+    try {
+      const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+      const parts = rel.split('/').filter(Boolean);
+      if (parts.length > 1 && rootFolderName === 'Pasta importada') {
+        rootFolderName = parts[0];
+      }
+      const rawFileName = parts.pop() || file.name;
+      const sanitizedName = rawFileName.replace(/[<>:"/\\|?*]/g, '_').trim();
+      if (!sanitizedName || sanitizedName === '.' || sanitizedName === '..') {
+        throw new Error('Nome de arquivo inválido.');
+      }
+
+      const targetDir = await ensureSubDir(parts);
+      const uniqueName = await resolveUniqueCopyName(targetDir, sanitizedName, 'file');
+      const fileHandle = await targetDir.getFileHandle(uniqueName, { create: true });
+      const writable = await fileHandle.createWritable();
+      try {
+        await writable.write(await file.arrayBuffer());
+        await writable.close();
+      } catch (innerErr) {
+        try {
+          await writable.abort();
+        } catch {
+          // ignore
+        }
+        throw innerErr;
+      }
+      importedCount += 1;
+    } catch (err) {
+      failed.push({
+        name: file.name,
+        error: err instanceof Error ? err.message : 'Erro ao gravar arquivo.',
+      });
+    }
+  }
+
+  void parentPath;
+  return { importedCount, folderName: rootFolderName, failed };
 }
 
 async function addDirectoryHandleToZip(

@@ -23,10 +23,12 @@ import {
   checkHandlePermission,
   createFileInDirectory,
   createFolderInDirectory,
+  createProjectInDirectory,
   createZipFromEntries,
   deleteEntryFromDirectory,
   downloadBlobAsFile,
   importExternalFilesToDirectory,
+  importExternalFolderToDirectory,
   indexDirectoryRecursive,
   isFileSystemAccessSupported,
   listDirectoryEntries,
@@ -38,6 +40,7 @@ import {
   resolveDirectoryByPath,
   resolveFileByPath,
   writeNewBinaryFileInDirectory,
+  type FileTemplateKind,
 } from './services/fileSystem';
 import {
   DEFAULT_TAGS,
@@ -163,11 +166,21 @@ export default function App() {
   // Active editor & dialogs
   const [openEntry, setOpenEntry] = useState<LocalEntry | null>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);
+  const [creatingProject, setCreatingProject] = useState(false);
   const [creatingFileType, setCreatingFileType] = useState<NewFileType | null>(
     null
   );
+  const [creatingFileTemplate, setCreatingFileTemplate] =
+    useState<FileTemplateKind>('blank');
   const [renamingEntry, setRenamingEntry] = useState<LocalEntry | null>(null);
   const [deletingEntry, setDeletingEntry] = useState<LocalEntry | null>(null);
+  const [singleMoveEntry, setSingleMoveEntry] = useState<LocalEntry | null>(
+    null
+  );
+  const [clipboard, setClipboard] = useState<{
+    entries: LocalEntry[];
+    mode: 'copy' | 'cut';
+  } | null>(null);
   const [transferringPath, setTransferringPath] = useState<string | null>(null);
 
   // New studio tool modals
@@ -185,9 +198,13 @@ export default function App() {
   // Toasts
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  // Hidden fallback inputs
+  // Hidden fallback & direct upload inputs
   const fallbackDirInputRef = useRef<HTMLInputElement>(null);
   const fallbackFilesInputRef = useRef<HTMLInputElement>(null);
+  const uploadFilesInputRef = useRef<HTMLInputElement>(null);
+  const uploadFolderInputRef = useRef<HTMLInputElement>(null);
+  const analyzerDirtyRef = useRef(false);
+  const altCChordRef = useRef<number>(0);
 
   const fsApiSupported = useMemo(() => isFileSystemAccessSupported(), []);
 
@@ -752,6 +769,159 @@ export default function App() {
     ]
   );
 
+  // Import an external OS folder (preserving nested subfolders) into active directory
+  const handleImportExternalFolder = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0) return;
+
+      if (rootHandle && permissionMode === 'granted') {
+        try {
+          const targetDir = await resolveDirectoryByPath(rootHandle, currentPath);
+          const { importedCount, folderName, failed } =
+            await importExternalFolderToDirectory(targetDir, currentPath, files);
+          await loadDirectoryContents(currentPath);
+          void refreshRecursiveIndex(rootHandle);
+
+          if (importedCount > 0) {
+            addToast({
+              type: failed.length > 0 ? 'warning' : 'success',
+              title: `Pasta "${folderName}" carregada no HD local`,
+              description:
+                failed.length > 0
+                  ? `${importedCount} arquivo(s) gravado(s), ${failed.length} falha(s).`
+                  : `${importedCount} ${importedCount === 1 ? 'arquivo gravado' : 'arquivos gravados'} em "${currentPath || rootHandle.name}".`,
+            });
+          } else if (failed.length > 0) {
+            addToast({
+              type: 'error',
+              title: 'Falha ao carregar pasta',
+              description: failed[0].error,
+            });
+          }
+        } catch (err) {
+          addToast({
+            type: 'error',
+            title: 'Erro ao carregar pasta externa',
+            description:
+              err instanceof Error
+                ? err.message
+                : 'Permissão negada ou erro ao gravar no disco.',
+          });
+        }
+        return;
+      }
+
+      if (fallbackTree && permissionMode === 'fallback') {
+        const nextDirs = new Map<string, LocalEntry[]>();
+        for (const [k, v] of fallbackTree.directories.entries()) {
+          nextDirs.set(k, [...v]);
+        }
+        const nextAll = [...fallbackTree.allEntries];
+        const registeredDirs = new Set<string>(
+          nextAll.filter((e) => e.kind === 'directory').map((e) => e.path)
+        );
+        const addedEntries: LocalEntry[] = [];
+
+        const ensureFallbackDir = (dirPath: string) => {
+          if (!nextDirs.has(dirPath)) {
+            nextDirs.set(dirPath, []);
+          }
+        };
+
+        const registerFallbackFolderChain = (relDirPath: string) => {
+          const parts = relDirPath.split('/').filter(Boolean);
+          let running = currentPath;
+          for (const seg of parts) {
+            const parent = running;
+            running = running ? `${running}/${seg}` : seg;
+            if (!registeredDirs.has(running)) {
+              registeredDirs.add(running);
+              const folderEntry: LocalEntry = {
+                path: running,
+                parentPath: parent,
+                name: seg,
+                kind: 'directory',
+                extension: '',
+                category: 'folder',
+                editorKind: 'unsupported',
+                size: 0,
+                lastModified: Date.now(),
+                mimeType: 'inode/directory',
+              };
+              ensureFallbackDir(parent);
+              nextDirs.get(parent)!.push(folderEntry);
+              nextAll.push(folderEntry);
+              ensureFallbackDir(running);
+            }
+          }
+        };
+
+        for (const file of files) {
+          if (file.name === '.DS_Store' || file.name === 'Thumbs.db') continue;
+          const rel =
+            (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
+            file.name;
+          const parts = rel.split('/').filter(Boolean);
+          const fileName = parts.pop() || file.name;
+          const subDirRel = parts.join('/');
+          if (subDirRel) {
+            registerFallbackFolderChain(subDirRel);
+          }
+          const parent = subDirRel
+            ? currentPath
+              ? `${currentPath}/${subDirRel}`
+              : subDirRel
+            : currentPath;
+          const fullPath = parent ? `${parent}/${fileName}` : fileName;
+          const { category, editorKind } = classifyFile(fileName, 'file');
+          const entry: LocalEntry = {
+            path: fullPath,
+            parentPath: parent,
+            name: fileName,
+            kind: 'file',
+            extension: getExtension(fileName),
+            category,
+            editorKind,
+            size: file.size,
+            lastModified: file.lastModified,
+            mimeType: file.type || guessMimeType(fileName),
+            fallbackFile: file,
+          };
+          ensureFallbackDir(parent);
+          nextDirs.get(parent)!.push(entry);
+          nextAll.push(entry);
+          addedEntries.push(entry);
+        }
+
+        const updatedTree: FallbackTree = {
+          rootName: fallbackTree.rootName,
+          directories: nextDirs,
+          allEntries: nextAll,
+        };
+        setFallbackTree(updatedTree);
+        setCurrentEntries(nextDirs.get(currentPath) ?? []);
+        setIndexedEntries(nextAll);
+        for (const entry of addedEntries) {
+          void contentSearchRef.current?.reindexSingleEntry(entry);
+        }
+        addToast({
+          type: 'info',
+          title: `Pasta adicionada à sessão (${addedEntries.length} arquivos)`,
+          description: 'Modo fallback ativo — alterações são salvas via download.',
+        });
+      }
+    },
+    [
+      addToast,
+      currentPath,
+      fallbackTree,
+      loadDirectoryContents,
+      permissionMode,
+      refreshRecursiveIndex,
+      rootHandle,
+    ]
+  );
+
   // Open folder or file
   const handleOpenEntry = useCallback(
     async (entry: LocalEntry) => {
@@ -838,9 +1008,11 @@ export default function App() {
       targetDir,
       currentPath,
       rawName,
-      creatingFileType
+      creatingFileType,
+      creatingFileTemplate
     );
     setCreatingFileType(null);
+    setCreatingFileTemplate('blank');
     await loadDirectoryContents(currentPath);
     void refreshRecursiveIndex(rootHandle);
     addToast({
@@ -849,6 +1021,26 @@ export default function App() {
       description: `"${created.name}" pronto para edição.`,
     });
     void handleOpenEntry(created);
+  };
+
+  // Create structured project directory directly on local HD
+  const handleCreateProject = async (projectName: string) => {
+    if (!rootHandle || permissionMode !== 'granted') return;
+    const targetDir = await resolveDirectoryByPath(rootHandle, currentPath);
+    const created = await createProjectInDirectory(
+      targetDir,
+      currentPath,
+      projectName
+    );
+    setCreatingProject(false);
+    await loadDirectoryContents(created.path);
+    void refreshRecursiveIndex(rootHandle);
+    addToast({
+      type: 'success',
+      title: `Projeto "${created.name}" criado no HD`,
+      description:
+        'Estrutura criada com README.md, Documentos, Planilhas e Midia.',
+    });
   };
 
   // Rename file or folder
@@ -1049,6 +1241,73 @@ export default function App() {
       });
     }
   };
+
+  // Duplicate a single file or folder right inside its parent directory
+  const handleDuplicateEntry = useCallback(
+    async (entry: LocalEntry) => {
+      await handleMoveOrCopyEntries([entry], entry.parentPath, 'copy');
+    },
+    [handleMoveOrCopyEntries]
+  );
+
+  // Copy or cut an entry to the internal clipboard
+  const handleCopyOrCutEntry = useCallback(
+    (entry: LocalEntry, mode: 'copy' | 'cut') => {
+      setClipboard({ entries: [entry], mode });
+      addToast({
+        type: 'info',
+        title:
+          mode === 'cut'
+            ? `"${entry.name}" pronto para mover`
+            : `"${entry.name}" copiado`,
+        description:
+          'Abra a pasta de destino e clique com o botão direito → Colar (ou Ctrl+V).',
+      });
+    },
+    [addToast]
+  );
+
+  // Paste clipboard items into the currently open directory
+  const handlePasteClipboard = useCallback(async () => {
+    if (!clipboard || clipboard.entries.length === 0) return;
+    if (permissionMode !== 'granted') return;
+    const op = clipboard.mode === 'cut' ? 'move' : 'copy';
+    const items = clipboard.entries;
+    if (clipboard.mode === 'cut') {
+      setClipboard(null);
+    }
+    await handleMoveOrCopyEntries(items, currentPath, op);
+  }, [clipboard, currentPath, handleMoveOrCopyEntries, permissionMode]);
+
+  // Zip and download a single file or folder directly from the context menu
+  const handleZipSingleEntry = useCallback(
+    async (entry: LocalEntry) => {
+      if (exportingZip) return;
+      setExportingZip(true);
+      try {
+        const zipBlob = await createZipFromEntries(
+          rootHandle,
+          [entry],
+          fallbackTree
+        );
+        downloadBlobAsFile(zipBlob, `${entry.name}.zip`, 'application/zip');
+        addToast({
+          type: 'success',
+          title: 'Arquivo .ZIP gerado',
+          description: `"${entry.name}.zip" pronto na sua pasta de downloads.`,
+        });
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: 'Erro ao compactar em .ZIP',
+          description: err instanceof Error ? err.message : 'Erro de leitura.',
+        });
+      } finally {
+        setExportingZip(false);
+      }
+    },
+    [addToast, exportingZip, fallbackTree, rootHandle]
+  );
 
   // Update metadata and reindex content when a file is saved inside EditorModal
   const handleFileSaved = useCallback(
@@ -1578,6 +1837,8 @@ export default function App() {
   );
 
   // Delete arbitrary list of entries (used by StorageAnalyzerModal)
+  // Prunes deleted paths immediately from state without triggering a full HD re-scan
+  // until the analyzer modal is closed and reopened.
   const handleDeleteArbitraryEntries = useCallback(
     async (entriesToDelete: LocalEntry[]) => {
       if (!rootHandle || entriesToDelete.length === 0) return;
@@ -1598,6 +1859,29 @@ export default function App() {
         }
       }
       if (deletedCount > 0) {
+        analyzerDirtyRef.current = true;
+        setCurrentEntries((prev) =>
+          prev.filter((e) => !deletedPaths.has(e.path))
+        );
+        setIndexedEntries((prev) =>
+          prev.filter((e) => !deletedPaths.has(e.path))
+        );
+        setSelectedPaths((prev) => {
+          let changed = false;
+          for (const p of deletedPaths) {
+            if (prev.has(p)) {
+              changed = true;
+              break;
+            }
+          }
+          if (!changed) return prev;
+          const next = new Set(prev);
+          for (const p of deletedPaths) next.delete(p);
+          return next;
+        });
+        setFocusedEntryPath((prev) =>
+          prev && deletedPaths.has(prev) ? null : prev
+        );
         setFavorites((prev) => {
           const next = prev.filter((p) => !deletedPaths.has(p));
           void saveFavorites(next);
@@ -1608,8 +1892,6 @@ export default function App() {
           void saveRecents(next);
           return next;
         });
-        await loadDirectoryContents(currentPath);
-        void refreshRecursiveIndex(rootHandle);
         addToast({
           type: 'success',
           title: `${deletedCount} ${deletedCount === 1 ? 'arquivo removido' : 'arquivos removidos'} do HD`,
@@ -1617,23 +1899,19 @@ export default function App() {
         });
       }
     },
-    [
-      addToast,
-      currentPath,
-      loadDirectoryContents,
-      refreshRecursiveIndex,
-      rootHandle,
-    ]
+    [addToast, rootHandle]
   );
 
-  // Global keyboard shortcuts: Ctrl+K Command Palette, Space Details, Arrows/Enter/Delete Explorer Nav
+  // Global keyboard shortcuts: Ctrl+K Command Palette, Alt+C chords, F2 Rename, Ctrl+V Paste, Space Details, Arrows/Enter/Delete
   useEffect(() => {
     const anyModalOpen = Boolean(
       openEntry ||
         creatingFolder ||
+        creatingProject ||
         creatingFileType ||
         renamingEntry ||
         deletingEntry ||
+        singleMoveEntry ||
         batchDeleteOpen ||
         batchMoveOpen ||
         batchRenameOpen ||
@@ -1665,6 +1943,55 @@ export default function App() {
         return;
       }
 
+      // Alt+C chord prefix (Drive-style: Alt+C then F = Nova pasta, U = Carregar arquivo, I = Carregar pasta)
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        altCChordRef.current = Date.now();
+        return;
+      }
+
+      if (
+        altCChordRef.current > 0 &&
+        Date.now() - altCChordRef.current <= 1500 &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        const chordKey = e.key.toLowerCase();
+        if (chordKey === 'f' || chordKey === 'u' || chordKey === 'i') {
+          e.preventDefault();
+          altCChordRef.current = 0;
+          if (chordKey === 'f' && permissionMode === 'granted') {
+            setActiveSection('drive');
+            setCreatingFolder(true);
+          } else if (
+            chordKey === 'u' &&
+            (permissionMode === 'granted' || permissionMode === 'fallback')
+          ) {
+            uploadFilesInputRef.current?.click();
+          } else if (
+            chordKey === 'i' &&
+            (permissionMode === 'granted' || permissionMode === 'fallback')
+          ) {
+            uploadFolderInputRef.current?.click();
+          }
+          return;
+        }
+      }
+
+      // Ctrl+V / Cmd+V pastes internal clipboard into active directory
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === 'v' &&
+        permissionMode === 'granted' &&
+        clipboard &&
+        clipboard.entries.length > 0
+      ) {
+        e.preventDefault();
+        void handlePasteClipboard();
+        return;
+      }
+
       // Press '/' to jump directly into the top search bar
       if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
@@ -1674,6 +2001,22 @@ export default function App() {
       }
 
       if (displayedEntries.length === 0) return;
+
+      // F2 renames focused entry
+      if (
+        e.key === 'F2' &&
+        permissionMode === 'granted' &&
+        focusedEntryPath
+      ) {
+        const target = displayedEntries.find(
+          (item) => item.path === focusedEntryPath
+        );
+        if (target) {
+          e.preventDefault();
+          setRenamingEntry(target);
+        }
+        return;
+      }
 
       if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
@@ -1738,19 +2081,23 @@ export default function App() {
     batchDeleteOpen,
     batchMoveOpen,
     batchRenameOpen,
+    clipboard,
     commandPaletteOpen,
     compareEntries,
     creatingFileType,
     creatingFolder,
+    creatingProject,
     deletingEntry,
     detailsOpen,
     displayedEntries,
     focusedEntryPath,
     handleOpenEntry,
+    handlePasteClipboard,
     openEntry,
     permissionMode,
     renamingEntry,
     selectedEntries,
+    singleMoveEntry,
     storageAnalyzerOpen,
     vaultModalState,
   ]);
@@ -1951,6 +2298,67 @@ export default function App() {
     setActiveSection('drive');
   }, []);
 
+  const clipboardInfo = useMemo(
+    () =>
+      clipboard && clipboard.entries.length > 0
+        ? { count: clipboard.entries.length, mode: clipboard.mode }
+        : null,
+    [clipboard]
+  );
+
+  const handleRequestNewFolderStable = useCallback(() => {
+    setActiveSection('drive');
+    setCreatingFolder(true);
+  }, []);
+
+  const handleRequestNewProjectStable = useCallback(() => {
+    setActiveSection('drive');
+    setCreatingProject(true);
+  }, []);
+
+  const handleRequestNewFileStable = useCallback(
+    (type: NewFileType, template: FileTemplateKind = 'blank') => {
+      setActiveSection('drive');
+      setCreatingFileTemplate(template);
+      setCreatingFileType(type);
+    },
+    []
+  );
+
+  const handleRequestUploadFilesStable = useCallback(() => {
+    uploadFilesInputRef.current?.click();
+  }, []);
+
+  const handleRequestUploadFolderStable = useCallback(() => {
+    uploadFolderInputRef.current?.click();
+  }, []);
+
+  const handleDuplicateEntryStable = useCallback(
+    (entry: LocalEntry) => {
+      void handleDuplicateEntry(entry);
+    },
+    [handleDuplicateEntry]
+  );
+
+  const handlePasteClipboardStable = useCallback(() => {
+    void handlePasteClipboard();
+  }, [handlePasteClipboard]);
+
+  const handleMoveSingleEntryStable = useCallback((entry: LocalEntry) => {
+    setSingleMoveEntry(entry);
+  }, []);
+
+  const handleZipEntryStable = useCallback(
+    (entry: LocalEntry) => {
+      void handleZipSingleEntry(entry);
+    },
+    [handleZipSingleEntry]
+  );
+
+  const handleOpenStorageAnalyzerStable = useCallback(() => {
+    setStorageAnalyzerOpen(true);
+  }, []);
+
   return (
     <div className="h-screen w-screen overflow-hidden flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Hidden fallback file inputs */}
@@ -1967,6 +2375,34 @@ export default function App() {
         type="file"
         multiple
         onChange={handleFallbackInputChange}
+        className="hidden"
+      />
+      {/* Hidden upload inputs for active directory (Carregar arquivo / Carregar pasta) */}
+      <input
+        ref={uploadFilesInputRef}
+        type="file"
+        multiple
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = '';
+          if (files.length > 0) {
+            void handleImportExternalFiles(files);
+          }
+        }}
+        className="hidden"
+      />
+      <input
+        ref={uploadFolderInputRef}
+        type="file"
+        multiple
+        webkitdirectory=""
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = '';
+          if (files.length > 0) {
+            void handleImportExternalFolder(files);
+          }
+        }}
         className="hidden"
       />
 
@@ -2109,6 +2545,18 @@ export default function App() {
             onFallbackFiles={handleFallbackFilesStable}
             onReauthorize={handleReauthorizeStable}
             onClearSearchAndFilter={handleClearSearchAndFilterStable}
+            clipboardInfo={clipboardInfo}
+            onRequestNewFolder={handleRequestNewFolderStable}
+            onRequestNewProject={handleRequestNewProjectStable}
+            onRequestNewFile={handleRequestNewFileStable}
+            onRequestUploadFiles={handleRequestUploadFilesStable}
+            onRequestUploadFolder={handleRequestUploadFolderStable}
+            onDuplicateEntry={handleDuplicateEntryStable}
+            onCopyOrCutEntry={handleCopyOrCutEntry}
+            onPasteClipboard={handlePasteClipboardStable}
+            onMoveSingleEntry={handleMoveSingleEntryStable}
+            onZipEntry={handleZipEntryStable}
+            onOpenStorageAnalyzer={handleOpenStorageAnalyzerStable}
           />
 
           {/* Right Quick Preview, Tags, Notes & Metadata Details Panel */}
@@ -2208,9 +2656,25 @@ export default function App() {
         <StorageAnalyzerModal
           entries={indexedEntries.length > 0 ? indexedEntries : currentEntries}
           canMutate={permissionMode === 'granted'}
-          onClose={() => setStorageAnalyzerOpen(false)}
+          onClose={() => {
+            setStorageAnalyzerOpen(false);
+            if (analyzerDirtyRef.current) {
+              analyzerDirtyRef.current = false;
+              void loadDirectoryContents(currentPathRef.current);
+              if (rootHandleRef.current) {
+                void refreshRecursiveIndex(rootHandleRef.current);
+              }
+            }
+          }}
           onOpenEntry={(entry) => {
             setStorageAnalyzerOpen(false);
+            if (analyzerDirtyRef.current) {
+              analyzerDirtyRef.current = false;
+              void loadDirectoryContents(currentPathRef.current);
+              if (rootHandleRef.current) {
+                void refreshRecursiveIndex(rootHandleRef.current);
+              }
+            }
             void handleOpenEntry(entry);
           }}
           onDeleteEntries={handleDeleteArbitraryEntries}
@@ -2252,16 +2716,45 @@ export default function App() {
         />
       )}
 
+      {/* Create New Project Dialog */}
+      {creatingProject && (
+        <NamePromptDialog
+          title="Novo projeto estruturado no HD"
+          description={`Cria pasta com README.md, Documentos (Word), Planilhas (Excel) e Midia dentro de "${currentPath || rootName}".`}
+          placeholder="Ex.: Projeto_2025"
+          confirmLabel="Criar projeto"
+          onConfirm={handleCreateProject}
+          onCancel={() => setCreatingProject(false)}
+        />
+      )}
+
       {/* Create New File Dialog */}
       {creatingFileType && (
         <NamePromptDialog
-          title={NEW_FILE_LABELS[creatingFileType].title}
+          title={
+            creatingFileTemplate === 'report'
+              ? 'Novo Relatório Word'
+              : creatingFileTemplate === 'meeting'
+                ? 'Nova Ata de Reunião Word'
+                : creatingFileTemplate === 'budget'
+                  ? 'Nova Planilha de Controle Financeiro'
+                  : NEW_FILE_LABELS[creatingFileType].title
+          }
           description={`Será criado diretamente em "${currentPath || rootName}" e aberto para edição.`}
-          placeholder={NEW_FILE_LABELS[creatingFileType].placeholder}
+          placeholder={
+            creatingFileTemplate === 'meeting'
+              ? 'Ata_Reuniao'
+              : creatingFileTemplate === 'budget'
+                ? 'Controle_Financeiro'
+                : NEW_FILE_LABELS[creatingFileType].placeholder
+          }
           suffix={`.${creatingFileType}`}
           confirmLabel="Criar arquivo"
           onConfirm={handleCreateFile}
-          onCancel={() => setCreatingFileType(null)}
+          onCancel={() => {
+            setCreatingFileType(null);
+            setCreatingFileTemplate('blank');
+          }}
         />
       )}
 
@@ -2312,6 +2805,21 @@ export default function App() {
             );
           }}
           onCancel={() => setBatchMoveOpen(false)}
+        />
+      )}
+
+      {/* Single Item Move / Copy Folder Picker Dialog (from Right-Click Menu) */}
+      {singleMoveEntry && rootName && (
+        <FolderPickerDialog
+          rootName={rootName}
+          folderPaths={allFolderPaths}
+          selectedCount={1}
+          onConfirm={async (targetDirPath, operation) => {
+            const target = singleMoveEntry;
+            setSingleMoveEntry(null);
+            await handleMoveOrCopyEntries([target], targetDirPath, operation);
+          }}
+          onCancel={() => setSingleMoveEntry(null)}
         />
       )}
 

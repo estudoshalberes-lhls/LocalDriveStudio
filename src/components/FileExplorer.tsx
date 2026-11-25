@@ -14,28 +14,34 @@ import {
   ArrowUpAZ,
   Check,
   ChevronRight,
+  ClipboardPaste,
   Copy,
+  CopyPlus,
   Download,
   ExternalLink,
   Eye,
   FileCode2,
+  FilePlus2,
   FileSpreadsheet,
   FileText,
   FileUp,
   FolderInput,
   FolderOpen,
   FolderPlus,
+  FolderUp,
   GitCompareArrows,
   HardDrive,
   LayoutGrid,
   List,
   Loader2,
   Lock,
+  PackagePlus,
   PanelRight,
   Pencil,
   RefreshCw,
   Rows2,
   Rows3,
+  Scissors,
   ShieldAlert,
   Star,
   TextCursorInput,
@@ -56,6 +62,7 @@ import type {
   FilterCategory,
   ListDensity,
   LocalEntry,
+  NewFileType,
   PermissionMode,
   SearchMode,
   SidebarSection,
@@ -64,6 +71,7 @@ import type {
   ViewMode,
   WorkspaceRecord,
 } from '../types/files';
+import type { FileTemplateKind } from '../services/fileSystem';
 import { formatBytes, isImageExtension } from '../utils/fileHelpers';
 import { FileExplorerItem } from './FileExplorerItem';
 
@@ -134,6 +142,19 @@ export interface FileExplorerProps {
   onFallbackFiles: () => void;
   onReauthorize: () => void;
   onClearSearchAndFilter: () => void;
+  // Workspace & item context menu actions
+  clipboardInfo?: { count: number; mode: 'copy' | 'cut' } | null;
+  onRequestNewFolder?: () => void;
+  onRequestNewProject?: () => void;
+  onRequestNewFile?: (type: NewFileType, template?: FileTemplateKind) => void;
+  onRequestUploadFiles?: () => void;
+  onRequestUploadFolder?: () => void;
+  onDuplicateEntry?: (entry: LocalEntry) => void;
+  onCopyOrCutEntry?: (entry: LocalEntry, mode: 'copy' | 'cut') => void;
+  onPasteClipboard?: () => void;
+  onMoveSingleEntry?: (entry: LocalEntry) => void;
+  onZipEntry?: (entry: LocalEntry) => void;
+  onOpenStorageAnalyzer?: () => void;
 }
 
 const FILTER_TITLES: Record<FilterCategory, string> = {
@@ -446,10 +467,20 @@ function VirtualizedGridRow({
 }
 
 interface FloatingMenuState {
+  kind: 'item';
   entry: LocalEntry;
   top: number;
   left: number;
 }
+
+interface WorkspaceMenuState {
+  kind: 'workspace';
+  top: number;
+  left: number;
+  openSubmenu: null | 'word' | 'excel' | 'text' | 'sort';
+}
+
+type ContextMenuState = FloatingMenuState | WorkspaceMenuState;
 
 export const FileExplorer = memo(function FileExplorer({
   rootName,
@@ -511,8 +542,20 @@ export const FileExplorer = memo(function FileExplorer({
   onFallbackFiles,
   onReauthorize,
   onClearSearchAndFilter,
+  clipboardInfo,
+  onRequestNewFolder,
+  onRequestNewProject,
+  onRequestNewFile,
+  onRequestUploadFiles,
+  onRequestUploadFolder,
+  onDuplicateEntry,
+  onCopyOrCutEntry,
+  onPasteClipboard,
+  onMoveSingleEntry,
+  onZipEntry,
+  onOpenStorageAnalyzer,
 }: FileExplorerProps) {
-  const [floatingMenu, setFloatingMenu] = useState<FloatingMenuState | null>(
+  const [floatingMenu, setFloatingMenu] = useState<ContextMenuState | null>(
     null
   );
   const [draggedEntries, setDraggedEntries] = useState<LocalEntry[]>([]);
@@ -859,10 +902,10 @@ export const FileExplorer = memo(function FileExplorer({
   const handleOpenMenu = useCallback(
     (entry: LocalEntry, buttonEl: HTMLButtonElement) => {
       setFloatingMenu((curr) => {
-        if (curr?.entry.path === entry.path) return null;
+        if (curr?.kind === 'item' && curr.entry.path === entry.path) return null;
         const rect = buttonEl.getBoundingClientRect();
-        const menuWidth = 204;
-        const estimatedHeight = entry.kind === 'file' ? 290 : 175;
+        const menuWidth = 248;
+        const estimatedHeight = entry.kind === 'file' ? 405 : 290;
         const left = Math.max(
           8,
           Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8)
@@ -872,7 +915,7 @@ export const FileExplorer = memo(function FileExplorer({
           spaceBelow >= estimatedHeight + 12
             ? rect.bottom + 4
             : Math.max(8, rect.top - estimatedHeight - 4);
-        return { entry, top, left };
+        return { kind: 'item', entry, top, left };
       });
     },
     []
@@ -883,8 +926,8 @@ export const FileExplorer = memo(function FileExplorer({
       e.preventDefault();
       e.stopPropagation();
       onFocusEntry(entry);
-      const menuWidth = 204;
-      const estimatedHeight = entry.kind === 'file' ? 290 : 175;
+      const menuWidth = 248;
+      const estimatedHeight = entry.kind === 'file' ? 405 : 290;
       const left = Math.max(
         8,
         Math.min(e.clientX, window.innerWidth - menuWidth - 8)
@@ -893,9 +936,28 @@ export const FileExplorer = memo(function FileExplorer({
         8,
         Math.min(e.clientY, window.innerHeight - estimatedHeight - 8)
       );
-      setFloatingMenu({ entry, top, left });
+      setFloatingMenu({ kind: 'item', entry, top, left });
     },
     [onFocusEntry]
+  );
+
+  const handleWorkspaceContextMenu = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (permissionMode !== 'granted' && permissionMode !== 'fallback') return;
+      e.preventDefault();
+      const menuWidth = 296;
+      const estimatedHeight = 430;
+      const left = Math.max(
+        8,
+        Math.min(e.clientX, window.innerWidth - menuWidth - 8)
+      );
+      const top = Math.max(
+        8,
+        Math.min(e.clientY, window.innerHeight - estimatedHeight - 8)
+      );
+      setFloatingMenu({ kind: 'workspace', top, left, openSubmenu: null });
+    },
+    [permissionMode]
   );
 
   // External OS file drag-and-drop handlers
@@ -973,7 +1035,8 @@ export const FileExplorer = memo(function FileExplorer({
       isGlobalQuery,
       searchMode,
       contentHitMap,
-      openMenuPath: floatingMenu?.entry.path ?? null,
+      openMenuPath:
+        floatingMenu?.kind === 'item' ? floatingMenu.entry.path : null,
       onItemClick: handleItemClick,
       onContextMenu: handleItemContextMenu,
       onOpenEntry,
@@ -996,7 +1059,7 @@ export const FileExplorer = memo(function FileExplorer({
       draggedPathSet,
       dropTarget?.path,
       favorites,
-      floatingMenu?.entry.path,
+      floatingMenu,
       focusedEntryPath,
       handleDragEnd,
       handleDragStart,
@@ -1629,6 +1692,7 @@ export const FileExplorer = memo(function FileExplorer({
       {/* Main virtualized file viewport */}
       <div
         ref={viewportContainerRef}
+        onContextMenu={handleWorkspaceContextMenu}
         className="flex-1 min-h-0 flex flex-col px-4 sm:px-6 pt-3 pb-2"
       >
         {loading && entries.length === 0 ? (
@@ -1844,10 +1908,10 @@ export const FileExplorer = memo(function FileExplorer({
         </div>
       </footer>
 
-      {/* Single floating context menu anchored outside virtualized overflow */}
-      {floatingMenu && (
+      {/* Floating Item Context Menu */}
+      {floatingMenu?.kind === 'item' && (
         <div
-          className="fixed w-52 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg py-1 z-50"
+          className="fixed w-60 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 shadow-xl py-1.5 z-50 select-none"
           style={{ top: floatingMenu.top, left: floatingMenu.left }}
           onClick={(e) => e.stopPropagation()}
           onContextMenu={(e) => e.preventDefault()}
@@ -1859,14 +1923,17 @@ export const FileExplorer = memo(function FileExplorer({
               setFloatingMenu(null);
               onOpenEntry(target);
             }}
-            className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+            className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
           >
-            <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
-            <span>
-              {floatingMenu.entry.kind === 'directory'
-                ? 'Abrir pasta'
-                : 'Abrir / Editar'}
+            <span className="flex items-center gap-2.5">
+              <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+              <span>
+                {floatingMenu.entry.kind === 'directory'
+                  ? 'Abrir pasta'
+                  : 'Abrir / Editar'}
+              </span>
             </span>
+            <span className="text-[10px] text-slate-400">Enter</span>
           </button>
 
           <button
@@ -1876,74 +1943,151 @@ export const FileExplorer = memo(function FileExplorer({
               setFloatingMenu(null);
               onFocusEntry(target, true);
             }}
-            className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+            className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
           >
-            <Eye className="w-3.5 h-3.5 text-slate-400" />
-            <span>Detalhes e prévia</span>
+            <span className="flex items-center gap-2.5">
+              <Eye className="w-3.5 h-3.5 text-slate-400" />
+              <span>Detalhes e prévia</span>
+            </span>
+            <span className="text-[10px] text-slate-400">Espaço</span>
           </button>
 
-          {floatingMenu.entry.kind === 'file' && (
+          <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+
+          {canMutate && onDuplicateEntry && (
             <button
               type="button"
               onClick={() => {
                 const target = floatingMenu.entry;
                 setFloatingMenu(null);
-                onToggleFavorite(target);
+                onDuplicateEntry(target);
               }}
               className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
             >
-              <Star
-                className={`w-3.5 h-3.5 ${
-                  favorites.has(floatingMenu.entry.path)
-                    ? 'text-amber-500 fill-amber-500'
-                    : 'text-slate-400'
-                }`}
-              />
-              <span>
-                {favorites.has(floatingMenu.entry.path)
-                  ? 'Remover dos favoritos'
-                  : 'Adicionar aos favoritos'}
-              </span>
+              <CopyPlus className="w-3.5 h-3.5 text-slate-400" />
+              <span>Fazer uma cópia</span>
+            </button>
+          )}
+
+          {canMutate && onCopyOrCutEntry && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = floatingMenu.entry;
+                  setFloatingMenu(null);
+                  onCopyOrCutEntry(target, 'copy');
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+              >
+                <Copy className="w-3.5 h-3.5 text-slate-400" />
+                <span>Copiar para colar em outra pasta</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = floatingMenu.entry;
+                  setFloatingMenu(null);
+                  onCopyOrCutEntry(target, 'cut');
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+              >
+                <Scissors className="w-3.5 h-3.5 text-slate-400" />
+                <span>Recortar</span>
+              </button>
+            </>
+          )}
+
+          {canMutate && onMoveSingleEntry && (
+            <button
+              type="button"
+              onClick={() => {
+                const target = floatingMenu.entry;
+                setFloatingMenu(null);
+                onMoveSingleEntry(target);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+            >
+              <FolderInput className="w-3.5 h-3.5 text-slate-400" />
+              <span>Mover para pasta...</span>
+            </button>
+          )}
+
+          {onZipEntry && (
+            <button
+              type="button"
+              onClick={() => {
+                const target = floatingMenu.entry;
+                setFloatingMenu(null);
+                onZipEntry(target);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+            >
+              <Archive className="w-3.5 h-3.5 text-slate-400" />
+              <span>Compactar em .ZIP</span>
             </button>
           )}
 
           {floatingMenu.entry.kind === 'file' && (
-            <button
-              type="button"
-              onClick={() => {
-                const target = floatingMenu.entry;
-                setFloatingMenu(null);
-                onDownloadEntry(target);
-              }}
-              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
-            >
-              <Download className="w-3.5 h-3.5 text-slate-400" />
-              <span>Baixar cópia</span>
-            </button>
-          )}
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = floatingMenu.entry;
+                  setFloatingMenu(null);
+                  onToggleFavorite(target);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+              >
+                <Star
+                  className={`w-3.5 h-3.5 ${
+                    favorites.has(floatingMenu.entry.path)
+                      ? 'text-amber-500 fill-amber-500'
+                      : 'text-slate-400'
+                  }`}
+                />
+                <span>
+                  {favorites.has(floatingMenu.entry.path)
+                    ? 'Remover dos favoritos'
+                    : 'Adicionar aos favoritos'}
+                </span>
+              </button>
 
-          {floatingMenu.entry.kind === 'file' && (
-            <button
-              type="button"
-              onClick={() => {
-                const target = floatingMenu.entry;
-                setFloatingMenu(null);
-                onEncryptOrDecryptEntry(target);
-              }}
-              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
-            >
-              {floatingMenu.entry.extension.toLowerCase() === 'ldenc' ? (
-                <>
-                  <Unlock className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>Descriptografar (.ldenc)</span>
-                </>
-              ) : (
-                <>
-                  <Lock className="w-3.5 h-3.5 text-amber-500" />
-                  <span>Criptografar (AES-256)</span>
-                </>
-              )}
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = floatingMenu.entry;
+                  setFloatingMenu(null);
+                  onDownloadEntry(target);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+              >
+                <Download className="w-3.5 h-3.5 text-slate-400" />
+                <span>Baixar cópia</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = floatingMenu.entry;
+                  setFloatingMenu(null);
+                  onEncryptOrDecryptEntry(target);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+              >
+                {floatingMenu.entry.extension.toLowerCase() === 'ldenc' ? (
+                  <>
+                    <Unlock className="w-3.5 h-3.5 text-emerald-500" />
+                    <span>Descriptografar (.ldenc)</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-3.5 h-3.5 text-amber-500" />
+                    <span>Criptografar (AES-256)</span>
+                  </>
+                )}
+              </button>
+            </>
           )}
 
           {canMutate && (
@@ -1956,10 +2100,13 @@ export const FileExplorer = memo(function FileExplorer({
                   setFloatingMenu(null);
                   onRenameEntry(target);
                 }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
               >
-                <Pencil className="w-3.5 h-3.5 text-slate-400" />
-                <span>Renomear</span>
+                <span className="flex items-center gap-2.5">
+                  <Pencil className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Renomear</span>
+                </span>
+                <span className="text-[10px] text-slate-400">F2</span>
               </button>
               <button
                 type="button"
@@ -1968,15 +2115,417 @@ export const FileExplorer = memo(function FileExplorer({
                   setFloatingMenu(null);
                   onDeleteEntry(target);
                 }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 text-left"
+                className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 text-left"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Excluir do HD</span>
+                <span className="flex items-center gap-2.5">
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Excluir do HD</span>
+                </span>
+                <span className="text-[10px] opacity-70">Del</span>
               </button>
             </>
           )}
         </div>
       )}
+
+      {/* Floating Workspace (Empty-Area) Right-Click Context Menu */}
+      {floatingMenu?.kind === 'workspace' && (() => {
+        const flipSubmenuLeft = floatingMenu.left + 296 + 220 > window.innerWidth;
+        const subPositionClass = flipSubmenuLeft
+          ? 'right-full mr-1'
+          : 'left-full ml-1';
+        const setSub = (sub: WorkspaceMenuState['openSubmenu']) =>
+          setFloatingMenu((curr) =>
+            curr?.kind === 'workspace' ? { ...curr, openSubmenu: sub } : curr
+          );
+
+        return (
+          <div
+            className="fixed w-[296px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 shadow-xl py-1.5 z-50 select-none"
+            style={{ top: floatingMenu.top, left: floatingMenu.left }}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            {/* Nova pasta */}
+            <button
+              type="button"
+              disabled={!canMutate}
+              onMouseEnter={() => setSub(null)}
+              onClick={() => {
+                setFloatingMenu(null);
+                onRequestNewFolder?.();
+              }}
+              className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-[13px] font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-left"
+            >
+              <span className="flex items-center gap-3">
+                <FolderPlus className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                <span>Nova pasta</span>
+              </span>
+              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                Alt+C, F
+              </span>
+            </button>
+
+            <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+
+            {/* Carregar arquivo / Carregar pasta */}
+            <button
+              type="button"
+              onMouseEnter={() => setSub(null)}
+              onClick={() => {
+                setFloatingMenu(null);
+                onRequestUploadFiles?.();
+              }}
+              className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-[13px] font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+            >
+              <span className="flex items-center gap-3">
+                <FileUp className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                <span>Carregar arquivo</span>
+              </span>
+              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                Alt+C, U
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onMouseEnter={() => setSub(null)}
+              onClick={() => {
+                setFloatingMenu(null);
+                onRequestUploadFolder?.();
+              }}
+              className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-[13px] font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+            >
+              <span className="flex items-center gap-3">
+                <FolderUp className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                <span>Carregar pasta</span>
+              </span>
+              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                Alt+C, I
+              </span>
+            </button>
+
+            <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+
+            {/* Novo projeto */}
+            <button
+              type="button"
+              disabled={!canMutate}
+              onMouseEnter={() => setSub(null)}
+              onClick={() => {
+                setFloatingMenu(null);
+                onRequestNewProject?.();
+              }}
+              className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-[13px] font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-left"
+            >
+              <span className="flex items-center gap-3">
+                <PackagePlus className="w-4 h-4 text-sky-500" />
+                <span>Novo projeto</span>
+              </span>
+              <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                Estrutura completa
+              </span>
+            </button>
+
+            <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+
+            {/* Documento Word (with submenu) */}
+            <div
+              className="relative"
+              onMouseEnter={() => setSub('word')}
+            >
+              <button
+                type="button"
+                disabled={!canMutate}
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onRequestNewFile?.('docx', 'blank');
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-[13px] font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-left"
+              >
+                <span className="flex items-center gap-3">
+                  <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  <span>Documento Word</span>
+                </span>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+              </button>
+              {canMutate && floatingMenu.openSubmenu === 'word' && (
+                <div
+                  className={`absolute top-0 ${subPositionClass} w-52 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 shadow-xl py-1 z-50`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFloatingMenu(null);
+                      onRequestNewFile?.('docx', 'blank');
+                    }}
+                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                  >
+                    Documento em branco (.docx)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFloatingMenu(null);
+                      onRequestNewFile?.('docx', 'report');
+                    }}
+                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                  >
+                    Modelo: Relatório estruturado
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFloatingMenu(null);
+                      onRequestNewFile?.('docx', 'meeting');
+                    }}
+                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                  >
+                    Modelo: Ata de reunião
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Planilha Excel (with submenu) */}
+            <div
+              className="relative"
+              onMouseEnter={() => setSub('excel')}
+            >
+              <button
+                type="button"
+                disabled={!canMutate}
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onRequestNewFile?.('xlsx', 'blank');
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-[13px] font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-left"
+              >
+                <span className="flex items-center gap-3">
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <span>Planilha Excel</span>
+                </span>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+              </button>
+              {canMutate && floatingMenu.openSubmenu === 'excel' && (
+                <div
+                  className={`absolute top-0 ${subPositionClass} w-52 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 shadow-xl py-1 z-50`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFloatingMenu(null);
+                      onRequestNewFile?.('xlsx', 'blank');
+                    }}
+                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                  >
+                    Planilha em branco (.xlsx)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFloatingMenu(null);
+                      onRequestNewFile?.('xlsx', 'budget');
+                    }}
+                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                  >
+                    Modelo: Controle financeiro
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFloatingMenu(null);
+                      onRequestNewFile?.('csv', 'blank');
+                    }}
+                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                  >
+                    Planilha CSV (.csv)
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Nota e Texto (with submenu) */}
+            <div
+              className="relative"
+              onMouseEnter={() => setSub('text')}
+            >
+              <button
+                type="button"
+                disabled={!canMutate}
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onRequestNewFile?.('md', 'blank');
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-[13px] font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-left"
+              >
+                <span className="flex items-center gap-3">
+                  <FilePlus2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                  <span>Nota e Texto</span>
+                </span>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+              </button>
+              {canMutate && floatingMenu.openSubmenu === 'text' && (
+                <div
+                  className={`absolute top-0 ${subPositionClass} w-48 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 shadow-xl py-1 z-50`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFloatingMenu(null);
+                      onRequestNewFile?.('md', 'blank');
+                    }}
+                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                  >
+                    Nota Markdown (.md)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFloatingMenu(null);
+                      onRequestNewFile?.('txt', 'blank');
+                    }}
+                    className="w-full px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                  >
+                    Arquivo de texto (.txt)
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+
+            {/* Paste from local clipboard when active */}
+            {canMutate && clipboardInfo && clipboardInfo.count > 0 && onPasteClipboard && (
+              <button
+                type="button"
+                onMouseEnter={() => setSub(null)}
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onPasteClipboard();
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-[13px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-left"
+              >
+                <span className="flex items-center gap-3">
+                  <ClipboardPaste className="w-4 h-4" />
+                  <span>
+                    {clipboardInfo.mode === 'cut' ? 'Mover aqui' : 'Colar'}{' '}
+                    ({clipboardInfo.count})
+                  </span>
+                </span>
+                <span className="text-[11px] opacity-75">Ctrl+V</span>
+              </button>
+            )}
+
+            {/* Ordenar por submenu */}
+            <div
+              className="relative"
+              onMouseEnter={() => setSub('sort')}
+            >
+              <button
+                type="button"
+                className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+              >
+                <span className="flex items-center gap-3">
+                  <ArrowUpAZ className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                  <span>Ordenar por</span>
+                </span>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+              </button>
+              {floatingMenu.openSubmenu === 'sort' && (
+                <div
+                  className={`absolute bottom-0 ${subPositionClass} w-48 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 shadow-xl py-1 z-50`}
+                >
+                  {(
+                    [
+                      ['name', 'Nome'],
+                      ['category', 'Tipo'],
+                      ['lastModified', 'Modificação'],
+                      ['size', 'Tamanho'],
+                    ] as [SortField, string][]
+                  ).map(([field, label]) => (
+                    <button
+                      key={field}
+                      type="button"
+                      onClick={() => {
+                        setFloatingMenu(null);
+                        onColumnSort(field);
+                      }}
+                      className="w-full flex items-center justify-between px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                    >
+                      <span>{label}</span>
+                      {sortField === field && (
+                        <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                      )}
+                    </button>
+                  ))}
+                  <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFloatingMenu(null);
+                      onToggleSortDirection();
+                    }}
+                    className="w-full px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                  >
+                    Ordem: {sortDirection === 'asc' ? 'Crescente ↑' : 'Decrescente ↓'}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Alternar visualização */}
+            <button
+              type="button"
+              onMouseEnter={() => setSub(null)}
+              onClick={() => {
+                setFloatingMenu(null);
+                onChangeViewMode(viewMode === 'list' ? 'grid' : 'list');
+              }}
+              className="w-full flex items-center gap-3 px-3.5 py-2 text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+            >
+              {viewMode === 'list' ? (
+                <LayoutGrid className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+              ) : (
+                <List className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+              )}
+              <span>
+                {viewMode === 'list'
+                  ? 'Visualizar em Grade'
+                  : 'Visualizar em Lista'}
+              </span>
+            </button>
+
+            {onOpenStorageAnalyzer && (
+              <button
+                type="button"
+                onMouseEnter={() => setSub(null)}
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onOpenStorageAnalyzer();
+                }}
+                className="w-full flex items-center gap-3 px-3.5 py-2 text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+              >
+                <HardDrive className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+                <span>Analisar espaço e duplicados</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onMouseEnter={() => setSub(null)}
+              onClick={() => {
+                setFloatingMenu(null);
+                onRefresh();
+              }}
+              className="w-full flex items-center gap-3 px-3.5 py-2 text-[13px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+            >
+              <RefreshCw className="w-4 h-4 text-slate-500 dark:text-slate-400" />
+              <span>Atualizar pasta</span>
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Subtle contextual drag status indicator */}
       {draggedEntries.length > 0 && (
