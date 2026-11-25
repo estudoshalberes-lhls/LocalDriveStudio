@@ -1744,6 +1744,158 @@ export default function App() {
     return selectedEntries[0] ?? null;
   }, [focusedEntryPath, indexedByPath, selectedEntries]);
 
+  // Stable refs & memoized callbacks so React.memo(FileExplorer) skips unrelated re-renders
+  const latestActionsRef = useRef({
+    handleConnectLocalFolder,
+    handleReauthorize,
+    handleBatchDownloadZip,
+    handleBatchFavorite,
+    handleDownloadEntry,
+    comparablePair,
+    detailsOpen,
+    focusedEntryPath,
+    displayedEntries,
+    selectedEntries,
+    sortDirection,
+    persistPrefs,
+  });
+  latestActionsRef.current = {
+    handleConnectLocalFolder,
+    handleReauthorize,
+    handleBatchDownloadZip,
+    handleBatchFavorite,
+    handleDownloadEntry,
+    comparablePair,
+    detailsOpen,
+    focusedEntryPath,
+    displayedEntries,
+    selectedEntries,
+    sortDirection,
+    persistPrefs,
+  };
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedPaths(new Set());
+  }, []);
+
+  const handleBatchDownloadZipStable = useCallback(() => {
+    void latestActionsRef.current.handleBatchDownloadZip();
+  }, []);
+
+  const handleOpenBatchMove = useCallback(() => setBatchMoveOpen(true), []);
+  const handleOpenBatchRename = useCallback(() => setBatchRenameOpen(true), []);
+  const handleOpenBatchDelete = useCallback(() => setBatchDeleteOpen(true), []);
+
+  const handleCompareSelectedStable = useCallback(() => {
+    const pair = latestActionsRef.current.comparablePair;
+    if (pair) setCompareEntries(pair);
+  }, []);
+
+  const handleBatchFavoriteStable = useCallback(() => {
+    latestActionsRef.current.handleBatchFavorite();
+  }, []);
+
+  const handleToggleDetailsStable = useCallback(() => {
+    const {
+      detailsOpen: isOpen,
+      focusedEntryPath: focusedPath,
+      displayedEntries: list,
+      selectedEntries: sel,
+    } = latestActionsRef.current;
+    if (!isOpen && !focusedPath && list.length > 0) {
+      setFocusedEntryPath(sel[0]?.path ?? list[0].path);
+    }
+    setDetailsOpen((o) => !o);
+  }, []);
+
+  const handleFocusEntryStable = useCallback(
+    (entry: LocalEntry, openPanel?: boolean) => {
+      setFocusedEntryPath(entry.path);
+      if (openPanel) setDetailsOpen(true);
+    },
+    []
+  );
+
+  const handleNavigatePathStable = useCallback(
+    (path: string) => {
+      void loadDirectoryContents(path);
+    },
+    [loadDirectoryContents]
+  );
+
+  const handleOpenEntryStable = useCallback(
+    (entry: LocalEntry) => {
+      void handleOpenEntry(entry);
+    },
+    [handleOpenEntry]
+  );
+
+  const handleRenameEntryRequest = useCallback((entry: LocalEntry) => {
+    setRenamingEntry(entry);
+  }, []);
+
+  const handleDeleteEntryRequest = useCallback((entry: LocalEntry) => {
+    setDeletingEntry(entry);
+  }, []);
+
+  const handleDownloadEntryStable = useCallback((entry: LocalEntry) => {
+    void latestActionsRef.current.handleDownloadEntry(entry);
+  }, []);
+
+  const handleEncryptOrDecryptStable = useCallback((entry: LocalEntry) => {
+    setVaultModalState({
+      entry,
+      mode: entry.extension.toLowerCase() === 'ldenc' ? 'decrypt' : 'encrypt',
+    });
+  }, []);
+
+  const handleChangeViewModeStable = useCallback((mode: ViewMode) => {
+    setViewMode(mode);
+    latestActionsRef.current.persistPrefs({ viewMode: mode });
+  }, []);
+
+  const handleChangeSortFieldStable = useCallback((field: SortField) => {
+    setSortField(field);
+    latestActionsRef.current.persistPrefs({ sortField: field });
+  }, []);
+
+  const handleToggleSortDirectionStable = useCallback(() => {
+    const next: SortDirection =
+      latestActionsRef.current.sortDirection === 'asc' ? 'desc' : 'asc';
+    setSortDirection(next);
+    latestActionsRef.current.persistPrefs({ sortDirection: next });
+  }, []);
+
+  const handleRefreshStable = useCallback(() => {
+    void loadDirectoryContents(currentPathRef.current);
+    if (rootHandleRef.current) {
+      void refreshRecursiveIndex(rootHandleRef.current);
+    }
+  }, [loadDirectoryContents, refreshRecursiveIndex]);
+
+  const handleConnectFolderStable = useCallback(() => {
+    void latestActionsRef.current.handleConnectLocalFolder();
+  }, []);
+
+  const handleFallbackFolderStable = useCallback(() => {
+    fallbackDirInputRef.current?.click();
+  }, []);
+
+  const handleFallbackFilesStable = useCallback(() => {
+    fallbackFilesInputRef.current?.click();
+  }, []);
+
+  const handleReauthorizeStable = useCallback(() => {
+    void latestActionsRef.current.handleReauthorize();
+  }, []);
+
+  const handleClearSearchAndFilterStable = useCallback(() => {
+    setSearchQuery('');
+    setActiveFilter('all');
+    setActiveTagId(null);
+    setActiveSection('drive');
+  }, []);
+
   return (
     <div className="h-screen w-screen overflow-hidden flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Hidden fallback file inputs */}
@@ -1866,76 +2018,34 @@ export default function App() {
             canCompareSelected={Boolean(comparablePair)}
             onToggleSelectEntry={handleToggleSelectEntry}
             onToggleSelectAll={handleToggleSelectAll}
-            onClearSelection={() => setSelectedPaths(new Set())}
-            onBatchDownloadZip={() => void handleBatchDownloadZip()}
-            onBatchMoveCopy={() => setBatchMoveOpen(true)}
-            onBatchRename={() => setBatchRenameOpen(true)}
-            onCompareSelected={() => {
-              if (comparablePair) setCompareEntries(comparablePair);
-            }}
-            onBatchFavorite={handleBatchFavorite}
-            onBatchDelete={() => setBatchDeleteOpen(true)}
-            onToggleDetails={() => {
-              if (
-                !detailsOpen &&
-                !focusedEntryPath &&
-                displayedEntries.length > 0
-              ) {
-                setFocusedEntryPath(
-                  selectedEntries[0]?.path ?? displayedEntries[0].path
-                );
-              }
-              setDetailsOpen((o) => !o);
-            }}
-            onFocusEntry={(entry, openPanel) => {
-              setFocusedEntryPath(entry.path);
-              if (openPanel) setDetailsOpen(true);
-            }}
-            onNavigatePath={(path) => void loadDirectoryContents(path)}
-            onOpenEntry={(entry) => void handleOpenEntry(entry)}
+            onClearSelection={handleClearSelection}
+            onBatchDownloadZip={handleBatchDownloadZipStable}
+            onBatchMoveCopy={handleOpenBatchMove}
+            onBatchRename={handleOpenBatchRename}
+            onCompareSelected={handleCompareSelectedStable}
+            onBatchFavorite={handleBatchFavoriteStable}
+            onBatchDelete={handleOpenBatchDelete}
+            onToggleDetails={handleToggleDetailsStable}
+            onFocusEntry={handleFocusEntryStable}
+            onNavigatePath={handleNavigatePathStable}
+            onOpenEntry={handleOpenEntryStable}
             onToggleFavorite={handleToggleFavorite}
-            onRenameEntry={(entry) => setRenamingEntry(entry)}
-            onDeleteEntry={(entry) => setDeletingEntry(entry)}
-            onDownloadEntry={(entry) => void handleDownloadEntry(entry)}
-            onEncryptOrDecryptEntry={(entry) =>
-              setVaultModalState({
-                entry,
-                mode:
-                  entry.extension.toLowerCase() === 'ldenc'
-                    ? 'decrypt'
-                    : 'encrypt',
-              })
-            }
+            onRenameEntry={handleRenameEntryRequest}
+            onDeleteEntry={handleDeleteEntryRequest}
+            onDownloadEntry={handleDownloadEntryStable}
+            onEncryptOrDecryptEntry={handleEncryptOrDecryptStable}
             onMoveOrCopyEntries={handleMoveOrCopyEntries}
             onImportExternalFiles={handleImportExternalFiles}
             transferringPath={transferringPath}
-            onChangeViewMode={(mode) => {
-              setViewMode(mode);
-              persistPrefs({ viewMode: mode });
-            }}
-            onChangeSortField={(field) => {
-              setSortField(field);
-              persistPrefs({ sortField: field });
-            }}
-            onToggleSortDirection={() => {
-              const next = sortDirection === 'asc' ? 'desc' : 'asc';
-              setSortDirection(next);
-              persistPrefs({ sortDirection: next });
-            }}
-            onRefresh={() => {
-              void loadDirectoryContents(currentPath);
-              if (rootHandle) void refreshRecursiveIndex(rootHandle);
-            }}
-            onConnectFolder={() => void handleConnectLocalFolder()}
-            onFallbackFolder={() => fallbackDirInputRef.current?.click()}
-            onFallbackFiles={() => fallbackFilesInputRef.current?.click()}
-            onReauthorize={() => void handleReauthorize()}
-            onClearSearchAndFilter={() => {
-              setSearchQuery('');
-              setActiveFilter('all');
-              setActiveTagId(null);
-              setActiveSection('drive');
-            }}
+            onChangeViewMode={handleChangeViewModeStable}
+            onChangeSortField={handleChangeSortFieldStable}
+            onToggleSortDirection={handleToggleSortDirectionStable}
+            onRefresh={handleRefreshStable}
+            onConnectFolder={handleConnectFolderStable}
+            onFallbackFolder={handleFallbackFolderStable}
+            onFallbackFiles={handleFallbackFilesStable}
+            onReauthorize={handleReauthorizeStable}
+            onClearSearchAndFilter={handleClearSearchAndFilterStable}
           />
 
           {/* Right Quick Preview, Tags, Notes & Metadata Details Panel */}
