@@ -10,6 +10,8 @@ import {
   Archive,
   ArrowDown,
   ArrowDownAZ,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   ArrowUpAZ,
   Check,
@@ -17,6 +19,7 @@ import {
   ClipboardPaste,
   Copy,
   CopyPlus,
+  CornerLeftUp,
   Download,
   ExternalLink,
   Eye,
@@ -125,6 +128,12 @@ export interface FileExplorerProps {
   onToggleDetails: () => void;
   onFocusEntry: (entry: LocalEntry, openPanel?: boolean) => void;
   onNavigatePath: (path: string) => void;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  canGoUp?: boolean;
+  onGoBack?: () => void;
+  onGoForward?: () => void;
+  onGoUp?: () => void;
   onOpenEntry: (entry: LocalEntry) => void;
   onToggleFavorite: (entry: LocalEntry) => void;
   onRenameEntry: (entry: LocalEntry) => void;
@@ -555,6 +564,12 @@ export const FileExplorer = memo(function FileExplorer({
   onToggleDetails,
   onFocusEntry,
   onNavigatePath,
+  canGoBack = false,
+  canGoForward = false,
+  canGoUp = false,
+  onGoBack,
+  onGoForward,
+  onGoUp,
   onOpenEntry,
   onToggleFavorite,
   onRenameEntry,
@@ -1532,10 +1547,63 @@ export const FileExplorer = memo(function FileExplorer({
         </div>
       )}
 
-      {/* Contextual sub-header: Breadcrumbs + Sort + View switcher + Details toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
-        {/* Left: Breadcrumbs or section heading */}
-        <div className="flex items-center gap-1 min-w-0 flex-wrap">
+      {/* Contextual sub-header: Back/Forward/Up + Breadcrumbs + Sort + View switcher + Details toggle */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
+        {/* Left: Navigation buttons + Breadcrumbs or section heading */}
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+          <div
+            className="flex items-center gap-1 shrink-0"
+            role="group"
+            aria-label="Navegação entre pastas"
+          >
+            <button
+              type="button"
+              onClick={() => onGoBack?.()}
+              disabled={!canGoBack}
+              className={`h-9 px-2.5 sm:px-3 rounded-lg border inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium transition-all ${
+                canGoBack
+                  ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
+                  : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-400 dark:text-slate-600 cursor-not-allowed'
+              }`}
+              title="Voltar para a pasta ou visualização anterior (Alt+← ou Backspace)"
+              aria-label="Voltar"
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Voltar</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onGoForward?.()}
+              disabled={!canGoForward}
+              className={`h-9 w-9 rounded-lg border inline-flex items-center justify-center transition-all ${
+                canGoForward
+                  ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
+                  : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-400 dark:text-slate-600 cursor-not-allowed'
+              }`}
+              title="Avançar para a próxima pasta ou visualização (Alt+→)"
+              aria-label="Avançar"
+            >
+              <ArrowRight className="w-4 h-4 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onGoUp?.()}
+              disabled={!canGoUp}
+              className={`h-9 px-2.5 rounded-lg border inline-flex items-center gap-1 text-xs font-medium transition-all ${
+                canGoUp
+                  ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
+                  : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-400 dark:text-slate-600 cursor-not-allowed'
+              }`}
+              title="Subir para a pasta pai (Alt+↑)"
+              aria-label="Subir um nível"
+            >
+              <CornerLeftUp className="w-4 h-4 shrink-0" />
+              <span className="hidden md:inline">Acima</span>
+            </button>
+          </div>
+
+          <div className="h-5 w-px bg-slate-200 dark:bg-slate-700 shrink-0" />
+
           {activeSection === 'drive' &&
           !searchQuery.trim() &&
           activeFilter === 'all' &&
@@ -1552,15 +1620,17 @@ export const FileExplorer = memo(function FileExplorer({
                 }
                 onDragLeave={(e) => handleTargetDragLeave(e, '')}
                 onDrop={(e) => handleTargetDrop(e, '')}
-                className={`px-2 py-1 rounded-md text-sm font-medium transition-colors truncate max-w-[200px] ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-sm font-medium transition-colors truncate max-w-[220px] ${
                   dropTarget?.path === ''
                     ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 ring-2 ring-blue-500'
                     : breadcrumbs.length === 0
-                      ? 'text-slate-900 dark:text-slate-100 font-semibold'
-                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
+                      ? 'bg-slate-100/80 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
+                title={`Ir para a pasta raiz (${rootName || 'Raiz'})`}
               >
-                {rootName}
+                <HardDrive className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                <span className="truncate">{rootName}</span>
               </button>
               {breadcrumbs.map((segment, index) => {
                 const fullPath = breadcrumbs.slice(0, index + 1).join('/');
@@ -1580,12 +1650,12 @@ export const FileExplorer = memo(function FileExplorer({
                       }
                       onDragLeave={(e) => handleTargetDragLeave(e, fullPath)}
                       onDrop={(e) => handleTargetDrop(e, fullPath)}
-                      className={`px-2 py-1 rounded-md text-sm transition-colors truncate max-w-[180px] ${
+                      className={`px-2.5 py-1.5 rounded-lg text-sm transition-colors truncate max-w-[190px] ${
                         isDropHere
                           ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 ring-2 ring-blue-500 font-medium'
                           : isLast
-                            ? 'text-slate-900 dark:text-slate-100 font-semibold'
-                            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            ? 'bg-slate-100/80 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 font-semibold'
+                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                       }`}
                     >
                       {segment}
@@ -1996,13 +2066,22 @@ export const FileExplorer = memo(function FileExplorer({
                   : 'Nenhum item corresponde ao filtro ou termo de busca atual.'
                 : 'Arraste arquivos do computador para cá ou use o botão "+ Novo" na barra superior.'}
             </p>
-            {isGlobalQuery && (
+            {isGlobalQuery ? (
               <button
                 type="button"
                 onClick={onClearSearchAndFilter}
                 className="mt-4 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
                 Limpar filtros
+              </button>
+            ) : (canGoBack || canGoUp) && (
+              <button
+                type="button"
+                onClick={() => (canGoBack ? onGoBack?.() : onGoUp?.())}
+                className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Voltar para pasta anterior</span>
               </button>
             )}
           </div>

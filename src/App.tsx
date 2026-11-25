@@ -114,6 +114,13 @@ const NEW_FILE_LABELS: Record<
   txt: { title: 'Novo arquivo de texto', placeholder: 'notas' },
 };
 
+interface NavLocation {
+  section: SidebarSection;
+  path: string;
+  filter: FilterCategory;
+  tagId: string | null;
+}
+
 export default function App() {
   // Preferences & UI state
   const [theme, setTheme] = useState<ThemeMode>('light');
@@ -162,6 +169,30 @@ export default function App() {
   const [indexedContentCount, setIndexedContentCount] = useState(0);
   const [contentHits, setContentHits] = useState<ContentSearchHit[]>([]);
   const contentSearchRef = useRef<ContentSearchController | null>(null);
+
+  // Back / Forward navigation history stack
+  const navHistoryRef = useRef<NavLocation[]>([
+    { section: 'drive', path: '', filter: 'all', tagId: null },
+  ]);
+  const navIdxRef = useRef(0);
+  const pendingStepTargetRef = useRef<NavLocation | null>(null);
+  const [hasHistoryBack, setHasHistoryBack] = useState(false);
+  const [hasHistoryForward, setHasHistoryForward] = useState(false);
+
+  const syncNavFlags = useCallback(() => {
+    setHasHistoryBack(navIdxRef.current > 0);
+    setHasHistoryForward(navIdxRef.current < navHistoryRef.current.length - 1);
+  }, []);
+
+  const resetNavHistory = useCallback(() => {
+    navHistoryRef.current = [
+      { section: 'drive', path: '', filter: 'all', tagId: null },
+    ];
+    navIdxRef.current = 0;
+    pendingStepTargetRef.current = null;
+    setHasHistoryBack(false);
+    setHasHistoryForward(false);
+  }, []);
 
   // Multi-selection & Details Panel
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
@@ -652,9 +683,11 @@ export default function App() {
       setCurrentPath('');
       setActiveSection('drive');
       setActiveFilter('all');
+      setActiveTagId(null);
       setSearchQuery('');
       setSelectedPaths(new Set());
       setFocusedEntryPath(null);
+      resetNavHistory();
 
       if (permission === 'granted') {
         setPermissionMode('granted');
@@ -716,9 +749,11 @@ export default function App() {
     setCurrentPath('');
     setActiveSection('drive');
     setActiveFilter('all');
+    setActiveTagId(null);
     setSearchQuery('');
     setSelectedPaths(new Set());
     setFocusedEntryPath(null);
+    resetNavHistory();
     await saveActiveWorkspaceId(ws.id);
     await saveRootDirectoryHandle(ws.handle);
     await upsertWorkspace(ws.handle);
@@ -759,8 +794,13 @@ export default function App() {
         setTrashItems([]);
         setUndoOp(null);
         setCurrentPath('');
+        setActiveSection('drive');
+        setActiveFilter('all');
+        setActiveTagId(null);
+        setSearchQuery('');
         setSelectedPaths(new Set());
         setFocusedEntryPath(null);
+        resetNavHistory();
         setPermissionMode('disconnected');
         contentSearchRef.current?.clear();
         await saveActiveWorkspaceId(null);
@@ -817,9 +857,11 @@ export default function App() {
     setCurrentPath('');
     setActiveSection('drive');
     setActiveFilter('all');
+    setActiveTagId(null);
     setSearchQuery('');
     setSelectedPaths(new Set());
     setFocusedEntryPath(null);
+    resetNavHistory();
     setIndexedEntries(tree.allEntries);
     setCurrentEntries(tree.directories.get('') ?? []);
     void contentSearchRef.current?.indexEntries(tree.allEntries);
@@ -2287,7 +2329,141 @@ export default function App() {
     [addToast, rootHandle]
   );
 
-  // Global keyboard shortcuts: Ctrl+K Command Palette, Alt+C chords, F2 Rename, Ctrl+V Paste, Space Details, Arrows/Enter/Delete
+  // Track navigation history whenever section, path, filter, or tag changes
+  useEffect(() => {
+    if (permissionMode !== 'granted' && permissionMode !== 'fallback') return;
+
+    const pending = pendingStepTargetRef.current;
+    if (pending) {
+      if (
+        pending.section === activeSection &&
+        pending.path === currentPath &&
+        pending.filter === activeFilter &&
+        pending.tagId === activeTagId
+      ) {
+        pendingStepTargetRef.current = null;
+      }
+      return;
+    }
+
+    const curr = navHistoryRef.current[navIdxRef.current];
+    if (
+      curr &&
+      curr.section === activeSection &&
+      curr.path === currentPath &&
+      curr.filter === activeFilter &&
+      curr.tagId === activeTagId
+    ) {
+      return;
+    }
+
+    const nextStack = navHistoryRef.current.slice(0, navIdxRef.current + 1);
+    nextStack.push({
+      section: activeSection,
+      path: currentPath,
+      filter: activeFilter,
+      tagId: activeTagId,
+    });
+    if (nextStack.length > 60) {
+      nextStack.shift();
+    }
+    navHistoryRef.current = nextStack;
+    navIdxRef.current = nextStack.length - 1;
+    syncNavFlags();
+  }, [
+    activeFilter,
+    activeSection,
+    activeTagId,
+    currentPath,
+    permissionMode,
+    syncNavFlags,
+  ]);
+
+  const searchQueryRef = useRef(searchQuery);
+  searchQueryRef.current = searchQuery;
+  const activeSectionRef = useRef(activeSection);
+  activeSectionRef.current = activeSection;
+  const activeFilterRef = useRef(activeFilter);
+  activeFilterRef.current = activeFilter;
+  const activeTagIdRef = useRef(activeTagId);
+  activeTagIdRef.current = activeTagId;
+
+  const applyNavLocation = useCallback(
+    async (loc: NavLocation) => {
+      pendingStepTargetRef.current = loc;
+      setSearchQuery('');
+      setActiveSection(loc.section);
+      setActiveFilter(loc.filter);
+      setActiveTagId(loc.tagId);
+      setSelectedPaths(new Set());
+      setFocusedEntryPath(null);
+      syncNavFlags();
+
+      if (loc.path !== currentPathRef.current) {
+        await loadDirectoryContents(loc.path);
+        if (currentPathRef.current !== loc.path) {
+          pendingStepTargetRef.current = null;
+        }
+      }
+    },
+    [loadDirectoryContents, syncNavFlags]
+  );
+
+  const handleGoBack = useCallback(async () => {
+    if (searchQueryRef.current.trim().length > 0) {
+      setSearchQuery('');
+      return;
+    }
+    if (navIdxRef.current <= 0) return;
+    navIdxRef.current -= 1;
+    const target = navHistoryRef.current[navIdxRef.current];
+    if (target) {
+      await applyNavLocation(target);
+    }
+  }, [applyNavLocation]);
+
+  const handleGoForward = useCallback(async () => {
+    if (navIdxRef.current >= navHistoryRef.current.length - 1) return;
+    navIdxRef.current += 1;
+    const target = navHistoryRef.current[navIdxRef.current];
+    if (target) {
+      await applyNavLocation(target);
+    }
+  }, [applyNavLocation]);
+
+  const handleGoUp = useCallback(() => {
+    if (searchQueryRef.current.trim().length > 0) {
+      setSearchQuery('');
+      return;
+    }
+    if (
+      activeSectionRef.current !== 'drive' ||
+      activeFilterRef.current !== 'all' ||
+      activeTagIdRef.current !== null
+    ) {
+      setActiveSection('drive');
+      setActiveFilter('all');
+      setActiveTagId(null);
+      setSelectedPaths(new Set());
+      return;
+    }
+    const curr = currentPathRef.current;
+    if (!curr) return;
+    const parts = curr.split('/').filter(Boolean);
+    parts.pop();
+    void loadDirectoryContents(parts.join('/'));
+  }, [loadDirectoryContents]);
+
+  const canGoBack = hasHistoryBack || searchQuery.trim().length > 0;
+  const canGoForward = hasHistoryForward;
+  const canGoUp =
+    searchQuery.trim().length > 0 ||
+    activeSection !== 'drive' ||
+    activeFilter !== 'all' ||
+    activeTagId !== null ||
+    currentPath !== '';
+
+  // Global keyboard shortcuts: Ctrl+K Command Palette, Alt+C chords, Alt+Left/Right/Up, Backspace, F2 Rename, Ctrl+V Paste, Space Details, Arrows/Enter/Delete
   useEffect(() => {
     const anyModalOpen = Boolean(
       openEntry ||
@@ -2385,6 +2561,34 @@ export default function App() {
         return;
       }
 
+      // Folder & view navigation shortcuts: Alt+Left (Back), Alt+Right (Forward), Alt+Up (Up), Backspace (Back)
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        void handleGoBack();
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        void handleGoForward();
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowUp') {
+        e.preventDefault();
+        handleGoUp();
+        return;
+      }
+      if (
+        e.key === 'Backspace' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        e.preventDefault();
+        void handleGoBack();
+        return;
+      }
+
       if (displayedEntries.length === 0) return;
 
       // F2 renames focused entry
@@ -2460,8 +2664,23 @@ export default function App() {
       }
     };
 
+    const handleMouseUp = (e: MouseEvent) => {
+      if (commandPaletteOpen || anyModalOpen) return;
+      if (e.button === 3) {
+        e.preventDefault();
+        void handleGoBack();
+      } else if (e.button === 4) {
+        e.preventDefault();
+        void handleGoForward();
+      }
+    };
+
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
   }, [
     batchDeleteOpen,
     batchMoveOpen,
@@ -2476,6 +2695,9 @@ export default function App() {
     detailsOpen,
     displayedEntries,
     focusedEntryPath,
+    handleGoBack,
+    handleGoForward,
+    handleGoUp,
     handleOpenEntry,
     handlePasteClipboard,
     openEntry,
@@ -2911,6 +3133,12 @@ export default function App() {
             onToggleDetails={handleToggleDetailsStable}
             onFocusEntry={handleFocusEntryStable}
             onNavigatePath={handleNavigatePathStable}
+            canGoBack={canGoBack}
+            canGoForward={canGoForward}
+            canGoUp={canGoUp}
+            onGoBack={() => void handleGoBack()}
+            onGoForward={() => void handleGoForward()}
+            onGoUp={handleGoUp}
             onOpenEntry={handleOpenEntryStable}
             onToggleFavorite={handleToggleFavorite}
             onRenameEntry={handleRenameEntryRequest}
