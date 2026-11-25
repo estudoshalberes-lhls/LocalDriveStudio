@@ -39,6 +39,7 @@ import {
   PanelRight,
   Pencil,
   RefreshCw,
+  RotateCcw,
   Rows2,
   Rows3,
   Scissors,
@@ -68,12 +69,19 @@ import type {
   SidebarSection,
   SortDirection,
   SortField,
+  TrashItemMeta,
   ViewMode,
   WorkspaceRecord,
 } from '../types/files';
 import type { FileTemplateKind } from '../services/fileSystem';
-import { formatBytes, isImageExtension } from '../utils/fileHelpers';
+import {
+  classifyFile,
+  formatBytes,
+  formatDate,
+  isImageExtension,
+} from '../utils/fileHelpers';
 import { FileExplorerItem } from './FileExplorerItem';
+import { FileTypeIcon } from './FileTypeIcon';
 
 export interface FileExplorerProps {
   rootName: string | null;
@@ -155,6 +163,12 @@ export interface FileExplorerProps {
   onMoveSingleEntry?: (entry: LocalEntry) => void;
   onZipEntry?: (entry: LocalEntry) => void;
   onOpenStorageAnalyzer?: () => void;
+  // Marquee drag selection & Local Trash actions
+  onMarqueeSelectPaths?: (paths: string[], additive: boolean) => void;
+  trashItems?: TrashItemMeta[];
+  onRestoreTrashItem?: (item: TrashItemMeta) => void;
+  onPermanentDeleteTrashItem?: (item: TrashItemMeta) => void;
+  onEmptyTrash?: () => void;
 }
 
 const FILTER_TITLES: Record<FilterCategory, string> = {
@@ -574,6 +588,11 @@ export const FileExplorer = memo(function FileExplorer({
   onMoveSingleEntry,
   onZipEntry,
   onOpenStorageAnalyzer,
+  onMarqueeSelectPaths,
+  trashItems = [],
+  onRestoreTrashItem,
+  onPermanentDeleteTrashItem,
+  onEmptyTrash,
 }: FileExplorerProps) {
   const [floatingMenu, setFloatingMenu] = useState<ContextMenuState | null>(
     null
@@ -586,6 +605,26 @@ export const FileExplorer = memo(function FileExplorer({
   const [isCopyDrag, setIsCopyDrag] = useState(false);
   const [externalDragOver, setExternalDragOver] = useState(false);
   const externalDragDepthRef = useRef(0);
+
+  // Marquee / Rubber-band drag selection state
+  const [marqueeBox, setMarqueeBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [marqueeActive, setMarqueeActive] = useState(false);
+  const marqueeStartRef = useRef<{
+    x: number;
+    y: number;
+    additive: boolean;
+  } | null>(null);
+  const marqueeBoxRef = useRef<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
 
   const listRef = useListRef(null);
   const gridRef = useListRef(null);
@@ -607,6 +646,10 @@ export const FileExplorer = memo(function FileExplorer({
   canMutateRef.current = canMutate;
   const transferringPathRef = useRef(transferringPath);
   transferringPathRef.current = transferringPath;
+  const onMarqueeSelectPathsRef = useRef(onMarqueeSelectPaths);
+  onMarqueeSelectPathsRef.current = onMarqueeSelectPaths;
+  const onClearSelectionRef = useRef(onClearSelection);
+  onClearSelectionRef.current = onClearSelection;
 
   // Observe viewport width to adapt virtualized grid columns without re-rendering on tiny height jitters
   useEffect(() => {
@@ -650,6 +693,73 @@ export const FileExplorer = memo(function FileExplorer({
       window.removeEventListener('resize', close);
     };
   }, [floatingMenu]);
+
+  // Marquee drag-selection listeners
+  useEffect(() => {
+    if (!marqueeActive) return;
+
+    const handleMouseMove = (ev: MouseEvent) => {
+      const start = marqueeStartRef.current;
+      const container = viewportContainerRef.current;
+      if (!start || !container) return;
+
+      const dx = Math.abs(ev.clientX - start.x);
+      const dy = Math.abs(ev.clientY - start.y);
+      if (dx <= 5 && dy <= 5 && !marqueeBoxRef.current) return;
+
+      const cRect = container.getBoundingClientRect();
+      const clampedX = Math.max(cRect.left, Math.min(cRect.right, ev.clientX));
+      const clampedY = Math.max(cRect.top, Math.min(cRect.bottom, ev.clientY));
+      const box = {
+        left: Math.min(start.x, clampedX),
+        top: Math.min(start.y, clampedY),
+        width: Math.abs(clampedX - start.x),
+        height: Math.abs(clampedY - start.y),
+      };
+      marqueeBoxRef.current = box;
+      setMarqueeBox(box);
+
+      const matched: string[] = [];
+      const itemNodes = container.querySelectorAll<HTMLElement>('[data-entry-path]');
+      itemNodes.forEach((node) => {
+        const path = node.dataset.entryPath;
+        if (!path) return;
+        const r = node.getBoundingClientRect();
+        const intersects =
+          r.right >= box.left &&
+          r.left <= box.left + box.width &&
+          r.bottom >= box.top &&
+          r.top <= box.top + box.height;
+        if (intersects) matched.push(path);
+      });
+      onMarqueeSelectPathsRef.current?.(matched, start.additive);
+    };
+
+    const handleMouseUp = (ev: MouseEvent) => {
+      const start = marqueeStartRef.current;
+      if (
+        start &&
+        !marqueeBoxRef.current &&
+        !start.additive &&
+        !ev.ctrlKey &&
+        !ev.metaKey &&
+        !ev.shiftKey
+      ) {
+        onClearSelectionRef.current();
+      }
+      marqueeStartRef.current = null;
+      marqueeBoxRef.current = null;
+      setMarqueeBox(null);
+      setMarqueeActive(false);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [marqueeActive]);
 
   // Clamp rendered floating menu cleanly inside viewport bounds after paint
   useEffect(() => {
@@ -986,6 +1096,7 @@ export const FileExplorer = memo(function FileExplorer({
 
   const handleWorkspaceContextMenu = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
+      if (activeSection === 'trash') return;
       if (permissionMode !== 'granted' && permissionMode !== 'fallback') return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('input, textarea, select')) return;
@@ -1003,7 +1114,34 @@ export const FileExplorer = memo(function FileExplorer({
       );
       setFloatingMenu({ kind: 'workspace', top, left, openSubmenu: null });
     },
-    [permissionMode]
+    [activeSection, permissionMode]
+  );
+
+  const handleViewportMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.button !== 0 || activeSection === 'trash') return;
+      if (permissionMode !== 'granted' && permissionMode !== 'fallback') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest(
+          '[data-entry-path], button, input, select, textarea, a, [role="menu"]'
+        )
+      ) {
+        return;
+      }
+      const container = viewportContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (e.clientX > rect.right - 16 || e.clientY > rect.bottom - 16) return;
+      marqueeStartRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        additive: e.ctrlKey || e.metaKey || e.shiftKey,
+      };
+      marqueeBoxRef.current = null;
+      setMarqueeActive(true);
+    },
+    [activeSection, permissionMode]
   );
 
   // External OS file drag-and-drop handlers
@@ -1465,22 +1603,27 @@ export const FileExplorer = memo(function FileExplorer({
                 />
               )}
               <h1 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
-                {searchQuery.trim()
-                  ? searchMode === 'content'
-                    ? `Conteúdo: "${searchQuery.trim()}"`
-                    : `Resultados para "${searchQuery.trim()}"`
-                  : activeTag
-                    ? `Etiqueta: ${activeTag.name}`
-                    : activeSection === 'recent'
-                      ? 'Arquivos Recentes'
-                      : activeSection === 'favorites'
-                        ? 'Favoritos'
-                        : FILTER_TITLES[activeFilter]}
+                {activeSection === 'trash'
+                  ? 'Lixeira local'
+                  : searchQuery.trim()
+                    ? searchMode === 'content'
+                      ? `Conteúdo: "${searchQuery.trim()}"`
+                      : `Resultados para "${searchQuery.trim()}"`
+                    : activeTag
+                      ? `Etiqueta: ${activeTag.name}`
+                      : activeSection === 'recent'
+                        ? 'Arquivos Recentes'
+                        : activeSection === 'favorites'
+                          ? 'Favoritos'
+                          : FILTER_TITLES[activeFilter]}
               </h1>
               <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-                · {entries.length} {entries.length === 1 ? 'item' : 'itens'}
+                · {activeSection === 'trash' ? trashItems.length : entries.length}{' '}
+                {(activeSection === 'trash' ? trashItems.length : entries.length) === 1
+                  ? 'item'
+                  : 'itens'}
               </span>
-              {indexing && (
+              {indexing && activeSection !== 'trash' && (
                 <span className="text-xs text-slate-400 dark:text-slate-500 whitespace-nowrap">
                   · Indexando subpastas...
                 </span>
@@ -1739,9 +1882,96 @@ export const FileExplorer = memo(function FileExplorer({
       {/* Main virtualized file viewport */}
       <div
         ref={viewportContainerRef}
+        onMouseDown={handleViewportMouseDown}
         className="flex-1 min-h-0 flex flex-col px-4 sm:px-6 pt-3 pb-2"
       >
-        {loading && entries.length === 0 ? (
+        {activeSection === 'trash' ? (
+          <div className="flex-1 min-h-0 flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-xs text-slate-600 dark:text-slate-300 shrink-0">
+              <span>
+                Arquivos movidos para a lixeira local (<span className="font-mono">.localdrive_trash</span>) podem ser restaurados para sua pasta original ou removidos definitivamente do disco.
+              </span>
+              {trashItems.length > 0 && canMutate && onEmptyTrash && (
+                <button
+                  type="button"
+                  onClick={onEmptyTrash}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-red-600 hover:bg-red-700 text-white whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Esvaziar Lixeira</span>
+                </button>
+              )}
+            </div>
+
+            {trashItems.length === 0 ? (
+              <div className="flex-1 flex flex-col items-center justify-center py-20 text-center">
+                <Trash2 className="w-10 h-10 text-slate-300 dark:text-slate-700 mb-3" />
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  A Lixeira local está vazia
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm">
+                  Itens movidos para a lixeira aparecem aqui antes da exclusão definitiva do HD.
+                </p>
+              </div>
+            ) : (
+              <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                {trashItems.map((item) => {
+                  const { category } = classifyFile(item.originalName, item.kind);
+                  const ext = item.originalName.includes('.')
+                    ? item.originalName.split('.').pop()?.toLowerCase() ?? ''
+                    : '';
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <FileTypeIcon
+                          category={category}
+                          extension={ext}
+                          className="w-5 h-5"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                            {item.originalName}
+                          </p>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                            Origem:{' '}
+                            <span className="font-mono">
+                              {item.originalParentPath ? `/${item.originalParentPath}` : 'Raiz'}
+                            </span>{' '}
+                            · Removido em {formatDate(item.deletedAt)}
+                            {item.kind === 'file' ? ` · ${formatBytes(item.size)}` : ''}
+                          </p>
+                        </div>
+                      </div>
+                      {canMutate && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onRestoreTrashItem?.(item)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Restaurar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onPermanentDeleteTrashItem?.(item)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-red-200 dark:border-red-900/70 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Excluir</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : loading && entries.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center py-20 text-center">
             <Loader2 className="w-6 h-6 text-blue-600 dark:text-blue-400 animate-spin mb-3" />
             <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
@@ -2630,6 +2860,18 @@ export const FileExplorer = memo(function FileExplorer({
             · {isCopyDrag ? 'Modo cópia' : 'Segure Alt/Ctrl para copiar'}
           </span>
         </div>
+      )}
+      {/* Marquee Drag Selection Overlay */}
+      {marqueeBox && (
+        <div
+          className="fixed pointer-events-none z-40 border border-blue-500 bg-blue-500/15 rounded-xs"
+          style={{
+            left: marqueeBox.left,
+            top: marqueeBox.top,
+            width: marqueeBox.width,
+            height: marqueeBox.height,
+          }}
+        />
       )}
     </div>
   );

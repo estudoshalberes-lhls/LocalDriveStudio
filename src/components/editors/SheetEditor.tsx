@@ -9,12 +9,17 @@ import {
 } from 'react';
 import * as XLSX from 'xlsx';
 import {
+  Area,
+  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
   Legend,
   Line,
   LineChart,
+  Pie,
+  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -24,11 +29,14 @@ import {
   ArrowDownZA,
   ArrowUpAZ,
   BarChart3,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Columns3,
   Copy,
   Download,
+  Filter,
+  Highlighter,
   Loader2,
   Pin,
   Plus,
@@ -63,6 +71,14 @@ interface CellRange {
 }
 
 type FormulaVal = number | string | boolean;
+
+interface CondFmtRule {
+  id: string;
+  col: number;
+  op: '>' | '<' | '=' | 'contains';
+  value: string;
+  tone: 'green' | 'amber' | 'red';
+}
 
 const ROWS_PER_PAGE = 200;
 const CHART_COLORS = ['#2563eb', '#10b981', '#f59e0b', '#8b5cf6'];
@@ -866,11 +882,22 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const [historyFuture, setHistoryFuture] = useState<SheetData[][]>([]);
 
     // Pro menus & chart drawer
-    const [activeMenu, setActiveMenu] = useState<null | 'autosum' | 'export'>(null);
+    const [activeMenu, setActiveMenu] = useState<null | 'autosum' | 'export' | 'condfmt'>(null);
     const [showChart, setShowChart] = useState(false);
-    const [chartType, setChartType] = useState<'bar' | 'line'>('bar');
+    const [chartType, setChartType] = useState<'bar' | 'line' | 'area' | 'pie'>('bar');
     const [renamingTabIdx, setRenamingTabIdx] = useState<number | null>(null);
     const [renameDraft, setRenameDraft] = useState('');
+
+    // Per-column filters & conditional formatting
+    const [columnFilters, setColumnFilters] = useState<Record<number, string[]>>({});
+    const [openColMenu, setOpenColMenu] = useState<number | null>(null);
+    const [colFilterQuery, setColFilterQuery] = useState('');
+    const [colFilterDraft, setColFilterDraft] = useState<Set<string> | null>(null);
+    const [condRules, setCondRules] = useState<CondFmtRule[]>([]);
+    const [newRuleCol, setNewRuleCol] = useState(0);
+    const [newRuleOp, setNewRuleOp] = useState<CondFmtRule['op']>('>');
+    const [newRuleVal, setNewRuleVal] = useState('0');
+    const [newRuleTone, setNewRuleTone] = useState<CondFmtRule['tone']>('green');
 
     const isDraggingRangeRef = useRef(false);
     const resizingRef = useRef<{
@@ -941,6 +968,10 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
           setHistoryPast([]);
           setHistoryFuture([]);
           setPageIndex(0);
+          setColumnFilters({});
+          setOpenColMenu(null);
+          setColFilterQuery('');
+          setColFilterDraft(null);
           onDirtyChange(false);
         } catch (err) {
           if (!cancelled) {
@@ -1270,34 +1301,62 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
       selectSingleCell(selectedCell.row, Math.max(0, selectedCell.col - 1));
     };
 
+    const sortByColumn = useCallback(
+      (col: number, direction: 'asc' | 'desc') => {
+        if (!activeSheet) return;
+        commitSheets((prev) =>
+          prev.map((sheet, idx) => {
+            if (idx !== activeSheetIdx) return sheet;
+            const startIdx = freezeFirstRow ? 1 : 0;
+            const header = sheet.rows.slice(0, startIdx);
+            const body = sheet.rows.slice(startIdx);
+            const nonEmpty = body.filter((r) => r.some((c) => c.trim() !== ''));
+            const empty = body.filter((r) => !r.some((c) => c.trim() !== ''));
+            nonEmpty.sort((a, b) => {
+              const av = (a[col] ?? '').trim();
+              const bv = (b[col] ?? '').trim();
+              const an = parseNumericValue(av);
+              const bn = parseNumericValue(bv);
+              let cmp = 0;
+              if (an !== null && bn !== null) {
+                cmp = an - bn;
+              } else {
+                cmp = av.localeCompare(bv, 'pt-BR', { numeric: true, sensitivity: 'base' });
+              }
+              return direction === 'asc' ? cmp : -cmp;
+            });
+            return { ...sheet, rows: [...header, ...nonEmpty, ...empty] };
+          })
+        );
+      },
+      [activeSheet, activeSheetIdx, commitSheets, freezeFirstRow]
+    );
+
     const sortByActiveColumn = (direction: 'asc' | 'desc') => {
-      if (!activeSheet) return;
-      const col = selectedCell.col;
-      commitSheets((prev) =>
-        prev.map((sheet, idx) => {
-          if (idx !== activeSheetIdx) return sheet;
-          const startIdx = freezeFirstRow ? 1 : 0;
-          const header = sheet.rows.slice(0, startIdx);
-          const body = sheet.rows.slice(startIdx);
-          const nonEmpty = body.filter((r) => r.some((c) => c.trim() !== ''));
-          const empty = body.filter((r) => !r.some((c) => c.trim() !== ''));
-          nonEmpty.sort((a, b) => {
-            const av = (a[col] ?? '').trim();
-            const bv = (b[col] ?? '').trim();
-            const an = parseNumericValue(av);
-            const bn = parseNumericValue(bv);
-            let cmp = 0;
-            if (an !== null && bn !== null) {
-              cmp = an - bn;
-            } else {
-              cmp = av.localeCompare(bv, 'pt-BR', { numeric: true, sensitivity: 'base' });
-            }
-            return direction === 'asc' ? cmp : -cmp;
-          });
-          return { ...sheet, rows: [...header, ...nonEmpty, ...empty] };
-        })
-      );
+      sortByColumn(selectedCell.col, direction);
     };
+
+    const autoFitColumn = useCallback(
+      (colIdx: number) => {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        const headerLabel = getColumnLabel(colIdx);
+        let maxW = ctx ? ctx.measureText(headerLabel).width : headerLabel.length * 8;
+        if (ctx) {
+          ctx.font = '12px sans-serif';
+          const limit = Math.min(evaluatedGrid.length, 500);
+          for (let r = 0; r < limit; r++) {
+            const val = evaluatedGrid[r]?.[colIdx] ?? '';
+            if (!val) continue;
+            const w = ctx.measureText(val).width;
+            if (w > maxW) maxW = w;
+          }
+        }
+        const clamped = Math.max(76, Math.min(420, Math.ceil(maxW + 28)));
+        setColWidths((prev) => ({ ...prev, [colIdx]: clamped }));
+      },
+      [evaluatedGrid]
+    );
 
     const insertAutoFormula = (fnName: string) => {
       setActiveMenu(null);
@@ -1519,22 +1578,94 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const activeCellAddress = `${getColumnLabel(selectedCell.col)}${selectedCell.row + 1}`;
     const colCount = activeSheet?.rows[0]?.length ?? 0;
 
+    const activeFilterCols = useMemo(
+      () => Object.entries(columnFilters).filter(([, vals]) => vals.length >= 0),
+      [columnFilters]
+    );
+
     const visibleRowIndices = useMemo(() => {
       if (!activeSheet) return [];
       const q = searchFilter.trim().toLowerCase();
-      if (!q) return activeSheet.rows.map((_, idx) => idx);
+      const filterEntries = Object.entries(columnFilters);
+      if (!q && filterEntries.length === 0) {
+        return activeSheet.rows.map((_, idx) => idx);
+      }
       return activeSheet.rows
         .map((row, idx) => ({ row, idx }))
-        .filter(
-          ({ row, idx }) =>
-            (freezeFirstRow && idx === 0) ||
-            row.some((cell) => cell.toLowerCase().includes(q)) ||
-            (evaluatedGrid[idx] ?? []).some((cell) =>
-              cell.toLowerCase().includes(q)
-            )
-        )
+        .filter(({ row, idx }) => {
+          if (freezeFirstRow && idx === 0) return true;
+          if (q) {
+            const matchesSearch =
+              row.some((cell) => cell.toLowerCase().includes(q)) ||
+              (evaluatedGrid[idx] ?? []).some((cell) =>
+                cell.toLowerCase().includes(q)
+              );
+            if (!matchesSearch) return false;
+          }
+          for (const [colKey, allowed] of filterEntries) {
+            const c = Number(colKey);
+            const val = (evaluatedGrid[idx]?.[c] ?? '').trim();
+            if (!allowed.includes(val)) return false;
+          }
+          return true;
+        })
         .map(({ idx }) => idx);
-    }, [activeSheet, evaluatedGrid, freezeFirstRow, searchFilter]);
+    }, [activeSheet, columnFilters, evaluatedGrid, freezeFirstRow, searchFilter]);
+
+    const openColumnFilterMenu = useCallback(
+      (cIdx: number) => {
+        if (openColMenu === cIdx) {
+          setOpenColMenu(null);
+          return;
+        }
+        const startR = freezeFirstRow ? 1 : 0;
+        const uniqueVals = new Set<string>();
+        for (let r = startR; r < evaluatedGrid.length; r++) {
+          uniqueVals.add((evaluatedGrid[r]?.[cIdx] ?? '').trim());
+        }
+        const existing = columnFilters[cIdx];
+        setColFilterDraft(new Set(existing ?? Array.from(uniqueVals)));
+        setColFilterQuery('');
+        setOpenColMenu(cIdx);
+      },
+      [columnFilters, evaluatedGrid, freezeFirstRow, openColMenu]
+    );
+
+    const evaluateCondFmt = useCallback(
+      (cIdx: number, displayVal: string): string => {
+        const trimmed = displayVal.trim();
+        for (const rule of condRules) {
+          if (rule.col !== cIdx) continue;
+          let matched = false;
+          if (rule.op === 'contains') {
+            matched =
+              rule.value.trim() !== '' &&
+              trimmed.toLowerCase().includes(rule.value.trim().toLowerCase());
+          } else if (rule.op === '=') {
+            const nCell = parseNumericValue(trimmed);
+            const nTarget = parseNumericValue(rule.value);
+            if (nCell !== null && nTarget !== null) {
+              matched = nCell === nTarget;
+            } else {
+              matched = trimmed.toLowerCase() === rule.value.trim().toLowerCase();
+            }
+          } else {
+            const nCell = parseNumericValue(trimmed);
+            const nTarget = parseNumericValue(rule.value);
+            if (nCell !== null && nTarget !== null) {
+              matched = rule.op === '>' ? nCell > nTarget : nCell < nTarget;
+            }
+          }
+          if (matched) {
+            if (rule.tone === 'green') return 'bg-emerald-50/90 dark:bg-emerald-950/40';
+            if (rule.tone === 'amber') return 'bg-amber-50/90 dark:bg-amber-950/40';
+            return 'bg-red-50/90 dark:bg-red-950/40';
+          }
+        }
+        return '';
+      },
+      [condRules]
+    );
 
     const totalPages = Math.max(1, Math.ceil(visibleRowIndices.length / ROWS_PER_PAGE));
     const safePageIdx = Math.min(pageIndex, totalPages - 1);
@@ -1749,6 +1880,149 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
               <span>Gráfico</span>
             </button>
 
+            {/* Conditional Formatting Menu */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setNewRuleCol(selectedCell.col);
+                  setActiveMenu((m) => (m === 'condfmt' ? null : 'condfmt'));
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                  condRules.length > 0 || activeMenu === 'condfmt'
+                    ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+                title="Regras de formatação condicional por coluna"
+              >
+                <Highlighter className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Formatação</span>
+                {condRules.length > 0 && (
+                  <span className="px-1 rounded bg-amber-200/80 dark:bg-amber-900 text-[10px] font-mono tabular-nums">
+                    {condRules.length}
+                  </span>
+                )}
+              </button>
+              {activeMenu === 'condfmt' && (
+                <div className="absolute left-0 top-full mt-1 z-30 w-80 p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl text-xs space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">
+                      Formatação Condicional
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveMenu(null)}
+                      className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <select
+                      value={newRuleCol}
+                      onChange={(e) => setNewRuleCol(Number(e.target.value))}
+                      className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100"
+                    >
+                      {Array.from({ length: colCount }).map((_, idx) => (
+                        <option key={idx} value={idx}>
+                          Coluna {getColumnLabel(idx)}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={newRuleOp}
+                      onChange={(e) => setNewRuleOp(e.target.value as CondFmtRule['op'])}
+                      className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100"
+                    >
+                      <option value=">">Maior que (&gt;)</option>
+                      <option value="<">Menor que (&lt;)</option>
+                      <option value="=">Igual a (=)</option>
+                      <option value="contains">Contém</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={newRuleVal}
+                      onChange={(e) => setNewRuleVal(e.target.value)}
+                      placeholder="Valor..."
+                      className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100"
+                    />
+                    <select
+                      value={newRuleTone}
+                      onChange={(e) => setNewRuleTone(e.target.value as CondFmtRule['tone'])}
+                      className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100"
+                    >
+                      <option value="green">Verde</option>
+                      <option value="amber">Âmbar</option>
+                      <option value="red">Vermelho</option>
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCondRules((prev) => [
+                        ...prev,
+                        {
+                          id: `cf-${Date.now()}`,
+                          col: newRuleCol,
+                          op: newRuleOp,
+                          value: newRuleVal,
+                          tone: newRuleTone,
+                        },
+                      ]);
+                    }}
+                    className="w-full py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium"
+                  >
+                    + Adicionar regra
+                  </button>
+
+                  {condRules.length > 0 && (
+                    <div className="max-h-36 overflow-y-auto space-y-1 pt-1 border-t border-slate-100 dark:border-slate-800">
+                      {condRules.map((rule) => (
+                        <div
+                          key={rule.id}
+                          className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-50 dark:bg-slate-800/80"
+                        >
+                          <span className="truncate text-slate-700 dark:text-slate-200">
+                            Col {getColumnLabel(rule.col)}{' '}
+                            <strong>{rule.op === 'contains' ? 'contém' : rule.op}</strong>{' '}
+                            {rule.value || '""'} ({rule.tone === 'green' ? 'Verde' : rule.tone === 'amber' ? 'Âmbar' : 'Vermelho'})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCondRules((prev) => prev.filter((r) => r.id !== rule.id))
+                            }
+                            className="text-slate-400 hover:text-red-600 shrink-0"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {activeFilterCols.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setColumnFilters({});
+                  setOpenColMenu(null);
+                  setPageIndex(0);
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 whitespace-nowrap"
+                title="Remover todos os filtros de coluna"
+              >
+                <Filter className="w-3 h-3" />
+                <span>Limpar filtros ({activeFilterCols.length})</span>
+                <X className="w-3 h-3" />
+              </button>
+            )}
+
             {/* Quick Export Dropdown */}
             <div className="relative">
               <button
@@ -1914,6 +2188,28 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   >
                     Linhas
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setChartType('area')}
+                    className={`px-2 py-0.5 ${
+                      chartType === 'area'
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Área
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setChartType('pie')}
+                    className={`px-2 py-0.5 ${
+                      chartType === 'pie'
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Pizza
+                  </button>
                 </div>
               </div>
               <button
@@ -1943,7 +2239,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                         />
                       ))}
                     </BarChart>
-                  ) : (
+                  ) : chartType === 'line' ? (
                     <LineChart data={chartModel.data}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#cbd5e1" opacity={0.4} />
                       <XAxis dataKey="name" tick={{ fontSize: 11 }} />
@@ -1961,6 +2257,50 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                         />
                       ))}
                     </LineChart>
+                  ) : chartType === 'area' ? (
+                    <AreaChart data={chartModel.data}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#cbd5e1" opacity={0.4} />
+                      <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                      <YAxis tick={{ fontSize: 11 }} />
+                      <Tooltip />
+                      <Legend wrapperStyle={{ fontSize: '11px' }} />
+                      {chartModel.series.map((s, idx) => (
+                        <Area
+                          key={s.label}
+                          type="monotone"
+                          dataKey={s.label}
+                          stroke={CHART_COLORS[idx % CHART_COLORS.length]}
+                          fill={CHART_COLORS[idx % CHART_COLORS.length]}
+                          fillOpacity={0.22}
+                          strokeWidth={2}
+                        />
+                      ))}
+                    </AreaChart>
+                  ) : (
+                    <PieChart>
+                      <Tooltip />
+                      <Legend wrapperStyle={{ fontSize: '11px' }} />
+                      <Pie
+                        data={chartModel.data
+                          .map((row) => ({
+                            name: String(row.name),
+                            value: Math.abs(Number(row[chartModel.series[0].label] ?? 0)),
+                          }))
+                          .filter((d) => d.value > 0)}
+                        dataKey="value"
+                        nameKey="name"
+                        cx="50%"
+                        cy="50%"
+                        outerRadius={76}
+                      >
+                        {chartModel.data.map((_, idx) => (
+                          <Cell
+                            key={`cell-${idx}`}
+                            fill={CHART_COLORS[idx % CHART_COLORS.length]}
+                          />
+                        ))}
+                      </Pie>
+                    </PieChart>
                   )}
                 </ResponsiveContainer>
               </div>
@@ -1982,6 +2322,25 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   const width = colWidths[cIdx] ?? 136;
                   const inSelectedCols =
                     cIdx >= normRange.cMin && cIdx <= normRange.cMax;
+                  const hasColFilter = Boolean(columnFilters[cIdx]);
+                  const isMenuOpen = openColMenu === cIdx;
+                  const uniqueValues = isMenuOpen
+                    ? Array.from(
+                        new Set(
+                          evaluatedGrid
+                            .slice(freezeFirstRow ? 1 : 0)
+                            .map((r) => (r[cIdx] ?? '').trim())
+                        )
+                      )
+                        .filter((v) =>
+                          colFilterQuery.trim()
+                            ? (v || '(Vazio)')
+                                .toLowerCase()
+                                .includes(colFilterQuery.trim().toLowerCase())
+                            : true
+                        )
+                        .slice(0, 120)
+                    : [];
                   return (
                     <th
                       key={cIdx}
@@ -1992,7 +2351,152 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                           : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                       }`}
                     >
-                      {getColumnLabel(cIdx)}
+                      <div className="flex items-center justify-center gap-1 pr-1.5">
+                        <span>{getColumnLabel(cIdx)}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openColumnFilterMenu(cIdx);
+                          }}
+                          className={`p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 ${
+                            hasColFilter
+                              ? 'text-blue-600 dark:text-blue-400'
+                              : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                          }`}
+                          title={`Opções e filtro da coluna ${getColumnLabel(cIdx)}`}
+                        >
+                          {hasColFilter ? (
+                            <Filter className="w-3 h-3" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3" />
+                          )}
+                        </button>
+                      </div>
+
+                      {isMenuOpen && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className={`absolute top-full mt-0.5 ${
+                            cIdx >= Math.max(1, colCount - 2) ? 'right-0' : 'left-0'
+                          } z-40 w-56 p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl text-left font-sans font-normal text-xs space-y-1.5`}
+                        >
+                          <div className="flex items-center justify-between pb-1 border-b border-slate-100 dark:border-slate-800">
+                            <span className="font-semibold text-slate-800 dark:text-slate-100">
+                              Coluna {getColumnLabel(cIdx)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setOpenColMenu(null)}
+                              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sortByColumn(cIdx, 'asc');
+                              setOpenColMenu(null);
+                            }}
+                            className="w-full text-left px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                          >
+                            Ordenar A → Z
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              sortByColumn(cIdx, 'desc');
+                              setOpenColMenu(null);
+                            }}
+                            className="w-full text-left px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                          >
+                            Ordenar Z → A
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              autoFitColumn(cIdx);
+                              setOpenColMenu(null);
+                            }}
+                            className="w-full text-left px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                          >
+                            Ajustar largura
+                          </button>
+
+                          <div className="pt-1 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                            <input
+                              type="text"
+                              value={colFilterQuery}
+                              onChange={(e) => setColFilterQuery(e.target.value)}
+                              placeholder="Buscar valor..."
+                              className="w-full px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100"
+                            />
+                            <div className="max-h-36 overflow-y-auto space-y-0.5 pr-1">
+                              {uniqueValues.map((val) => {
+                                const checked = colFilterDraft?.has(val) ?? true;
+                                return (
+                                  <label
+                                    key={val || '__empty__'}
+                                    className="flex items-center gap-1.5 px-1 py-0.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800/70 cursor-pointer text-slate-700 dark:text-slate-200"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => {
+                                        setColFilterDraft((prev) => {
+                                          const next = new Set(prev ?? []);
+                                          if (next.has(val)) next.delete(val);
+                                          else next.add(val);
+                                          return next;
+                                        });
+                                      }}
+                                      className="rounded border-slate-300"
+                                    />
+                                    <span className="truncate">
+                                      {val || '(Vazio)'}
+                                    </span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                            <div className="flex items-center gap-1.5 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const selected = Array.from(colFilterDraft ?? []);
+                                  setColumnFilters((prev) => ({
+                                    ...prev,
+                                    [cIdx]: selected,
+                                  }));
+                                  setPageIndex(0);
+                                  setOpenColMenu(null);
+                                }}
+                                className="flex-1 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium"
+                              >
+                                Aplicar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setColumnFilters((prev) => {
+                                    const next = { ...prev };
+                                    delete next[cIdx];
+                                    return next;
+                                  });
+                                  setPageIndex(0);
+                                  setOpenColMenu(null);
+                                }}
+                                className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              >
+                                Limpar
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
                       <div
                         onPointerDown={(e) => {
                           e.stopPropagation();
@@ -2002,8 +2506,12 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                             startWidth: width,
                           };
                         }}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          autoFitColumn(cIdx);
+                        }}
                         className="absolute top-0 right-0 w-1.5 h-full cursor-col-resize hover:bg-blue-500/60"
-                        title="Arraste para redimensionar coluna"
+                        title="Arraste para redimensionar ou duplo clique para ajustar largura"
                       />
                     </th>
                   );
@@ -2057,6 +2565,10 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                         displayVal.trim() !== '' &&
                         parseNumericValue(displayVal) !== null;
                       const width = colWidths[cIdx] ?? 136;
+                      const condFmtClass =
+                        !isFrozenRow && !isPrimarySelected && !isInRange
+                          ? evaluateCondFmt(cIdx, displayVal)
+                          : '';
 
                       return (
                         <td
@@ -2089,7 +2601,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                                 ? 'bg-blue-50/70 dark:bg-blue-950/40'
                                 : isFrozenRow
                                   ? 'bg-slate-50 dark:bg-slate-900/95'
-                                  : 'bg-white dark:bg-slate-950'
+                                  : condFmtClass || 'bg-white dark:bg-slate-950'
                           }`}
                         >
                           <input
@@ -2171,6 +2683,8 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                     selectSingleCell(0, 0);
                     setEditingCell(null);
                     setPageIndex(0);
+                    setColumnFilters({});
+                    setOpenColMenu(null);
                   }}
                   onDoubleClick={() => {
                     if (isCsv) return;

@@ -1,7 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRightLeft,
   Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Download,
   FileCode2,
   FileSpreadsheet,
@@ -30,15 +34,28 @@ import {
 } from '../../services/storage';
 import type { FileSnapshot, LocalEntry, PermissionMode } from '../../types/files';
 import { formatBytes, formatDate } from '../../utils/fileHelpers';
-import { DocxEditor } from './DocxEditor';
-import { MediaViewer } from './MediaViewer';
-import { PdfEditor } from './PdfEditor';
-import { SheetEditor } from './SheetEditor';
-import { TextCodeEditor } from './TextCodeEditor';
 import type { EditorHandle } from './types';
+
+const DocxEditor = lazy(() =>
+  import('./DocxEditor').then((m) => ({ default: m.DocxEditor }))
+);
+const MediaViewer = lazy(() =>
+  import('./MediaViewer').then((m) => ({ default: m.MediaViewer }))
+);
+const PdfEditor = lazy(() =>
+  import('./PdfEditor').then((m) => ({ default: m.PdfEditor }))
+);
+const SheetEditor = lazy(() =>
+  import('./SheetEditor').then((m) => ({ default: m.SheetEditor }))
+);
+const TextCodeEditor = lazy(() =>
+  import('./TextCodeEditor').then((m) => ({ default: m.TextCodeEditor }))
+);
 
 interface EditorModalProps {
   entry: LocalEntry;
+  siblings?: LocalEntry[];
+  onNavigateEntry?: (entry: LocalEntry) => void;
   workspaceKey: string;
   permissionMode: PermissionMode;
   onClose: () => void;
@@ -59,10 +76,38 @@ interface EditorModalProps {
   }) => void;
 }
 
+interface ServerCapabilities {
+  nodeConverters: boolean;
+  libreoffice: boolean;
+  pandoc: boolean;
+  ffmpeg: boolean;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
 const EDITABLE_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
 
 export function EditorModal({
   entry,
+  siblings,
+  onNavigateEntry,
   workspaceKey,
   permissionMode,
   onClose,
@@ -72,6 +117,8 @@ export function EditorModal({
 }: EditorModalProps) {
   const editorRef = useRef<EditorHandle>(null);
   const lastKnownDiskModifiedRef = useRef<number>(entry.lastModified);
+  const pendingNavEntryRef = useRef<LocalEntry | null>(null);
+  const convertMenuRef = useRef<HTMLDivElement>(null);
 
   const [editorMountKey, setEditorMountKey] = useState(0);
   const [isDirty, setIsDirty] = useState(false);
@@ -80,6 +127,11 @@ export function EditorModal({
   const [editorError, setEditorError] = useState<string | null>(null);
   const [writeErrorBanner, setWriteErrorBanner] = useState<string | null>(null);
   const [showUnsavedConfirm, setShowUnsavedConfirm] = useState(false);
+
+  // Server converter state
+  const [serverCaps, setServerCaps] = useState<ServerCapabilities | null>(null);
+  const [showConvertMenu, setShowConvertMenu] = useState(false);
+  const [convertingFormat, setConvertingFormat] = useState<string | null>(null);
 
   // External conflict protection + optional auto-save
   const [autoSaveEnabled, setAutoSaveEnabled] = useState(false);
@@ -92,6 +144,109 @@ export function EditorModal({
   const [snapshots, setSnapshots] = useState<FileSnapshot[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+
+  // Reset per-file transient UI states when switching entries via carousel
+  useEffect(() => {
+    setIsDirty(false);
+    setEditorError(null);
+    setWriteErrorBanner(null);
+    setExternalConflict(null);
+    setShowUnsavedConfirm(false);
+    setShowConvertMenu(false);
+    pendingNavEntryRef.current = null;
+  }, [entry.path]);
+
+  // Query backend converter capabilities once
+  useEffect(() => {
+    let cancelled = false;
+    void fetch('/api/capabilities')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: ServerCapabilities | null) => {
+        if (!cancelled && data) setServerCaps(data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Close convert dropdown on outside click
+  useEffect(() => {
+    if (!showConvertMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        convertMenuRef.current &&
+        !convertMenuRef.current.contains(e.target as Node)
+      ) {
+        setShowConvertMenu(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [showConvertMenu]);
+
+  const currentSiblingIndex = useMemo(
+    () => (siblings ? siblings.findIndex((s) => s.path === entry.path) : -1),
+    [siblings, entry.path]
+  );
+  const hasCarousel = Boolean(
+    siblings && siblings.length > 1 && currentSiblingIndex >= 0 && onNavigateEntry
+  );
+
+  const availableConversions = useMemo(() => {
+    const ext = entry.extension.toLowerCase();
+    const list: { ext: string; label: string }[] = [];
+
+    if (ext === 'md' || ext === 'markdown') {
+      list.push({ ext: 'html', label: 'HTML (.html)' });
+    } else if (ext === 'html' || ext === 'htm') {
+      list.push({ ext: 'md', label: 'Markdown (.md)' });
+    } else if (ext === 'csv') {
+      list.push({ ext: 'json', label: 'JSON (.json)' });
+    } else if (ext === 'json') {
+      list.push({ ext: 'csv', label: 'CSV (.csv)' });
+    }
+
+    if (
+      serverCaps &&
+      (serverCaps.libreoffice || serverCaps.pandoc) &&
+      ['docx', 'doc', 'odt', 'rtf', 'xlsx', 'xls', 'ods', 'pptx', 'ppt', 'odp', 'txt', 'html'].includes(ext)
+    ) {
+      if (serverCaps.libreoffice && ext !== 'pdf') {
+        list.push({ ext: 'pdf', label: 'PDF (.pdf)' });
+      }
+      if ((serverCaps.libreoffice || serverCaps.pandoc) && ext !== 'docx' && ['doc', 'odt', 'rtf', 'html', 'txt'].includes(ext)) {
+        list.push({ ext: 'docx', label: 'Word (.docx)' });
+      }
+      if ((serverCaps.libreoffice || serverCaps.pandoc) && ext !== 'html') {
+        list.push({ ext: 'html', label: 'HTML (.html)' });
+      }
+      if ((serverCaps.libreoffice || serverCaps.pandoc) && ext !== 'txt') {
+        list.push({ ext: 'txt', label: 'Texto (.txt)' });
+      }
+    }
+
+    if (
+      serverCaps?.ffmpeg &&
+      ['mp4', 'webm', 'mov', 'avi', 'mkv', 'mp3', 'wav', 'm4a', 'ogg', 'flac'].includes(ext)
+    ) {
+      const mediaTargets = ['mp4', 'webm', 'mov', 'avi', 'mkv'].includes(ext)
+        ? ['mp4', 'webm', 'mp3', 'wav']
+        : ['mp3', 'wav'];
+      for (const t of mediaTargets) {
+        if (t !== ext) {
+          list.push({ ext: t, label: `${t.toUpperCase()} (.${t})` });
+        }
+      }
+    }
+
+    const seen = new Set<string>();
+    return list.filter((item) => {
+      if (seen.has(item.ext)) return false;
+      seen.add(item.ext);
+      return true;
+    });
+  }, [entry.extension, serverCaps]);
 
   const isRasterImageEditable =
     entry.editorKind === 'media' &&
@@ -337,13 +492,105 @@ export function EditorModal({
     await refreshSnapshots();
   };
 
+  const handleServerConvert = useCallback(
+    async (targetFormat: string) => {
+      setShowConvertMenu(false);
+      setConvertingFormat(targetFormat);
+      try {
+        let rawBytes: Uint8Array;
+        if (isEditable && isDirty && editorRef.current) {
+          const payload = await editorRef.current.getPayload();
+          if (typeof payload === 'string') {
+            rawBytes = new TextEncoder().encode(payload);
+          } else if (payload instanceof Blob) {
+            rawBytes = new Uint8Array(await payload.arrayBuffer());
+          } else {
+            rawBytes = payload;
+          }
+        } else {
+          const ab = await readEntryAsArrayBuffer(entry);
+          rawBytes = new Uint8Array(ab);
+        }
+
+        if (rawBytes.byteLength > 50 * 1024 * 1024) {
+          throw new Error('Arquivo excede o limite de 50 MB para conversão no servidor.');
+        }
+
+        const response = await fetch('/api/convert', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fileName: entry.name,
+            contentBase64: bytesToBase64(rawBytes),
+            targetFormat,
+          }),
+        });
+        const data = (await response.json()) as {
+          fileName?: string;
+          mimeType?: string;
+          contentBase64?: string;
+          error?: string;
+        };
+        if (!response.ok || !data.contentBase64 || !data.fileName) {
+          throw new Error(data.error || `Erro HTTP ${response.status} na conversão.`);
+        }
+
+        const outBytes = base64ToUint8Array(data.contentBase64);
+        const outMime = data.mimeType || 'application/octet-stream';
+
+        if (onSaveCompanionFile) {
+          await onSaveCompanionFile(data.fileName, outBytes, outMime);
+          onNotify({
+            type: 'success',
+            title: 'Conversão concluída',
+            description: `Arquivo "${data.fileName}" salvo na pasta atual.`,
+          });
+        } else {
+          downloadBlobAsFile(outBytes, data.fileName, outMime);
+          onNotify({
+            type: 'info',
+            title: 'Conversão concluída',
+            description: `Arquivo "${data.fileName}" baixado no navegador.`,
+          });
+        }
+      } catch (err) {
+        onNotify({
+          type: 'error',
+          title: 'Falha ao converter arquivo',
+          description: err instanceof Error ? err.message : 'Erro na conversão.',
+        });
+      } finally {
+        setConvertingFormat(null);
+      }
+    },
+    [entry, isDirty, isEditable, onNotify, onSaveCompanionFile]
+  );
+
   const requestClose = useCallback(() => {
+    pendingNavEntryRef.current = null;
     if (isDirty) {
       setShowUnsavedConfirm(true);
       return;
     }
     onClose();
   }, [isDirty, onClose]);
+
+  const requestNavigateSibling = useCallback(
+    (direction: -1 | 1) => {
+      if (!siblings || currentSiblingIndex < 0 || !onNavigateEntry) return;
+      const nextIdx =
+        (currentSiblingIndex + direction + siblings.length) % siblings.length;
+      const target = siblings[nextIdx];
+      if (!target || target.path === entry.path) return;
+      if (isDirty) {
+        pendingNavEntryRef.current = target;
+        setShowUnsavedConfirm(true);
+        return;
+      }
+      onNavigateEntry(target);
+    },
+    [currentSiblingIndex, entry.path, isDirty, onNavigateEntry, siblings]
+  );
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -352,11 +599,20 @@ export function EditorModal({
         if (isEditable) {
           void handleSaveToDisk();
         }
+      } else if (e.altKey && e.key === 'ArrowLeft' && hasCarousel) {
+        e.preventDefault();
+        requestNavigateSibling(-1);
+      } else if (e.altKey && e.key === 'ArrowRight' && hasCarousel) {
+        e.preventDefault();
+        requestNavigateSibling(1);
       } else if (e.key === 'Escape') {
         if (externalConflict) {
           setExternalConflict(null);
         } else if (showUnsavedConfirm) {
+          pendingNavEntryRef.current = null;
           setShowUnsavedConfirm(false);
+        } else if (showConvertMenu) {
+          setShowConvertMenu(false);
         } else if (showHistory) {
           setShowHistory(false);
         } else {
@@ -370,8 +626,11 @@ export function EditorModal({
   }, [
     externalConflict,
     handleSaveToDisk,
+    hasCarousel,
     isEditable,
     requestClose,
+    requestNavigateSibling,
+    showConvertMenu,
     showHistory,
     showUnsavedConfirm,
   ]);
@@ -438,6 +697,80 @@ export function EditorModal({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {hasCarousel && siblings && (
+            <div className="hidden sm:inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 p-0.5">
+              <button
+                type="button"
+                onClick={() => requestNavigateSibling(-1)}
+                className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-colors"
+                title="Arquivo anterior (Alt+Seta Esquerda)"
+                aria-label="Arquivo anterior"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <span className="px-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                {currentSiblingIndex + 1}/{siblings.length}
+              </span>
+              <button
+                type="button"
+                onClick={() => requestNavigateSibling(1)}
+                className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-colors"
+                title="Próximo arquivo (Alt+Seta Direita)"
+                aria-label="Próximo arquivo"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {availableConversions.length > 0 && (
+            <div ref={convertMenuRef} className="relative">
+              <button
+                type="button"
+                disabled={convertingFormat !== null}
+                onClick={() => setShowConvertMenu((s) => !s)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  showConvertMenu
+                    ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                }`}
+                title="Converter formato no servidor local"
+              >
+                {convertingFormat ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden md:inline">
+                  {convertingFormat
+                    ? `Convertendo .${convertingFormat}...`
+                    : 'Converter'}
+                </span>
+                <ChevronDown className="w-3 h-3 opacity-70" />
+              </button>
+              {showConvertMenu && (
+                <div className="absolute right-0 mt-1.5 w-52 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1.5 z-50">
+                  <div className="px-3 py-1 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                    Converter no servidor para
+                  </div>
+                  {availableConversions.map((conv) => (
+                    <button
+                      key={conv.ext}
+                      type="button"
+                      onClick={() => void handleServerConvert(conv.ext)}
+                      className="w-full text-left px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between"
+                    >
+                      <span>{conv.label}</span>
+                      <span className="font-mono text-[10px] uppercase text-slate-400">
+                        .{conv.ext}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {canWriteDirect && (
             <label
               className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer select-none hover:bg-slate-50 dark:hover:bg-slate-800"
@@ -562,69 +895,82 @@ export function EditorModal({
                 Baixar arquivo original
               </button>
             </div>
-          ) : entry.editorKind === 'docx' ? (
-            <DocxEditor
-              key={`docx-${entry.path}-${editorMountKey}`}
-              ref={editorRef}
-              entry={entry}
-              onDirtyChange={setIsDirty}
-              onError={setEditorError}
-              onSaveCompanionFile={onSaveCompanionFile}
-            />
-          ) : entry.editorKind === 'spreadsheet' ? (
-            <SheetEditor
-              key={`sheet-${entry.path}-${editorMountKey}`}
-              ref={editorRef}
-              entry={entry}
-              onDirtyChange={setIsDirty}
-              onError={setEditorError}
-            />
-          ) : entry.editorKind === 'pdf' ? (
-            <PdfEditor
-              key={`pdf-${entry.path}-${editorMountKey}`}
-              ref={editorRef}
-              entry={entry}
-              onDirtyChange={setIsDirty}
-              onError={setEditorError}
-              onSaveCompanionFile={onSaveCompanionFile}
-            />
-          ) : entry.editorKind === 'text' ? (
-            <TextCodeEditor
-              key={`text-${entry.path}-${editorMountKey}`}
-              ref={editorRef}
-              entry={entry}
-              onDirtyChange={setIsDirty}
-              onError={setEditorError}
-            />
-          ) : entry.editorKind === 'media' ? (
-            <MediaViewer
-              key={`media-${entry.path}-${editorMountKey}`}
-              ref={editorRef}
-              entry={entry}
-              onDirtyChange={setIsDirty}
-              onError={setEditorError}
-              onSaveCompanionFile={onSaveCompanionFile}
-            />
           ) : (
-            <div className="flex flex-col items-center justify-center h-full p-8 text-center">
-              <FileCode2 className="w-10 h-10 text-slate-400 mb-3" />
-              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Visualização direta indisponível para .{entry.extension || 'bin'}
-              </h3>
-              <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mt-1">
-                Este formato binário não possui editor integrado. Você pode
-                baixar uma cópia ou abri-lo no programa padrão do seu sistema
-                operacional.
-              </p>
-              <button
-                type="button"
-                onClick={handleDownloadCopy}
-                className="mt-5 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white"
-              >
-                <Download className="w-4 h-4" />
-                Baixar cópia
-              </button>
-            </div>
+            <Suspense
+              fallback={
+                <div className="flex flex-col items-center justify-center h-full gap-3 text-slate-500 dark:text-slate-400">
+                  <Loader2 className="w-7 h-7 animate-spin text-blue-600" />
+                  <span className="text-xs font-medium">
+                    Carregando editor de {entry.name}...
+                  </span>
+                </div>
+              }
+            >
+              {entry.editorKind === 'docx' ? (
+                <DocxEditor
+                  key={`docx-${entry.path}-${editorMountKey}`}
+                  ref={editorRef}
+                  entry={entry}
+                  onDirtyChange={setIsDirty}
+                  onError={setEditorError}
+                  onSaveCompanionFile={onSaveCompanionFile}
+                />
+              ) : entry.editorKind === 'spreadsheet' ? (
+                <SheetEditor
+                  key={`sheet-${entry.path}-${editorMountKey}`}
+                  ref={editorRef}
+                  entry={entry}
+                  onDirtyChange={setIsDirty}
+                  onError={setEditorError}
+                />
+              ) : entry.editorKind === 'pdf' ? (
+                <PdfEditor
+                  key={`pdf-${entry.path}-${editorMountKey}`}
+                  ref={editorRef}
+                  entry={entry}
+                  onDirtyChange={setIsDirty}
+                  onError={setEditorError}
+                  onSaveCompanionFile={onSaveCompanionFile}
+                />
+              ) : entry.editorKind === 'text' ? (
+                <TextCodeEditor
+                  key={`text-${entry.path}-${editorMountKey}`}
+                  ref={editorRef}
+                  entry={entry}
+                  onDirtyChange={setIsDirty}
+                  onError={setEditorError}
+                />
+              ) : entry.editorKind === 'media' ? (
+                <MediaViewer
+                  key={`media-${entry.path}-${editorMountKey}`}
+                  ref={editorRef}
+                  entry={entry}
+                  onDirtyChange={setIsDirty}
+                  onError={setEditorError}
+                  onSaveCompanionFile={onSaveCompanionFile}
+                />
+              ) : (
+                <div className="flex flex-col items-center justify-center h-full p-8 text-center">
+                  <FileCode2 className="w-10 h-10 text-slate-400 mb-3" />
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                    Visualização direta indisponível para .{entry.extension || 'bin'}
+                  </h3>
+                  <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mt-1">
+                    Este formato binário não possui editor integrado. Você pode
+                    baixar uma cópia ou abri-lo no programa padrão do seu sistema
+                    operacional.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleDownloadCopy}
+                    className="mt-5 inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white"
+                  >
+                    <Download className="w-4 h-4" />
+                    Baixar cópia
+                  </button>
+                </div>
+              )}
+            </Suspense>
           )}
         </div>
 
@@ -816,28 +1162,46 @@ export function EditorModal({
             <div className="mt-6 flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setShowUnsavedConfirm(false)}
+                onClick={() => {
+                  pendingNavEntryRef.current = null;
+                  setShowUnsavedConfirm(false);
+                }}
                 className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
               >
                 Continuar editando
               </button>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={() => {
+                  const next = pendingNavEntryRef.current;
+                  pendingNavEntryRef.current = null;
+                  setShowUnsavedConfirm(false);
+                  if (next && onNavigateEntry) {
+                    onNavigateEntry(next);
+                  } else {
+                    onClose();
+                  }
+                }}
                 className="px-3.5 py-2 text-xs font-medium rounded-lg bg-red-600 hover:bg-red-700 text-white"
               >
-                Descartar e fechar
+                {pendingNavEntryRef.current ? 'Descartar e avançar' : 'Descartar e fechar'}
               </button>
               <button
                 type="button"
                 onClick={async () => {
+                  const next = pendingNavEntryRef.current;
+                  pendingNavEntryRef.current = null;
                   setShowUnsavedConfirm(false);
                   await handleSaveToDisk();
-                  onClose();
+                  if (next && onNavigateEntry) {
+                    onNavigateEntry(next);
+                  } else {
+                    onClose();
+                  }
                 }}
                 className="px-3.5 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white"
               >
-                Salvar e fechar
+                {pendingNavEntryRef.current ? 'Salvar e avançar' : 'Salvar e fechar'}
               </button>
             </div>
           </div>

@@ -7,6 +7,7 @@ import type {
   FallbackTree,
   LocalEntry,
   NewFileType,
+  TrashItemMeta,
 } from '../types/files';
 import {
   classifyFile,
@@ -14,6 +15,9 @@ import {
   guessMimeType,
   validateEntryName,
 } from '../utils/fileHelpers';
+
+export const TRASH_DIR_NAME = '.localdrive_trash';
+const TRASH_META_FILENAME = '.ld_meta.json';
 
 interface WindowWithDirectoryPicker extends Window {
   showDirectoryPicker?: (options?: {
@@ -140,6 +144,7 @@ const IGNORED_SYSTEM_ENTRIES = new Set([
   'msocache',
   'bootmgr',
   'bootnxt',
+  TRASH_DIR_NAME,
 ]);
 
 const IGNORED_RECURSIVE_DIRS = new Set([
@@ -158,6 +163,7 @@ const IGNORED_RECURSIVE_DIRS = new Set([
   'recovery',
   '$winreagent',
   'config.msi',
+  TRASH_DIR_NAME,
 ]);
 
 function readFileWithTimeout(
@@ -753,6 +759,15 @@ export async function createProjectInDirectory(
   return await buildEntryFromHandle(projectDir, parentPath);
 }
 
+async function resolveLiveEntryHandle(
+  parentDirHandle: ExtendedFileSystemDirectoryHandle,
+  entry: LocalEntry
+): Promise<ExtendedFileSystemFileHandle | ExtendedFileSystemDirectoryHandle> {
+  return entry.kind === 'directory'
+    ? await parentDirHandle.getDirectoryHandle(entry.name)
+    : await parentDirHandle.getFileHandle(entry.name);
+}
+
 export async function renameEntryInDirectory(
   parentDirHandle: ExtendedFileSystemDirectoryHandle,
   entry: LocalEntry,
@@ -773,14 +788,16 @@ export async function renameEntryInDirectory(
     );
   }
 
-  if (entry.handle && typeof entry.handle.move === 'function') {
-    await entry.handle.move(newName);
-    return await buildEntryFromHandle(entry.handle, entry.parentPath);
+  const liveHandle = await resolveLiveEntryHandle(parentDirHandle, entry);
+
+  if (typeof liveHandle.move === 'function') {
+    await liveHandle.move(newName);
+    return await buildEntryFromHandle(liveHandle, entry.parentPath);
   }
 
   // Fallback rename for files when FileSystemHandle.move() is unavailable
-  if (entry.kind === 'file' && entry.handle) {
-    const oldFile = await (entry.handle as ExtendedFileSystemFileHandle).getFile();
+  if (entry.kind === 'file') {
+    const oldFile = await (liveHandle as ExtendedFileSystemFileHandle).getFile();
     const newHandle = await parentDirHandle.getFileHandle(newName, { create: true });
     const writable = await newHandle.createWritable();
     await writable.write(await oldFile.arrayBuffer());
@@ -894,18 +911,25 @@ async function copyDirectoryHandleRecursive(
   });
 
   for await (const childHandle of sourceDirHandle.values()) {
-    if (childHandle.kind === 'file') {
-      await copyFileHandleToDirectory(
-        childHandle as ExtendedFileSystemFileHandle,
-        destDir,
-        childHandle.name
-      );
-    } else {
-      await copyDirectoryHandleRecursive(
-        childHandle as ExtendedFileSystemDirectoryHandle,
-        destDir,
-        childHandle.name
-      );
+    try {
+      if (childHandle.kind === 'file') {
+        await copyFileHandleToDirectory(
+          childHandle as ExtendedFileSystemFileHandle,
+          destDir,
+          childHandle.name
+        );
+      } else {
+        await copyDirectoryHandleRecursive(
+          childHandle as ExtendedFileSystemDirectoryHandle,
+          destDir,
+          childHandle.name
+        );
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'NotFoundError') {
+        continue;
+      }
+      throw err;
     }
   }
 
@@ -948,14 +972,8 @@ export async function moveOrCopyEntryToDirectory(
   );
   const targetDir = await resolveDirectoryByPath(rootHandle, normalizedTarget);
 
-  // Resolve live source handle in case the entry came from search/recents/favorites
-  let sourceHandle = entry.handle;
-  if (!sourceHandle) {
-    sourceHandle =
-      entry.kind === 'directory'
-        ? await sourceParentDir.getDirectoryHandle(entry.name)
-        : await sourceParentDir.getFileHandle(entry.name);
-  }
+  // Always resolve fresh handle from disk to avoid stale cached handles
+  const sourceHandle = await resolveLiveEntryHandle(sourceParentDir, entry);
 
   if (operation === 'copy') {
     const finalName = await resolveUniqueCopyName(
@@ -1181,7 +1199,10 @@ async function addDirectoryHandleToZip(
   zipFolder: JSZip
 ): Promise<void> {
   for await (const child of dirHandle.values()) {
-    if (child.name === '.DS_Store' || child.name === 'Thumbs.db') continue;
+    const lower = child.name.toLowerCase();
+    if (lower === '.ds_store' || lower === 'thumbs.db' || lower === TRASH_DIR_NAME) {
+      continue;
+    }
     if (child.kind === 'file') {
       const file = await (child as ExtendedFileSystemFileHandle).getFile();
       zipFolder.file(child.name, await file.arrayBuffer());
@@ -1197,32 +1218,89 @@ async function addDirectoryHandleToZip(
   }
 }
 
+async function collectDirectoryFilesForZip(
+  dirHandle: ExtendedFileSystemDirectoryHandle,
+  prefix: string,
+  out: { relativePath: string; buffer: ArrayBuffer }[]
+): Promise<void> {
+  for await (const child of dirHandle.values()) {
+    const lower = child.name.toLowerCase();
+    if (lower === '.ds_store' || lower === 'thumbs.db' || lower === TRASH_DIR_NAME) {
+      continue;
+    }
+    const rel = prefix ? `${prefix}/${child.name}` : child.name;
+    if (child.kind === 'file') {
+      const file = await (child as ExtendedFileSystemFileHandle).getFile();
+      out.push({ relativePath: rel, buffer: await file.arrayBuffer() });
+    } else {
+      await collectDirectoryFilesForZip(
+        child as ExtendedFileSystemDirectoryHandle,
+        rel,
+        out
+      );
+    }
+  }
+}
+
+async function generateZipInWorker(
+  files: { relativePath: string; buffer: ArrayBuffer }[]
+): Promise<Blob> {
+  return await new Promise<Blob>((resolve, reject) => {
+    const worker = new Worker(
+      new URL('../workers/zip.worker.ts', import.meta.url),
+      { type: 'module' }
+    );
+    const id = Date.now();
+    const cleanup = () => worker.terminate();
+
+    worker.addEventListener(
+      'message',
+      (e: MessageEvent<{ id: number; buffer?: ArrayBuffer; error?: string }>) => {
+        if (e.data.id !== id) return;
+        cleanup();
+        if (e.data.error || !e.data.buffer) {
+          reject(new Error(e.data.error || 'Falha ao gerar arquivo ZIP.'));
+          return;
+        }
+        resolve(new Blob([e.data.buffer], { type: 'application/zip' }));
+      }
+    );
+    worker.addEventListener('error', (err) => {
+      cleanup();
+      reject(new Error(err.message || 'Erro no worker de compactação ZIP.'));
+    });
+
+    const transferables = files.map((f) => f.buffer);
+    worker.postMessage({ id, files }, transferables);
+  });
+}
+
 export async function createZipFromEntries(
   rootHandle: ExtendedFileSystemDirectoryHandle | null,
   entries: LocalEntry[],
   fallbackTree: FallbackTree | null
 ): Promise<Blob> {
-  const zip = new JSZip();
+  const flatFiles: { relativePath: string; buffer: ArrayBuffer }[] = [];
 
   for (const entry of entries) {
     if (entry.kind === 'file') {
       const file = await readEntryFile(entry);
-      zip.file(entry.name, await file.arrayBuffer());
+      flatFiles.push({
+        relativePath: entry.name,
+        buffer: await file.arrayBuffer(),
+      });
       continue;
     }
 
-    // Directory entry
-    const folderZip = zip.folder(entry.name);
-    if (!folderZip) continue;
-
     if (entry.handle && entry.handle.kind === 'directory') {
-      await addDirectoryHandleToZip(
+      await collectDirectoryFilesForZip(
         entry.handle as ExtendedFileSystemDirectoryHandle,
-        folderZip
+        entry.name,
+        flatFiles
       );
     } else if (rootHandle) {
       const dirHandle = await resolveDirectoryByPath(rootHandle, entry.path);
-      await addDirectoryHandleToZip(dirHandle, folderZip);
+      await collectDirectoryFilesForZip(dirHandle, entry.name, flatFiles);
     } else if (fallbackTree) {
       const prefix = `${entry.path}/`;
       const children = fallbackTree.allEntries.filter(
@@ -1231,11 +1309,40 @@ export async function createZipFromEntries(
       for (const child of children) {
         if (!child.fallbackFile) continue;
         const rel = child.path.slice(prefix.length);
-        folderZip.file(rel, await child.fallbackFile.arrayBuffer());
+        flatFiles.push({
+          relativePath: `${entry.name}/${rel}`,
+          buffer: await child.fallbackFile.arrayBuffer(),
+        });
       }
     }
   }
 
+  if (flatFiles.length > 0 && typeof Worker !== 'undefined') {
+    try {
+      return await generateZipInWorker(flatFiles);
+    } catch {
+      // Fallback to main-thread JSZip if worker is blocked
+    }
+  }
+
+  const zip = new JSZip();
+  if (flatFiles.length > 0) {
+    for (const item of flatFiles) {
+      zip.file(item.relativePath, item.buffer);
+    }
+  } else {
+    for (const entry of entries) {
+      if (entry.kind === 'directory') {
+        const folderZip = zip.folder(entry.name);
+        if (folderZip && entry.handle && entry.handle.kind === 'directory') {
+          await addDirectoryHandleToZip(
+            entry.handle as ExtendedFileSystemDirectoryHandle,
+            folderZip
+          );
+        }
+      }
+    }
+  }
   return await zip.generateAsync({ type: 'blob' });
 }
 
@@ -1286,4 +1393,234 @@ export async function getLiveFileLastModified(
   }
 }
 
+// --- Safe Local Trash (.localdrive_trash) ---
+
+async function ensureDirectoryPath(
+  rootHandle: ExtendedFileSystemDirectoryHandle,
+  relativePath: string
+): Promise<ExtendedFileSystemDirectoryHandle> {
+  if (!relativePath) return rootHandle;
+  const segments = relativePath.split('/').filter(Boolean);
+  let current = rootHandle;
+  for (const segment of segments) {
+    current = await current.getDirectoryHandle(segment, { create: true });
+  }
+  return current;
+}
+
+export async function moveEntryToTrash(
+  rootHandle: ExtendedFileSystemDirectoryHandle,
+  entry: LocalEntry
+): Promise<TrashItemMeta> {
+  const perm = await requestHandlePermission(rootHandle, 'readwrite');
+  if (perm !== 'granted') {
+    throw new FileSystemWriteError(
+      'Permissão de escrita necessária para mover itens para a Lixeira.',
+      'permission-denied'
+    );
+  }
+
+  // Verify parent directory & live source handle exist BEFORE creating trash container
+  const sourceParentDir = await resolveDirectoryByPath(
+    rootHandle,
+    entry.parentPath
+  );
+  const sourceHandle = await resolveLiveEntryHandle(sourceParentDir, entry);
+
+  const trashRoot = await rootHandle.getDirectoryHandle(TRASH_DIR_NAME, {
+    create: true,
+  });
+  const trashId = `tr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const containerDir = await trashRoot.getDirectoryHandle(trashId, {
+    create: true,
+  });
+
+  try {
+    let moved = false;
+    if (typeof sourceHandle.move === 'function') {
+      try {
+        await sourceHandle.move(containerDir, entry.name);
+        moved = true;
+      } catch {
+        moved = false;
+      }
+    }
+
+    if (!moved) {
+      if (entry.kind === 'file') {
+        await copyFileHandleToDirectory(
+          sourceHandle as ExtendedFileSystemFileHandle,
+          containerDir,
+          entry.name
+        );
+      } else {
+        await copyDirectoryHandleRecursive(
+          sourceHandle as ExtendedFileSystemDirectoryHandle,
+          containerDir,
+          entry.name
+        );
+      }
+      try {
+        await sourceParentDir.removeEntry(entry.name, {
+          recursive: entry.kind === 'directory',
+        });
+      } catch (remErr) {
+        if (!(remErr instanceof DOMException && remErr.name === 'NotFoundError')) {
+          throw remErr;
+        }
+      }
+    }
+
+    const meta: TrashItemMeta = {
+      id: trashId,
+      originalName: entry.name,
+      originalParentPath: entry.parentPath,
+      originalPath: entry.path,
+      kind: entry.kind,
+      size: entry.size,
+      deletedAt: Date.now(),
+      extension: entry.extension,
+      category: entry.category,
+    };
+
+    const metaHandle = await containerDir.getFileHandle(TRASH_META_FILENAME, {
+      create: true,
+    });
+    const writable = await metaHandle.createWritable();
+    await writable.write(JSON.stringify(meta));
+    await writable.close();
+
+    return meta;
+  } catch (err) {
+    try {
+      await trashRoot.removeEntry(trashId, { recursive: true });
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
+}
+
+export async function listTrashEntries(
+  rootHandle: ExtendedFileSystemDirectoryHandle
+): Promise<TrashItemMeta[]> {
+  let trashRoot: ExtendedFileSystemDirectoryHandle;
+  try {
+    trashRoot = await rootHandle.getDirectoryHandle(TRASH_DIR_NAME);
+  } catch {
+    return [];
+  }
+
+  const items: TrashItemMeta[] = [];
+  for await (const rawContainer of trashRoot.values()) {
+    if (rawContainer.kind !== 'directory') continue;
+    const containerDir = rawContainer as ExtendedFileSystemDirectoryHandle;
+    try {
+      const metaHandle = await containerDir.getFileHandle(TRASH_META_FILENAME);
+      const file = await metaHandle.getFile();
+      const parsed = JSON.parse(await file.text()) as TrashItemMeta;
+      if (parsed && parsed.id && parsed.originalName) {
+        items.push(parsed);
+      }
+    } catch {
+      // Skip malformed/incomplete trash folders
+    }
+  }
+  return items.sort((a, b) => b.deletedAt - a.deletedAt);
+}
+
+export async function restoreTrashEntry(
+  rootHandle: ExtendedFileSystemDirectoryHandle,
+  item: TrashItemMeta
+): Promise<LocalEntry> {
+  const perm = await requestHandlePermission(rootHandle, 'readwrite');
+  if (perm !== 'granted') {
+    throw new FileSystemWriteError(
+      'Permissão de escrita necessária para restaurar itens da Lixeira.',
+      'permission-denied'
+    );
+  }
+
+  const trashRoot = await rootHandle.getDirectoryHandle(TRASH_DIR_NAME);
+  const containerDir = await trashRoot.getDirectoryHandle(item.id);
+  const targetParentDir = await ensureDirectoryPath(
+    rootHandle,
+    item.originalParentPath
+  );
+  const finalName = await resolveUniqueCopyName(
+    targetParentDir,
+    item.originalName,
+    item.kind
+  );
+
+  const storedHandle =
+    item.kind === 'directory'
+      ? await containerDir.getDirectoryHandle(item.originalName)
+      : await containerDir.getFileHandle(item.originalName);
+
+  let restoredHandle:
+    | ExtendedFileSystemFileHandle
+    | ExtendedFileSystemDirectoryHandle;
+
+  let moved = false;
+  if (typeof storedHandle.move === 'function') {
+    try {
+      await storedHandle.move(targetParentDir, finalName);
+      restoredHandle = storedHandle;
+      moved = true;
+    } catch {
+      moved = false;
+    }
+  }
+
+  if (!moved) {
+    restoredHandle =
+      item.kind === 'file'
+        ? await copyFileHandleToDirectory(
+            storedHandle as ExtendedFileSystemFileHandle,
+            targetParentDir,
+            finalName
+          )
+        : await copyDirectoryHandleRecursive(
+            storedHandle as ExtendedFileSystemDirectoryHandle,
+            targetParentDir,
+            finalName
+          );
+  }
+
+  await trashRoot.removeEntry(item.id, { recursive: true });
+  return await buildEntryFromHandle(restoredHandle!, item.originalParentPath);
+}
+
+export async function permanentlyDeleteTrashEntry(
+  rootHandle: ExtendedFileSystemDirectoryHandle,
+  trashId: string
+): Promise<void> {
+  const perm = await requestHandlePermission(rootHandle, 'readwrite');
+  if (perm !== 'granted') {
+    throw new FileSystemWriteError(
+      'Permissão de escrita necessária para excluir itens permanentemente.',
+      'permission-denied'
+    );
+  }
+  const trashRoot = await rootHandle.getDirectoryHandle(TRASH_DIR_NAME);
+  await trashRoot.removeEntry(trashId, { recursive: true });
+}
+
+export async function emptyTrashDirectory(
+  rootHandle: ExtendedFileSystemDirectoryHandle
+): Promise<void> {
+  const perm = await requestHandlePermission(rootHandle, 'readwrite');
+  if (perm !== 'granted') {
+    throw new FileSystemWriteError(
+      'Permissão de escrita necessária para esvaziar a Lixeira.',
+      'permission-denied'
+    );
+  }
+  try {
+    await rootHandle.removeEntry(TRASH_DIR_NAME, { recursive: true });
+  } catch {
+    // Trash folder may not exist yet
+  }
+}
 

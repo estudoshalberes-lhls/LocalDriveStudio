@@ -1,4 +1,5 @@
 import type {
+  CachedFileHashRecord,
   ExtendedFileSystemDirectoryHandle,
   FileAnnotationMeta,
   FileSnapshot,
@@ -9,11 +10,12 @@ import type {
 } from '../types/files';
 
 const DB_NAME = 'localdrive-studio-db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_HANDLES = 'handles';
 const STORE_META = 'meta';
 const STORE_WORKSPACES = 'workspaces';
 const STORE_SNAPSHOTS = 'snapshots';
+const STORE_HASHES = 'hashes';
 
 const MAX_SNAPSHOTS_PER_FILE = 12;
 const MAX_SNAPSHOT_BYTES = 15 * 1024 * 1024; // 15 MB safety cap per snapshot
@@ -50,6 +52,14 @@ function openDatabase(): Promise<IDBDatabase> {
           keyPath: 'id',
         });
         snapStore.createIndex('by_file', ['workspaceKey', 'filePath'], {
+          unique: false,
+        });
+      }
+      if (!db.objectStoreNames.contains(STORE_HASHES)) {
+        const hashStore = db.createObjectStore(STORE_HASHES, {
+          keyPath: 'key',
+        });
+        hashStore.createIndex('by_workspace', 'workspaceKey', {
           unique: false,
         });
       }
@@ -357,3 +367,52 @@ export async function saveWorkspaceAnnotations(
   await idbSet(STORE_META, `annotations:${workspaceKey}`, map);
 }
 
+// --- SHA-256 Duplicate Hash Cache ---
+
+export async function loadCachedHashes(
+  workspaceKey: string
+): Promise<Map<string, CachedFileHashRecord>> {
+  const result = new Map<string, CachedFileHashRecord>();
+  if (!workspaceKey) return result;
+  try {
+    const db = await openDatabase();
+    const list = await new Promise<CachedFileHashRecord[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_HASHES, 'readonly');
+      const index = tx.objectStore(STORE_HASHES).index('by_workspace');
+      const req = index.getAll(workspaceKey);
+      req.onsuccess = () => resolve((req.result as CachedFileHashRecord[]) ?? []);
+      req.onerror = () => reject(req.error);
+    });
+    for (const rec of list) {
+      result.set(rec.path, rec);
+    }
+  } catch {
+    // Ignore IDB read failures
+  }
+  return result;
+}
+
+export async function saveCachedHashes(
+  workspaceKey: string,
+  records: CachedFileHashRecord[]
+): Promise<void> {
+  if (!workspaceKey || records.length === 0) return;
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_HASHES, 'readwrite');
+      const store = tx.objectStore(STORE_HASHES);
+      for (const rec of records) {
+        store.put({
+          ...rec,
+          key: `${workspaceKey}::${rec.path}`,
+          workspaceKey,
+        });
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore IDB write quota errors gracefully
+  }
+}

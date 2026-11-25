@@ -42,6 +42,7 @@ import {
   Redo2,
   RotateCcw,
   RotateCw,
+  ScanText,
   Scissors,
   ScrollText,
   Search,
@@ -893,6 +894,17 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const [loadingText, setLoadingText] = useState(false);
     const [copiedText, setCopiedText] = useState(false);
     const [exportingFullText, setExportingFullText] = useState(false);
+
+    // OCR Drawer (Tesseract.js)
+    const [showOcrDrawer, setShowOcrDrawer] = useState(false);
+    const [ocrScope, setOcrScope] = useState<'current' | 'all'>('current');
+    const [ocrRunning, setOcrRunning] = useState(false);
+    const [ocrProgress, setOcrProgress] = useState(0);
+    const [ocrStatusText, setOcrStatusText] = useState('');
+    const [ocrText, setOcrText] = useState('');
+    const [ocrError, setOcrError] = useState<string | null>(null);
+    const [copiedOcr, setCopiedOcr] = useState(false);
+    const ocrCancelledRef = useRef(false);
 
     // Watermark & Page Numbers
     const [showWatermarkPanel, setShowWatermarkPanel] = useState(false);
@@ -1813,6 +1825,122 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
       }
     };
 
+    useEffect(() => {
+      return () => {
+        ocrCancelledRef.current = true;
+      };
+    }, [entry]);
+
+    const runPdfOcr = async () => {
+      if (ocrRunning || pages.length === 0) return;
+      ocrCancelledRef.current = false;
+      setOcrRunning(true);
+      setOcrError(null);
+      setOcrProgress(0);
+      setOcrStatusText('Inicializando motor OCR (por + eng)...');
+
+      let worker: Awaited<
+        ReturnType<(typeof import('tesseract.js'))['createWorker']>
+      > | null = null;
+
+      try {
+        const targetIndices =
+          ocrScope === 'current'
+            ? [activePageIdx]
+            : pages.map((_, idx) => idx);
+
+        const { createWorker } = await import('tesseract.js');
+        worker = await createWorker(['por', 'eng'], undefined, {
+          logger: (m) => {
+            if (ocrCancelledRef.current) return;
+            if (typeof m.progress === 'number') {
+              setOcrStatusText(m.status || 'Reconhecendo texto...');
+            }
+          },
+        });
+
+        const results: string[] = [];
+        for (let step = 0; step < targetIndices.length; step++) {
+          if (ocrCancelledRef.current) break;
+          const pageIdx = targetIndices[step];
+          const logical = pages[pageIdx];
+          if (!logical) continue;
+          const proxy = pdfProxiesRef.current[logical.sourceIdx];
+          if (!proxy) continue;
+
+          setOcrStatusText(
+            `Reconhecendo página ${pageIdx + 1} (${step + 1}/${targetIndices.length})...`
+          );
+
+          const pdfPage = await proxy.getPage(logical.sourcePageIndex + 1);
+          const effectiveRotation = (pdfPage.rotate + logical.rotationDelta) % 360;
+          const viewport = pdfPage.getViewport({
+            scale: 2,
+            rotation: effectiveRotation,
+          });
+
+          const offscreen = document.createElement('canvas');
+          offscreen.width = Math.floor(viewport.width);
+          offscreen.height = Math.floor(viewport.height);
+          const ctx = offscreen.getContext('2d');
+          if (!ctx) throw new Error('Contexto 2D indisponível para OCR.');
+
+          await pdfPage.render({
+            canvasContext: ctx,
+            viewport,
+            canvas: offscreen,
+          }).promise;
+
+          const { data } = await worker.recognize(offscreen);
+          const cleaned = (data.text ?? '').trim();
+          if (targetIndices.length > 1) {
+            results.push(`--- Página ${pageIdx + 1} ---\n${cleaned}`);
+          } else {
+            results.push(cleaned);
+          }
+
+          if (!ocrCancelledRef.current) {
+            setOcrProgress(Math.round(((step + 1) / targetIndices.length) * 100));
+          }
+        }
+
+        if (!ocrCancelledRef.current) {
+          setOcrText(results.join('\n\n'));
+          setOcrStatusText('Reconhecimento concluído.');
+          setOcrProgress(100);
+        }
+      } catch (err) {
+        if (!ocrCancelledRef.current) {
+          setOcrError(
+            err instanceof Error
+              ? `Falha no OCR: ${err.message}`
+              : 'Não foi possível executar OCR neste PDF.'
+          );
+        }
+      } finally {
+        if (worker) {
+          try {
+            await worker.terminate();
+          } catch {
+            // ignore termination errors
+          }
+        }
+        setOcrRunning(false);
+      }
+    };
+
+    const handleSaveOcrTxt = async () => {
+      if (!ocrText.trim()) return;
+      const blob = new Blob([ocrText], { type: 'text/plain;charset=utf-8' });
+      const base = entry.name.replace(/\.pdf$/i, '');
+      const outName = `${base}_ocr.txt`;
+      if (onSaveCompanionFile) {
+        await onSaveCompanionFile(outName, blob, 'text/plain;charset=utf-8');
+      } else {
+        downloadBlobAsFile(blob, outName, 'text/plain;charset=utf-8');
+      }
+    };
+
     const handleSearchText = async () => {
       const q = foldSearch(searchTerm.trim());
       if (!q) {
@@ -2568,7 +2696,10 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
                 <button
                   type="button"
-                  onClick={() => setShowTextDrawer((v) => !v)}
+                  onClick={() => {
+                    setShowTextDrawer((v) => !v);
+                    setShowOcrDrawer(false);
+                  }}
                   className={`p-1.5 rounded-md transition-colors ${
                     showTextDrawer
                       ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
@@ -2577,6 +2708,22 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   title="Painel de extração de texto (copiar / exportar .txt)"
                 >
                   <FileText className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowOcrDrawer((v) => !v);
+                    setShowTextDrawer(false);
+                  }}
+                  className={`p-1.5 rounded-md transition-colors ${
+                    showOcrDrawer
+                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                  title="OCR para PDF escaneado (Tesseract)"
+                >
+                  <ScanText className="w-3.5 h-3.5" />
                 </button>
 
                 <button
@@ -3398,6 +3545,147 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                       <pre className="text-xs font-sans whitespace-pre-wrap leading-relaxed text-slate-700 dark:text-slate-200 select-text">
                         {pageExtractedText}
                       </pre>
+                    )}
+                  </div>
+                </aside>
+              )}
+
+              {/* Optional Right OCR Drawer (Tesseract.js) */}
+              {showOcrDrawer && (
+                <aside className="w-72 sm:w-80 bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex flex-col shrink-0">
+                  <div className="flex items-center justify-between px-3 py-2.5 border-b border-slate-200 dark:border-slate-800">
+                    <div>
+                      <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        OCR para PDF Escaneado
+                      </h4>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Reconhecimento local (Português / Inglês)
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowOcrDrawer(false)}
+                      className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="px-3 py-2.5 border-b border-slate-100 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-900/50 space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs">
+                      <button
+                        type="button"
+                        disabled={ocrRunning}
+                        onClick={() => setOcrScope('current')}
+                        className={`flex-1 py-1 px-2 rounded-md border font-medium transition-colors ${
+                          ocrScope === 'current'
+                            ? 'border-blue-400 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        Página atual ({activePageIdx + 1})
+                      </button>
+                      <button
+                        type="button"
+                        disabled={ocrRunning}
+                        onClick={() => setOcrScope('all')}
+                        className={`flex-1 py-1 px-2 rounded-md border font-medium transition-colors ${
+                          ocrScope === 'all'
+                            ? 'border-blue-400 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        Todas ({pages.length})
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={ocrRunning}
+                        onClick={() => void runPdfOcr()}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
+                      >
+                        {ocrRunning ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <ScanText className="w-3.5 h-3.5" />
+                        )}
+                        <span>{ocrRunning ? 'Processando...' : 'Executar OCR'}</span>
+                      </button>
+                      {ocrRunning && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            ocrCancelledRef.current = true;
+                            setOcrStatusText('Cancelando...');
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
+                        >
+                          Cancelar
+                        </button>
+                      )}
+                    </div>
+
+                    {(ocrRunning || ocrProgress > 0) && (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          <span className="truncate">{ocrStatusText}</span>
+                          <span>{ocrProgress}%</span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-600 transition-all duration-200"
+                            style={{ width: `${ocrProgress}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {ocrText.trim() && (
+                      <div className="flex items-center gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(ocrText);
+                            setCopiedOcr(true);
+                            setTimeout(() => setCopiedOcr(false), 1800);
+                          }}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                        >
+                          {copiedOcr ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedOcr ? 'Copiado!' : 'Copiar'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveOcrTxt()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-700 text-white"
+                          title="Salvar texto reconhecido em arquivo .txt"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          <span>Salvar .TXT</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto p-3">
+                    {ocrError ? (
+                      <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                        {ocrError}
+                      </div>
+                    ) : ocrText ? (
+                      <pre className="text-xs font-sans whitespace-pre-wrap leading-relaxed text-slate-700 dark:text-slate-200 select-text">
+                        {ocrText}
+                      </pre>
+                    ) : (
+                      <p className="text-xs text-slate-400 dark:text-slate-500 text-center py-10">
+                        Escolha o escopo acima e clique em &ldquo;Executar OCR&rdquo; para extrair texto de páginas digitalizadas.
+                      </p>
                     )}
                   </div>
                 </aside>

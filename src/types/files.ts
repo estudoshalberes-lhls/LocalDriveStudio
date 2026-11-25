@@ -15,7 +15,7 @@ export type FilterCategory =
   | 'text'
   | 'media';
 
-export type SidebarSection = 'drive' | 'recent' | 'favorites';
+export type SidebarSection = 'drive' | 'recent' | 'favorites' | 'trash';
 
 export type ViewMode = 'list' | 'grid';
 
@@ -184,4 +184,47 @@ export interface DuplicateGroup {
   entries: LocalEntry[];
 }
 
+export interface TrashItemMeta {
+  id: string;
+  originalName: string;
+  originalParentPath: string;
+  originalPath: string;
+  kind: 'file' | 'directory';
+  size: number;
+  deletedAt: number;
+  extension: string;
+  category: FileCategory;
+}
+
+export type UndoOperation =
+  | {
+      id: string;
+      type: 'trash';
+      label: string;
+      items: TrashItemMeta[];
+    }
+  | {
+      id: string;
+      type: 'move';
+      label: string;
+      movedEntries: { entry: LocalEntry; originalParentPath: string }[];
+    }
+  | {
+      id: string;
+      type: 'rename';
+      label: string;
+      entry: LocalEntry;
+      oldName: string;
+    };
+
+export interface CachedFileHashRecord {
+  key: string;
+  workspaceKey: string;
+  path: string;
+  size: number;
+  lastModified: number;
+  partialHash?: string;
+  fullHash?: string;
+  updatedAt: number;
+}
 

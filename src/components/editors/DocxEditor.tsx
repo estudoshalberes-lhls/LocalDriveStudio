@@ -11,9 +11,12 @@ import {
   AlignmentType,
   Document,
   ExternalHyperlink,
+  Footer,
+  Header,
   HeadingLevel,
   ImageRun,
   Packer,
+  PageBreak,
   Paragraph,
   ShadingType,
   Table,
@@ -46,6 +49,7 @@ import {
   Loader2,
   Minus,
   Palette,
+  PanelTop,
   Pilcrow,
   Plus,
   Printer,
@@ -53,6 +57,8 @@ import {
   RemoveFormatting,
   Replace,
   Search,
+  SeparatorHorizontal,
+  SlidersHorizontal,
   Strikethrough,
   Table2,
   Trash2,
@@ -149,6 +155,57 @@ const HIGHLIGHT_COLORS = [
 ];
 
 const ZOOM_LEVELS = [75, 90, 100, 115, 125, 150] as const;
+
+type MarginPreset = 'normal' | 'narrow' | 'wide';
+
+const MARGIN_PRESETS: Record<
+  MarginPreset,
+  {
+    label: string;
+    shortLabel: string;
+    twips: number;
+    px: number;
+    pdfMargin: number;
+    printCm: string;
+    rulerMaskClass: string;
+    rulerTicksPadClass: string;
+    paperPadClass: string;
+  }
+> = {
+  normal: {
+    label: 'Normal (2,54 cm)',
+    shortLabel: 'Normal',
+    twips: 1440,
+    px: 72,
+    pdfMargin: 56,
+    printCm: '2.54cm',
+    rulerMaskClass: 'w-[72px]',
+    rulerTicksPadClass: 'px-[72px]',
+    paperPadClass: 'px-10 sm:px-[72px] py-12 sm:py-[72px]',
+  },
+  narrow: {
+    label: 'Estreita (1,27 cm)',
+    shortLabel: 'Estreita',
+    twips: 720,
+    px: 36,
+    pdfMargin: 34,
+    printCm: '1.27cm',
+    rulerMaskClass: 'w-[36px]',
+    rulerTicksPadClass: 'px-[36px]',
+    paperPadClass: 'px-6 sm:px-[36px] py-8 sm:py-[36px]',
+  },
+  wide: {
+    label: 'Larga (3,81 cm)',
+    shortLabel: 'Larga',
+    twips: 2160,
+    px: 108,
+    pdfMargin: 76,
+    printCm: '3.81cm',
+    rulerMaskClass: 'w-[108px]',
+    rulerTicksPadClass: 'px-[108px]',
+    paperPadClass: 'px-12 sm:px-[108px] py-14 sm:py-[108px]',
+  },
+};
 
 function cssColorToHex6(raw: string | null | undefined): string | undefined {
   if (!raw) return undefined;
@@ -559,11 +616,19 @@ function htmlToDocxChildren(sanitizedHtml: string): (Paragraph | Table)[] {
     }
 
     if (tag === 'hr') {
-      blocks.push(
-        new Paragraph({
-          thematicBreak: true,
-        })
-      );
+      if (el.hasAttribute('data-page-break')) {
+        blocks.push(
+          new Paragraph({
+            children: [new PageBreak()],
+          })
+        );
+      } else {
+        blocks.push(
+          new Paragraph({
+            thematicBreak: true,
+          })
+        );
+      }
       return;
     }
 
@@ -664,7 +729,10 @@ function wrapPdfLines(
   return lines;
 }
 
-async function exportHtmlToPdfBytes(sanitizedHtml: string): Promise<Uint8Array> {
+async function exportHtmlToPdfBytes(
+  sanitizedHtml: string,
+  opts?: { marginX?: number; headerText?: string; footerText?: string }
+): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
   const regularFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
@@ -672,7 +740,7 @@ async function exportHtmlToPdfBytes(sanitizedHtml: string): Promise<Uint8Array> 
 
   const pageWidth = 595.28; // A4
   const pageHeight = 841.89;
-  const marginX = 56;
+  const marginX = opts?.marginX ?? 56;
   const marginTop = 60;
   const marginBottom = 56;
   const contentWidth = pageWidth - marginX * 2;
@@ -890,6 +958,11 @@ async function exportHtmlToPdfBytes(sanitizedHtml: string): Promise<Uint8Array> 
       return;
     }
     if (tag === 'hr') {
+      if (el.hasAttribute('data-page-break')) {
+        page = pdfDoc.addPage([pageWidth, pageHeight]);
+        cursorY = pageHeight - marginTop;
+        return;
+      }
       ensureSpace(14);
       page.drawLine({
         start: { x: marginX, y: cursorY - 6 },
@@ -963,7 +1036,28 @@ async function exportHtmlToPdfBytes(sanitizedHtml: string): Promise<Uint8Array> 
   }
 
   const allPages = pdfDoc.getPages();
+  const safeHeader = opts?.headerText?.trim() ? toWinAnsiSafe(opts.headerText.trim()) : '';
+  const safeFooter = opts?.footerText?.trim() ? toWinAnsiSafe(opts.footerText.trim()) : '';
+
   allPages.forEach((p, idx) => {
+    if (safeHeader) {
+      p.drawText(safeHeader, {
+        x: marginX,
+        y: pageHeight - 28,
+        size: 8.5,
+        font: regularFont,
+        color: rgb(0.45, 0.5, 0.56),
+      });
+    }
+    if (safeFooter) {
+      p.drawText(safeFooter, {
+        x: marginX,
+        y: 26,
+        size: 8.5,
+        font: regularFont,
+        color: rgb(0.45, 0.5, 0.56),
+      });
+    }
     const label = `${idx + 1} / ${allPages.length}`;
     const w = regularFont.widthOfTextAtSize(label, 8.5);
     p.drawText(label, {
@@ -1105,12 +1199,17 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const [showRuler, setShowRuler] = useState(true);
     const [focusMode, setFocusMode] = useState(false);
     const [zoomPct, setZoomPct] = useState<(typeof ZOOM_LEVELS)[number]>(100);
+    const [marginsPreset, setMarginsPreset] = useState<MarginPreset>('normal');
+    const [showHeaderFooter, setShowHeaderFooter] = useState(false);
+    const [headerText, setHeaderText] = useState('');
+    const [footerText, setFooterText] = useState('');
+    const [pageBreaksCount, setPageBreaksCount] = useState(0);
     const [showFindBar, setShowFindBar] = useState(false);
     const [findQuery, setFindQuery] = useState('');
     const [replaceQuery, setReplaceQuery] = useState('');
     const [findCount, setFindCount] = useState(0);
     const [activePopover, setActivePopover] = useState<
-      null | 'color' | 'highlight' | 'link' | 'table' | 'export' | 'spacing'
+      null | 'color' | 'highlight' | 'link' | 'table' | 'export' | 'spacing' | 'margins'
     >(null);
     const [linkUrl, setLinkUrl] = useState('https://');
     const [linkLabel, setLinkLabel] = useState('');
@@ -1126,6 +1225,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
       const blocks = root.querySelectorAll('p, h1, h2, h3, h4, li, blockquote');
       setParagraphCount(blocks.length);
+      setPageBreaksCount(root.querySelectorAll('hr[data-page-break="true"]').length);
 
       const headings = Array.from(root.querySelectorAll('h1, h2, h3, h4'));
       const nextOutline: OutlineItem[] = headings
@@ -1338,9 +1438,46 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
           const rawHtml = editorRef.current?.innerHTML ?? '<p></p>';
           const safeHtml = sanitizeDocxHtml(rawHtml);
           const children = htmlToDocxChildren(safeHtml);
+          const marginTwips = MARGIN_PRESETS[marginsPreset].twips;
+          const cleanHeader = headerText.trim();
+          const cleanFooter = footerText.trim();
           const doc = new Document({
             sections: [
               {
+                properties: {
+                  page: {
+                    margin: {
+                      top: marginTwips,
+                      right: marginTwips,
+                      bottom: marginTwips,
+                      left: marginTwips,
+                    },
+                  },
+                },
+                headers:
+                  showHeaderFooter && cleanHeader
+                    ? {
+                        default: new Header({
+                          children: [
+                            new Paragraph({
+                              children: [new TextRun({ text: cleanHeader, size: 18, color: '64748B' })],
+                            }),
+                          ],
+                        }),
+                      }
+                    : undefined,
+                footers:
+                  showHeaderFooter && cleanFooter
+                    ? {
+                        default: new Footer({
+                          children: [
+                            new Paragraph({
+                              children: [new TextRun({ text: cleanFooter, size: 18, color: '64748B' })],
+                            }),
+                          ],
+                        }),
+                      }
+                    : undefined,
                 children,
               },
             ],
@@ -1348,7 +1485,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
           return await Packer.toBlob(doc);
         },
       }),
-      []
+      [footerText, headerText, marginsPreset, showHeaderFooter]
     );
 
     const execCommand = useCallback(
@@ -1513,10 +1650,24 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       syncFormattingState();
     };
 
-    // Rock-solid keyboard handling for paragraphs, Tab indentation, tables, and Enter inside quotes
+    const insertPageBreak = useCallback(() => {
+      restoreSavedSelection();
+      execCommand(
+        'insertHTML',
+        '<hr data-page-break="true" class="ld-page-break my-6 border-t-2 border-dashed border-blue-400/70" /><p><br></p>'
+      );
+    }, [execCommand, restoreSavedSelection]);
+
+    // Rock-solid keyboard handling for paragraphs, Tab indentation, tables, page breaks, and Enter inside quotes
     const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
       const root = editorRef.current;
       if (!root) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        insertPageBreak();
+        return;
+      }
 
       // Tab / Shift+Tab: indent paragraph (1.25cm ABNT/Docs), indent list item, or move between table cells
       if (e.key === 'Tab') {
@@ -1795,6 +1946,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
     const handlePrintDocument = () => {
       const safeHtml = sanitizeDocxHtml(editorRef.current?.innerHTML ?? '<p></p>');
+      const printMargin = MARGIN_PRESETS[marginsPreset].printCm;
       const iframe = document.createElement('iframe');
       iframe.style.position = 'fixed';
       iframe.style.right = '0';
@@ -1808,8 +1960,16 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         iframe.remove();
         return;
       }
+      const headerHtml =
+        showHeaderFooter && headerText.trim()
+          ? `<div style="font-size:9pt;color:#64748b;border-bottom:1px solid #e2e8f0;padding-bottom:6px;margin-bottom:14px">${escapeHtml(headerText.trim())}</div>`
+          : '';
+      const footerHtml =
+        showHeaderFooter && footerText.trim()
+          ? `<div style="font-size:9pt;color:#64748b;border-top:1px solid #e2e8f0;padding-top:6px;margin-top:18px">${escapeHtml(footerText.trim())}</div>`
+          : '';
       doc.open();
-      doc.write(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><title>${escapeHtml(entry.name)}</title><style>@page{size:A4;margin:2.5cm}body{font-family:Arial,system-ui,sans-serif;font-size:11pt;line-height:1.5;color:#0f172a}p{margin:0 0 0.7em;min-height:1.2em}h1{font-size:20pt;margin:0.8em 0 0.4em}h2{font-size:16pt;margin:0.8em 0 0.4em}h3{font-size:13pt;margin:0.6em 0 0.3em}table{border-collapse:collapse;width:100%;margin:0.8em 0}td,th{border:1px solid #cbd5e1;padding:6px 10px;text-align:left}th{background:#f1f5f9}blockquote{border-left:3px solid #94a3b8;margin:0.8em 0;padding-left:1em;color:#475569;font-style:italic}img{max-width:100%;height:auto}</style></head><body>${safeHtml}</body></html>`);
+      doc.write(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><title>${escapeHtml(entry.name)}</title><style>@page{size:A4;margin:${printMargin}}body{font-family:Arial,system-ui,sans-serif;font-size:11pt;line-height:1.5;color:#0f172a}p{margin:0 0 0.7em;min-height:1.2em}h1{font-size:20pt;margin:0.8em 0 0.4em}h2{font-size:16pt;margin:0.8em 0 0.4em}h3{font-size:13pt;margin:0.6em 0 0.3em}table{border-collapse:collapse;width:100%;margin:0.8em 0}td,th{border:1px solid #cbd5e1;padding:6px 10px;text-align:left}th{background:#f1f5f9}blockquote{border-left:3px solid #94a3b8;margin:0.8em 0;padding-left:1em;color:#475569;font-style:italic}img{max-width:100%;height:auto}hr[data-page-break]{page-break-after:always;border:0;height:0;margin:0}</style></head><body>${headerHtml}${safeHtml}${footerHtml}</body></html>`);
       doc.close();
       setTimeout(() => {
         iframe.contentWindow?.focus();
@@ -1825,7 +1985,11 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       try {
         const rawHtml = editorRef.current?.innerHTML ?? '<p></p>';
         const safeHtml = sanitizeDocxHtml(rawHtml);
-        const pdfBytes = await exportHtmlToPdfBytes(safeHtml);
+        const pdfBytes = await exportHtmlToPdfBytes(safeHtml, {
+          marginX: MARGIN_PRESETS[marginsPreset].pdfMargin,
+          headerText: showHeaderFooter ? headerText : undefined,
+          footerText: showHeaderFooter ? footerText : undefined,
+        });
         const baseName = entry.name.replace(/\.docx$/i, '');
         const pdfFileName = `${baseName}.pdf`;
         if (onSaveCompanionFile) {
@@ -2419,6 +2583,75 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 >
                   <RemoveFormatting className="w-4 h-4" />
                 </button>
+
+                <div className="w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
+
+                {/* Quebra de página */}
+                <button
+                  type="button"
+                  onMouseDown={saveCurrentSelection}
+                  onClick={insertPageBreak}
+                  className={toolBtn()}
+                  title="Inserir quebra de página (Ctrl+Enter)"
+                >
+                  <SeparatorHorizontal className="w-4 h-4" />
+                </button>
+
+                {/* Margens */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActivePopover((p) => (p === 'margins' ? null : 'margins'))
+                    }
+                    className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                      activePopover === 'margins'
+                        ? 'bg-[#d3e3fd] text-[#041e49] dark:bg-blue-900/70 dark:text-blue-200'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800'
+                    }`}
+                    title="Configurar margens da página"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span className="hidden xl:inline">
+                      {MARGIN_PRESETS[marginsPreset].shortLabel}
+                    </span>
+                  </button>
+                  {activePopover === 'margins' && (
+                    <div className="absolute left-0 top-full mt-1.5 z-30 w-44 p-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg text-xs">
+                      <p className="px-2 py-1 text-[11px] font-medium text-slate-400">
+                        Margens A4
+                      </p>
+                      {(Object.keys(MARGIN_PRESETS) as MarginPreset[]).map((key) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => {
+                            setMarginsPreset(key);
+                            setActivePopover(null);
+                            onDirtyChange(true);
+                          }}
+                          className={`w-full text-left px-2.5 py-1.5 rounded-lg transition-colors ${
+                            marginsPreset === key
+                              ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium'
+                              : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {MARGIN_PRESETS[key].label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Cabeçalho & Rodapé */}
+                <button
+                  type="button"
+                  onClick={() => setShowHeaderFooter((v) => !v)}
+                  className={toolBtn(showHeaderFooter)}
+                  title="Ativar cabeçalho e rodapé da página"
+                >
+                  <PanelTop className="w-4 h-4" />
+                </button>
               </>
             )}
 
@@ -2534,13 +2767,17 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
               style={{ width: `${pageWidthPx}px` }}
             >
               {/* Shaded left/right page margins */}
-              <div className="absolute inset-y-0 left-0 w-[72px] bg-slate-100 dark:bg-slate-800/80 border-r border-slate-200 dark:border-slate-700" />
-              <div className="absolute inset-y-0 right-0 w-[72px] bg-slate-100 dark:bg-slate-800/80 border-l border-slate-200 dark:border-slate-700" />
+              <div
+                className={`absolute inset-y-0 left-0 ${MARGIN_PRESETS[marginsPreset].rulerMaskClass} bg-slate-100 dark:bg-slate-800/80 border-r border-slate-200 dark:border-slate-700 transition-all`}
+              />
+              <div
+                className={`absolute inset-y-0 right-0 ${MARGIN_PRESETS[marginsPreset].rulerMaskClass} bg-slate-100 dark:bg-slate-800/80 border-l border-slate-200 dark:border-slate-700 transition-all`}
+              />
               {/* First-line indent indicator triangle */}
               <div
                 className="absolute top-0.5 w-2.5 h-1.5 bg-blue-500 rounded-xs transition-all"
                 style={{
-                  left: fmt.firstLineIndent ? `${72 + 44}px` : '72px',
+                  left: `${MARGIN_PRESETS[marginsPreset].px + (fmt.firstLineIndent ? 44 : 0)}px`,
                 }}
                 title={
                   fmt.firstLineIndent
@@ -2548,7 +2785,9 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                     : 'Sem recuo de 1ª linha (pressione Tab ou clique em Parágrafo)'
                 }
               />
-              <div className="relative z-10 w-full flex justify-between px-[72px]">
+              <div
+                className={`relative z-10 w-full flex justify-between ${MARGIN_PRESETS[marginsPreset].rulerTicksPadClass} transition-all`}
+              >
                 {Array.from({ length: 17 }, (_, cm) => (
                   <div key={cm} className="flex flex-col items-center">
                     <span>{cm}</span>
@@ -2663,13 +2902,28 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
             }}
           >
             <div
-              className="mx-auto min-h-[1056px] bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.08),0_4px_16px_rgba(15,23,42,0.04)] rounded-[2px] px-10 sm:px-[72px] py-12 sm:py-[72px] transition-all"
+              className={`mx-auto min-h-[1056px] flex flex-col bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.08),0_4px_16px_rgba(15,23,42,0.04)] rounded-[2px] ${MARGIN_PRESETS[marginsPreset].paperPadClass} transition-all`}
               style={{
                 width: '100%',
                 maxWidth: `${pageWidthPx}px`,
                 fontSize: `${zoomPct}%`,
               }}
             >
+              {showHeaderFooter && !loading && (
+                <div className="mb-5 pb-2 border-b border-dashed border-slate-200 dark:border-slate-700">
+                  <input
+                    type="text"
+                    value={headerText}
+                    onChange={(e) => {
+                      setHeaderText(e.target.value);
+                      onDirtyChange(true);
+                    }}
+                    placeholder="Cabeçalho do documento (exportado no .docx e PDF)..."
+                    className="w-full text-xs text-slate-500 dark:text-slate-400 bg-transparent focus:outline-none placeholder:text-slate-300 dark:placeholder:text-slate-600"
+                  />
+                </div>
+              )}
+
               {loading ? (
                 <div className="flex flex-col items-center justify-center py-28 gap-2 text-sm text-slate-500 dark:text-slate-400">
                   <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
@@ -2703,11 +2957,26 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   onDirtyChange(true);
                   updateDocumentStats();
                 }}
-                className={`ld-prose text-slate-900 dark:text-slate-100 outline-none min-h-[820px] ${
+                className={`ld-prose flex-1 text-slate-900 dark:text-slate-100 outline-none min-h-[780px] ${
                   loading ? 'hidden' : 'block'
                 }`}
                 aria-label="Editor de documento Word"
               />
+
+              {showHeaderFooter && !loading && (
+                <div className="mt-6 pt-2 border-t border-dashed border-slate-200 dark:border-slate-700">
+                  <input
+                    type="text"
+                    value={footerText}
+                    onChange={(e) => {
+                      setFooterText(e.target.value);
+                      onDirtyChange(true);
+                    }}
+                    placeholder="Rodapé do documento (exportado no .docx e PDF)..."
+                    className="w-full text-xs text-slate-500 dark:text-slate-400 bg-transparent focus:outline-none placeholder:text-slate-300 dark:placeholder:text-slate-600"
+                  />
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -2715,6 +2984,10 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         {/* Compact Status Bar */}
         <div className="flex items-center justify-between px-4 py-1.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
           <div className="flex items-center gap-2.5">
+            <span>
+              ~{pageBreaksCount + Math.max(1, Math.ceil(wordCount / 450))} pág.
+            </span>
+            <span aria-hidden="true">·</span>
             <span>{wordCount} palavras</span>
             <span aria-hidden="true">·</span>
             <span>{charCount} caracteres</span>
@@ -2724,7 +2997,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
           <div className="flex items-center gap-3">
             <span>~{readingMinutes} min de leitura</span>
             <span className="hidden md:inline text-slate-400">
-              Tab: recuo de parágrafo · Enter: novo parágrafo · Ctrl+S salvar
+              Tab: recuo · Ctrl+Enter: quebra de página · Ctrl+S salvar
             </span>
           </div>
         </div>

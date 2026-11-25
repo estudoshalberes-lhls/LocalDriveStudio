@@ -117,17 +117,19 @@ export function NamePromptDialog({
 interface ConfirmDeleteDialogProps {
   entryName: string;
   isFolder: boolean;
-  onConfirm: () => Promise<void> | void;
+  canMoveToTrash?: boolean;
+  onConfirm: (mode: 'trash' | 'permanent') => Promise<void> | void;
   onCancel: () => void;
 }
 
 export function ConfirmDeleteDialog({
   entryName,
   isFolder,
+  canMoveToTrash = true,
   onConfirm,
   onCancel,
 }: ConfirmDeleteDialogProps) {
-  const [deleting, setDeleting] = useState(false);
+  const [deletingMode, setDeletingMode] = useState<'trash' | 'permanent' | null>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -145,40 +147,64 @@ export function ConfirmDeleteDialog({
     >
       <div className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xl">
         <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-          Excluir {isFolder ? 'pasta' : 'arquivo'} do HD local?
+          Remover {isFolder ? 'pasta' : 'arquivo'} do HD local?
         </h3>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-2">
           <strong className="font-medium text-slate-900 dark:text-slate-200">
             {entryName}
           </strong>{' '}
-          {isFolder
-            ? 'e todo o seu conteúdo serão removidos permanentemente do seu disco local.'
-            : 'será removido permanentemente do seu disco local. Esta ação não pode ser desfeita.'}
+          {canMoveToTrash
+            ? 'pode ser movido para a Lixeira local (restaurável depois) ou excluído permanentemente do disco.'
+            : isFolder
+              ? 'e todo o seu conteúdo serão removidos permanentemente do seu disco local.'
+              : 'será removido permanentemente do seu disco local. Esta ação não pode ser desfeita.'}
         </p>
 
-        <div className="mt-6 flex items-center justify-end gap-2">
+        <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
+            disabled={deletingMode !== null}
             onClick={onCancel}
-            className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+            className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60"
           >
             Cancelar
           </button>
           <button
             type="button"
-            disabled={deleting}
+            disabled={deletingMode !== null}
             onClick={async () => {
-              setDeleting(true);
+              setDeletingMode('permanent');
               try {
-                await onConfirm();
+                await onConfirm('permanent');
               } finally {
-                setDeleting(false);
+                setDeletingMode(null);
               }
             }}
-            className="px-4 py-2 text-xs font-medium rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white"
+            className={`px-4 py-2 text-xs font-medium rounded-lg disabled:opacity-60 ${
+              canMoveToTrash
+                ? 'border border-red-200 dark:border-red-900/70 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40'
+                : 'bg-red-600 hover:bg-red-700 text-white'
+            }`}
           >
-            {deleting ? 'Excluindo...' : 'Excluir permanentemente'}
+            {deletingMode === 'permanent' ? 'Excluindo...' : 'Excluir permanentemente'}
           </button>
+          {canMoveToTrash && (
+            <button
+              type="button"
+              disabled={deletingMode !== null}
+              onClick={async () => {
+                setDeletingMode('trash');
+                try {
+                  await onConfirm('trash');
+                } finally {
+                  setDeletingMode(null);
+                }
+              }}
+              className="px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white"
+            >
+              {deletingMode === 'trash' ? 'Movendo...' : 'Mover para Lixeira'}
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -187,16 +213,18 @@ export function ConfirmDeleteDialog({
 
 interface ConfirmBatchDeleteDialogProps {
   count: number;
-  onConfirm: () => Promise<void> | void;
+  canMoveToTrash?: boolean;
+  onConfirm: (mode: 'trash' | 'permanent') => Promise<void> | void;
   onCancel: () => void;
 }
 
 export function ConfirmBatchDeleteDialog({
   count,
+  canMoveToTrash = true,
   onConfirm,
   onCancel,
 }: ConfirmBatchDeleteDialogProps) {
-  const [deleting, setDeleting] = useState(false);
+  const [deletingMode, setDeletingMode] = useState<'trash' | 'permanent' | null>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -214,35 +242,59 @@ export function ConfirmBatchDeleteDialog({
     >
       <div className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xl">
         <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-          Excluir {count} {count === 1 ? 'item' : 'itens'} do HD local?
+          Remover {count} {count === 1 ? 'item' : 'itens'} do HD local?
         </h3>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-2">
-          Todos os arquivos e pastas selecionados serão removidos permanentemente do seu disco local. Esta ação não pode ser desfeita.
+          {canMoveToTrash
+            ? 'Você pode mover os itens selecionados para a Lixeira local ou excluí-los permanentemente do disco.'
+            : 'Todos os arquivos e pastas selecionados serão removidos permanentemente do seu disco local. Esta ação não pode ser desfeita.'}
         </p>
 
-        <div className="mt-6 flex items-center justify-end gap-2">
+        <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
+            disabled={deletingMode !== null}
             onClick={onCancel}
-            className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+            className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60"
           >
             Cancelar
           </button>
           <button
             type="button"
-            disabled={deleting}
+            disabled={deletingMode !== null}
             onClick={async () => {
-              setDeleting(true);
+              setDeletingMode('permanent');
               try {
-                await onConfirm();
+                await onConfirm('permanent');
               } finally {
-                setDeleting(false);
+                setDeletingMode(null);
               }
             }}
-            className="px-4 py-2 text-xs font-medium rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white"
+            className={`px-4 py-2 text-xs font-medium rounded-lg disabled:opacity-60 ${
+              canMoveToTrash
+                ? 'border border-red-200 dark:border-red-900/70 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40'
+                : 'bg-red-600 hover:bg-red-700 text-white'
+            }`}
           >
-            {deleting ? 'Excluindo...' : `Excluir ${count} itens`}
+            {deletingMode === 'permanent' ? 'Excluindo...' : 'Excluir permanentemente'}
           </button>
+          {canMoveToTrash && (
+            <button
+              type="button"
+              disabled={deletingMode !== null}
+              onClick={async () => {
+                setDeletingMode('trash');
+                try {
+                  await onConfirm('trash');
+                } finally {
+                  setDeletingMode(null);
+                }
+              }}
+              className="px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white"
+            >
+              {deletingMode === 'trash' ? 'Movendo...' : `Mover ${count} para Lixeira`}
+            </button>
+          )}
         </div>
       </div>
     </div>

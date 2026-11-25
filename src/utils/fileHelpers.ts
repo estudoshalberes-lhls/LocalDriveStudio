@@ -193,7 +193,15 @@ export function sanitizeDocxHtml(rawHtml: string): string {
       'onfocus',
       'onblur',
     ],
-    ADD_ATTR: ['data-align', 'data-width', 'data-height', 'data-indent', 'target', 'rel'],
+    ADD_ATTR: [
+      'data-align',
+      'data-width',
+      'data-height',
+      'data-indent',
+      'data-page-break',
+      'target',
+      'rel',
+    ],
     ALLOWED_URI_REGEXP:
       /^(?:(?:https?|mailto):|data:image\/(?:png|jpeg|jpg|webp|gif);base64,|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
   });

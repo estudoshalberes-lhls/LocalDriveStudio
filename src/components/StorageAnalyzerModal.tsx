@@ -23,7 +23,12 @@ import {
   downloadBlobAsFile,
   readEntryFile,
 } from '../services/fileSystem';
-import type { FileCategory, LocalEntry } from '../types/files';
+import { loadCachedHashes, saveCachedHashes } from '../services/storage';
+import type {
+  CachedFileHashRecord,
+  FileCategory,
+  LocalEntry,
+} from '../types/files';
 import {
   formatBytes,
   formatDate,
@@ -33,6 +38,7 @@ import { FileTypeIcon } from './FileTypeIcon';
 
 interface StorageAnalyzerModalProps {
   entries: LocalEntry[];
+  workspaceKey: string;
   canMutate: boolean;
   onClose: () => void;
   onOpenEntry: (entry: LocalEntry) => void;
@@ -210,6 +216,7 @@ function DuplicateThumb({ entry }: { entry: LocalEntry }) {
 
 export function StorageAnalyzerModal({
   entries,
+  workspaceKey,
   canMutate,
   onClose,
   onOpenEntry,
@@ -493,8 +500,11 @@ export function StorageAnalyzerModal({
         };
 
         try {
-          // Stage 2: Fast 64KB Head+Mid+Tail Partial Fingerprint
-          setScanStage('Etapa 2/3: Pré-triagem rápida (amostra 64 KB)...');
+          const cachedMap = await loadCachedHashes(workspaceKey);
+          const pendingCacheUpdates = new Map<string, CachedFileHashRecord>();
+
+          // Stage 2: Fast 64KB Head+Mid+Tail Partial Fingerprint (with IDB cache check)
+          setScanStage('Etapa 2/3: Pré-triagem rápida (cache + amostra 64 KB)...');
           setProgress({ done: 0, total: sizeCandidates.length });
           const byPartial = new Map<string, LocalEntry[]>();
           let reqId = 1;
@@ -503,13 +513,42 @@ export function StorageAnalyzerModal({
             if (scanTokenRef.current !== token) return;
             const entry = sizeCandidates[i];
             try {
-              const file = await readEntryFile(entry);
-              const partialBuf = await readPartialFingerprintBuffer(file);
-              const partialHash = await hashBuffer(
-                reqId++,
-                entry.path,
-                partialBuf
-              );
+              const cached = cachedMap.get(entry.path);
+              let partialHash: string | null = null;
+              if (
+                cached &&
+                cached.size === entry.size &&
+                cached.lastModified === entry.lastModified &&
+                cached.partialHash
+              ) {
+                partialHash = cached.partialHash;
+              } else {
+                const file = await readEntryFile(entry);
+                const partialBuf = await readPartialFingerprintBuffer(file);
+                partialHash = await hashBuffer(
+                  reqId++,
+                  entry.path,
+                  partialBuf
+                );
+                if (partialHash) {
+                  const rec: CachedFileHashRecord = {
+                    key: `${workspaceKey}::${entry.path}`,
+                    workspaceKey,
+                    path: entry.path,
+                    size: entry.size,
+                    lastModified: entry.lastModified,
+                    partialHash,
+                    fullHash:
+                      entry.size <= PARTIAL_SLICE_BYTES * 3
+                        ? partialHash
+                        : undefined,
+                    updatedAt: Date.now(),
+                  };
+                  pendingCacheUpdates.set(entry.path, rec);
+                  cachedMap.set(entry.path, rec);
+                }
+              }
+
               if (partialHash) {
                 const key = `${entry.size}:${partialHash}`;
                 const list = byPartial.get(key) ?? [];
@@ -560,9 +599,33 @@ export function StorageAnalyzerModal({
               if (scanTokenRef.current !== token) return;
               const entry = fullCandidates[i];
               try {
-                const file = await readEntryFile(entry);
-                const fullBuf = await file.arrayBuffer();
-                const fullHash = await hashBuffer(reqId++, entry.path, fullBuf);
+                const cached = cachedMap.get(entry.path);
+                let fullHash: string | null = null;
+                if (
+                  cached &&
+                  cached.size === entry.size &&
+                  cached.lastModified === entry.lastModified &&
+                  cached.fullHash
+                ) {
+                  fullHash = cached.fullHash;
+                } else {
+                  const file = await readEntryFile(entry);
+                  const fullBuf = await file.arrayBuffer();
+                  fullHash = await hashBuffer(reqId++, entry.path, fullBuf);
+                  if (fullHash) {
+                    const prevRec = pendingCacheUpdates.get(entry.path) ?? cached;
+                    pendingCacheUpdates.set(entry.path, {
+                      key: `${workspaceKey}::${entry.path}`,
+                      workspaceKey,
+                      path: entry.path,
+                      size: entry.size,
+                      lastModified: entry.lastModified,
+                      partialHash: prevRec?.partialHash,
+                      fullHash,
+                      updatedAt: Date.now(),
+                    });
+                  }
+                }
                 if (fullHash) {
                   const list = byFullHash.get(fullHash) ?? [];
                   list.push(entry);
@@ -573,6 +636,13 @@ export function StorageAnalyzerModal({
               }
               setProgress({ done: i + 1, total: fullCandidates.length });
             }
+          }
+
+          if (pendingCacheUpdates.size > 0) {
+            void saveCachedHashes(
+              workspaceKey,
+              Array.from(pendingCacheUpdates.values())
+            );
           }
 
           if (scanTokenRef.current !== token) return;
@@ -604,7 +674,7 @@ export function StorageAnalyzerModal({
         }
       }
     },
-    []
+    [workspaceKey]
   );
 
   useEffect(() => {

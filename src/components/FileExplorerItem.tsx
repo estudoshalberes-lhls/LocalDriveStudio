@@ -232,6 +232,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   if (variant === 'list') {
     return (
       <div
+        data-entry-path={entry.path}
         draggable={canMutate && !isTransferring}
         onDragStart={(e) => onDragStart(e, entry)}
         onDragEnd={onDragEnd}
@@ -425,6 +426,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   if (variant === 'grid-folder') {
     return (
       <div
+        data-entry-path={entry.path}
         draggable={canMutate && !isTransferring}
         onDragStart={(e) => onDragStart(e, entry)}
         onDragEnd={onDragEnd}
@@ -487,6 +489,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   // variant === 'grid-file'
   return (
     <div
+      data-entry-path={entry.path}
       draggable={canMutate && !isTransferring}
       onDragStart={(e) => onDragStart(e, entry)}
       onDragEnd={onDragEnd}

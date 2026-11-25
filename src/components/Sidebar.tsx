@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   Star,
   Tag,
+  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -48,6 +49,7 @@ interface SidebarProps {
   indexing: boolean;
   recentCount: number;
   favoritesCount: number;
+  trashCount?: number;
   collapsed: boolean;
   onToggleCollapse: () => void;
   isOpenMobile: boolean;
@@ -78,6 +80,7 @@ export const Sidebar = memo(function Sidebar({
   indexing,
   recentCount,
   favoritesCount,
+  trashCount = 0,
   collapsed,
   onToggleCollapse,
   isOpenMobile,
@@ -106,6 +109,7 @@ export const Sidebar = memo(function Sidebar({
     { id: 'drive', label: 'Meu HD Conectado', icon: HardDrive },
     { id: 'recent', label: 'Recentes', icon: Clock, count: recentCount },
     { id: 'favorites', label: 'Favoritos', icon: Star, count: favoritesCount },
+    { id: 'trash', label: 'Lixeira', icon: Trash2, count: trashCount },
   ];
 
   const filterItems: {

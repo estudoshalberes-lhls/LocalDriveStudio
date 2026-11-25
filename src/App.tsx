@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Undo2 } from 'lucide-react';
 import { BatchRenameModal } from './components/BatchRenameModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { DetailsPanel } from './components/DetailsPanel';
@@ -9,11 +10,9 @@ import {
   NamePromptDialog,
 } from './components/Dialogs';
 import { EditorModal } from './components/editors/EditorModal';
-import { FileCompareModal } from './components/FileCompareModal';
 import { FileExplorer } from './components/FileExplorer';
 import { OfflineIndicator } from './components/PWAControls';
 import { Sidebar } from './components/Sidebar';
-import { StorageAnalyzerModal } from './components/StorageAnalyzerModal';
 import { ToastContainer } from './components/ToastContainer';
 import { TopBar } from './components/TopBar';
 import { VaultCryptoModal } from './components/VaultCryptoModal';
@@ -27,18 +26,24 @@ import {
   createZipFromEntries,
   deleteEntryFromDirectory,
   downloadBlobAsFile,
+  emptyTrashDirectory,
   importExternalFilesToDirectory,
   importExternalFolderToDirectory,
   indexDirectoryRecursive,
   isFileSystemAccessSupported,
   listDirectoryEntries,
+  listTrashEntries,
+  moveEntryToTrash,
   moveOrCopyEntryToDirectory,
+  permanentlyDeleteTrashEntry,
   pickLocalDirectory,
   readEntryFile,
   renameEntryInDirectory,
   requestHandlePermission,
   resolveDirectoryByPath,
   resolveFileByPath,
+  restoreTrashEntry,
+  TRASH_DIR_NAME,
   writeNewBinaryFileInDirectory,
   type FileTemplateKind,
 } from './services/fileSystem';
@@ -80,10 +85,23 @@ import type {
   SortField,
   ThemeMode,
   ToastItem,
+  TrashItemMeta,
+  UndoOperation,
   ViewMode,
   WorkspaceRecord,
 } from './types/files';
 import { classifyFile, getExtension, guessMimeType } from './utils/fileHelpers';
+
+const FileCompareModal = lazy(() =>
+  import('./components/FileCompareModal').then((m) => ({
+    default: m.FileCompareModal,
+  }))
+);
+const StorageAnalyzerModal = lazy(() =>
+  import('./components/StorageAnalyzerModal').then((m) => ({
+    default: m.StorageAnalyzerModal,
+  }))
+);
 
 const NEW_FILE_LABELS: Record<
   NewFileType,
@@ -195,6 +213,14 @@ export default function App() {
     [LocalEntry, LocalEntry] | null
   >(null);
 
+  // Local Trash & Undo stack
+  const [trashItems, setTrashItems] = useState<TrashItemMeta[]>([]);
+  const [undoOp, setUndoOp] = useState<UndoOperation | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const currentEntriesRef = useRef<LocalEntry[]>([]);
+  currentEntriesRef.current = currentEntries;
+
   // Toasts
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -220,6 +246,33 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const refreshTrashItems = useCallback(
+    async (handle: ExtendedFileSystemDirectoryHandle | null) => {
+      if (!handle) {
+        setTrashItems([]);
+        return;
+      }
+      try {
+        const items = await listTrashEntries(handle);
+        setTrashItems(items);
+      } catch {
+        setTrashItems([]);
+      }
+    },
+    []
+  );
+
+  const pushUndo = useCallback((op: UndoOperation) => {
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+    }
+    setUndoOp(op);
+    undoTimerRef.current = setTimeout(() => {
+      setUndoOp(null);
+      undoTimerRef.current = null;
+    }, 10000);
+  }, []);
+
   // Initialize Web Worker full-text search controller
   useEffect(() => {
     const ctrl = new ContentSearchController({
@@ -231,6 +284,10 @@ export default function App() {
       if (loadingTimerRef.current) {
         clearTimeout(loadingTimerRef.current);
         loadingTimerRef.current = null;
+      }
+      if (undoTimerRef.current) {
+        clearTimeout(undoTimerRef.current);
+        undoTimerRef.current = null;
       }
       ctrl.dispose();
       contentSearchRef.current = null;
@@ -438,6 +495,7 @@ export default function App() {
           setPermissionMode('granted');
           await loadDirectoryContents('', chosen.handle, null);
           void refreshRecursiveIndex(chosen.handle);
+          void refreshTrashItems(chosen.handle);
         } else {
           setPermissionMode(perm === 'denied' ? 'denied' : 'prompt');
         }
@@ -448,7 +506,105 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [loadDirectoryContents, refreshRecursiveIndex]);
+  }, [loadDirectoryContents, refreshRecursiveIndex, refreshTrashItems]);
+
+  // Client-side external file change detection (window focus / visibility + FileSystemObserver)
+  useEffect(() => {
+    if (!rootHandle || permissionMode !== 'granted' || fallbackTree) return;
+
+    const buildSignature = (entries: LocalEntry[]) =>
+      entries
+        .filter((e) => e.name !== TRASH_DIR_NAME)
+        .map((e) => `${e.name}|${e.kind}|${e.size}|${e.lastModified}`)
+        .sort()
+        .join(';');
+
+    let checking = false;
+    let lastCheckedAt = 0;
+
+    const syncIfChangedExternally = async () => {
+      const now = Date.now();
+      if (checking || now - lastCheckedAt < 1200) return;
+      checking = true;
+      lastCheckedAt = now;
+      try {
+        const activePath = currentPathRef.current;
+        const dirHandle = await resolveDirectoryByPath(rootHandle, activePath);
+        const liveList = await listDirectoryEntries(dirHandle, activePath);
+        if (
+          buildSignature(liveList) !== buildSignature(currentEntriesRef.current)
+        ) {
+          await loadDirectoryContents(activePath, rootHandle, null);
+          void refreshRecursiveIndex(rootHandle);
+          void refreshTrashItems(rootHandle);
+        }
+      } catch {
+        // Ignore transient permission or directory-deleted errors
+      } finally {
+        checking = false;
+      }
+    };
+
+    const onWindowFocus = () => {
+      void syncIfChangedExternally();
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void syncIfChangedExternally();
+      }
+    };
+
+    window.addEventListener('focus', onWindowFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    let observer: { disconnect: () => void } | null = null;
+    let observerDebounce: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const ObserverCtor = (
+        window as unknown as {
+          FileSystemObserver?: new (
+            cb: (records: unknown[]) => void
+          ) => {
+            observe: (
+              handle: FileSystemHandle,
+              opts?: { recursive?: boolean }
+            ) => Promise<void>;
+            disconnect: () => void;
+          };
+        }
+      ).FileSystemObserver;
+      if (typeof ObserverCtor === 'function') {
+        const inst = new ObserverCtor(() => {
+          if (observerDebounce) clearTimeout(observerDebounce);
+          observerDebounce = setTimeout(() => {
+            void syncIfChangedExternally();
+          }, 450);
+        });
+        observer = inst;
+        void inst.observe(rootHandle, { recursive: false }).catch(() => {});
+      }
+    } catch {
+      // FileSystemObserver unavailable or disallowed
+    }
+
+    return () => {
+      window.removeEventListener('focus', onWindowFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (observerDebounce) clearTimeout(observerDebounce);
+      try {
+        observer?.disconnect();
+      } catch {
+        // ignore
+      }
+    };
+  }, [
+    fallbackTree,
+    loadDirectoryContents,
+    permissionMode,
+    refreshRecursiveIndex,
+    refreshTrashItems,
+    rootHandle,
+  ]);
 
   // Run debounced Web Worker content search when searchMode === 'content'
   useEffect(() => {
@@ -504,6 +660,7 @@ export default function App() {
         setPermissionMode('granted');
         await loadDirectoryContents('', handle, null);
         void refreshRecursiveIndex(handle);
+        void refreshTrashItems(handle);
         addToast({
           type: 'success',
           title: 'Pasta local conectada',
@@ -515,6 +672,7 @@ export default function App() {
           setPermissionMode('granted');
           await loadDirectoryContents('', handle, null);
           void refreshRecursiveIndex(handle);
+          void refreshTrashItems(handle);
         } else {
           setPermissionMode(requested === 'denied' ? 'denied' : 'prompt');
         }
@@ -574,9 +732,11 @@ export default function App() {
       setPermissionMode('granted');
       await loadDirectoryContents('', ws.handle, null);
       void refreshRecursiveIndex(ws.handle);
+      void refreshTrashItems(ws.handle);
     } else {
       setCurrentEntries([]);
       setIndexedEntries([]);
+      setTrashItems([]);
       contentSearchRef.current?.clear();
       setPermissionMode(perm === 'denied' ? 'denied' : 'prompt');
     }
@@ -596,6 +756,8 @@ export default function App() {
         setRootHandle(null);
         setCurrentEntries([]);
         setIndexedEntries([]);
+        setTrashItems([]);
+        setUndoOp(null);
         setCurrentPath('');
         setSelectedPaths(new Set());
         setFocusedEntryPath(null);
@@ -622,6 +784,7 @@ export default function App() {
       setPermissionMode('granted');
       await loadDirectoryContents(currentPath, rootHandle, null);
       void refreshRecursiveIndex(rootHandle);
+      void refreshTrashItems(rootHandle);
       addToast({
         type: 'success',
         title: 'Permissão restaurada',
@@ -648,6 +811,8 @@ export default function App() {
 
     setRootHandle(null);
     setFallbackTree(tree);
+    setTrashItems([]);
+    setUndoOp(null);
     setPermissionMode('fallback');
     setCurrentPath('');
     setActiveSection('drive');
@@ -1046,6 +1211,7 @@ export default function App() {
   // Rename file or folder
   const handleRenameEntry = async (newName: string) => {
     if (!rootHandle || !renamingEntry) return;
+    const oldName = renamingEntry.name;
     const parentDir = await resolveDirectoryByPath(
       rootHandle,
       renamingEntry.parentPath
@@ -1059,6 +1225,13 @@ export default function App() {
     if (focusedEntryPath === renamingEntry.path) {
       setFocusedEntryPath(updated.path);
     }
+    pushUndo({
+      id: `undo-${Date.now()}`,
+      type: 'rename',
+      label: `"${oldName}" renomeado para "${updated.name}"`,
+      entry: updated,
+      oldName,
+    });
     await loadDirectoryContents(currentPath);
     void refreshRecursiveIndex(rootHandle);
     addToast({
@@ -1068,24 +1241,19 @@ export default function App() {
     });
   };
 
-  // Delete single file or folder
-  const handleDeleteEntry = async () => {
+  // Delete single file or folder (move to local .localdrive_trash or permanent)
+  const handleDeleteEntry = async (mode: 'trash' | 'permanent' = 'trash') => {
     if (!rootHandle || !deletingEntry) return;
-    try {
-      const parentDir = await resolveDirectoryByPath(
-        rootHandle,
-        deletingEntry.parentPath
-      );
-      await deleteEntryFromDirectory(parentDir, deletingEntry);
-      const deletedPath = deletingEntry.path;
-      const deletedName = deletingEntry.name;
+    const target = deletingEntry;
+    const deletedPath = target.path;
+    const deletedName = target.name;
+
+    const finalizeRemovedPath = async () => {
       setDeletingEntry(null);
       contentSearchRef.current?.removePath(deletedPath);
-
       if (focusedEntryPath === deletedPath) {
         setFocusedEntryPath(null);
       }
-
       setFavorites((prev) => {
         const next = prev.filter((p) => p !== deletedPath);
         void saveFavorites(next);
@@ -1096,15 +1264,48 @@ export default function App() {
         void saveRecents(next);
         return next;
       });
-
       await loadDirectoryContents(currentPath);
       void refreshRecursiveIndex(rootHandle);
+    };
+
+    try {
+      if (mode === 'trash') {
+        const trashMeta = await moveEntryToTrash(rootHandle, target);
+        pushUndo({
+          id: `undo-${Date.now()}`,
+          type: 'trash',
+          label: `"${target.name}" movido para a Lixeira`,
+          items: [trashMeta],
+        });
+        void refreshTrashItems(rootHandle);
+      } else {
+        const parentDir = await resolveDirectoryByPath(
+          rootHandle,
+          target.parentPath
+        );
+        await deleteEntryFromDirectory(parentDir, target);
+      }
+
+      await finalizeRemovedPath();
       addToast({
         type: 'success',
-        title: 'Excluído do HD local',
-        description: `"${deletedName}" foi removido.`,
+        title: mode === 'trash' ? 'Movido para a Lixeira' : 'Excluído do HD local',
+        description:
+          mode === 'trash'
+            ? `"${deletedName}" pode ser restaurado na Lixeira.`
+            : `"${deletedName}" foi removido permanentemente.`,
       });
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'NotFoundError') {
+        await finalizeRemovedPath();
+        void refreshTrashItems(rootHandle);
+        addToast({
+          type: 'info',
+          title: 'Lista atualizada',
+          description: `"${deletedName}" já não estava mais no disco local.`,
+        });
+        return;
+      }
       addToast({
         type: 'error',
         title: 'Falha ao excluir item',
@@ -1131,6 +1332,8 @@ export default function App() {
       let firstError: string | null = null;
       const movedRemaps: { oldPath: string; newPath: string; isDir: boolean }[] =
         [];
+      const movedUndoItems: { entry: LocalEntry; originalParentPath: string }[] =
+        [];
 
       for (const entry of entriesToProcess) {
         setTransferringPath(entry.path);
@@ -1147,6 +1350,10 @@ export default function App() {
               oldPath: entry.path,
               newPath: resultEntry.path,
               isDir: entry.kind === 'directory',
+            });
+            movedUndoItems.push({
+              entry: resultEntry,
+              originalParentPath: entry.parentPath,
             });
           }
         } catch (err) {
@@ -1187,6 +1394,18 @@ export default function App() {
         });
       }
 
+      if (operation === 'move' && movedUndoItems.length > 0) {
+        pushUndo({
+          id: `undo-${Date.now()}`,
+          type: 'move',
+          label:
+            movedUndoItems.length === 1
+              ? `"${movedUndoItems[0].entry.name}" movido`
+              : `${movedUndoItems.length} itens movidos`,
+          movedEntries: movedUndoItems,
+        });
+      }
+
       setSelectedPaths(new Set());
       await loadDirectoryContents(currentPath);
       void refreshRecursiveIndex(rootHandle);
@@ -1223,6 +1442,7 @@ export default function App() {
       currentPath,
       loadDirectoryContents,
       permissionMode,
+      pushUndo,
       refreshRecursiveIndex,
       rootHandle,
     ]
@@ -1516,6 +1736,20 @@ export default function App() {
     });
   }, [displayedEntries]);
 
+  const handleMarqueeSelectPaths = useCallback(
+    (paths: string[], additive: boolean) => {
+      setSelectedPaths((prev) => {
+        const next = additive ? new Set(prev) : new Set<string>();
+        for (const p of paths) next.add(p);
+        return next;
+      });
+      if (paths.length > 0) {
+        lastSelectedPathRef.current = paths[paths.length - 1];
+      }
+    },
+    []
+  );
+
   const selectedEntries = useMemo(
     () =>
       Array.from(selectedPaths)
@@ -1576,24 +1810,34 @@ export default function App() {
     });
   };
 
-  const handleBatchDelete = async () => {
+  const handleBatchDelete = async (mode: 'trash' | 'permanent' = 'trash') => {
     if (!rootHandle || selectedEntries.length === 0) return;
     let deletedCount = 0;
     const deletedPaths = new Set<string>();
+    const trashedItems: TrashItemMeta[] = [];
     let firstErr: string | null = null;
 
     for (const entry of selectedEntries) {
       try {
-        const parentDir = await resolveDirectoryByPath(
-          rootHandle,
-          entry.parentPath
-        );
-        await deleteEntryFromDirectory(parentDir, entry);
+        if (mode === 'trash') {
+          const meta = await moveEntryToTrash(rootHandle, entry);
+          trashedItems.push(meta);
+        } else {
+          const parentDir = await resolveDirectoryByPath(
+            rootHandle,
+            entry.parentPath
+          );
+          await deleteEntryFromDirectory(parentDir, entry);
+        }
         deletedCount += 1;
         deletedPaths.add(entry.path);
         contentSearchRef.current?.removePath(entry.path);
       } catch (err) {
-        if (!firstErr) {
+        if (err instanceof DOMException && err.name === 'NotFoundError') {
+          deletedCount += 1;
+          deletedPaths.add(entry.path);
+          contentSearchRef.current?.removePath(entry.path);
+        } else if (!firstErr) {
           firstErr =
             err instanceof Error ? err.message : 'Erro ao excluir item.';
         }
@@ -1617,13 +1861,29 @@ export default function App() {
       return next;
     });
 
+    if (mode === 'trash' && trashedItems.length > 0) {
+      pushUndo({
+        id: `undo-${Date.now()}`,
+        type: 'trash',
+        label:
+          trashedItems.length === 1
+            ? `"${trashedItems[0].originalName}" movido para a Lixeira`
+            : `${trashedItems.length} itens movidos para a Lixeira`,
+        items: trashedItems,
+      });
+      void refreshTrashItems(rootHandle);
+    }
+
     await loadDirectoryContents(currentPath);
     void refreshRecursiveIndex(rootHandle);
 
     if (deletedCount > 0) {
       addToast({
         type: firstErr ? 'warning' : 'success',
-        title: `${deletedCount} ${deletedCount === 1 ? 'item excluído' : 'itens excluídos'} do HD local`,
+        title:
+          mode === 'trash'
+            ? `${deletedCount} ${deletedCount === 1 ? 'item movido' : 'itens movidos'} para a Lixeira`
+            : `${deletedCount} ${deletedCount === 1 ? 'item excluído' : 'itens excluídos'} do HD local`,
         description: firstErr ? `Alguns itens falharam: ${firstErr}` : undefined,
       });
     } else if (firstErr) {
@@ -1634,6 +1894,131 @@ export default function App() {
       });
     }
   };
+
+  const handleRestoreTrashItem = useCallback(
+    async (item: TrashItemMeta) => {
+      if (!rootHandle) return;
+      try {
+        const restored = await restoreTrashEntry(rootHandle, item);
+        await refreshTrashItems(rootHandle);
+        await loadDirectoryContents(currentPathRef.current);
+        void refreshRecursiveIndex(rootHandle);
+        addToast({
+          type: 'success',
+          title: 'Item restaurado',
+          description: `"${restored.name}" foi restaurado no HD.`,
+        });
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: 'Falha ao restaurar item',
+          description:
+            err instanceof Error ? err.message : 'Erro ao restaurar arquivo.',
+        });
+      }
+    },
+    [addToast, loadDirectoryContents, refreshRecursiveIndex, refreshTrashItems, rootHandle]
+  );
+
+  const handlePermanentDeleteTrashItem = useCallback(
+    async (item: TrashItemMeta) => {
+      if (!rootHandle) return;
+      try {
+        await permanentlyDeleteTrashEntry(rootHandle, item.id);
+        await refreshTrashItems(rootHandle);
+        addToast({
+          type: 'success',
+          title: 'Excluído permanentemente',
+          description: `"${item.originalName}" foi removido definitivamente.`,
+        });
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: 'Falha ao remover da Lixeira',
+          description:
+            err instanceof Error ? err.message : 'Erro ao remover item.',
+        });
+      }
+    },
+    [addToast, refreshTrashItems, rootHandle]
+  );
+
+  const handleEmptyTrash = useCallback(async () => {
+    if (!rootHandle) return;
+    try {
+      await emptyTrashDirectory(rootHandle);
+      setTrashItems([]);
+      addToast({
+        type: 'success',
+        title: 'Lixeira esvaziada',
+        description: 'Todos os itens da Lixeira foram removidos do disco.',
+      });
+    } catch (err) {
+      addToast({
+        type: 'error',
+        title: 'Falha ao esvaziar Lixeira',
+        description:
+          err instanceof Error ? err.message : 'Erro ao limpar Lixeira.',
+      });
+    }
+  }, [addToast, rootHandle]);
+
+  const handleExecuteUndo = useCallback(async () => {
+    if (!rootHandle || !undoOp || undoBusy) return;
+    setUndoBusy(true);
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    try {
+      if (undoOp.type === 'trash') {
+        for (const item of undoOp.items) {
+          await restoreTrashEntry(rootHandle, item);
+        }
+        await refreshTrashItems(rootHandle);
+      } else if (undoOp.type === 'rename') {
+        const parentDir = await resolveDirectoryByPath(
+          rootHandle,
+          undoOp.entry.parentPath
+        );
+        await renameEntryInDirectory(parentDir, undoOp.entry, undoOp.oldName);
+      } else if (undoOp.type === 'move') {
+        for (const moved of undoOp.movedEntries) {
+          await moveOrCopyEntryToDirectory(
+            rootHandle,
+            moved.entry,
+            moved.originalParentPath,
+            'move'
+          );
+        }
+      }
+      setUndoOp(null);
+      await loadDirectoryContents(currentPathRef.current);
+      void refreshRecursiveIndex(rootHandle);
+      addToast({
+        type: 'success',
+        title: 'Ação desfeita',
+        description: undoOp.label,
+      });
+    } catch (err) {
+      addToast({
+        type: 'error',
+        title: 'Não foi possível desfazer',
+        description:
+          err instanceof Error ? err.message : 'Operação não pôde ser revertida.',
+      });
+    } finally {
+      setUndoBusy(false);
+    }
+  }, [
+    addToast,
+    loadDirectoryContents,
+    refreshRecursiveIndex,
+    refreshTrashItems,
+    rootHandle,
+    undoBusy,
+    undoOp,
+  ]);
 
   const rootName = rootHandle?.name ?? fallbackTree?.rootName ?? null;
   const workspaceKey = activeWorkspaceId || fallbackTree?.rootName || 'default';
@@ -2268,8 +2653,9 @@ export default function App() {
     void loadDirectoryContents(currentPathRef.current);
     if (rootHandleRef.current) {
       void refreshRecursiveIndex(rootHandleRef.current);
+      void refreshTrashItems(rootHandleRef.current);
     }
-  }, [loadDirectoryContents, refreshRecursiveIndex]);
+  }, [loadDirectoryContents, refreshRecursiveIndex, refreshTrashItems]);
 
   const handleConnectFolderStable = useCallback(() => {
     void latestActionsRef.current.handleConnectLocalFolder();
@@ -2422,6 +2808,7 @@ export default function App() {
         indexing={indexingTree}
         recentCount={recents.filter((r) => indexedByPath.has(r.path)).length}
         favoritesCount={favorites.filter((p) => indexedByPath.has(p)).length}
+        trashCount={trashItems.length}
         isOpenMobile={mobileMenuOpen}
         collapsed={sidebarCollapsed}
         onToggleCollapse={handleToggleSidebarCollapse}
@@ -2557,6 +2944,11 @@ export default function App() {
             onMoveSingleEntry={handleMoveSingleEntryStable}
             onZipEntry={handleZipEntryStable}
             onOpenStorageAnalyzer={handleOpenStorageAnalyzerStable}
+            onMarqueeSelectPaths={handleMarqueeSelectPaths}
+            trashItems={trashItems}
+            onRestoreTrashItem={(item) => void handleRestoreTrashItem(item)}
+            onPermanentDeleteTrashItem={(item) => void handlePermanentDeleteTrashItem(item)}
+            onEmptyTrash={() => void handleEmptyTrash()}
           />
 
           {/* Right Quick Preview, Tags, Notes & Metadata Details Panel */}
@@ -2595,6 +2987,8 @@ export default function App() {
       {openEntry && (
         <EditorModal
           entry={openEntry}
+          siblings={displayedEntries.filter((e) => e.kind === 'file')}
+          onNavigateEntry={(next) => void handleOpenEntry(next)}
           workspaceKey={workspaceKey}
           permissionMode={permissionMode}
           onClose={() => setOpenEntry(null)}
@@ -2653,32 +3047,35 @@ export default function App() {
 
       {/* Storage Analyzer & Duplicate Detector Modal */}
       {storageAnalyzerOpen && (
-        <StorageAnalyzerModal
-          entries={indexedEntries.length > 0 ? indexedEntries : currentEntries}
-          canMutate={permissionMode === 'granted'}
-          onClose={() => {
-            setStorageAnalyzerOpen(false);
-            if (analyzerDirtyRef.current) {
-              analyzerDirtyRef.current = false;
-              void loadDirectoryContents(currentPathRef.current);
-              if (rootHandleRef.current) {
-                void refreshRecursiveIndex(rootHandleRef.current);
+        <Suspense fallback={null}>
+          <StorageAnalyzerModal
+            entries={indexedEntries.length > 0 ? indexedEntries : currentEntries}
+            workspaceKey={workspaceKey}
+            canMutate={permissionMode === 'granted'}
+            onClose={() => {
+              setStorageAnalyzerOpen(false);
+              if (analyzerDirtyRef.current) {
+                analyzerDirtyRef.current = false;
+                void loadDirectoryContents(currentPathRef.current);
+                if (rootHandleRef.current) {
+                  void refreshRecursiveIndex(rootHandleRef.current);
+                }
               }
-            }
-          }}
-          onOpenEntry={(entry) => {
-            setStorageAnalyzerOpen(false);
-            if (analyzerDirtyRef.current) {
-              analyzerDirtyRef.current = false;
-              void loadDirectoryContents(currentPathRef.current);
-              if (rootHandleRef.current) {
-                void refreshRecursiveIndex(rootHandleRef.current);
+            }}
+            onOpenEntry={(entry) => {
+              setStorageAnalyzerOpen(false);
+              if (analyzerDirtyRef.current) {
+                analyzerDirtyRef.current = false;
+                void loadDirectoryContents(currentPathRef.current);
+                if (rootHandleRef.current) {
+                  void refreshRecursiveIndex(rootHandleRef.current);
+                }
               }
-            }
-            void handleOpenEntry(entry);
-          }}
-          onDeleteEntries={handleDeleteArbitraryEntries}
-        />
+              void handleOpenEntry(entry);
+            }}
+            onDeleteEntries={handleDeleteArbitraryEntries}
+          />
+        </Suspense>
       )}
 
       {/* AES-256-GCM Local Vault Encrypt / Decrypt Modal */}
@@ -2697,11 +3094,13 @@ export default function App() {
 
       {/* Side-by-Side 2-File Diff Compare Modal */}
       {compareEntries && (
-        <FileCompareModal
-          leftEntry={compareEntries[0]}
-          rightEntry={compareEntries[1]}
-          onClose={() => setCompareEntries(null)}
-        />
+        <Suspense fallback={null}>
+          <FileCompareModal
+            leftEntry={compareEntries[0]}
+            rightEntry={compareEntries[1]}
+            onClose={() => setCompareEntries(null)}
+          />
+        </Suspense>
       )}
 
       {/* Create New Folder Dialog */}
@@ -2776,7 +3175,8 @@ export default function App() {
         <ConfirmDeleteDialog
           entryName={deletingEntry.name}
           isFolder={deletingEntry.kind === 'directory'}
-          onConfirm={handleDeleteEntry}
+          canMoveToTrash={Boolean(rootHandle && permissionMode === 'granted')}
+          onConfirm={(mode) => void handleDeleteEntry(mode)}
           onCancel={() => setDeletingEntry(null)}
         />
       )}
@@ -2785,7 +3185,8 @@ export default function App() {
       {batchDeleteOpen && selectedEntries.length > 0 && (
         <ConfirmBatchDeleteDialog
           count={selectedEntries.length}
-          onConfirm={handleBatchDelete}
+          canMoveToTrash={Boolean(rootHandle && permissionMode === 'granted')}
+          onConfirm={(mode) => void handleBatchDelete(mode)}
           onCancel={() => setBatchDeleteOpen(false)}
         />
       )}
@@ -2821,6 +3222,30 @@ export default function App() {
           }}
           onCancel={() => setSingleMoveEntry(null)}
         />
+      )}
+
+      {/* Floating Undo Banner */}
+      {undoOp && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white border border-slate-700 shadow-2xl text-xs">
+          <span className="max-w-xs truncate">{undoOp.label}</span>
+          <button
+            type="button"
+            disabled={undoBusy}
+            onClick={() => void handleExecuteUndo()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold disabled:opacity-50"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+            <span>{undoBusy ? 'Desfazendo...' : 'Desfazer'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setUndoOp(null)}
+            className="text-slate-400 hover:text-white px-1"
+            aria-label="Dispensar desfazer"
+          >
+            ×
+          </button>
+        </div>
       )}
 
       {/* Offline PWA Status Indicator */}
