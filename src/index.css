@@ -1,0 +1,178 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Rich text editor prose styles for DocxEditor and Markdown preview */
+.ld-prose {
+  line-height: 1.7;
+  font-size: 15px;
+}
+
+.ld-prose h1 {
+  font-family: var(--font-display);
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.25;
+  margin-top: 1.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.ld-prose h2 {
+  font-family: var(--font-display);
+  font-size: 1.375rem;
+  font-weight: 600;
+  line-height: 1.3;
+  margin-top: 1.25rem;
+  margin-bottom: 0.5rem;
+}
+
+.ld-prose h3 {
+  font-family: var(--font-display);
+  font-size: 1.125rem;
+  font-weight: 600;
+  line-height: 1.35;
+  margin-top: 1rem;
+  margin-bottom: 0.5rem;
+}
+
+.ld-prose p {
+  margin-bottom: 0.75rem;
+}
+
+.ld-prose ul {
+  list-style-type: disc;
+  padding-left: 1.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.ld-prose ol {
+  list-style-type: decimal;
+  padding-left: 1.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.ld-prose li {
+  margin-bottom: 0.25rem;
+}
+
+.ld-prose blockquote {
+  border-left: 2px solid #cbd5e1;
+  padding-left: 1rem;
+  font-style: italic;
+  color: #475569;
+  margin: 0.75rem 0;
+}
+
+.dark .ld-prose blockquote {
+  border-left-color: #475569;
+  color: #94a3b8;
+}
+
+.ld-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1rem 0;
+  font-size: 0.875rem;
+}
+
+.ld-prose th,
+.ld-prose td {
+  border: 1px solid #cbd5e1;
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+}
+
+.dark .ld-prose th,
+.dark .ld-prose td {
+  border-color: #334155;
+}
+
+.ld-prose th {
+  background-color: #f1f5f9;
+  font-weight: 600;
+}
+
+.dark .ld-prose th {
+  background-color: #1e293b;
+}
+
+.ld-prose pre {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  padding: 0.875rem 1rem;
+  border-radius: 0.5rem;
+  background-color: #f1f5f9;
+  overflow-x: auto;
+  margin: 0.75rem 0;
+}
+
+.dark .ld-prose pre {
+  background-color: #1e293b;
+}
+
+.ld-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  background-color: rgba(148, 163, 184, 0.18);
+  padding: 0.125rem 0.35rem;
+  border-radius: 0.25rem;
+}
+
+.ld-prose pre code {
+  background-color: transparent;
+  padding: 0;
+}
+
+.ld-prose hr {
+  border: 0;
+  border-top: 1px solid #e2e8f0;
+  margin: 1.25rem 0;
+}
+
+.dark .ld-prose hr {
+  border-top-color: #334155;
+}
+
+.ld-prose a {
+  color: #2563eb;
+  text-decoration: underline;
+}
+
+.dark .ld-prose a {
+  color: #60a5fa;
+}
+
+/* Transparency checkerboard for MediaViewer */
+.ld-checkerboard {
+  background-image:
+    linear-gradient(45deg, rgba(148, 163, 184, 0.18) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(148, 163, 184, 0.18) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(148, 163, 184, 0.18) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(148, 163, 184, 0.18) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}

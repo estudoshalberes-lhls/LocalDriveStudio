@@ -1,0 +1,8 @@
+{
+  "name": "LocalDrive Studio",
+  "description": "Navegador e editor de arquivos local-first inspirado no Google Drive para ler, organizar e editar Word (.docx), Excel (.xlsx/.csv), PDF, texto, Markdown e mídia diretamente no HD local.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

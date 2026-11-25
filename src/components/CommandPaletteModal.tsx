@@ -1,0 +1,368 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FileCode2,
+  FileSpreadsheet,
+  FileText,
+  Folder,
+  FolderPlus,
+  HardDrive,
+  LayoutGrid,
+  Moon,
+  PanelRight,
+  Search,
+  Sun,
+  X,
+} from 'lucide-react';
+import type {
+  LocalEntry,
+  NewFileType,
+  ThemeMode,
+  ViewMode,
+  WorkspaceRecord,
+} from '../types/files';
+import { formatBytes } from '../utils/fileHelpers';
+import { FileTypeIcon } from './FileTypeIcon';
+
+interface CommandItem {
+  id: string;
+  group: 'Ações rápidas' | 'Espaços de Trabalho' | 'Arquivos e Pastas';
+  label: string;
+  subtitle?: string;
+  icon: React.ReactNode;
+  onRun: () => void;
+}
+
+interface CommandPaletteModalProps {
+  entries: LocalEntry[];
+  workspaces: WorkspaceRecord[];
+  activeWorkspaceId: string | null;
+  canMutate: boolean;
+  theme: ThemeMode;
+  viewMode: ViewMode;
+  onClose: () => void;
+  onOpenEntry: (entry: LocalEntry) => void;
+  onSelectWorkspace: (ws: WorkspaceRecord) => void;
+  onConnectFolder: () => void;
+  onCreateFolder: () => void;
+  onCreateFile: (type: NewFileType) => void;
+  onOpenStorageAnalyzer: () => void;
+  onToggleTheme: () => void;
+  onToggleViewMode: () => void;
+  onToggleDetails: () => void;
+}
+
+export function CommandPaletteModal({
+  entries,
+  workspaces,
+  activeWorkspaceId,
+  canMutate,
+  theme,
+  viewMode,
+  onClose,
+  onOpenEntry,
+  onSelectWorkspace,
+  onConnectFolder,
+  onCreateFolder,
+  onCreateFile,
+  onOpenStorageAnalyzer,
+  onToggleTheme,
+  onToggleViewMode,
+  onToggleDetails,
+}: CommandPaletteModalProps) {
+  const [query, setQuery] = useState('');
+  const [activeIdx, setActiveIdx] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  const allItems = useMemo<CommandItem[]>(() => {
+    const q = query.trim().toLowerCase();
+    const list: CommandItem[] = [];
+
+    const actions: CommandItem[] = [
+      {
+        id: 'act-connect',
+        group: 'Ações rápidas',
+        label: 'Conectar nova pasta do HD local',
+        subtitle: 'File System Access API',
+        icon: <FolderPlus className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+        onRun: onConnectFolder,
+      },
+      {
+        id: 'act-analyzer',
+        group: 'Ações rápidas',
+        label: 'Analisar armazenamento e duplicados (SHA-256)',
+        subtitle: 'Encontrar arquivos idênticos e maiores itens no HD',
+        icon: <HardDrive className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
+        onRun: onOpenStorageAnalyzer,
+      },
+      {
+        id: 'act-theme',
+        group: 'Ações rápidas',
+        label:
+          theme === 'dark'
+            ? 'Alternar para tema claro'
+            : 'Alternar para tema escuro',
+        icon:
+          theme === 'dark' ? (
+            <Sun className="w-4 h-4 text-amber-500" />
+          ) : (
+            <Moon className="w-4 h-4 text-slate-500" />
+          ),
+        onRun: onToggleTheme,
+      },
+      {
+        id: 'act-view',
+        group: 'Ações rápidas',
+        label:
+          viewMode === 'list'
+            ? 'Alternar para visualização em Grade'
+            : 'Alternar para visualização em Lista',
+        icon: <LayoutGrid className="w-4 h-4 text-slate-500" />,
+        onRun: onToggleViewMode,
+      },
+      {
+        id: 'act-details',
+        group: 'Ações rápidas',
+        label: 'Alternar painel de detalhes e prévia rápida',
+        subtitle: 'Atalho: Espaço',
+        icon: <PanelRight className="w-4 h-4 text-slate-500" />,
+        onRun: onToggleDetails,
+      },
+    ];
+
+    if (canMutate) {
+      actions.unshift(
+        {
+          id: 'act-new-folder',
+          group: 'Ações rápidas',
+          label: 'Criar nova pasta',
+          icon: <FolderPlus className="w-4 h-4 text-slate-500" />,
+          onRun: onCreateFolder,
+        },
+        {
+          id: 'act-new-docx',
+          group: 'Ações rápidas',
+          label: 'Novo documento Word (.docx)',
+          icon: <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+          onRun: () => onCreateFile('docx'),
+        },
+        {
+          id: 'act-new-xlsx',
+          group: 'Ações rápidas',
+          label: 'Nova planilha Excel (.xlsx)',
+          icon: (
+            <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+          ),
+          onRun: () => onCreateFile('xlsx'),
+        },
+        {
+          id: 'act-new-md',
+          group: 'Ações rápidas',
+          label: 'Nova nota Markdown (.md)',
+          icon: <FileCode2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />,
+          onRun: () => onCreateFile('md'),
+        },
+        {
+          id: 'act-new-txt',
+          group: 'Ações rápidas',
+          label: 'Novo arquivo de texto (.txt)',
+          icon: <FileCode2 className="w-4 h-4 text-slate-500" />,
+          onRun: () => onCreateFile('txt'),
+        }
+      );
+    }
+
+    for (const act of actions) {
+      if (
+        !q ||
+        act.label.toLowerCase().includes(q) ||
+        act.subtitle?.toLowerCase().includes(q)
+      ) {
+        list.push(act);
+      }
+    }
+
+    // Workspaces
+    for (const ws of workspaces) {
+      if (ws.id === activeWorkspaceId) continue;
+      if (!q || ws.name.toLowerCase().includes(q)) {
+        list.push({
+          id: `ws-${ws.id}`,
+          group: 'Espaços de Trabalho',
+          label: `Alternar para "${ws.name}"`,
+          subtitle: 'Espaço de trabalho local',
+          icon: <Folder className="w-4 h-4 text-blue-500" />,
+          onRun: () => onSelectWorkspace(ws),
+        });
+      }
+    }
+
+    // Matching files & folders (capped to 30 for instant responsiveness)
+    const matchedEntries = entries
+      .filter((e) =>
+        q
+          ? e.name.toLowerCase().includes(q) || e.path.toLowerCase().includes(q)
+          : true
+      )
+      .slice(0, q ? 30 : 12);
+
+    for (const entry of matchedEntries) {
+      list.push({
+        id: `entry-${entry.path}`,
+        group: 'Arquivos e Pastas',
+        label: entry.name,
+        subtitle:
+          entry.kind === 'directory'
+            ? entry.parentPath || 'Pasta raiz'
+            : `${entry.parentPath ? `${entry.parentPath} · ` : ''}${formatBytes(entry.size)}`,
+        icon: (
+          <FileTypeIcon
+            category={entry.category}
+            extension={entry.extension}
+            className="w-4 h-4"
+          />
+        ),
+        onRun: () => onOpenEntry(entry),
+      });
+    }
+
+    return list;
+  }, [
+    activeWorkspaceId,
+    canMutate,
+    entries,
+    onConnectFolder,
+    onCreateFile,
+    onCreateFolder,
+    onOpenEntry,
+    onOpenStorageAnalyzer,
+    onSelectWorkspace,
+    onToggleDetails,
+    onToggleTheme,
+    onToggleViewMode,
+    query,
+    theme,
+    viewMode,
+    workspaces,
+  ]);
+
+  useEffect(() => {
+    setActiveIdx(0);
+  }, [query]);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onClose();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIdx((i) => Math.min(allItems.length - 1, i + 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIdx((i) => Math.max(0, i - 1));
+    } else if (e.key === 'Enter' && allItems[activeIdx]) {
+      e.preventDefault();
+      const target = allItems[activeIdx];
+      onClose();
+      target.onRun();
+    }
+  };
+
+  let lastGroup: string | null = null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] bg-slate-950/50 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Paleta de comandos"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={handleKeyDown}
+      >
+        {/* Search bar */}
+        <div className="flex items-center gap-2.5 px-4 h-13 border-b border-slate-200 dark:border-slate-800">
+          <Search className="w-4 h-4 text-slate-400 shrink-0" />
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Ir para arquivo, pasta, espaço de trabalho ou comando..."
+            className="flex-1 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+            aria-label="Fechar paleta"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Results */}
+        <div className="max-h-[58vh] overflow-y-auto p-2">
+          {allItems.length === 0 ? (
+            <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+              Nenhum comando ou arquivo corresponde a &ldquo;{query}&rdquo;.
+            </div>
+          ) : (
+            allItems.map((item, idx) => {
+              const showGroupHeader = item.group !== lastGroup;
+              lastGroup = item.group;
+              const active = idx === activeIdx;
+
+              return (
+                <div key={item.id}>
+                  {showGroupHeader && (
+                    <div className="px-3 pt-2.5 pb-1 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                      {item.group}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onMouseEnter={() => setActiveIdx(idx)}
+                    onClick={() => {
+                      onClose();
+                      item.onRun();
+                    }}
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-left transition-colors ${
+                      active
+                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-900 dark:text-blue-100'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <span className="shrink-0">{item.icon}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-medium truncate">
+                        {item.label}
+                      </div>
+                      {item.subtitle && (
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                          {item.subtitle}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Footer keyboard hints */}
+        <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+          <span>↑↓ navegar · Enter executar · Esc fechar</span>
+          <span className="font-mono">Ctrl+K</span>
+        </div>
+      </div>
+    </div>
+  );
+}
