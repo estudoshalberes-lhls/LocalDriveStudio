@@ -305,6 +305,12 @@ export interface BackgroundTask {
   status: BackgroundTaskStatus;
   cancellable?: boolean;
   createdAt: number;
+  bytesTransferred?: number;
+  totalBytes?: number;
+  speedBps?: number;
+  completedItems?: number;
+  totalItems?: number;
+  currentItemName?: string;
 }
 
 export interface ServerCapabilities {

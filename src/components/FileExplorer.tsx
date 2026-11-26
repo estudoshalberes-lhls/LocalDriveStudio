@@ -47,9 +47,12 @@ import {
   Loader2,
   Lock,
   Minimize2,
+  Music2,
   PackagePlus,
   PanelRight,
   Pencil,
+  PictureInPicture2,
+  Play,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -104,7 +107,9 @@ import {
   classifyFile,
   formatBytes,
   formatDate,
+  isAudioExtension,
   isImageExtension,
+  isVideoExtension,
 } from '../utils/fileHelpers';
 import { FileExplorerItem } from './FileExplorerItem';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -228,6 +233,8 @@ export interface FileExplorerProps {
   onOptimizeEntry?: (entry: LocalEntry) => void;
   onExtractZipEntry?: (entry: LocalEntry) => void;
   onOpenEntryHistory?: (entry: LocalEntry) => void;
+  onPlayAudioBackground?: (entry: LocalEntry, mode: 'dock' | 'pip') => void;
+  onPlayVideoPip?: (entry: LocalEntry) => void;
 }
 
 const FILTER_TITLES: Record<FilterCategory, string> = {
@@ -682,6 +689,8 @@ export const FileExplorer = memo(function FileExplorer({
   onOptimizeEntry,
   onExtractZipEntry,
   onOpenEntryHistory,
+  onPlayAudioBackground,
+  onPlayVideoPip,
 }: FileExplorerProps) {
   const [floatingMenu, setFloatingMenu] = useState<ContextMenuState | null>(
     null
@@ -2987,6 +2996,47 @@ export const FileExplorer = memo(function FileExplorer({
               >
                 <Plus className="w-3.5 h-3.5 text-slate-400" />
                 <span>Abrir em nova aba</span>
+              </button>
+            )}
+
+            {entry.kind === 'file' && isAudioExtension(ext) && onPlayAudioBackground && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFloatingMenu(null);
+                    onPlayAudioBackground(entry, 'dock');
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/50 text-left"
+                >
+                  <Music2 className="w-3.5 h-3.5" />
+                  <span>Tocar em segundo plano</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFloatingMenu(null);
+                    onPlayAudioBackground(entry, 'pip');
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                >
+                  <PictureInPicture2 className="w-3.5 h-3.5 text-blue-500" />
+                  <span>Música em Picture-in-Picture</span>
+                </button>
+              </>
+            )}
+
+            {entry.kind === 'file' && isVideoExtension(ext) && onPlayVideoPip && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onPlayVideoPip(entry);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/50 text-left"
+              >
+                <Play className="w-3.5 h-3.5" />
+                <span>Assistir em Picture-in-Picture</span>
               </button>
             )}
 

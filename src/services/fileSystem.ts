@@ -39,6 +39,83 @@ export class FileSystemWriteError extends Error {
   }
 }
 
+export interface FileTransferProgress {
+  bytesTransferred: number;
+  totalBytes: number;
+  speedBps: number;
+  completedItems: number;
+  totalItems: number;
+  currentItemName: string;
+}
+
+const STREAM_CHUNK_BYTES = 512 * 1024;
+
+async function streamBlobToWritable(
+  source: Blob,
+  writable: FileSystemWritableFileStream,
+  onBytesDelta?: (delta: number) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  if (signal?.aborted) {
+    throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+  }
+
+  if (source.size === 0) {
+    return;
+  }
+
+  if (typeof source.stream === 'function') {
+    const reader = source.stream().getReader();
+    try {
+      while (true) {
+        if (signal?.aborted) {
+          await reader.cancel().catch(() => {});
+          throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          for (
+            let offset = 0;
+            offset < value.byteLength;
+            offset += STREAM_CHUNK_BYTES
+          ) {
+            if (signal?.aborted) {
+              await reader.cancel().catch(() => {});
+              throw new DOMException(
+                'Operação cancelada pelo usuário.',
+                'AbortError'
+              );
+            }
+            const slice = value.subarray(
+              offset,
+              Math.min(offset + STREAM_CHUNK_BYTES, value.byteLength)
+            );
+            await writable.write(slice as unknown as FileSystemWriteChunkType);
+            onBytesDelta?.(slice.byteLength);
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return;
+  }
+
+  for (let offset = 0; offset < source.size; offset += STREAM_CHUNK_BYTES) {
+    if (signal?.aborted) {
+      throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+    }
+    const chunk = source.slice(
+      offset,
+      Math.min(offset + STREAM_CHUNK_BYTES, source.size)
+    );
+    const buffer = await chunk.arrayBuffer();
+    await writable.write(buffer);
+    onBytesDelta?.(buffer.byteLength);
+  }
+}
+
 export function isFileSystemAccessSupported(): boolean {
   return (
     typeof window !== 'undefined' &&
@@ -480,7 +557,11 @@ export async function readEntryAsText(entry: LocalEntry): Promise<string> {
 
 export async function writeEntryToDisk(
   entry: LocalEntry,
-  data: Blob | ArrayBuffer | Uint8Array | string
+  data: Blob | ArrayBuffer | Uint8Array | string,
+  options?: {
+    onProgress?: (bytesWritten: number, totalBytes: number) => void;
+    signal?: AbortSignal;
+  }
 ): Promise<{ size: number; lastModified: number }> {
   if (!entry.handle || entry.handle.kind !== 'file') {
     throw new FileSystemWriteError(
@@ -501,7 +582,21 @@ export async function writeEntryToDisk(
   try {
     const writable = await fileHandle.createWritable();
     try {
-      await writable.write(data as FileSystemWriteChunkType);
+      const blob =
+        data instanceof Blob
+          ? data
+          : new Blob([data as BlobPart]);
+      const total = blob.size;
+      let written = 0;
+      await streamBlobToWritable(
+        blob,
+        writable,
+        (delta) => {
+          written += delta;
+          options?.onProgress?.(written, total);
+        },
+        options?.signal
+      );
       await writable.close();
     } catch (innerError) {
       try {
@@ -882,19 +977,34 @@ async function resolveUniqueCopyName(
 async function copyFileHandleToDirectory(
   sourceFileHandle: ExtendedFileSystemFileHandle,
   targetDir: ExtendedFileSystemDirectoryHandle,
-  targetName: string
+  targetName: string,
+  options?: {
+    signal?: AbortSignal;
+    onBytesDelta?: (delta: number, fileName: string) => void;
+  }
 ): Promise<ExtendedFileSystemFileHandle> {
+  if (options?.signal?.aborted) {
+    throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+  }
   const file = await sourceFileHandle.getFile();
   const destHandle = await targetDir.getFileHandle(targetName, { create: true });
   const writable = await destHandle.createWritable();
   try {
-    await writable.write(await file.arrayBuffer());
+    await streamBlobToWritable(
+      file,
+      writable,
+      (delta) => options?.onBytesDelta?.(delta, targetName),
+      options?.signal
+    );
     await writable.close();
   } catch (err) {
     try {
       await writable.abort();
     } catch {
       // ignore abort error
+    }
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      await targetDir.removeEntry(targetName).catch(() => {});
     }
     throw err;
   }
@@ -904,25 +1014,37 @@ async function copyFileHandleToDirectory(
 async function copyDirectoryHandleRecursive(
   sourceDirHandle: ExtendedFileSystemDirectoryHandle,
   targetParentDir: ExtendedFileSystemDirectoryHandle,
-  targetName: string
+  targetName: string,
+  options?: {
+    signal?: AbortSignal;
+    onBytesDelta?: (delta: number, fileName: string) => void;
+  }
 ): Promise<ExtendedFileSystemDirectoryHandle> {
+  if (options?.signal?.aborted) {
+    throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+  }
   const destDir = await targetParentDir.getDirectoryHandle(targetName, {
     create: true,
   });
 
   for await (const childHandle of sourceDirHandle.values()) {
+    if (options?.signal?.aborted) {
+      throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+    }
     try {
       if (childHandle.kind === 'file') {
         await copyFileHandleToDirectory(
           childHandle as ExtendedFileSystemFileHandle,
           destDir,
-          childHandle.name
+          childHandle.name,
+          options
         );
       } else {
         await copyDirectoryHandleRecursive(
           childHandle as ExtendedFileSystemDirectoryHandle,
           destDir,
-          childHandle.name
+          childHandle.name,
+          options
         );
       }
     } catch (err) {
@@ -936,11 +1058,53 @@ async function copyDirectoryHandleRecursive(
   return destDir;
 }
 
+async function sumDirectoryHandleBytes(
+  dirHandle: ExtendedFileSystemDirectoryHandle
+): Promise<number> {
+  let total = 0;
+  for await (const child of dirHandle.values()) {
+    if (child.name === TRASH_DIR_NAME) continue;
+    if (child.kind === 'file') {
+      try {
+        const f = await (child as ExtendedFileSystemFileHandle).getFile();
+        total += f.size;
+      } catch {
+        // ignore unreadable entries
+      }
+    } else {
+      total += await sumDirectoryHandleBytes(
+        child as ExtendedFileSystemDirectoryHandle
+      );
+    }
+  }
+  return total;
+}
+
+export async function estimateEntryBytes(
+  rootHandle: ExtendedFileSystemDirectoryHandle,
+  entry: LocalEntry
+): Promise<number> {
+  if (entry.kind === 'file') return entry.size;
+  try {
+    const dir =
+      entry.handle && entry.handle.kind === 'directory'
+        ? (entry.handle as ExtendedFileSystemDirectoryHandle)
+        : await resolveDirectoryByPath(rootHandle, entry.path);
+    return await sumDirectoryHandleBytes(dir);
+  } catch {
+    return 0;
+  }
+}
+
 export async function moveOrCopyEntryToDirectory(
   rootHandle: ExtendedFileSystemDirectoryHandle,
   entry: LocalEntry,
   targetDirPath: string,
-  operation: 'move' | 'copy'
+  operation: 'move' | 'copy',
+  options?: {
+    signal?: AbortSignal;
+    onBytesDelta?: (delta: number, fileName: string) => void;
+  }
 ): Promise<LocalEntry> {
   const normalizedTarget = targetDirPath.replace(/^\/+|\/+$/g, '');
 
@@ -986,12 +1150,14 @@ export async function moveOrCopyEntryToDirectory(
         ? await copyFileHandleToDirectory(
             sourceHandle as ExtendedFileSystemFileHandle,
             targetDir,
-            finalName
+            finalName,
+            options
           )
         : await copyDirectoryHandleRecursive(
             sourceHandle as ExtendedFileSystemDirectoryHandle,
             targetDir,
-            finalName
+            finalName,
+            options
           );
     return await buildEntryFromHandle(copiedHandle, normalizedTarget);
   }
@@ -1007,6 +1173,9 @@ export async function moveOrCopyEntryToDirectory(
   if (typeof sourceHandle.move === 'function') {
     try {
       await sourceHandle.move(targetDir, entry.name);
+      if (entry.kind === 'file') {
+        options?.onBytesDelta?.(entry.size, entry.name);
+      }
       return await buildEntryFromHandle(sourceHandle, normalizedTarget);
     } catch (nativeErr) {
       // Fall back to copy-then-delete if the browser doesn't support cross-dir move (e.g. directories)
@@ -1028,12 +1197,14 @@ export async function moveOrCopyEntryToDirectory(
       ? await copyFileHandleToDirectory(
           sourceHandle as ExtendedFileSystemFileHandle,
           targetDir,
-          entry.name
+          entry.name,
+          options
         )
       : await copyDirectoryHandleRecursive(
           sourceHandle as ExtendedFileSystemDirectoryHandle,
           targetDir,
-          entry.name
+          entry.name,
+          options
         );
 
   await sourceParentDir.removeEntry(entry.name, {
@@ -1065,8 +1236,16 @@ export function downloadBlobAsFile(
 export async function importExternalFilesToDirectory(
   dirHandle: ExtendedFileSystemDirectoryHandle,
   parentPath: string,
-  files: File[]
-): Promise<{ imported: LocalEntry[]; failed: { name: string; error: string }[] }> {
+  files: File[],
+  options?: {
+    signal?: AbortSignal;
+    onProgress?: (info: FileTransferProgress) => void;
+  }
+): Promise<{
+  imported: LocalEntry[];
+  failed: { name: string; error: string }[];
+  aborted: boolean;
+}> {
   const perm = await requestHandlePermission(dirHandle, 'readwrite');
   if (perm !== 'granted') {
     throw new FileSystemWriteError(
@@ -1077,20 +1256,53 @@ export async function importExternalFilesToDirectory(
 
   const imported: LocalEntry[] = [];
   const failed: { name: string; error: string }[] = [];
+  const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+  const totalItems = files.length;
+  const startedAt = performance.now();
+  let bytesTransferred = 0;
+  let completedItems = 0;
+  let aborted = false;
+
+  const emitProgress = (currentItemName: string) => {
+    const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+    options?.onProgress?.({
+      bytesTransferred,
+      totalBytes,
+      speedBps: bytesTransferred / elapsedSec,
+      completedItems,
+      totalItems,
+      currentItemName,
+    });
+  };
 
   for (const file of files) {
+    if (options?.signal?.aborted) {
+      aborted = true;
+      break;
+    }
+    emitProgress(file.name);
+    let createdUniqueName: string | null = null;
     try {
       const sanitized = file.name.replace(/[<>:"/\\|?*]/g, '_').trim();
       if (!sanitized || sanitized === '.' || sanitized === '..') {
         throw new Error('Nome de arquivo inválido.');
       }
       const uniqueName = await resolveUniqueCopyName(dirHandle, sanitized, 'file');
+      createdUniqueName = uniqueName;
       const fileHandle = await dirHandle.getFileHandle(uniqueName, {
         create: true,
       });
       const writable = await fileHandle.createWritable();
       try {
-        await writable.write(await file.arrayBuffer());
+        await streamBlobToWritable(
+          file,
+          writable,
+          (delta) => {
+            bytesTransferred += delta;
+            emitProgress(file.name);
+          },
+          options?.signal
+        );
         await writable.close();
       } catch (innerErr) {
         try {
@@ -1098,26 +1310,50 @@ export async function importExternalFilesToDirectory(
         } catch {
           // ignore
         }
+        if (
+          innerErr instanceof DOMException &&
+          innerErr.name === 'AbortError' &&
+          createdUniqueName
+        ) {
+          await dirHandle.removeEntry(createdUniqueName).catch(() => {});
+        }
         throw innerErr;
       }
       const entry = await buildEntryFromHandle(fileHandle, parentPath);
       imported.push(entry);
+      completedItems += 1;
+      emitProgress(file.name);
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        aborted = true;
+        break;
+      }
+      completedItems += 1;
       failed.push({
         name: file.name,
         error: err instanceof Error ? err.message : 'Erro ao gravar arquivo.',
       });
+      emitProgress(file.name);
     }
   }
 
-  return { imported, failed };
+  return { imported, failed, aborted };
 }
 
 export async function importExternalFolderToDirectory(
   dirHandle: ExtendedFileSystemDirectoryHandle,
   parentPath: string,
-  files: File[]
-): Promise<{ importedCount: number; folderName: string; failed: { name: string; error: string }[] }> {
+  files: File[],
+  options?: {
+    signal?: AbortSignal;
+    onProgress?: (info: FileTransferProgress) => void;
+  }
+): Promise<{
+  importedCount: number;
+  folderName: string;
+  failed: { name: string; error: string }[];
+  aborted: boolean;
+}> {
   const perm = await requestHandlePermission(dirHandle, 'readwrite');
   if (perm !== 'granted') {
     throw new FileSystemWriteError(
@@ -1126,11 +1362,33 @@ export async function importExternalFolderToDirectory(
     );
   }
 
+  const validFiles = files.filter(
+    (f) => f.name !== '.DS_Store' && f.name !== 'Thumbs.db'
+  );
   let importedCount = 0;
   let rootFolderName = 'Pasta importada';
   const failed: { name: string; error: string }[] = [];
   const dirCache = new Map<string, ExtendedFileSystemDirectoryHandle>();
   dirCache.set('', dirHandle);
+
+  const totalBytes = validFiles.reduce((sum, f) => sum + f.size, 0);
+  const totalItems = validFiles.length;
+  const startedAt = performance.now();
+  let bytesTransferred = 0;
+  let completedItems = 0;
+  let aborted = false;
+
+  const emitProgress = (currentItemName: string) => {
+    const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+    options?.onProgress?.({
+      bytesTransferred,
+      totalBytes,
+      speedBps: bytesTransferred / elapsedSec,
+      completedItems,
+      totalItems,
+      currentItemName,
+    });
+  };
 
   const ensureSubDir = async (
     segments: string[]
@@ -1152,10 +1410,16 @@ export async function importExternalFolderToDirectory(
     return current;
   };
 
-  for (const file of files) {
-    if (file.name === '.DS_Store' || file.name === 'Thumbs.db') continue;
+  for (const file of validFiles) {
+    if (options?.signal?.aborted) {
+      aborted = true;
+      break;
+    }
+    emitProgress(file.name);
     try {
-      const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+      const rel =
+        (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
+        file.name;
       const parts = rel.split('/').filter(Boolean);
       if (parts.length > 1 && rootFolderName === 'Pasta importada') {
         rootFolderName = parts[0];
@@ -1171,7 +1435,15 @@ export async function importExternalFolderToDirectory(
       const fileHandle = await targetDir.getFileHandle(uniqueName, { create: true });
       const writable = await fileHandle.createWritable();
       try {
-        await writable.write(await file.arrayBuffer());
+        await streamBlobToWritable(
+          file,
+          writable,
+          (delta) => {
+            bytesTransferred += delta;
+            emitProgress(rel);
+          },
+          options?.signal
+        );
         await writable.close();
       } catch (innerErr) {
         try {
@@ -1179,19 +1451,30 @@ export async function importExternalFolderToDirectory(
         } catch {
           // ignore
         }
+        if (innerErr instanceof DOMException && innerErr.name === 'AbortError') {
+          await targetDir.removeEntry(uniqueName).catch(() => {});
+        }
         throw innerErr;
       }
       importedCount += 1;
+      completedItems += 1;
+      emitProgress(rel);
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        aborted = true;
+        break;
+      }
+      completedItems += 1;
       failed.push({
         name: file.name,
         error: err instanceof Error ? err.message : 'Erro ao gravar arquivo.',
       });
+      emitProgress(file.name);
     }
   }
 
   void parentPath;
-  return { importedCount, folderName: rootFolderName, failed };
+  return { importedCount, folderName: rootFolderName, failed, aborted };
 }
 
 async function addDirectoryHandleToZip(
@@ -1278,16 +1561,37 @@ async function generateZipInWorker(
 export async function createZipFromEntries(
   rootHandle: ExtendedFileSystemDirectoryHandle | null,
   entries: LocalEntry[],
-  fallbackTree: FallbackTree | null
+  fallbackTree: FallbackTree | null,
+  options?: {
+    signal?: AbortSignal;
+    onProgress?: (p: {
+      progress: number;
+      detail: string;
+      bytesTransferred?: number;
+      totalBytes?: number;
+    }) => void;
+  }
 ): Promise<Blob> {
   const flatFiles: { relativePath: string; buffer: ArrayBuffer }[] = [];
+  let bytesRead = 0;
 
-  for (const entry of entries) {
+  for (let i = 0; i < entries.length; i++) {
+    if (options?.signal?.aborted) {
+      throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+    }
+    const entry = entries[i];
+    options?.onProgress?.({
+      progress: Math.round((i / Math.max(1, entries.length)) * 55),
+      detail: `Lendo ${entry.name}...`,
+    });
+
     if (entry.kind === 'file') {
       const file = await readEntryFile(entry);
+      const buffer = await file.arrayBuffer();
+      bytesRead += buffer.byteLength;
       flatFiles.push({
         relativePath: entry.name,
-        buffer: await file.arrayBuffer(),
+        buffer,
       });
       continue;
     }
@@ -1309,13 +1613,22 @@ export async function createZipFromEntries(
       for (const child of children) {
         if (!child.fallbackFile) continue;
         const rel = child.path.slice(prefix.length);
+        const buffer = await child.fallbackFile.arrayBuffer();
+        bytesRead += buffer.byteLength;
         flatFiles.push({
           relativePath: `${entry.name}/${rel}`,
-          buffer: await child.fallbackFile.arrayBuffer(),
+          buffer,
         });
       }
     }
   }
+
+  options?.onProgress?.({
+    progress: 60,
+    detail: `Compactando ${flatFiles.length || entries.length} item(ns)...`,
+    bytesTransferred: bytesRead,
+    totalBytes: bytesRead > 0 ? bytesRead : undefined,
+  });
 
   if (flatFiles.length > 0 && typeof Worker !== 'undefined') {
     try {
@@ -1343,14 +1656,25 @@ export async function createZipFromEntries(
       }
     }
   }
-  return await zip.generateAsync({ type: 'blob' });
+  return await zip.generateAsync({ type: 'blob' }, (meta) => {
+    options?.onProgress?.({
+      progress: 60 + Math.round((meta.percent / 100) * 38),
+      detail: meta.currentFile
+        ? `Compactando ${meta.currentFile}`
+        : 'Gerando arquivo .ZIP...',
+    });
+  });
 }
 
 export async function writeNewBinaryFileInDirectory(
   dirHandle: ExtendedFileSystemDirectoryHandle,
   parentPath: string,
   rawFileName: string,
-  data: Blob | Uint8Array | ArrayBuffer | string
+  data: Blob | Uint8Array | ArrayBuffer | string,
+  options?: {
+    signal?: AbortSignal;
+    onProgress?: (bytesWritten: number, totalBytes: number) => void;
+  }
 ): Promise<LocalEntry> {
   const perm = await requestHandlePermission(dirHandle, 'readwrite');
   if (perm !== 'granted') {
@@ -1368,13 +1692,28 @@ export async function writeNewBinaryFileInDirectory(
   const fileHandle = await dirHandle.getFileHandle(uniqueName, { create: true });
   const writable = await fileHandle.createWritable();
   try {
-    await writable.write(data as FileSystemWriteChunkType);
+    const blob =
+      data instanceof Blob ? data : new Blob([data as BlobPart]);
+    const total = blob.size;
+    let written = 0;
+    await streamBlobToWritable(
+      blob,
+      writable,
+      (delta) => {
+        written += delta;
+        options?.onProgress?.(written, total);
+      },
+      options?.signal
+    );
     await writable.close();
   } catch (err) {
     try {
       await writable.abort();
     } catch {
       // ignore
+    }
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      await dirHandle.removeEntry(uniqueName).catch(() => {});
     }
     throw err;
   }
@@ -1410,7 +1749,11 @@ async function ensureDirectoryPath(
 
 export async function moveEntryToTrash(
   rootHandle: ExtendedFileSystemDirectoryHandle,
-  entry: LocalEntry
+  entry: LocalEntry,
+  options?: {
+    signal?: AbortSignal;
+    onBytesDelta?: (delta: number, fileName: string) => void;
+  }
 ): Promise<TrashItemMeta> {
   const perm = await requestHandlePermission(rootHandle, 'readwrite');
   if (perm !== 'granted') {
@@ -1440,6 +1783,9 @@ export async function moveEntryToTrash(
     if (typeof sourceHandle.move === 'function') {
       try {
         await sourceHandle.move(containerDir, entry.name);
+        if (entry.kind === 'file') {
+          options?.onBytesDelta?.(entry.size, entry.name);
+        }
         moved = true;
       } catch {
         moved = false;
@@ -1451,13 +1797,15 @@ export async function moveEntryToTrash(
         await copyFileHandleToDirectory(
           sourceHandle as ExtendedFileSystemFileHandle,
           containerDir,
-          entry.name
+          entry.name,
+          options
         );
       } else {
         await copyDirectoryHandleRecursive(
           sourceHandle as ExtendedFileSystemDirectoryHandle,
           containerDir,
-          entry.name
+          entry.name,
+          options
         );
       }
       try {
@@ -1531,7 +1879,11 @@ export async function listTrashEntries(
 
 export async function restoreTrashEntry(
   rootHandle: ExtendedFileSystemDirectoryHandle,
-  item: TrashItemMeta
+  item: TrashItemMeta,
+  options?: {
+    signal?: AbortSignal;
+    onBytesDelta?: (delta: number, fileName: string) => void;
+  }
 ): Promise<LocalEntry> {
   const perm = await requestHandlePermission(rootHandle, 'readwrite');
   if (perm !== 'granted') {
@@ -1566,6 +1918,9 @@ export async function restoreTrashEntry(
   if (typeof storedHandle.move === 'function') {
     try {
       await storedHandle.move(targetParentDir, finalName);
+      if (item.kind === 'file') {
+        options?.onBytesDelta?.(item.size, item.originalName);
+      }
       restoredHandle = storedHandle;
       moved = true;
     } catch {
@@ -1579,12 +1934,14 @@ export async function restoreTrashEntry(
         ? await copyFileHandleToDirectory(
             storedHandle as ExtendedFileSystemFileHandle,
             targetParentDir,
-            finalName
+            finalName,
+            options
           )
         : await copyDirectoryHandleRecursive(
             storedHandle as ExtendedFileSystemDirectoryHandle,
             targetParentDir,
-            finalName
+            finalName,
+            options
           );
   }
 

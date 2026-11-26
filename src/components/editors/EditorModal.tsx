@@ -47,7 +47,11 @@ import type {
   PermissionMode,
   ServerCapabilities,
 } from '../../types/files';
-import { formatBytes, formatDate } from '../../utils/fileHelpers';
+import { formatBytes, formatDate, isVideoExtension } from '../../utils/fileHelpers';
+import type {
+  PersistentMusicControls,
+  PersistentMusicState,
+} from '../PersistentMediaPlayer';
 import type { EditorHandle } from './types';
 
 const DocxEditor = lazy(() =>
@@ -73,7 +77,7 @@ interface EditorModalProps {
   entry: LocalEntry;
   siblings?: LocalEntry[];
   initialShowHistory?: boolean;
-  onNavigateEntry?: (entry: LocalEntry) => void;
+  onNavigateEntry?: (entry: LocalEntry, opts?: { autoPlay?: boolean }) => void;
   workspaceKey: string;
   permissionMode: PermissionMode;
   onClose: () => void;
@@ -96,6 +100,22 @@ interface EditorModalProps {
     description?: string;
     action?: { label: string; onClick: () => void };
   }) => void;
+  autoPlayNextVideo?: boolean;
+  onToggleAutoPlayNextVideo?: () => void;
+  mediaAutoPlayOnLoad?: boolean;
+  mediaInitialSeekTime?: number | null;
+  onEnterVideoPip?: (payload: {
+    entry: LocalEntry;
+    currentTime: number;
+    isPlaying: boolean;
+    volume: number;
+    muted: boolean;
+    playbackRate: number;
+    loopMedia: boolean;
+  }) => void;
+  musicState?: PersistentMusicState;
+  musicControls?: PersistentMusicControls;
+  onMinimizeMusicEditor?: () => void;
 }
 
 const EDITABLE_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
@@ -112,6 +132,14 @@ export function EditorModal({
   onSaveCompanionFile,
   onExtractZipFiles,
   onNotify,
+  autoPlayNextVideo = false,
+  onToggleAutoPlayNextVideo,
+  mediaAutoPlayOnLoad = false,
+  mediaInitialSeekTime = null,
+  onEnterVideoPip,
+  musicState,
+  musicControls,
+  onMinimizeMusicEditor,
 }: EditorModalProps) {
   const editorRef = useRef<EditorHandle>(null);
   const lastKnownDiskModifiedRef = useRef<number>(entry.lastModified);
@@ -126,6 +154,10 @@ export function EditorModal({
     setActivePdfTool('select');
   }, [entry.path]);
   const [isSaving, setIsSaving] = useState(false);
+  const [saveProgress, setSaveProgress] = useState<{
+    bytesWritten: number;
+    totalBytes: number;
+  } | null>(null);
   const [justSaved, setJustSaved] = useState(false);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [writeErrorBanner, setWriteErrorBanner] = useState<string | null>(null);
@@ -283,7 +315,11 @@ export function EditorModal({
       }
 
       try {
-        const updatedMeta = await writeEntryToDisk(entry, payload);
+        const updatedMeta = await writeEntryToDisk(entry, payload, {
+          onProgress: (bytesWritten, totalBytes) => {
+            setSaveProgress({ bytesWritten, totalBytes });
+          },
+        });
         lastKnownDiskModifiedRef.current = updatedMeta.lastModified;
         setExternalConflict(null);
         setIsDirty(false);
@@ -316,6 +352,7 @@ export function EditorModal({
         });
       } finally {
         setIsSaving(false);
+        setSaveProgress(null);
       }
     },
     [entry, onNotify, onSaved, refreshSnapshots, workspaceKey]
@@ -854,9 +891,11 @@ export function EditorModal({
               ) : (
                 <Save className="w-3.5 h-3.5" />
               )}
-              <span>
+              <span className="tabular-nums">
                 {isSaving
-                  ? 'Salvando...'
+                  ? saveProgress && saveProgress.totalBytes > 0
+                    ? `Salvando ${Math.min(100, Math.round((saveProgress.bytesWritten / saveProgress.totalBytes) * 100))}%`
+                    : 'Salvando...'
                   : justSaved
                     ? 'Salvo'
                     : canWriteDirect
@@ -877,6 +916,35 @@ export function EditorModal({
           </button>
         </div>
       </header>
+
+      {/* Real-time disk write progress bar */}
+      {isSaving && saveProgress && saveProgress.totalBytes > 0 && (
+        <div
+          role="progressbar"
+          aria-valuenow={Math.min(
+            100,
+            Math.round((saveProgress.bytesWritten / saveProgress.totalBytes) * 100)
+          )}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          className="h-1 w-full bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0"
+        >
+          <div
+            className="h-full bg-blue-600 dark:bg-blue-500 transition-[width] duration-150"
+            style={{
+              width: `${Math.max(
+                4,
+                Math.min(
+                  100,
+                  Math.round(
+                    (saveProgress.bytesWritten / saveProgress.totalBytes) * 100
+                  )
+                )
+              )}%`,
+            }}
+          />
+        </div>
+      )}
 
       {/* Write error recovery banner */}
       {writeErrorBanner && (
@@ -971,6 +1039,25 @@ export function EditorModal({
                   onDirtyChange={setIsDirty}
                   onError={setEditorError}
                   onSaveCompanionFile={onSaveCompanionFile}
+                  videoQueue={(siblings ?? []).filter(
+                    (s) => s.kind === 'file' && isVideoExtension(s.extension)
+                  )}
+                  autoPlayNextVideo={autoPlayNextVideo}
+                  onToggleAutoPlayNextVideo={onToggleAutoPlayNextVideo}
+                  autoPlayOnLoad={mediaAutoPlayOnLoad}
+                  initialSeekTime={mediaInitialSeekTime}
+                  onNavigateMediaEntry={(next, opts) => {
+                    if (isDirty) {
+                      pendingNavEntryRef.current = next;
+                      setShowUnsavedConfirm(true);
+                      return;
+                    }
+                    onNavigateEntry?.(next, opts);
+                  }}
+                  onEnterVideoPip={onEnterVideoPip}
+                  musicState={musicState}
+                  musicControls={musicControls}
+                  onMinimizeMusicEditor={onMinimizeMusicEditor ?? onClose}
                 />
               ) : entry.editorKind === 'zip' ? (
                 <ZipViewer

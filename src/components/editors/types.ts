@@ -1,4 +1,8 @@
 import type { LocalEntry } from '../../types/files';
+import type {
+  PersistentMusicControls,
+  PersistentMusicState,
+} from '../PersistentMediaPlayer';
 
 export type PdfQuickTool = 'select' | 'text' | 'draw';
 
@@ -20,3 +24,28 @@ export interface BaseEditorProps {
   ) => Promise<void>;
   onActivePdfToolChange?: (tool: string) => void;
 }
+
+export interface MediaViewerProps extends BaseEditorProps {
+  videoQueue?: LocalEntry[];
+  autoPlayNextVideo?: boolean;
+  onToggleAutoPlayNextVideo?: () => void;
+  autoPlayOnLoad?: boolean;
+  initialSeekTime?: number | null;
+  onNavigateMediaEntry?: (
+    entry: LocalEntry,
+    opts?: { autoPlay?: boolean }
+  ) => void;
+  onEnterVideoPip?: (payload: {
+    entry: LocalEntry;
+    currentTime: number;
+    isPlaying: boolean;
+    volume: number;
+    muted: boolean;
+    playbackRate: number;
+    loopMedia: boolean;
+  }) => void;
+  musicState?: PersistentMusicState;
+  musicControls?: PersistentMusicControls;
+  onMinimizeMusicEditor?: () => void;
+}
+

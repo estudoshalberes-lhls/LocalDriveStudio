@@ -14,23 +14,31 @@ import {
   Columns2,
   Copy,
   Crop,
+  Disc3,
   Expand,
   Eye,
+  FastForward,
   FlipHorizontal2,
   FlipVertical2,
   ImageDown,
   Info,
+  ListMusic,
+  ListVideo,
   Lock,
   Maximize2,
   Minimize2,
+  MonitorUp,
+  Music2,
   Pause,
   PictureInPicture2,
   Pipette,
   Play,
   Repeat,
+  Rewind,
   RotateCcw,
   RotateCw,
   Scaling,
+  Shuffle,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
@@ -53,7 +61,8 @@ import {
   isImageExtension,
   isVideoExtension,
 } from '../../utils/fileHelpers';
-import type { BaseEditorProps, EditorHandle } from './types';
+import { formatPlayerTime } from '../PersistentMediaPlayer';
+import type { EditorHandle, MediaViewerProps } from './types';
 
 interface CropBox {
   xPct: number;
@@ -236,9 +245,24 @@ function parseJpegExif(buffer: ArrayBuffer): ExifMetadata | null {
   }
 }
 
-export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
+export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
   function MediaViewer(
-    { entry, onDirtyChange, onError, onSaveCompanionFile },
+    {
+      entry,
+      onDirtyChange,
+      onError,
+      onSaveCompanionFile,
+      videoQueue = [],
+      autoPlayNextVideo = false,
+      onToggleAutoPlayNextVideo,
+      autoPlayOnLoad = false,
+      initialSeekTime = null,
+      onNavigateMediaEntry,
+      onEnterVideoPip,
+      musicState,
+      musicControls,
+      onMinimizeMusicEditor,
+    },
     ref
   ) {
     const [sourceUrl, setSourceUrl] = useState<string | null>(null);
@@ -352,12 +376,15 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
     const isVideo = isVideoExtension(ext);
     const isAudio = isAudioExtension(ext);
 
+    const initialSeekAppliedRef = useRef(false);
+    const hasPersistentMusic = Boolean(musicState && musicControls);
+
     useEffect(() => {
       let activeUrl: string | null = null;
       let cancelled = false;
+      initialSeekAppliedRef.current = false;
 
       async function loadMedia() {
-        setLoading(true);
         setZoom(100);
         setFitMode(true);
         setPan({ x: 0, y: 0 });
@@ -390,6 +417,13 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
         setLoopB(null);
         onDirtyChange(false);
 
+        if (isAudio && hasPersistentMusic) {
+          setSourceUrl(null);
+          setLoading(false);
+          return;
+        }
+
+        setLoading(true);
         try {
           const file = await readEntryFile(entry);
           if (cancelled) return;
@@ -420,7 +454,33 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
         cancelled = true;
         if (activeUrl) URL.revokeObjectURL(activeUrl);
       };
-    }, [entry, ext, onDirtyChange, onError]);
+    }, [entry, ext, hasPersistentMusic, isAudio, onDirtyChange, onError]);
+
+    const currentVideoIndex = useMemo(() => {
+      if (!isVideo || videoQueue.length === 0) return -1;
+      return videoQueue.findIndex((item) => item.path === entry.path);
+    }, [entry.path, isVideo, videoQueue]);
+
+    const prevVideoEntry = useMemo(() => {
+      if (videoQueue.length <= 1) return null;
+      const idx = currentVideoIndex < 0 ? 0 : currentVideoIndex;
+      return videoQueue[(idx - 1 + videoQueue.length) % videoQueue.length] ?? null;
+    }, [currentVideoIndex, videoQueue]);
+
+    const nextVideoEntry = useMemo(() => {
+      if (videoQueue.length <= 1) return null;
+      const idx = currentVideoIndex < 0 ? 0 : currentVideoIndex;
+      return videoQueue[(idx + 1) % videoQueue.length] ?? null;
+    }, [currentVideoIndex, videoQueue]);
+
+    const handleStepVideoQueue = useCallback(
+      (direction: -1 | 1) => {
+        const target = direction === -1 ? prevVideoEntry : nextVideoEntry;
+        if (!target || !onNavigateMediaEntry) return;
+        onNavigateMediaEntry(target, { autoPlay: true });
+      },
+      [nextVideoEntry, onNavigateMediaEntry, prevVideoEntry]
+    );
 
     // Sync video/audio speed & loop & volume
     useEffect(() => {
@@ -664,7 +724,13 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
 
         if (isVideo) {
           const k = e.key.toLowerCase();
-          if (e.key === ' ' || k === 'k') {
+          if (e.shiftKey && k === 'n' && nextVideoEntry) {
+            e.preventDefault();
+            handleStepVideoQueue(1);
+          } else if (e.shiftKey && k === 'p' && prevVideoEntry) {
+            e.preventDefault();
+            handleStepVideoQueue(-1);
+          } else if (e.key === ' ' || k === 'k') {
             e.preventDefault();
             toggleVideoPlay();
           } else if (e.key === 'ArrowLeft' || k === 'j') {
@@ -721,9 +787,12 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
       window.addEventListener('keydown', onKeyDown);
       return () => window.removeEventListener('keydown', onKeyDown);
     }, [
+      handleStepVideoQueue,
       isImage,
       isVideo,
       markEdited,
+      nextVideoEntry,
+      prevVideoEntry,
       seekVideoRelative,
       stepVideoFrame,
       toggleFullscreen,
@@ -1856,7 +1925,7 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
             <div className="text-xs text-slate-500 dark:text-slate-400">
               Carregando mídia local...
             </div>
-          ) : !sourceUrl ? (
+          ) : !sourceUrl && !(isAudio && hasPersistentMusic) ? (
             <p className="text-sm text-slate-500 dark:text-slate-400">
               Pré-visualização indisponível para este arquivo.
             </p>
@@ -1890,7 +1959,7 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
               <div ref={cropContainerRef} className="relative inline-block">
                 <img
                   ref={imgRef}
-                  src={sourceUrl}
+                  src={sourceUrl ?? undefined}
                   alt={entry.name}
                   draggable={false}
                   onClick={handleSampleColorAtClick}
@@ -1937,7 +2006,7 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                 {splitCompare && !cropMode && (
                   <>
                     <img
-                      src={sourceUrl}
+                      src={sourceUrl ?? undefined}
                       alt=""
                       draggable={false}
                       aria-hidden="true"
@@ -2036,7 +2105,7 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
               >
                 <video
                   ref={videoRef}
-                  src={sourceUrl}
+                  src={sourceUrl ?? undefined}
                   playsInline
                   onClick={toggleVideoPlay}
                   onDoubleClick={() => void toggleFullscreen()}
@@ -2048,10 +2117,42 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                     setIsPlaying(false);
                     setHudVisible(true);
                   }}
+                  onEnded={() => {
+                    setIsPlaying(false);
+                    setHudVisible(true);
+                    if (
+                      !loopMedia &&
+                      autoPlayNextVideo &&
+                      nextVideoEntry &&
+                      onNavigateMediaEntry
+                    ) {
+                      onNavigateMediaEntry(nextVideoEntry, { autoPlay: true });
+                    }
+                  }}
                   onLoadedMetadata={(e) => {
                     const v = e.currentTarget;
                     setDuration(v.duration || 0);
                     setVideoDims({ w: v.videoWidth, h: v.videoHeight });
+                    v.volume = volume;
+                    v.muted = muted;
+                    v.playbackRate = playbackRate;
+                    v.loop = loopMedia;
+                    if (
+                      !initialSeekAppliedRef.current &&
+                      initialSeekTime !== null &&
+                      Number.isFinite(initialSeekTime) &&
+                      initialSeekTime > 0
+                    ) {
+                      initialSeekAppliedRef.current = true;
+                      v.currentTime = Math.min(
+                        initialSeekTime,
+                        Number.isFinite(v.duration) ? v.duration : initialSeekTime
+                      );
+                      setCurrentTime(v.currentTime);
+                    }
+                    if (autoPlayOnLoad) {
+                      void v.play().catch(() => {});
+                    }
                   }}
                   onTimeUpdate={(e) => {
                     const v = e.currentTarget;
@@ -2237,12 +2338,24 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                   </div>
 
                   {/* Controls Row */}
-                  <div className="flex items-center justify-between gap-2 mt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mt-1">
                     <div className="flex items-center gap-1 sm:gap-1.5">
+                      {videoQueue.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleStepVideoQueue(-1)}
+                          className="p-1.5 rounded-lg hover:bg-white/15 transition-colors shrink-0"
+                          title="Vídeo anterior (Shift+P)"
+                          aria-label="Vídeo anterior"
+                        >
+                          <SkipBack className="w-4 h-4" />
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={toggleVideoPlay}
-                        className="p-1.5 rounded-lg hover:bg-white/15 transition-colors"
+                        className="p-1.5 rounded-lg hover:bg-white/15 transition-colors shrink-0"
                         title={isPlaying ? 'Pausar (Espaço)' : 'Reproduzir (Espaço)'}
                         aria-label={isPlaying ? 'Pausar' : 'Reproduzir'}
                       >
@@ -2253,28 +2366,48 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                         )}
                       </button>
 
+                      {videoQueue.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleStepVideoQueue(1)}
+                          className="p-1.5 rounded-lg hover:bg-white/15 transition-colors shrink-0"
+                          title="Próximo vídeo (Shift+N)"
+                          aria-label="Próximo vídeo"
+                        >
+                          <SkipForward className="w-4 h-4" />
+                        </button>
+                      )}
+
+                      {videoQueue.length > 1 && currentVideoIndex >= 0 && (
+                        <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-mono tabular-nums text-slate-200 whitespace-nowrap shrink-0">
+                          {currentVideoIndex + 1}/{videoQueue.length}
+                        </span>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => seekVideoRelative(-10)}
-                        className="p-1.5 rounded-lg hover:bg-white/15 transition-colors"
+                        className="p-1.5 rounded-lg hover:bg-white/15 transition-colors shrink-0"
                         title="Voltar 10 segundos (J)"
+                        aria-label="Voltar 10 segundos"
                       >
-                        <SkipBack className="w-4 h-4" />
+                        <Rewind className="w-4 h-4" />
                       </button>
                       <button
                         type="button"
                         onClick={() => seekVideoRelative(10)}
-                        className="p-1.5 rounded-lg hover:bg-white/15 transition-colors"
+                        className="p-1.5 rounded-lg hover:bg-white/15 transition-colors shrink-0"
                         title="Avançar 10 segundos (L)"
+                        aria-label="Avançar 10 segundos"
                       >
-                        <SkipForward className="w-4 h-4" />
+                        <FastForward className="w-4 h-4" />
                       </button>
 
                       {/* Frame-by-frame stepping */}
                       <button
                         type="button"
                         onClick={() => stepVideoFrame(-1)}
-                        className="hidden sm:inline-flex p-1.5 rounded-lg hover:bg-white/15 transition-colors"
+                        className="hidden sm:inline-flex p-1.5 rounded-lg hover:bg-white/15 transition-colors shrink-0"
                         title="Voltar 1 quadro (,)"
                       >
                         <StepBack className="w-3.5 h-3.5" />
@@ -2282,7 +2415,7 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                       <button
                         type="button"
                         onClick={() => stepVideoFrame(1)}
-                        className="hidden sm:inline-flex p-1.5 rounded-lg hover:bg-white/15 transition-colors"
+                        className="hidden sm:inline-flex p-1.5 rounded-lg hover:bg-white/15 transition-colors shrink-0"
                         title="Avançar 1 quadro (.)"
                       >
                         <StepForward className="w-3.5 h-3.5" />
@@ -2322,7 +2455,7 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                       <button
                         type="button"
                         onClick={() => setShowRemaining((r) => !r)}
-                        className="ml-1 text-[11px] font-mono tabular-nums text-slate-200 hover:text-white whitespace-nowrap"
+                        className="ml-1 text-[11px] font-mono tabular-nums text-slate-200 hover:text-white whitespace-nowrap shrink-0"
                         title="Clique para alternar tempo decorrido / restante"
                       >
                         {showRemaining
@@ -2384,6 +2517,28 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                         )}
                       </div>
 
+                      {/* Auto-advance next video toggle */}
+                      {onToggleAutoPlayNextVideo && (
+                        <button
+                          type="button"
+                          onClick={onToggleAutoPlayNextVideo}
+                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                            autoPlayNextVideo
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                          }`}
+                          title={
+                            autoPlayNextVideo
+                              ? 'Reprodução automática ativada (clique para desativar)'
+                              : 'Reprodução automática desativada (clique para ativar)'
+                          }
+                          aria-pressed={autoPlayNextVideo}
+                        >
+                          <ListVideo className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Auto</span>
+                        </button>
+                      )}
+
                       {/* Speed */}
                       <select
                         value={playbackRate}
@@ -2401,7 +2556,7 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                       <button
                         type="button"
                         onClick={() => setLoopMedia((l) => !l)}
-                        className={`p-1.5 rounded-lg transition-colors ${
+                        className={`p-1.5 rounded-lg transition-colors shrink-0 ${
                           loopMedia
                             ? 'bg-blue-600 text-white'
                             : 'hover:bg-white/15 text-slate-200'
@@ -2414,7 +2569,7 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                       <button
                         type="button"
                         onClick={() => setShowVideoTune((s) => !s)}
-                        className={`p-1.5 rounded-lg transition-colors ${
+                        className={`p-1.5 rounded-lg transition-colors shrink-0 ${
                           showVideoTune ||
                           videoBrightness !== 100 ||
                           videoContrast !== 100 ||
@@ -2430,28 +2585,67 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                       <button
                         type="button"
                         onClick={() => void handleCaptureVideoFrame()}
-                        className="p-1.5 rounded-lg hover:bg-white/15 text-slate-200 transition-colors"
+                        className="p-1.5 rounded-lg hover:bg-white/15 text-slate-200 transition-colors shrink-0"
                         title="Capturar quadro atual em PNG"
                       >
                         <Camera className="w-4 h-4" />
                       </button>
 
-                      {typeof document !== 'undefined' &&
+                      {onEnterVideoPip ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const v = videoRef.current;
+                              if (v) v.pause();
+                              onEnterVideoPip({
+                                entry,
+                                currentTime: v?.currentTime ?? currentTime,
+                                isPlaying: v ? !v.paused : isPlaying,
+                                volume,
+                                muted,
+                                playbackRate,
+                                loopMedia,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-100 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0"
+                            title="Minimizar para janela flutuante Picture-in-Picture (mantém tocando ao navegar)"
+                          >
+                            <PictureInPicture2 className="w-3.5 h-3.5" />
+                            <span className="hidden md:inline">PiP</span>
+                          </button>
+
+                          {typeof document !== 'undefined' &&
+                            'pictureInPictureEnabled' in document && (
+                              <button
+                                type="button"
+                                onClick={() => void togglePictureInPicture()}
+                                className="hidden sm:inline-flex p-1.5 rounded-lg hover:bg-white/15 text-slate-200 transition-colors shrink-0"
+                                title="PiP nativo do navegador"
+                                aria-label="PiP nativo do navegador"
+                              >
+                                <MonitorUp className="w-4 h-4" />
+                              </button>
+                            )}
+                        </>
+                      ) : (
+                        typeof document !== 'undefined' &&
                         'pictureInPictureEnabled' in document && (
                           <button
                             type="button"
                             onClick={() => void togglePictureInPicture()}
-                            className="hidden sm:inline-flex p-1.5 rounded-lg hover:bg-white/15 text-slate-200 transition-colors"
+                            className="inline-flex p-1.5 rounded-lg hover:bg-white/15 text-slate-200 transition-colors shrink-0"
                             title="Picture-in-Picture (janela flutuante)"
                           >
                             <PictureInPicture2 className="w-4 h-4" />
                           </button>
-                        )}
+                        )
+                      )}
 
                       <button
                         type="button"
                         onClick={() => void toggleFullscreen()}
-                        className="p-1.5 rounded-lg hover:bg-white/15 text-slate-200 transition-colors"
+                        className="p-1.5 rounded-lg hover:bg-white/15 text-slate-200 transition-colors shrink-0"
                         title="Tela cheia (F)"
                       >
                         {isFullscreen ? (
@@ -2489,56 +2683,308 @@ export const MediaViewer = forwardRef<EditorHandle, BaseEditorProps>(
                   <span>·</span>
                   <span>J / L: ±10s</span>
                   <span>·</span>
-                  <span>, / .: ±1 quadro</span>
+                  <span>Shift+P / N: Vídeo ant./próx.</span>
                   <span>·</span>
                   <span>F: Tela cheia</span>
                 </div>
               </div>
             </div>
           ) : isAudio ? (
-            <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
-              <div>
-                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
-                  {entry.name}
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-                  {entry.mimeType || 'Áudio'} · {formatBytes(entry.size)} ·{' '}
-                  {formatDate(entry.lastModified)}
-                </p>
+            musicState && musicControls ? (
+              <div className="w-full max-w-2xl space-y-4">
+                {/* Persistent Music Studio Card */}
+                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm space-y-5">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                      <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                        <Disc3
+                          className={`w-7 h-7 ${musicState.isPlaying ? 'animate-spin' : ''}`}
+                          style={musicState.isPlaying ? { animationDuration: '5s' } : undefined}
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {musicState.activeTrack?.name ?? entry.name}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums truncate">
+                          {(musicState.activeTrack ?? entry).parentPath || 'Pasta raiz'} ·{' '}
+                          {formatBytes((musicState.activeTrack ?? entry).size)} ·{' '}
+                          {formatDate((musicState.activeTrack ?? entry).lastModified)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          musicControls.setSurfaceMode('pip');
+                          onMinimizeMusicEditor?.();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+                        title="Abrir como janela flutuante Picture-in-Picture"
+                      >
+                        <PictureInPicture2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                        <span>Picture-in-Picture</span>
+                      </button>
+                      {onMinimizeMusicEditor && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            musicControls.setSurfaceMode('dock');
+                            onMinimizeMusicEditor();
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
+                          title="Continuar tocando na barra inferior enquanto navega ou troca de aba"
+                        >
+                          <Minimize2 className="w-3.5 h-3.5" />
+                          <span>Segundo plano</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Interactive Progress Bar */}
+                  <div className="space-y-1.5">
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(0.1, musicState.duration)}
+                      step={0.25}
+                      value={Math.min(musicState.currentTime, musicState.duration || 0)}
+                      onChange={(e) => musicControls.seekTo(Number(e.target.value))}
+                      aria-label="Progresso da faixa"
+                      className="w-full h-2 rounded-full accent-blue-600 cursor-pointer"
+                    />
+                    <div className="flex items-center justify-between text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      <span>{formatPlayerTime(musicState.currentTime)}</span>
+                      <span>{formatPlayerTime(musicState.duration)}</span>
+                    </div>
+                  </div>
+
+                  {/* Primary Transport Controls */}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={musicControls.toggleShuffle}
+                        className={`p-2 rounded-lg transition-colors ${
+                          musicState.shuffle
+                            ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
+                            : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                        title="Ordem aleatória"
+                      >
+                        <Shuffle className="w-4 h-4" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={musicControls.toggleLoopTrack}
+                        className={`p-2 rounded-lg transition-colors ${
+                          musicState.loopTrack
+                            ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
+                            : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                        title="Repetir faixa atual"
+                      >
+                        <Repeat className="w-4 h-4" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={musicControls.toggleAutoPlayNext}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                          musicState.autoPlayNext
+                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                        title="Continuar reproduzindo fila automaticamente"
+                      >
+                        <ListMusic className="w-3.5 h-3.5" />
+                        <span>Auto</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={musicControls.playPrev}
+                        className="p-2.5 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                        title="Música anterior"
+                        aria-label="Música anterior"
+                      >
+                        <SkipBack className="w-5 h-5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={musicControls.togglePlay}
+                        className="w-12 h-12 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow-md transition-colors"
+                        title={musicState.isPlaying ? 'Pausar' : 'Reproduzir'}
+                        aria-label={musicState.isPlaying ? 'Pausar' : 'Reproduzir'}
+                      >
+                        {musicState.isPlaying ? (
+                          <Pause className="w-5 h-5 fill-current" />
+                        ) : (
+                          <Play className="w-5 h-5 fill-current ml-0.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={musicControls.playNext}
+                        className="p-2.5 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                        title="Próxima música"
+                        aria-label="Próxima música"
+                      >
+                        <SkipForward className="w-5 h-5" />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={musicControls.toggleMute}
+                        className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                        title={musicState.muted ? 'Ativar som' : 'Silenciar'}
+                      >
+                        {musicState.muted || musicState.volume === 0 ? (
+                          <VolumeX className="w-4 h-4 text-red-500" />
+                        ) : (
+                          <Volume2 className="w-4 h-4" />
+                        )}
+                      </button>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={musicState.muted ? 0 : musicState.volume}
+                        onChange={(e) => musicControls.setVolume(Number(e.target.value))}
+                        aria-label="Volume"
+                        className="w-20 accent-blue-600 cursor-pointer"
+                      />
+                      <select
+                        value={musicState.playbackRate}
+                        onChange={(e) => musicControls.setPlaybackRate(Number(e.target.value))}
+                        aria-label="Velocidade"
+                        className="h-7 px-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono text-slate-700 dark:text-slate-200"
+                      >
+                        {[0.75, 1, 1.25, 1.5, 2].map((r) => (
+                          <option key={r} value={r}>
+                            {r}x
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Queue Track List */}
+                {musicState.queue.length > 0 && (
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
+                    <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        Fila de reprodução ({musicState.queue.length})
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Continua tocando ao fechar ou trocar de aba
+                      </span>
+                    </div>
+                    <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                      {musicState.queue.map((trackItem, qIdx) => {
+                        const isActive = musicState.activeTrack?.path === trackItem.path;
+                        return (
+                          <button
+                            key={trackItem.path}
+                            type="button"
+                            onClick={() =>
+                              musicControls.playTrack(trackItem, musicState.queue, {
+                                autoPlay: true,
+                              })
+                            }
+                            className={`w-full flex items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors ${
+                              isActive
+                                ? 'bg-blue-50/80 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
+                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="w-5 text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                                {qIdx + 1}
+                              </span>
+                              <Music2
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  isActive
+                                    ? 'text-blue-600 dark:text-blue-400'
+                                    : 'text-slate-400'
+                                }`}
+                              />
+                              <span className="text-xs font-medium truncate">
+                                {trackItem.name}
+                              </span>
+                            </div>
+                            <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                              {isActive && musicState.isPlaying
+                                ? 'Tocando'
+                                : formatBytes(trackItem.size)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
-              <audio ref={audioRef} src={sourceUrl} controls className="w-full" />
-              <div className="flex items-center justify-end gap-2 text-xs">
-                <span className="text-slate-500 dark:text-slate-400">
-                  Velocidade:
-                </span>
-                {[0.75, 1, 1.25, 1.5, 2].map((r) => (
+            ) : (
+              <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    {entry.name}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                    {entry.mimeType || 'Áudio'} · {formatBytes(entry.size)} ·{' '}
+                    {formatDate(entry.lastModified)}
+                  </p>
+                </div>
+                <audio
+                  ref={audioRef}
+                  src={sourceUrl ?? undefined}
+                  controls
+                  className="w-full"
+                />
+                <div className="flex items-center justify-end gap-2 text-xs">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Velocidade:
+                  </span>
+                  {[0.75, 1, 1.25, 1.5, 2].map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => setPlaybackRate(r)}
+                      className={`px-2 py-1 rounded font-mono text-[11px] border ${
+                        playbackRate === r
+                          ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {r}x
+                    </button>
+                  ))}
                   <button
-                    key={r}
                     type="button"
-                    onClick={() => setPlaybackRate(r)}
-                    className={`px-2 py-1 rounded font-mono text-[11px] border ${
-                      playbackRate === r
+                    onClick={() => setLoopMedia((l) => !l)}
+                    className={`p-1.5 rounded border ${
+                      loopMedia
                         ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-500'
                     }`}
+                    title="Repetir áudio"
                   >
-                    {r}x
+                    <Repeat className="w-3.5 h-3.5" />
                   </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => setLoopMedia((l) => !l)}
-                  className={`p-1.5 rounded border ${
-                    loopMedia
-                      ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-500'
-                  }`}
-                  title="Repetir áudio"
-                >
-                  <Repeat className="w-3.5 h-3.5" />
-                </button>
+                </div>
               </div>
-            </div>
+            )
           ) : null}
         </div>
       </div>

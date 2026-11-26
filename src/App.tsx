@@ -16,6 +16,12 @@ import {
 import { EditorModal } from './components/editors/EditorModal';
 import { FileExplorer } from './components/FileExplorer';
 import { OfflineIndicator } from './components/PWAControls';
+import {
+  FloatingMediaPip,
+  MusicDock,
+  usePersistentMusicPlayer,
+  type VideoPipState,
+} from './components/PersistentMediaPlayer';
 import { Sidebar } from './components/Sidebar';
 import { SplitPaneExplorer } from './components/SplitPaneExplorer';
 import { TaskCenter } from './components/TaskCenter';
@@ -33,6 +39,7 @@ import {
   deleteEntryFromDirectory,
   downloadBlobAsFile,
   emptyTrashDirectory,
+  estimateEntryBytes,
   importExternalFilesToDirectory,
   importExternalFolderToDirectory,
   indexDirectoryRecursive,
@@ -52,6 +59,7 @@ import {
   TRASH_DIR_NAME,
   writeNewBinaryFileInDirectory,
   type FileTemplateKind,
+  type FileTransferProgress,
 } from './services/fileSystem';
 import {
   fetchServerCapabilities,
@@ -118,7 +126,9 @@ import {
   formatBytes,
   getExtension,
   guessMimeType,
+  isAudioExtension,
   isImageExtension,
+  isVideoExtension,
 } from './utils/fileHelpers';
 
 const FileCompareModal = lazy(() =>
@@ -245,6 +255,7 @@ export default function App() {
   const [serverCaps, setServerCaps] = useState<ServerCapabilities | null>(null);
   const [tasks, setTasks] = useState<BackgroundTask[]>([]);
   const taskAbortMapRef = useRef<Map<string, AbortController>>(new Map());
+  const taskThrottleMapRef = useRef<Map<string, number>>(new Map());
   const [openHistoryOnMount, setOpenHistoryOnMount] = useState(false);
   const [batchImageEntries, setBatchImageEntries] = useState<LocalEntry[]>([]);
 
@@ -277,6 +288,7 @@ export default function App() {
           patch.status === 'cancelled')
       ) {
         taskAbortMapRef.current.delete(taskId);
+        taskThrottleMapRef.current.delete(taskId);
       }
       setTasks((prev) =>
         prev.map((t) => (t.id === taskId ? { ...t, ...patch } : t))
@@ -285,12 +297,24 @@ export default function App() {
     []
   );
 
+  const updateTaskThrottled = useCallback(
+    (taskId: string, patch: Partial<BackgroundTask>, force = false) => {
+      const now = performance.now();
+      const last = taskThrottleMapRef.current.get(taskId) ?? 0;
+      if (!force && now - last < 65) return;
+      taskThrottleMapRef.current.set(taskId, now);
+      updateTask(taskId, patch);
+    },
+    [updateTask]
+  );
+
   const handleCancelTask = useCallback((taskId: string) => {
     const controller = taskAbortMapRef.current.get(taskId);
     if (controller) {
       controller.abort();
       taskAbortMapRef.current.delete(taskId);
     }
+    taskThrottleMapRef.current.delete(taskId);
     setTasks((prev) =>
       prev.map((t) =>
         t.id === taskId
@@ -306,6 +330,7 @@ export default function App() {
 
   const handleDismissTask = useCallback((taskId: string) => {
     taskAbortMapRef.current.delete(taskId);
+    taskThrottleMapRef.current.delete(taskId);
     setTasks((prev) => prev.filter((t) => t.id !== taskId));
   }, []);
 
@@ -488,6 +513,72 @@ export default function App() {
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  // Persistent Audio/Music Player & Video PiP state
+  const handleOpenEntryRef = useRef<
+    (
+      entry: LocalEntry,
+      opts?: { autoPlay?: boolean; seekTime?: number | null }
+    ) => Promise<void> | void
+  >(null);
+  const displayedEntriesRef = useRef<LocalEntry[]>([]);
+  const indexedEntriesRef = useRef<LocalEntry[]>([]);
+
+  const [autoPlayNextVideo, setAutoPlayNextVideo] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('localdrive_autoplay_video') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const handleToggleAutoPlayNextVideo = useCallback(() => {
+    setAutoPlayNextVideo((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('localdrive_autoplay_video', String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const [mediaLaunchOpts, setMediaLaunchOpts] = useState<{
+    autoPlay?: boolean;
+    seekTime?: number | null;
+  }>({});
+  const [videoPip, setVideoPip] = useState<VideoPipState | null>(null);
+
+  const { musicState, musicControls, audioElement } = usePersistentMusicPlayer({
+    onOpenTrackInEditor: (track) => {
+      void handleOpenEntryRef.current?.(track);
+    },
+    onNotify: addToast,
+  });
+
+  const buildMediaQueue = useCallback(
+    (entry: LocalEntry, kind: 'audio' | 'video'): LocalEntry[] => {
+      const matcher = kind === 'audio' ? isAudioExtension : isVideoExtension;
+      const visibleMatches = displayedEntriesRef.current.filter(
+        (item) => item.kind === 'file' && matcher(item.extension)
+      );
+      if (visibleMatches.length > 1) {
+        return visibleMatches.some((item) => item.path === entry.path)
+          ? visibleMatches
+          : [entry, ...visibleMatches];
+      }
+      const workspaceMatches = indexedEntriesRef.current.filter(
+        (item) => item.kind === 'file' && matcher(item.extension)
+      );
+      if (workspaceMatches.length > 0) {
+        return workspaceMatches.some((item) => item.path === entry.path)
+          ? workspaceMatches
+          : [entry, ...workspaceMatches];
+      }
+      return [entry];
+    },
+    []
+  );
 
   const handleClearFileActivity = useCallback(
     (entryPath: string) => {
@@ -1119,14 +1210,52 @@ export default function App() {
     async (files: File[]) => {
       if (files.length === 0) return;
 
+      const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+      const totalItems = files.length;
+      const taskTitle =
+        totalItems === 1
+          ? `Importando ${files[0].name}`
+          : `Importando ${totalItems} arquivos`;
+
       if (rootHandle && permissionMode === 'granted') {
+        const { taskId, signal } = createTask(taskTitle, true);
+        updateTask(taskId, {
+          progress: 0,
+          bytesTransferred: 0,
+          totalBytes,
+          completedItems: 0,
+          totalItems,
+          currentItemName: files[0].name,
+        });
+
         try {
           const targetDir = await resolveDirectoryByPath(rootHandle, currentPath);
-          const { imported, failed } = await importExternalFilesToDirectory(
-            targetDir,
-            currentPath,
-            files
-          );
+          const { imported, failed, aborted } =
+            await importExternalFilesToDirectory(targetDir, currentPath, files, {
+              signal,
+              onProgress: (info: FileTransferProgress) => {
+                const pct =
+                  info.totalBytes > 0
+                    ? Math.round((info.bytesTransferred / info.totalBytes) * 100)
+                    : Math.round(
+                        (info.completedItems / Math.max(1, info.totalItems)) * 100
+                      );
+                updateTaskThrottled(
+                  taskId,
+                  {
+                    progress: Math.min(99, pct),
+                    bytesTransferred: info.bytesTransferred,
+                    totalBytes: info.totalBytes,
+                    speedBps: info.speedBps,
+                    completedItems: info.completedItems,
+                    totalItems: info.totalItems,
+                    currentItemName: info.currentItemName,
+                  },
+                  info.completedItems === info.totalItems
+                );
+              },
+            });
+
           await loadDirectoryContents(currentPath);
           void refreshRecursiveIndex(rootHandle);
 
@@ -1138,8 +1267,40 @@ export default function App() {
                 `Importado (${formatBytes(imp.size)})`
               );
             }
+          }
+
+          if (aborted) {
+            updateTask(taskId, {
+              status: 'cancelled',
+              detail: `${imported.length}/${totalItems} transferido(s) antes do cancelamento`,
+            });
             addToast({
-              type: 'success',
+              type: 'info',
+              title: 'Importação cancelada',
+              description:
+                imported.length > 0
+                  ? `${imported.length} arquivo(s) já gravado(s) foram mantidos.`
+                  : 'Nenhum arquivo foi gravado.',
+            });
+            return;
+          }
+
+          if (imported.length > 0) {
+            updateTask(taskId, {
+              status: 'done',
+              progress: 100,
+              bytesTransferred: totalBytes,
+              totalBytes,
+              completedItems: imported.length,
+              totalItems,
+              currentItemName: undefined,
+              detail:
+                failed.length > 0
+                  ? `${imported.length} gravado(s), ${failed.length} falha(s)`
+                  : `${imported.length} ${imported.length === 1 ? 'arquivo gravado' : 'arquivos gravados'} (${formatBytes(totalBytes)})`,
+            });
+            addToast({
+              type: failed.length > 0 ? 'warning' : 'success',
               title:
                 imported.length === 1
                   ? 'Arquivo importado para o HD local'
@@ -1150,6 +1311,10 @@ export default function App() {
                   : `Gravados em "${currentPath || rootHandle.name}".`,
             });
           } else if (failed.length > 0) {
+            updateTask(taskId, {
+              status: 'error',
+              detail: failed[0].error,
+            });
             addToast({
               type: 'error',
               title: 'Falha ao importar arquivos',
@@ -1157,23 +1322,48 @@ export default function App() {
             });
           }
         } catch (err) {
+          const msg =
+            err instanceof Error ? err.message : 'Permissão negada ou erro de disco.';
+          updateTask(taskId, { status: 'error', detail: msg });
           addToast({
             type: 'error',
             title: 'Erro ao importar arquivos externos',
-            description:
-              err instanceof Error ? err.message : 'Permissão negada ou erro de disco.',
+            description: msg,
           });
         }
         return;
       }
 
       if (fallbackTree && permissionMode === 'fallback') {
+        const { taskId, signal } = createTask(taskTitle, true);
+        const startedAt = performance.now();
+        let bytesTransferred = 0;
         const nextDirs = new Map(fallbackTree.directories);
         const targetList = [...(nextDirs.get(currentPath) ?? [])];
         const nextAll = [...fallbackTree.allEntries];
         const addedEntries: LocalEntry[] = [];
 
-        for (const file of files) {
+        for (let i = 0; i < files.length; i++) {
+          if (signal.aborted) break;
+          const file = files[i];
+          const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+          updateTaskThrottled(
+            taskId,
+            {
+              progress:
+                totalBytes > 0
+                  ? Math.round((bytesTransferred / totalBytes) * 100)
+                  : Math.round((i / totalItems) * 100),
+              bytesTransferred,
+              totalBytes,
+              speedBps: bytesTransferred / elapsedSec,
+              completedItems: i,
+              totalItems,
+              currentItemName: file.name,
+            },
+            i === 0
+          );
+
           const path = currentPath ? `${currentPath}/${file.name}` : file.name;
           const { category, editorKind } = classifyFile(file.name, 'file');
           const entry: LocalEntry = {
@@ -1192,34 +1382,61 @@ export default function App() {
           targetList.push(entry);
           nextAll.push(entry);
           addedEntries.push(entry);
+          bytesTransferred += file.size;
+          if (i < files.length - 1) {
+            await new Promise<void>((r) => setTimeout(r, 0));
+          }
         }
 
-        nextDirs.set(currentPath, targetList);
-        const updatedTree: FallbackTree = {
-          rootName: fallbackTree.rootName,
-          directories: nextDirs,
-          allEntries: nextAll,
-        };
-        setFallbackTree(updatedTree);
-        setCurrentEntries(targetList);
-        setIndexedEntries(nextAll);
-        for (const entry of addedEntries) {
-          void contentSearchRef.current?.reindexSingleEntry(entry);
-          recordFileActivity(
-            entry.path,
-            'created',
-            `Adicionado à sessão (${formatBytes(entry.size)})`
-          );
+        if (addedEntries.length > 0) {
+          nextDirs.set(currentPath, targetList);
+          const updatedTree: FallbackTree = {
+            rootName: fallbackTree.rootName,
+            directories: nextDirs,
+            allEntries: nextAll,
+          };
+          setFallbackTree(updatedTree);
+          setCurrentEntries(targetList);
+          setIndexedEntries(nextAll);
+          for (const entry of addedEntries) {
+            void contentSearchRef.current?.reindexSingleEntry(entry);
+            recordFileActivity(
+              entry.path,
+              'created',
+              `Adicionado à sessão (${formatBytes(entry.size)})`
+            );
+          }
         }
+
+        if (signal.aborted) {
+          updateTask(taskId, {
+            status: 'cancelled',
+            detail: `${addedEntries.length}/${totalItems} adicionado(s) antes do cancelamento`,
+          });
+          return;
+        }
+
+        updateTask(taskId, {
+          status: 'done',
+          progress: 100,
+          bytesTransferred: totalBytes,
+          totalBytes,
+          completedItems: addedEntries.length,
+          totalItems,
+          currentItemName: undefined,
+          detail: `${addedEntries.length} ${addedEntries.length === 1 ? 'arquivo adicionado' : 'arquivos adicionados'} (${formatBytes(totalBytes)})`,
+        });
+
         addToast({
           type: 'info',
-          title: `${files.length} ${files.length === 1 ? 'arquivo adicionado' : 'arquivos adicionados'} à sessão`,
+          title: `${addedEntries.length} ${addedEntries.length === 1 ? 'arquivo adicionado' : 'arquivos adicionados'} à sessão`,
           description: 'Modo fallback ativo — alterações são salvas via download.',
         });
       }
     },
     [
       addToast,
+      createTask,
       currentPath,
       fallbackTree,
       loadDirectoryContents,
@@ -1227,6 +1444,8 @@ export default function App() {
       recordFileActivity,
       refreshRecursiveIndex,
       rootHandle,
+      updateTask,
+      updateTaskThrottled,
     ]
   );
 
@@ -1235,15 +1454,92 @@ export default function App() {
     async (files: File[]) => {
       if (files.length === 0) return;
 
+      const validFiles = files.filter(
+        (f) => f.name !== '.DS_Store' && f.name !== 'Thumbs.db'
+      );
+      if (validFiles.length === 0) return;
+
+      const firstRel =
+        (validFiles[0] as File & { webkitRelativePath?: string })
+          .webkitRelativePath || validFiles[0].name;
+      const inferredFolderName = firstRel.includes('/')
+        ? firstRel.split('/')[0]
+        : 'Pasta externa';
+      const totalBytes = validFiles.reduce((sum, f) => sum + f.size, 0);
+      const totalItems = validFiles.length;
+
       if (rootHandle && permissionMode === 'granted') {
+        const { taskId, signal } = createTask(
+          `Importando pasta "${inferredFolderName}"`,
+          true
+        );
+        updateTask(taskId, {
+          progress: 0,
+          bytesTransferred: 0,
+          totalBytes,
+          completedItems: 0,
+          totalItems,
+          currentItemName: validFiles[0].name,
+        });
+
         try {
           const targetDir = await resolveDirectoryByPath(rootHandle, currentPath);
-          const { importedCount, folderName, failed } =
-            await importExternalFolderToDirectory(targetDir, currentPath, files);
+          const { importedCount, folderName, failed, aborted } =
+            await importExternalFolderToDirectory(targetDir, currentPath, files, {
+              signal,
+              onProgress: (info: FileTransferProgress) => {
+                const pct =
+                  info.totalBytes > 0
+                    ? Math.round((info.bytesTransferred / info.totalBytes) * 100)
+                    : Math.round(
+                        (info.completedItems / Math.max(1, info.totalItems)) * 100
+                      );
+                updateTaskThrottled(
+                  taskId,
+                  {
+                    progress: Math.min(99, pct),
+                    bytesTransferred: info.bytesTransferred,
+                    totalBytes: info.totalBytes,
+                    speedBps: info.speedBps,
+                    completedItems: info.completedItems,
+                    totalItems: info.totalItems,
+                    currentItemName: info.currentItemName,
+                  },
+                  info.completedItems === info.totalItems
+                );
+              },
+            });
+
           await loadDirectoryContents(currentPath);
           void refreshRecursiveIndex(rootHandle);
 
+          if (aborted) {
+            updateTask(taskId, {
+              status: 'cancelled',
+              detail: `${importedCount}/${totalItems} arquivo(s) gravado(s) antes do cancelamento`,
+            });
+            addToast({
+              type: 'info',
+              title: 'Importação de pasta cancelada',
+              description: `${importedCount} arquivo(s) gravado(s) antes da interrupção.`,
+            });
+            return;
+          }
+
           if (importedCount > 0) {
+            updateTask(taskId, {
+              status: 'done',
+              progress: 100,
+              bytesTransferred: totalBytes,
+              totalBytes,
+              completedItems: importedCount,
+              totalItems,
+              currentItemName: undefined,
+              detail:
+                failed.length > 0
+                  ? `${importedCount} arquivo(s), ${failed.length} falha(s)`
+                  : `${importedCount} arquivo(s) em "${folderName}" (${formatBytes(totalBytes)})`,
+            });
             addToast({
               type: failed.length > 0 ? 'warning' : 'success',
               title: `Pasta "${folderName}" carregada no HD local`,
@@ -1253,6 +1549,7 @@ export default function App() {
                   : `${importedCount} ${importedCount === 1 ? 'arquivo gravado' : 'arquivos gravados'} em "${currentPath || rootHandle.name}".`,
             });
           } else if (failed.length > 0) {
+            updateTask(taskId, { status: 'error', detail: failed[0].error });
             addToast({
               type: 'error',
               title: 'Falha ao carregar pasta',
@@ -1260,19 +1557,28 @@ export default function App() {
             });
           }
         } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Permissão negada ou erro ao gravar no disco.';
+          updateTask(taskId, { status: 'error', detail: msg });
           addToast({
             type: 'error',
             title: 'Erro ao carregar pasta externa',
-            description:
-              err instanceof Error
-                ? err.message
-                : 'Permissão negada ou erro ao gravar no disco.',
+            description: msg,
           });
         }
         return;
       }
 
       if (fallbackTree && permissionMode === 'fallback') {
+        const { taskId, signal } = createTask(
+          `Importando pasta "${inferredFolderName}"`,
+          true
+        );
+        const startedAt = performance.now();
+        let bytesTransferred = 0;
+
         const nextDirs = new Map<string, LocalEntry[]>();
         for (const [k, v] of fallbackTree.directories.entries()) {
           nextDirs.set(k, [...v]);
@@ -1317,11 +1623,30 @@ export default function App() {
           }
         };
 
-        for (const file of files) {
-          if (file.name === '.DS_Store' || file.name === 'Thumbs.db') continue;
+        for (let i = 0; i < validFiles.length; i++) {
+          if (signal.aborted) break;
+          const file = validFiles[i];
           const rel =
             (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
             file.name;
+          const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+          updateTaskThrottled(
+            taskId,
+            {
+              progress:
+                totalBytes > 0
+                  ? Math.round((bytesTransferred / totalBytes) * 100)
+                  : Math.round((i / totalItems) * 100),
+              bytesTransferred,
+              totalBytes,
+              speedBps: bytesTransferred / elapsedSec,
+              completedItems: i,
+              totalItems,
+              currentItemName: rel,
+            },
+            i === 0
+          );
+
           const parts = rel.split('/').filter(Boolean);
           const fileName = parts.pop() || file.name;
           const subDirRel = parts.join('/');
@@ -1352,19 +1677,45 @@ export default function App() {
           nextDirs.get(parent)!.push(entry);
           nextAll.push(entry);
           addedEntries.push(entry);
+          bytesTransferred += file.size;
+          if (i < validFiles.length - 1) {
+            await new Promise<void>((r) => setTimeout(r, 0));
+          }
         }
 
-        const updatedTree: FallbackTree = {
-          rootName: fallbackTree.rootName,
-          directories: nextDirs,
-          allEntries: nextAll,
-        };
-        setFallbackTree(updatedTree);
-        setCurrentEntries(nextDirs.get(currentPath) ?? []);
-        setIndexedEntries(nextAll);
-        for (const entry of addedEntries) {
-          void contentSearchRef.current?.reindexSingleEntry(entry);
+        if (addedEntries.length > 0) {
+          const updatedTree: FallbackTree = {
+            rootName: fallbackTree.rootName,
+            directories: nextDirs,
+            allEntries: nextAll,
+          };
+          setFallbackTree(updatedTree);
+          setCurrentEntries(nextDirs.get(currentPath) ?? []);
+          setIndexedEntries(nextAll);
+          for (const entry of addedEntries) {
+            void contentSearchRef.current?.reindexSingleEntry(entry);
+          }
         }
+
+        if (signal.aborted) {
+          updateTask(taskId, {
+            status: 'cancelled',
+            detail: `${addedEntries.length}/${totalItems} adicionado(s) antes do cancelamento`,
+          });
+          return;
+        }
+
+        updateTask(taskId, {
+          status: 'done',
+          progress: 100,
+          bytesTransferred: totalBytes,
+          totalBytes,
+          completedItems: addedEntries.length,
+          totalItems,
+          currentItemName: undefined,
+          detail: `${addedEntries.length} arquivo(s) adicionados (${formatBytes(totalBytes)})`,
+        });
+
         addToast({
           type: 'info',
           title: `Pasta adicionada à sessão (${addedEntries.length} arquivos)`,
@@ -1374,18 +1725,24 @@ export default function App() {
     },
     [
       addToast,
+      createTask,
       currentPath,
       fallbackTree,
       loadDirectoryContents,
       permissionMode,
       refreshRecursiveIndex,
       rootHandle,
+      updateTask,
+      updateTaskThrottled,
     ]
   );
 
   // Open folder or file
   const handleOpenEntry = useCallback(
-    async (entry: LocalEntry) => {
+    async (
+      entry: LocalEntry,
+      opts?: { autoPlay?: boolean; seekTime?: number | null }
+    ) => {
       if (entry.kind === 'directory') {
         setActiveSection('drive');
         setActiveFilter('all');
@@ -1414,6 +1771,19 @@ export default function App() {
         return;
       }
 
+      if (isVideoExtension(resolvedEntry.extension)) {
+        setVideoPip(null);
+        setMediaLaunchOpts(opts ?? {});
+      } else if (isAudioExtension(resolvedEntry.extension)) {
+        const audioQueue = buildMediaQueue(resolvedEntry, 'audio');
+        musicControls.playTrack(resolvedEntry, audioQueue, {
+          autoPlay: opts?.autoPlay ?? true,
+        });
+        setMediaLaunchOpts(opts ?? {});
+      } else {
+        setMediaLaunchOpts({});
+      }
+
       setOpenEntry(resolvedEntry);
 
       const nextRecent: RecentFileMeta = {
@@ -1431,8 +1801,16 @@ export default function App() {
         return updated;
       });
     },
-    [addToast, loadDirectoryContents, rootHandle]
+    [
+      addToast,
+      buildMediaQueue,
+      loadDirectoryContents,
+      musicControls,
+      rootHandle,
+    ]
   );
+
+  handleOpenEntryRef.current = handleOpenEntry;
 
   // Toggle favorite
   const handleToggleFavorite = useCallback(
@@ -1458,70 +1836,127 @@ export default function App() {
   // Create new folder in active directory
   const handleCreateFolder = async (folderName: string) => {
     if (!rootHandle || permissionMode !== 'granted') return;
-    const targetDir = await resolveDirectoryByPath(rootHandle, currentPath);
-    const created = await createFolderInDirectory(targetDir, currentPath, folderName);
-    recordFileActivity(created.path, 'created', 'Pasta criada no HD local');
-    setCreatingFolder(false);
-    await loadDirectoryContents(currentPath);
-    void refreshRecursiveIndex(rootHandle);
-    addToast({
-      type: 'success',
-      title: 'Pasta criada no HD local',
-      description: `A pasta "${folderName}" foi criada.`,
-    });
+    const { taskId } = createTask(`Criando pasta "${folderName}"`, false);
+    updateTask(taskId, { progress: 35, currentItemName: folderName });
+    try {
+      const targetDir = await resolveDirectoryByPath(rootHandle, currentPath);
+      const created = await createFolderInDirectory(
+        targetDir,
+        currentPath,
+        folderName
+      );
+      recordFileActivity(created.path, 'created', 'Pasta criada no HD local');
+      setCreatingFolder(false);
+      await loadDirectoryContents(currentPath);
+      void refreshRecursiveIndex(rootHandle);
+      updateTask(taskId, {
+        status: 'done',
+        progress: 100,
+        currentItemName: undefined,
+        detail: `Criada em "${currentPath || rootHandle.name}"`,
+      });
+      addToast({
+        type: 'success',
+        title: 'Pasta criada no HD local',
+        description: `A pasta "${folderName}" foi criada.`,
+      });
+    } catch (err) {
+      updateTask(taskId, {
+        status: 'error',
+        detail: err instanceof Error ? err.message : 'Falha ao criar pasta.',
+      });
+      throw err;
+    }
   };
 
   // Create new file in active directory and open in editor
   const handleCreateFile = async (rawName: string) => {
     if (!rootHandle || permissionMode !== 'granted' || !creatingFileType) return;
-    const targetDir = await resolveDirectoryByPath(rootHandle, currentPath);
-    const created = await createFileInDirectory(
-      targetDir,
-      currentPath,
-      rawName,
-      creatingFileType,
-      creatingFileTemplate
-    );
-    recordFileActivity(
-      created.path,
-      'created',
-      `Arquivo .${creatingFileType.toUpperCase()} criado no HD`
-    );
-    setCreatingFileType(null);
-    setCreatingFileTemplate('blank');
-    await loadDirectoryContents(currentPath);
-    void refreshRecursiveIndex(rootHandle);
-    addToast({
-      type: 'success',
-      title: 'Arquivo criado no HD local',
-      description: `"${created.name}" pronto para edição.`,
-    });
-    void handleOpenEntry(created);
+    const fileType = creatingFileType;
+    const template = creatingFileTemplate;
+    const { taskId } = createTask(`Criando arquivo .${fileType.toUpperCase()}`, false);
+    updateTask(taskId, { progress: 35, currentItemName: `${rawName}.${fileType}` });
+    try {
+      const targetDir = await resolveDirectoryByPath(rootHandle, currentPath);
+      const created = await createFileInDirectory(
+        targetDir,
+        currentPath,
+        rawName,
+        fileType,
+        template
+      );
+      recordFileActivity(
+        created.path,
+        'created',
+        `Arquivo .${fileType.toUpperCase()} criado no HD`
+      );
+      setCreatingFileType(null);
+      setCreatingFileTemplate('blank');
+      await loadDirectoryContents(currentPath);
+      void refreshRecursiveIndex(rootHandle);
+      updateTask(taskId, {
+        status: 'done',
+        progress: 100,
+        currentItemName: undefined,
+        detail: `${created.name} (${formatBytes(created.size)})`,
+      });
+      addToast({
+        type: 'success',
+        title: 'Arquivo criado no HD local',
+        description: `"${created.name}" pronto para edição.`,
+      });
+      void handleOpenEntry(created);
+    } catch (err) {
+      updateTask(taskId, {
+        status: 'error',
+        detail: err instanceof Error ? err.message : 'Falha ao criar arquivo.',
+      });
+      throw err;
+    }
   };
 
   // Create structured project directory directly on local HD
   const handleCreateProject = async (projectName: string) => {
     if (!rootHandle || permissionMode !== 'granted') return;
-    const targetDir = await resolveDirectoryByPath(rootHandle, currentPath);
-    const created = await createProjectInDirectory(
-      targetDir,
-      currentPath,
-      projectName
-    );
-    recordFileActivity(
-      created.path,
-      'created',
-      'Projeto estruturado criado no HD'
-    );
-    setCreatingProject(false);
-    await loadDirectoryContents(created.path);
-    void refreshRecursiveIndex(rootHandle);
-    addToast({
-      type: 'success',
-      title: `Projeto "${created.name}" criado no HD`,
-      description:
-        'Estrutura criada com README.md, Documentos, Planilhas e Midia.',
+    const { taskId } = createTask(`Criando projeto "${projectName}"`, false);
+    updateTask(taskId, {
+      progress: 30,
+      currentItemName: 'Gerando pastas e modelos...',
     });
+    try {
+      const targetDir = await resolveDirectoryByPath(rootHandle, currentPath);
+      const created = await createProjectInDirectory(
+        targetDir,
+        currentPath,
+        projectName
+      );
+      recordFileActivity(
+        created.path,
+        'created',
+        'Projeto estruturado criado no HD'
+      );
+      setCreatingProject(false);
+      await loadDirectoryContents(created.path);
+      void refreshRecursiveIndex(rootHandle);
+      updateTask(taskId, {
+        status: 'done',
+        progress: 100,
+        currentItemName: undefined,
+        detail: `${created.name} (README, Documentos, Planilhas, Midia)`,
+      });
+      addToast({
+        type: 'success',
+        title: `Projeto "${created.name}" criado no HD`,
+        description:
+          'Estrutura criada com README.md, Documentos, Planilhas e Midia.',
+      });
+    } catch (err) {
+      updateTask(taskId, {
+        status: 'error',
+        detail: err instanceof Error ? err.message : 'Falha ao criar projeto.',
+      });
+      throw err;
+    }
   };
 
   // Rename file or folder
@@ -1530,39 +1965,55 @@ export default function App() {
     const oldName = renamingEntry.name;
     const oldPath = renamingEntry.path;
     const isDir = renamingEntry.kind === 'directory';
-    const parentDir = await resolveDirectoryByPath(
-      rootHandle,
-      renamingEntry.parentPath
-    );
-    const updated = await renameEntryInDirectory(
-      parentDir,
-      renamingEntry,
-      newName
-    );
-    remapActivityPaths([{ oldPath, newPath: updated.path, isDir }]);
-    recordFileActivity(
-      updated.path,
-      'renamed',
-      `De "${oldName}" para "${updated.name}"`
-    );
-    setRenamingEntry(null);
-    if (focusedEntryPath === renamingEntry.path) {
-      setFocusedEntryPath(updated.path);
+    const { taskId } = createTask(`Renomeando "${oldName}"`, false);
+    updateTask(taskId, { progress: 40, currentItemName: `→ ${newName}` });
+    try {
+      const parentDir = await resolveDirectoryByPath(
+        rootHandle,
+        renamingEntry.parentPath
+      );
+      const updated = await renameEntryInDirectory(
+        parentDir,
+        renamingEntry,
+        newName
+      );
+      remapActivityPaths([{ oldPath, newPath: updated.path, isDir }]);
+      recordFileActivity(
+        updated.path,
+        'renamed',
+        `De "${oldName}" para "${updated.name}"`
+      );
+      setRenamingEntry(null);
+      if (focusedEntryPath === renamingEntry.path) {
+        setFocusedEntryPath(updated.path);
+      }
+      pushUndo({
+        id: `undo-${Date.now()}`,
+        type: 'rename',
+        label: `"${oldName}" renomeado para "${updated.name}"`,
+        entry: updated,
+        oldName,
+      });
+      await loadDirectoryContents(currentPath);
+      void refreshRecursiveIndex(rootHandle);
+      updateTask(taskId, {
+        status: 'done',
+        progress: 100,
+        currentItemName: undefined,
+        detail: `${oldName} → ${updated.name}`,
+      });
+      addToast({
+        type: 'success',
+        title: 'Item renomeado no HD',
+        description: `Renomeado para "${updated.name}".`,
+      });
+    } catch (err) {
+      updateTask(taskId, {
+        status: 'error',
+        detail: err instanceof Error ? err.message : 'Falha ao renomear.',
+      });
+      throw err;
     }
-    pushUndo({
-      id: `undo-${Date.now()}`,
-      type: 'rename',
-      label: `"${oldName}" renomeado para "${updated.name}"`,
-      entry: updated,
-      oldName,
-    });
-    await loadDirectoryContents(currentPath);
-    void refreshRecursiveIndex(rootHandle);
-    addToast({
-      type: 'success',
-      title: 'Item renomeado no HD',
-      description: `Renomeado para "${updated.name}".`,
-    });
   };
 
   // Delete single file or folder (move to local .localdrive_trash or permanent)
@@ -1571,6 +2022,21 @@ export default function App() {
     const target = deletingEntry;
     const deletedPath = target.path;
     const deletedName = target.name;
+    const { taskId } = createTask(
+      mode === 'trash'
+        ? `Movendo "${deletedName}" para a Lixeira`
+        : `Excluindo "${deletedName}"`,
+      false
+    );
+    const totalBytes = await estimateEntryBytes(rootHandle, target);
+    const startedAt = performance.now();
+    let bytesTransferred = 0;
+    updateTask(taskId, {
+      progress: 15,
+      bytesTransferred: 0,
+      totalBytes,
+      currentItemName: deletedName,
+    });
 
     const finalizeRemovedPath = async () => {
       setDeletingEntry(null);
@@ -1594,7 +2060,22 @@ export default function App() {
 
     try {
       if (mode === 'trash') {
-        const trashMeta = await moveEntryToTrash(rootHandle, target);
+        const trashMeta = await moveEntryToTrash(rootHandle, target, {
+          onBytesDelta: (delta, fileName) => {
+            bytesTransferred += delta;
+            const elapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
+            updateTaskThrottled(taskId, {
+              progress:
+                totalBytes > 0
+                  ? Math.min(95, Math.round((bytesTransferred / totalBytes) * 100))
+                  : 60,
+              bytesTransferred,
+              totalBytes,
+              speedBps: bytesTransferred / elapsed,
+              currentItemName: fileName,
+            });
+          },
+        });
         pushUndo({
           id: `undo-${Date.now()}`,
           type: 'trash',
@@ -1611,6 +2092,17 @@ export default function App() {
       }
 
       await finalizeRemovedPath();
+      updateTask(taskId, {
+        status: 'done',
+        progress: 100,
+        bytesTransferred: totalBytes,
+        totalBytes,
+        currentItemName: undefined,
+        detail:
+          mode === 'trash'
+            ? `"${deletedName}" na Lixeira`
+            : `"${deletedName}" removido permanentemente`,
+      });
       addToast({
         type: 'success',
         title: mode === 'trash' ? 'Movido para a Lixeira' : 'Excluído do HD local',
@@ -1623,6 +2115,12 @@ export default function App() {
       if (err instanceof DOMException && err.name === 'NotFoundError') {
         await finalizeRemovedPath();
         void refreshTrashItems(rootHandle);
+        updateTask(taskId, {
+          status: 'done',
+          progress: 100,
+          currentItemName: undefined,
+          detail: 'Lista sincronizada',
+        });
         addToast({
           type: 'info',
           title: 'Lista atualizada',
@@ -1630,13 +2128,15 @@ export default function App() {
         });
         return;
       }
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Verifique se o item não está aberto em outro programa.';
+      updateTask(taskId, { status: 'error', detail: msg });
       addToast({
         type: 'error',
         title: 'Falha ao excluir item',
-        description:
-          err instanceof Error
-            ? err.message
-            : 'Verifique se o item não está aberto em outro programa.',
+        description: msg,
       });
     }
   };
@@ -1652,15 +2152,33 @@ export default function App() {
         return;
       }
 
-      const trackInTasks = entriesToProcess.length >= 2;
-      const taskCtx = trackInTasks
-        ? createTask(
-            operation === 'copy'
-              ? `Copiando ${entriesToProcess.length} itens`
-              : `Movendo ${entriesToProcess.length} itens`,
-            true
-          )
-        : null;
+      const totalItems = entriesToProcess.length;
+      const taskCtx = createTask(
+        operation === 'copy'
+          ? totalItems === 1
+            ? `Copiando "${entriesToProcess[0].name}"`
+            : `Copiando ${totalItems} itens`
+          : totalItems === 1
+            ? `Movendo "${entriesToProcess[0].name}"`
+            : `Movendo ${totalItems} itens`,
+        true
+      );
+
+      const byteEstimates = await Promise.all(
+        entriesToProcess.map((e) => estimateEntryBytes(rootHandle, e))
+      );
+      const totalBytes = byteEstimates.reduce((sum, n) => sum + n, 0);
+      const startedAt = performance.now();
+      let bytesTransferred = 0;
+
+      updateTask(taskCtx.taskId, {
+        progress: 0,
+        bytesTransferred: 0,
+        totalBytes,
+        completedItems: 0,
+        totalItems,
+        currentItemName: entriesToProcess[0].name,
+      });
 
       let succeeded = 0;
       let firstError: string | null = null;
@@ -1670,22 +2188,65 @@ export default function App() {
         [];
 
       for (let i = 0; i < entriesToProcess.length; i++) {
-        if (taskCtx?.signal.aborted) break;
+        if (taskCtx.signal.aborted) break;
         const entry = entriesToProcess[i];
+        const entryStartBytes = bytesTransferred;
         setTransferringPath(entry.path);
-        if (taskCtx) {
-          updateTask(taskCtx.taskId, {
-            progress: Math.round((i / entriesToProcess.length) * 100),
-            detail: entry.name,
-          });
-        }
+        updateTaskThrottled(
+          taskCtx.taskId,
+          {
+            progress:
+              totalBytes > 0
+                ? Math.round((bytesTransferred / totalBytes) * 100)
+                : Math.round((i / totalItems) * 100),
+            bytesTransferred,
+            totalBytes,
+            completedItems: i,
+            totalItems,
+            currentItemName: entry.name,
+          },
+          i === 0
+        );
+
         try {
+          let receivedDelta = 0;
           const resultEntry = await moveOrCopyEntryToDirectory(
             rootHandle,
             entry,
             targetDirPath,
-            operation
+            operation,
+            {
+              signal: taskCtx.signal,
+              onBytesDelta: (delta, fileName) => {
+                receivedDelta += delta;
+                bytesTransferred += delta;
+                const elapsedSec = Math.max(
+                  0.05,
+                  (performance.now() - startedAt) / 1000
+                );
+                const pct =
+                  totalBytes > 0
+                    ? Math.round((bytesTransferred / totalBytes) * 100)
+                    : Math.round(((i + 0.5) / totalItems) * 100);
+                updateTaskThrottled(taskCtx.taskId, {
+                  progress: Math.min(99, pct),
+                  bytesTransferred,
+                  totalBytes,
+                  speedBps: bytesTransferred / elapsedSec,
+                  completedItems: i,
+                  totalItems,
+                  currentItemName: fileName,
+                });
+              },
+            }
           );
+
+          // Ensure folder/native move counts full estimated size
+          const estimatedForEntry = byteEstimates[i];
+          if (receivedDelta < estimatedForEntry) {
+            bytesTransferred = entryStartBytes + estimatedForEntry;
+          }
+
           succeeded += 1;
           if (operation === 'move' && resultEntry.path !== entry.path) {
             movedRemaps.push({
@@ -1705,6 +2266,9 @@ export default function App() {
             );
           }
         } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            break;
+          }
           if (!firstError) {
             firstError =
               err instanceof Error
@@ -1715,13 +2279,23 @@ export default function App() {
       }
       setTransferringPath(null);
 
-      if (taskCtx && !taskCtx.signal.aborted) {
+      if (taskCtx.signal.aborted) {
+        updateTask(taskCtx.taskId, {
+          status: 'cancelled',
+          detail: `${succeeded}/${totalItems} concluído(s) antes do cancelamento`,
+        });
+      } else {
         updateTask(taskCtx.taskId, {
           status: succeeded > 0 ? 'done' : 'error',
           progress: 100,
+          bytesTransferred: totalBytes,
+          totalBytes,
+          completedItems: succeeded,
+          totalItems,
+          currentItemName: undefined,
           detail:
             succeeded > 0
-              ? `${succeeded}/${entriesToProcess.length} concluído(s)`
+              ? `${succeeded}/${totalItems} concluído(s)${totalBytes > 0 ? ` (${formatBytes(totalBytes)})` : ''}`
               : firstError || 'Falha na transferência',
         });
       }
@@ -1781,7 +2355,13 @@ export default function App() {
       setSplitRefreshSignal((n) => n + 1);
       void refreshRecursiveIndex(rootHandle);
 
-      if (succeeded > 0) {
+      if (taskCtx.signal.aborted) {
+        addToast({
+          type: 'info',
+          title: 'Operação cancelada',
+          description: `${succeeded} de ${totalItems} item(ns) processado(s).`,
+        });
+      } else if (succeeded > 0) {
         addToast({
           type: firstError ? 'warning' : 'success',
           title:
@@ -1819,6 +2399,7 @@ export default function App() {
       remapActivityPaths,
       rootHandle,
       updateTask,
+      updateTaskThrottled,
     ]
   );
 
@@ -1878,12 +2459,35 @@ export default function App() {
     async (entry: LocalEntry) => {
       if (exportingZip) return;
       setExportingZip(true);
+      const { taskId, signal } = createTask(`Compactando "${entry.name}"`, true);
+      updateTask(taskId, {
+        progress: 10,
+        currentItemName: entry.name,
+        detail: 'Lendo arquivos...',
+      });
       try {
         const zipBlob = await createZipFromEntries(
           rootHandle,
           [entry],
-          fallbackTree
+          fallbackTree,
+          {
+            signal,
+            onProgress: (p) => {
+              updateTaskThrottled(taskId, {
+                progress: p.progress,
+                detail: p.detail,
+                bytesTransferred: p.bytesTransferred,
+                totalBytes: p.totalBytes,
+              });
+            },
+          }
         );
+        updateTask(taskId, {
+          status: 'done',
+          progress: 100,
+          currentItemName: undefined,
+          detail: `${entry.name}.zip (${formatBytes(zipBlob.size)})`,
+        });
         downloadBlobAsFile(zipBlob, `${entry.name}.zip`, 'application/zip');
         addToast({
           type: 'success',
@@ -1891,16 +2495,33 @@ export default function App() {
           description: `"${entry.name}.zip" pronto na sua pasta de downloads.`,
         });
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          updateTask(taskId, {
+            status: 'cancelled',
+            detail: 'Compactação cancelada',
+          });
+          return;
+        }
+        const msg = err instanceof Error ? err.message : 'Erro de leitura.';
+        updateTask(taskId, { status: 'error', detail: msg });
         addToast({
           type: 'error',
           title: 'Erro ao compactar em .ZIP',
-          description: err instanceof Error ? err.message : 'Erro de leitura.',
+          description: msg,
         });
       } finally {
         setExportingZip(false);
       }
     },
-    [addToast, exportingZip, fallbackTree, rootHandle]
+    [
+      addToast,
+      createTask,
+      exportingZip,
+      fallbackTree,
+      rootHandle,
+      updateTask,
+      updateTaskThrottled,
+    ]
   );
 
   // Update metadata and reindex content when a file is saved inside EditorModal
@@ -2147,6 +2768,9 @@ export default function App() {
     sortField,
   ]);
 
+  displayedEntriesRef.current = displayedEntries;
+  indexedEntriesRef.current = indexedEntries;
+
   // Multi-selection handlers
   const handleToggleSelectEntry = useCallback(
     (entry: LocalEntry, opts: { shiftKey: boolean; ctrlOrMeta: boolean }) => {
@@ -2214,16 +2838,32 @@ export default function App() {
   const handleBatchDownloadZip = async () => {
     if (selectedEntries.length === 0 || exportingZip) return;
     setExportingZip(true);
-    const { taskId } = createTask(
+    const { taskId, signal } = createTask(
       `Compactando ${selectedEntries.length} ${selectedEntries.length === 1 ? 'item' : 'itens'} em .ZIP`,
-      false
+      true
     );
-    updateTask(taskId, { progress: 25, detail: 'Lendo arquivos selecionados...' });
+    updateTask(taskId, {
+      progress: 8,
+      completedItems: 0,
+      totalItems: selectedEntries.length,
+      detail: 'Lendo arquivos selecionados...',
+    });
     try {
       const zipBlob = await createZipFromEntries(
         rootHandle,
         selectedEntries,
-        fallbackTree
+        fallbackTree,
+        {
+          signal,
+          onProgress: (p) => {
+            updateTaskThrottled(taskId, {
+              progress: p.progress,
+              detail: p.detail,
+              bytesTransferred: p.bytesTransferred,
+              totalBytes: p.totalBytes,
+            });
+          },
+        }
       );
       const baseName =
         selectedEntries.length === 1
@@ -2232,6 +2872,7 @@ export default function App() {
       updateTask(taskId, {
         status: 'done',
         progress: 100,
+        currentItemName: undefined,
         detail: `${baseName} (${formatBytes(zipBlob.size)})`,
       });
       downloadBlobAsFile(zipBlob, baseName, 'application/zip');
@@ -2241,6 +2882,13 @@ export default function App() {
         description: `${selectedEntries.length} ${selectedEntries.length === 1 ? 'item compactado' : 'itens compactados'} com sucesso.`,
       });
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        updateTask(taskId, {
+          status: 'cancelled',
+          detail: 'Compactação cancelada',
+        });
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Erro de leitura.';
       updateTask(taskId, { status: 'error', detail: msg });
       addToast({
@@ -2277,15 +2925,41 @@ export default function App() {
 
   const handleBatchDelete = async (mode: 'trash' | 'permanent' = 'trash') => {
     if (!rootHandle || selectedEntries.length === 0) return;
+    const targets = [...selectedEntries];
+    const totalItems = targets.length;
+    const { taskId, signal } = createTask(
+      mode === 'trash'
+        ? `Movendo ${totalItems} ${totalItems === 1 ? 'item' : 'itens'} para a Lixeira`
+        : `Excluindo ${totalItems} ${totalItems === 1 ? 'item' : 'itens'}`,
+      true
+    );
+    const totalBytes = targets.reduce((sum, e) => sum + e.size, 0);
+    let bytesDone = 0;
+
+    setBatchDeleteOpen(false);
     let deletedCount = 0;
     const deletedPaths = new Set<string>();
     const trashedItems: TrashItemMeta[] = [];
     let firstErr: string | null = null;
 
-    for (const entry of selectedEntries) {
+    for (let i = 0; i < targets.length; i++) {
+      if (signal.aborted) break;
+      const entry = targets[i];
+      updateTaskThrottled(
+        taskId,
+        {
+          progress: Math.round((i / totalItems) * 100),
+          completedItems: i,
+          totalItems,
+          bytesTransferred: bytesDone,
+          totalBytes,
+          currentItemName: entry.name,
+        },
+        i === 0
+      );
       try {
         if (mode === 'trash') {
-          const meta = await moveEntryToTrash(rootHandle, entry);
+          const meta = await moveEntryToTrash(rootHandle, entry, { signal });
           trashedItems.push(meta);
         } else {
           const parentDir = await resolveDirectoryByPath(
@@ -2295,11 +2969,16 @@ export default function App() {
           await deleteEntryFromDirectory(parentDir, entry);
         }
         deletedCount += 1;
+        bytesDone += entry.size;
         deletedPaths.add(entry.path);
         contentSearchRef.current?.removePath(entry.path);
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          break;
+        }
         if (err instanceof DOMException && err.name === 'NotFoundError') {
           deletedCount += 1;
+          bytesDone += entry.size;
           deletedPaths.add(entry.path);
           contentSearchRef.current?.removePath(entry.path);
         } else if (!firstErr) {
@@ -2309,7 +2988,6 @@ export default function App() {
       }
     }
 
-    setBatchDeleteOpen(false);
     setSelectedPaths(new Set());
     if (focusedEntryPath && deletedPaths.has(focusedEntryPath)) {
       setFocusedEntryPath(null);
@@ -2342,6 +3020,28 @@ export default function App() {
     await loadDirectoryContents(currentPath);
     void refreshRecursiveIndex(rootHandle);
 
+    if (signal.aborted) {
+      updateTask(taskId, {
+        status: 'cancelled',
+        detail: `${deletedCount}/${totalItems} processado(s) antes do cancelamento`,
+      });
+      return;
+    }
+
+    updateTask(taskId, {
+      status: deletedCount > 0 ? 'done' : 'error',
+      progress: 100,
+      completedItems: deletedCount,
+      totalItems,
+      bytesTransferred: bytesDone,
+      totalBytes,
+      currentItemName: undefined,
+      detail:
+        deletedCount > 0
+          ? `${deletedCount}/${totalItems} concluído(s)`
+          : firstErr || 'Falha na exclusão',
+    });
+
     if (deletedCount > 0) {
       addToast({
         type: firstErr ? 'warning' : 'success',
@@ -2363,78 +3063,135 @@ export default function App() {
   const handleRestoreTrashItem = useCallback(
     async (item: TrashItemMeta) => {
       if (!rootHandle) return;
+      const { taskId } = createTask(`Restaurando "${item.originalName}"`, false);
+      const startedAt = performance.now();
+      let bytesTransferred = 0;
+      updateTask(taskId, {
+        progress: 15,
+        bytesTransferred: 0,
+        totalBytes: item.size,
+        currentItemName: item.originalName,
+      });
       try {
-        const restored = await restoreTrashEntry(rootHandle, item);
+        const restored = await restoreTrashEntry(rootHandle, item, {
+          onBytesDelta: (delta, fileName) => {
+            bytesTransferred += delta;
+            const elapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
+            updateTaskThrottled(taskId, {
+              progress:
+                item.size > 0
+                  ? Math.min(95, Math.round((bytesTransferred / item.size) * 100))
+                  : 60,
+              bytesTransferred,
+              totalBytes: item.size,
+              speedBps: bytesTransferred / elapsed,
+              currentItemName: fileName,
+            });
+          },
+        });
         recordFileActivity(restored.path, 'restored', 'Restaurado da Lixeira');
         await refreshTrashItems(rootHandle);
         await loadDirectoryContents(currentPathRef.current);
         void refreshRecursiveIndex(rootHandle);
+        updateTask(taskId, {
+          status: 'done',
+          progress: 100,
+          bytesTransferred: item.size,
+          totalBytes: item.size,
+          currentItemName: undefined,
+          detail: `"${restored.name}" restaurado`,
+        });
         addToast({
           type: 'success',
           title: 'Item restaurado',
           description: `"${restored.name}" foi restaurado no HD.`,
         });
       } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Erro ao restaurar arquivo.';
+        updateTask(taskId, { status: 'error', detail: msg });
         addToast({
           type: 'error',
           title: 'Falha ao restaurar item',
-          description:
-            err instanceof Error ? err.message : 'Erro ao restaurar arquivo.',
+          description: msg,
         });
       }
     },
     [
       addToast,
+      createTask,
       loadDirectoryContents,
       recordFileActivity,
       refreshRecursiveIndex,
       refreshTrashItems,
       rootHandle,
+      updateTask,
+      updateTaskThrottled,
     ]
   );
 
   const handlePermanentDeleteTrashItem = useCallback(
     async (item: TrashItemMeta) => {
       if (!rootHandle) return;
+      const { taskId } = createTask(
+        `Excluindo "${item.originalName}" da Lixeira`,
+        false
+      );
+      updateTask(taskId, { progress: 40, currentItemName: item.originalName });
       try {
         await permanentlyDeleteTrashEntry(rootHandle, item.id);
         await refreshTrashItems(rootHandle);
+        updateTask(taskId, {
+          status: 'done',
+          progress: 100,
+          currentItemName: undefined,
+          detail: 'Removido definitivamente',
+        });
         addToast({
           type: 'success',
           title: 'Excluído permanentemente',
           description: `"${item.originalName}" foi removido definitivamente.`,
         });
       } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao remover item.';
+        updateTask(taskId, { status: 'error', detail: msg });
         addToast({
           type: 'error',
           title: 'Falha ao remover da Lixeira',
-          description:
-            err instanceof Error ? err.message : 'Erro ao remover item.',
+          description: msg,
         });
       }
     },
-    [addToast, refreshTrashItems, rootHandle]
+    [addToast, createTask, refreshTrashItems, rootHandle, updateTask]
   );
 
   const handleEmptyTrash = useCallback(async () => {
     if (!rootHandle) return;
+    const { taskId } = createTask('Esvaziando Lixeira local', false);
+    updateTask(taskId, { progress: 40, detail: 'Removendo arquivos...' });
     try {
       await emptyTrashDirectory(rootHandle);
       setTrashItems([]);
+      updateTask(taskId, {
+        status: 'done',
+        progress: 100,
+        detail: 'Lixeira esvaziada',
+      });
       addToast({
         type: 'success',
         title: 'Lixeira esvaziada',
         description: 'Todos os itens da Lixeira foram removidos do disco.',
       });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao limpar Lixeira.';
+      updateTask(taskId, { status: 'error', detail: msg });
       addToast({
         type: 'error',
         title: 'Falha ao esvaziar Lixeira',
-        description:
-          err instanceof Error ? err.message : 'Erro ao limpar Lixeira.',
+        description: msg,
       });
     }
-  }, [addToast, rootHandle]);
+  }, [addToast, createTask, rootHandle, updateTask]);
 
   const handleExecuteUndo = useCallback(async () => {
     if (!rootHandle || !undoOp || undoBusy) return;
@@ -2443,20 +3200,36 @@ export default function App() {
       clearTimeout(undoTimerRef.current);
       undoTimerRef.current = null;
     }
+    const { taskId } = createTask(`Desfazendo: ${undoOp.label}`, false);
     try {
       if (undoOp.type === 'trash') {
-        for (const item of undoOp.items) {
+        for (let i = 0; i < undoOp.items.length; i++) {
+          const item = undoOp.items[i];
+          updateTaskThrottled(taskId, {
+            progress: Math.round((i / undoOp.items.length) * 100),
+            completedItems: i,
+            totalItems: undoOp.items.length,
+            currentItemName: item.originalName,
+          }, i === 0);
           await restoreTrashEntry(rootHandle, item);
         }
         await refreshTrashItems(rootHandle);
       } else if (undoOp.type === 'rename') {
+        updateTask(taskId, { progress: 50, currentItemName: undoOp.oldName });
         const parentDir = await resolveDirectoryByPath(
           rootHandle,
           undoOp.entry.parentPath
         );
         await renameEntryInDirectory(parentDir, undoOp.entry, undoOp.oldName);
       } else if (undoOp.type === 'move') {
-        for (const moved of undoOp.movedEntries) {
+        for (let i = 0; i < undoOp.movedEntries.length; i++) {
+          const moved = undoOp.movedEntries[i];
+          updateTaskThrottled(taskId, {
+            progress: Math.round((i / undoOp.movedEntries.length) * 100),
+            completedItems: i,
+            totalItems: undoOp.movedEntries.length,
+            currentItemName: moved.entry.name,
+          }, i === 0);
           await moveOrCopyEntryToDirectory(
             rootHandle,
             moved.entry,
@@ -2468,29 +3241,40 @@ export default function App() {
       setUndoOp(null);
       await loadDirectoryContents(currentPathRef.current);
       void refreshRecursiveIndex(rootHandle);
+      updateTask(taskId, {
+        status: 'done',
+        progress: 100,
+        currentItemName: undefined,
+        detail: undoOp.label,
+      });
       addToast({
         type: 'success',
         title: 'Ação desfeita',
         description: undoOp.label,
       });
     } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Operação não pôde ser revertida.';
+      updateTask(taskId, { status: 'error', detail: msg });
       addToast({
         type: 'error',
         title: 'Não foi possível desfazer',
-        description:
-          err instanceof Error ? err.message : 'Operação não pôde ser revertida.',
+        description: msg,
       });
     } finally {
       setUndoBusy(false);
     }
   }, [
     addToast,
+    createTask,
     loadDirectoryContents,
     refreshRecursiveIndex,
     refreshTrashItems,
     rootHandle,
     undoBusy,
     undoOp,
+    updateTask,
+    updateTaskThrottled,
   ]);
 
   const rootName = rootHandle?.name ?? fallbackTree?.rootName ?? null;
@@ -2615,7 +3399,8 @@ export default function App() {
       fileName: string,
       data: Blob | Uint8Array,
       mimeType: string,
-      parentPathOverride?: string
+      parentPathOverride?: string,
+      options?: { trackTask?: boolean }
     ) => {
       const targetParentPath =
         parentPathOverride !== undefined
@@ -2623,29 +3408,90 @@ export default function App() {
           : openEntry?.parentPath ?? currentPath;
 
       if (rootHandle && permissionMode === 'granted') {
-        const targetDir = await resolveDirectoryByPath(
-          rootHandle,
-          targetParentPath
-        );
-        const created = await writeNewBinaryFileInDirectory(
-          targetDir,
-          targetParentPath,
-          fileName,
-          data
-        );
-        recordFileActivity(
-          created.path,
-          'created',
-          `Gerado em "${targetParentPath || rootHandle.name}"`
-        );
-        await loadDirectoryContents(currentPath);
-        setSplitRefreshSignal((n) => n + 1);
-        void refreshRecursiveIndex(rootHandle);
-        addToast({
-          type: 'success',
-          title: 'Arquivo salvo no HD local',
-          description: `"${created.name}" gravado em "${targetParentPath || rootHandle.name}".`,
-        });
+        const shouldTrack = options?.trackTask !== false;
+        const taskCtx = shouldTrack
+          ? createTask(`Salvando "${fileName}"`, true)
+          : null;
+        const totalBytes = data instanceof Blob ? data.size : data.byteLength;
+        const startedAt = performance.now();
+
+        if (taskCtx) {
+          updateTask(taskCtx.taskId, {
+            progress: 0,
+            bytesTransferred: 0,
+            totalBytes,
+            currentItemName: fileName,
+          });
+        }
+
+        try {
+          const targetDir = await resolveDirectoryByPath(
+            rootHandle,
+            targetParentPath
+          );
+          const created = await writeNewBinaryFileInDirectory(
+            targetDir,
+            targetParentPath,
+            fileName,
+            data,
+            {
+              signal: taskCtx?.signal,
+              onProgress: (written, total) => {
+                if (!taskCtx) return;
+                const elapsed = Math.max(
+                  0.05,
+                  (performance.now() - startedAt) / 1000
+                );
+                updateTaskThrottled(taskCtx.taskId, {
+                  progress:
+                    total > 0 ? Math.min(99, Math.round((written / total) * 100)) : 50,
+                  bytesTransferred: written,
+                  totalBytes: total,
+                  speedBps: written / elapsed,
+                  currentItemName: fileName,
+                });
+              },
+            }
+          );
+          recordFileActivity(
+            created.path,
+            'created',
+            `Gerado em "${targetParentPath || rootHandle.name}"`
+          );
+          await loadDirectoryContents(currentPath);
+          setSplitRefreshSignal((n) => n + 1);
+          void refreshRecursiveIndex(rootHandle);
+          if (taskCtx) {
+            updateTask(taskCtx.taskId, {
+              status: 'done',
+              progress: 100,
+              bytesTransferred: totalBytes,
+              totalBytes,
+              currentItemName: undefined,
+              detail: `${created.name} (${formatBytes(created.size)})`,
+            });
+          }
+          addToast({
+            type: 'success',
+            title: 'Arquivo salvo no HD local',
+            description: `"${created.name}" gravado em "${targetParentPath || rootHandle.name}".`,
+          });
+        } catch (err) {
+          if (taskCtx) {
+            if (err instanceof DOMException && err.name === 'AbortError') {
+              updateTask(taskCtx.taskId, {
+                status: 'cancelled',
+                detail: 'Gravação cancelada',
+              });
+              return;
+            }
+            updateTask(taskCtx.taskId, {
+              status: 'error',
+              detail: err instanceof Error ? err.message : 'Erro ao gravar.',
+            });
+          }
+          throw err;
+        }
       } else {
         downloadBlobAsFile(data, fileName, mimeType);
         addToast({
@@ -2657,6 +3503,7 @@ export default function App() {
     },
     [
       addToast,
+      createTask,
       currentPath,
       loadDirectoryContents,
       openEntry?.parentPath,
@@ -2664,6 +3511,8 @@ export default function App() {
       recordFileActivity,
       refreshRecursiveIndex,
       rootHandle,
+      updateTask,
+      updateTaskThrottled,
     ]
   );
 
@@ -2708,7 +3557,20 @@ export default function App() {
           .trim() || 'Extraido_ZIP';
       const targetParentPath =
         parentPathOverride !== undefined ? parentPathOverride : currentPath;
+      const totalBytes = items.reduce((sum, item) => sum + item.data.byteLength, 0);
+      const totalItems = items.length;
+      const startedAt = performance.now();
+      let bytesTransferred = 0;
+
       const { taskId, signal } = createTask(`Extraindo ${archiveName}`, true);
+      updateTask(taskId, {
+        progress: 0,
+        bytesTransferred: 0,
+        totalBytes,
+        completedItems: 0,
+        totalItems,
+        currentItemName: items[0].relativePath,
+      });
 
       try {
         const parentDir = await resolveDirectoryByPath(
@@ -2747,10 +3609,24 @@ export default function App() {
           await writable.close();
 
           extracted += 1;
-          updateTask(taskId, {
-            progress: Math.round(((i + 1) / items.length) * 100),
-            detail: `${extracted}/${items.length}: ${fileName}`,
-          });
+          bytesTransferred += item.data.byteLength;
+          const elapsed = Math.max(0.05, (performance.now() - startedAt) / 1000);
+          updateTaskThrottled(
+            taskId,
+            {
+              progress:
+                totalBytes > 0
+                  ? Math.round((bytesTransferred / totalBytes) * 100)
+                  : Math.round(((i + 1) / totalItems) * 100),
+              bytesTransferred,
+              totalBytes,
+              speedBps: bytesTransferred / elapsed,
+              completedItems: extracted,
+              totalItems,
+              currentItemName: fileName,
+            },
+            i === items.length - 1
+          );
         }
 
         await loadDirectoryContents(currentPath);
@@ -2761,7 +3637,12 @@ export default function App() {
           updateTask(taskId, {
             status: 'done',
             progress: 100,
-            detail: `${extracted} arquivo(s) em "${folderBase}"`,
+            bytesTransferred: totalBytes,
+            totalBytes,
+            completedItems: extracted,
+            totalItems,
+            currentItemName: undefined,
+            detail: `${extracted} arquivo(s) em "${folderBase}" (${formatBytes(totalBytes)})`,
           });
           addToast({
             type: 'success',
@@ -2788,6 +3669,7 @@ export default function App() {
       refreshRecursiveIndex,
       rootHandle,
       updateTask,
+      updateTaskThrottled,
     ]
   );
 
@@ -2838,7 +3720,8 @@ export default function App() {
           result.fileName,
           result.blob,
           result.mimeType,
-          entry.parentPath
+          entry.parentPath,
+          { trackTask: false }
         );
         recordFileActivity(
           entry.path,
@@ -2882,7 +3765,8 @@ export default function App() {
           result.fileName,
           result.blob,
           result.mimeType,
-          entry.parentPath
+          entry.parentPath,
+          { trackTask: false }
         );
         const savedPct =
           result.originalSize > 0
@@ -2934,6 +3818,9 @@ export default function App() {
         const pdfEntry = selectedPdfEntries[i];
         updateTask(taskId, {
           progress: Math.round((i / selectedPdfEntries.length) * 90),
+          completedItems: i,
+          totalItems: selectedPdfEntries.length,
+          currentItemName: pdfEntry.name,
           detail: `Mesclando ${pdfEntry.name}...`,
         });
         const file = await readEntryFile(pdfEntry);
@@ -2955,11 +3842,15 @@ export default function App() {
         outName,
         mergedBytes,
         'application/pdf',
-        currentPath
+        currentPath,
+        { trackTask: false }
       );
       updateTask(taskId, {
         status: 'done',
         progress: 100,
+        completedItems: selectedPdfEntries.length,
+        totalItems: selectedPdfEntries.length,
+        currentItemName: undefined,
         detail: `${outName} (${formatBytes(mergedBytes.byteLength)})`,
       });
       setSelectedPaths(new Set());
@@ -2998,6 +3889,9 @@ export default function App() {
         const imgEntry = targets[i];
         updateTask(taskId, {
           progress: Math.round((i / targets.length) * 100),
+          completedItems: i,
+          totalItems: targets.length,
+          currentItemName: imgEntry.name,
           detail: `${i + 1}/${targets.length}: ${imgEntry.name}`,
         });
         try {
@@ -3015,7 +3909,8 @@ export default function App() {
             result.fileName,
             result.blob,
             result.mimeType,
-            imgEntry.parentPath
+            imgEntry.parentPath,
+            { trackTask: false }
           );
           okCount += 1;
         } catch (err) {
@@ -3129,10 +4024,27 @@ export default function App() {
   const handleBatchRename = useCallback(
     async (plans: { entry: LocalEntry; newName: string }[]) => {
       if (!rootHandle || permissionMode !== 'granted') return;
+      const totalItems = plans.length;
+      const { taskId, signal } = createTask(
+        `Renomeando ${totalItems} ${totalItems === 1 ? 'item' : 'itens'}`,
+        true
+      );
       let renamed = 0;
       let firstError: string | null = null;
 
-      for (const plan of plans) {
+      for (let i = 0; i < plans.length; i++) {
+        if (signal.aborted) break;
+        const plan = plans[i];
+        updateTaskThrottled(
+          taskId,
+          {
+            progress: Math.round((i / totalItems) * 100),
+            completedItems: i,
+            totalItems,
+            currentItemName: `${plan.entry.name} → ${plan.newName}`,
+          },
+          i === 0
+        );
         try {
           const parentDir = await resolveDirectoryByPath(
             rootHandle,
@@ -3169,6 +4081,26 @@ export default function App() {
       await loadDirectoryContents(currentPath);
       void refreshRecursiveIndex(rootHandle);
 
+      if (signal.aborted) {
+        updateTask(taskId, {
+          status: 'cancelled',
+          detail: `${renamed}/${totalItems} renomeado(s) antes do cancelamento`,
+        });
+        return;
+      }
+
+      updateTask(taskId, {
+        status: renamed > 0 ? 'done' : 'error',
+        progress: 100,
+        completedItems: renamed,
+        totalItems,
+        currentItemName: undefined,
+        detail:
+          renamed > 0
+            ? `${renamed}/${totalItems} renomeado(s)`
+            : firstError || 'Falha na renomeação',
+      });
+
       if (renamed > 0) {
         addToast({
           type: firstError ? 'warning' : 'success',
@@ -3187,6 +4119,7 @@ export default function App() {
     },
     [
       addToast,
+      createTask,
       currentPath,
       loadDirectoryContents,
       permissionMode,
@@ -3194,6 +4127,8 @@ export default function App() {
       refreshRecursiveIndex,
       remapActivityPaths,
       rootHandle,
+      updateTask,
+      updateTaskThrottled,
     ]
   );
 
@@ -3203,9 +4138,30 @@ export default function App() {
   const handleDeleteArbitraryEntries = useCallback(
     async (entriesToDelete: LocalEntry[]) => {
       if (!rootHandle || entriesToDelete.length === 0) return;
+      const totalItems = entriesToDelete.length;
+      const totalBytes = entriesToDelete.reduce((sum, e) => sum + e.size, 0);
+      let bytesDone = 0;
+      const { taskId, signal } = createTask(
+        `Liberando espaço (${totalItems} ${totalItems === 1 ? 'item' : 'itens'})`,
+        true
+      );
       let deletedCount = 0;
       const deletedPaths = new Set<string>();
-      for (const entry of entriesToDelete) {
+      for (let i = 0; i < entriesToDelete.length; i++) {
+        if (signal.aborted) break;
+        const entry = entriesToDelete[i];
+        updateTaskThrottled(
+          taskId,
+          {
+            progress: Math.round((i / totalItems) * 100),
+            completedItems: i,
+            totalItems,
+            bytesTransferred: bytesDone,
+            totalBytes,
+            currentItemName: entry.name,
+          },
+          i === 0
+        );
         try {
           const parentDir = await resolveDirectoryByPath(
             rootHandle,
@@ -3213,11 +4169,29 @@ export default function App() {
           );
           await deleteEntryFromDirectory(parentDir, entry);
           deletedCount += 1;
+          bytesDone += entry.size;
           deletedPaths.add(entry.path);
           contentSearchRef.current?.removePath(entry.path);
         } catch {
           // continue deleting remaining entries
         }
+      }
+      if (signal.aborted) {
+        updateTask(taskId, {
+          status: 'cancelled',
+          detail: `${deletedCount}/${totalItems} removido(s) antes do cancelamento`,
+        });
+      } else {
+        updateTask(taskId, {
+          status: deletedCount > 0 ? 'done' : 'error',
+          progress: 100,
+          completedItems: deletedCount,
+          totalItems,
+          bytesTransferred: bytesDone,
+          totalBytes,
+          currentItemName: undefined,
+          detail: `${deletedCount}/${totalItems} removido(s) (${formatBytes(bytesDone)})`,
+        });
       }
       if (deletedCount > 0) {
         analyzerDirtyRef.current = true;
@@ -3260,7 +4234,7 @@ export default function App() {
         });
       }
     },
-    [addToast, rootHandle]
+    [addToast, createTask, rootHandle, updateTask, updateTaskThrottled]
   );
 
   // Track navigation history whenever section, path, filter, or tag changes
@@ -4095,8 +5069,72 @@ export default function App() {
     setStorageAnalyzerOpen(true);
   }, []);
 
+  const handlePlayAudioBackgroundStable = useCallback(
+    async (entry: LocalEntry, mode: 'dock' | 'pip') => {
+      let resolvedEntry = entry;
+      if (!entry.handle && !entry.fallbackFile && rootHandle) {
+        const fresh = await resolveFileByPath(rootHandle, entry.path);
+        if (!fresh) {
+          addToast({
+            type: 'error',
+            title: 'Áudio não encontrado no HD',
+            description: `"${entry.name}" não pôde ser localizado.`,
+          });
+          return;
+        }
+        resolvedEntry = fresh;
+      }
+      const queue = buildMediaQueue(resolvedEntry, 'audio');
+      musicControls.playTrack(resolvedEntry, queue, {
+        surfaceMode: mode,
+        autoPlay: true,
+      });
+    },
+    [addToast, buildMediaQueue, musicControls, rootHandle]
+  );
+
+  const handlePlayVideoPipStable = useCallback(
+    async (entry: LocalEntry) => {
+      let resolvedEntry = entry;
+      if (!entry.handle && !entry.fallbackFile && rootHandle) {
+        const fresh = await resolveFileByPath(rootHandle, entry.path);
+        if (!fresh) {
+          addToast({
+            type: 'error',
+            title: 'Vídeo não encontrado no HD',
+            description: `"${entry.name}" não pôde ser localizado.`,
+          });
+          return;
+        }
+        resolvedEntry = fresh;
+      }
+      const queue = buildMediaQueue(resolvedEntry, 'video');
+      setVideoPip({
+        entry: resolvedEntry,
+        queue,
+        initialTime: 0,
+        autoPlay: true,
+        volume: 1,
+        muted: false,
+        playbackRate: 1,
+        loopMedia: false,
+      });
+    },
+    [addToast, buildMediaQueue, rootHandle]
+  );
+
+  const isEditorOpenOnAudio = Boolean(
+    openEntry && isAudioExtension(openEntry.extension)
+  );
+  const isMusicDockVisible = Boolean(
+    musicState.activeTrack &&
+      musicState.surfaceMode === 'dock' &&
+      !isEditorOpenOnAudio
+  );
+
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+      <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
       {/* Hidden fallback file inputs */}
       <input
         ref={fallbackDirInputRef}
@@ -4350,6 +5388,10 @@ export default function App() {
             onOptimizeEntry={(entry) => void handleOptimizeEntry(entry)}
             onExtractZipEntry={(entry) => void handleExtractZipEntry(entry)}
             onOpenEntryHistory={handleOpenEntryHistoryStable}
+            onPlayAudioBackground={(entry, mode) =>
+              void handlePlayAudioBackgroundStable(entry, mode)
+            }
+            onPlayVideoPip={(entry) => void handlePlayVideoPipStable(entry)}
           />
 
           {/* Secondary Split View Folder Pane */}
@@ -4406,6 +5448,12 @@ export default function App() {
           )}
         </div>
       </div>
+      </div>
+
+      {/* Persistent Cross-Tab Bottom Music Dock */}
+      {!isEditorOpenOnAudio && (
+        <MusicDock musicState={musicState} musicControls={musicControls} />
+      )}
 
       {/* Integrated Document/Media Editor Modal */}
       {openEntry && (
@@ -4413,14 +5461,15 @@ export default function App() {
           entry={openEntry}
           siblings={displayedEntries.filter((e) => e.kind === 'file')}
           initialShowHistory={openHistoryOnMount}
-          onNavigateEntry={(next) => {
+          onNavigateEntry={(next, opts) => {
             setOpenHistoryOnMount(false);
-            void handleOpenEntry(next);
+            void handleOpenEntry(next, opts);
           }}
           workspaceKey={workspaceKey}
           permissionMode={permissionMode}
           onClose={() => {
             setOpenHistoryOnMount(false);
+            setMediaLaunchOpts({});
             setOpenEntry(null);
           }}
           onSaved={handleFileSaved}
@@ -4431,6 +5480,33 @@ export default function App() {
             handleExtractZipFiles(archiveName, items, openEntry.parentPath)
           }
           onNotify={addToast}
+          autoPlayNextVideo={autoPlayNextVideo}
+          onToggleAutoPlayNextVideo={handleToggleAutoPlayNextVideo}
+          mediaAutoPlayOnLoad={Boolean(mediaLaunchOpts.autoPlay)}
+          mediaInitialSeekTime={mediaLaunchOpts.seekTime ?? null}
+          onEnterVideoPip={(payload) => {
+            const queue = buildMediaQueue(payload.entry, 'video');
+            setVideoPip({
+              entry: payload.entry,
+              queue,
+              initialTime: payload.currentTime,
+              autoPlay: payload.isPlaying,
+              volume: payload.volume,
+              muted: payload.muted,
+              playbackRate: payload.playbackRate,
+              loopMedia: payload.loopMedia,
+            });
+            setOpenHistoryOnMount(false);
+            setMediaLaunchOpts({});
+            setOpenEntry(null);
+          }}
+          musicState={musicState}
+          musicControls={musicControls}
+          onMinimizeMusicEditor={() => {
+            setOpenHistoryOnMount(false);
+            setMediaLaunchOpts({});
+            setOpenEntry(null);
+          }}
         />
       )}
 
@@ -4674,7 +5750,11 @@ export default function App() {
 
       {/* Floating Undo Banner */}
       {undoOp && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white border border-slate-700 shadow-2xl text-xs">
+        <div
+          className={`fixed ${
+            isMusicDockVisible ? 'bottom-20' : 'bottom-6'
+          } left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white border border-slate-700 shadow-2xl text-xs`}
+        >
           <span className="max-w-xs truncate">{undoOp.label}</span>
           <button
             type="button"
@@ -4696,12 +5776,44 @@ export default function App() {
         </div>
       )}
 
+      {/* Persistent Root Audio Engine & Floating Picture-in-Picture Players */}
+      {audioElement}
+      <FloatingMediaPip
+        musicState={musicState}
+        musicControls={musicControls}
+        videoPip={videoPip}
+        autoPlayNextVideo={autoPlayNextVideo}
+        onToggleAutoPlayNextVideo={handleToggleAutoPlayNextVideo}
+        onChangeVideoPipEntry={(nextEntry, opts) => {
+          setVideoPip((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  entry: nextEntry,
+                  initialTime: 0,
+                  autoPlay: opts?.autoPlay ?? true,
+                }
+              : null
+          );
+        }}
+        onExpandVideoPip={({ entry, currentTime, isPlaying }) => {
+          setVideoPip(null);
+          void handleOpenEntry(entry, {
+            autoPlay: isPlaying,
+            seekTime: currentTime,
+          });
+        }}
+        onCloseVideoPip={() => setVideoPip(null)}
+        onNotify={addToast}
+      />
+
       {/* Floating Background Task Center */}
       <TaskCenter
         tasks={tasks}
         onCancelTask={handleCancelTask}
         onDismissTask={handleDismissTask}
         onClearFinished={handleClearFinishedTasks}
+        bottomOffsetClass={isMusicDockVisible ? 'bottom-20' : 'bottom-4'}
       />
 
       {/* Offline PWA Status Indicator */}
