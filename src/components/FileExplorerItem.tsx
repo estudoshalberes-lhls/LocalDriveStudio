@@ -190,6 +190,271 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
   );
 });
 
+const GridVideoThumbnail = memo(function GridVideoThumbnail({
+  entry,
+  workspaceKey,
+  compact,
+}: {
+  entry: LocalEntry;
+  workspaceKey?: string;
+  compact: boolean;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const entryRef = useRef(entry);
+  entryRef.current = entry;
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  const [durationSec, setDurationSec] = useState<number | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    let cancelled = false;
+    let loaded = false;
+
+    const loadVideoThumb = async () => {
+      if (loaded) return;
+      loaded = true;
+      const current = entryRef.current;
+      try {
+        if (workspaceKey) {
+          const cached = await loadCachedThumbnail(
+            workspaceKey,
+            `vid:${current.path}`,
+            current.size,
+            current.lastModified
+          );
+          if (cancelled) return;
+          if (cached) {
+            setThumbUrl(cached);
+            return;
+          }
+        }
+        const file = await readEntryFile(current);
+        if (cancelled) return;
+        const tempUrl = URL.createObjectURL(file);
+        try {
+          const vid = document.createElement('video');
+          vid.muted = true;
+          vid.playsInline = true;
+          vid.preload = 'metadata';
+          vid.src = tempUrl;
+          await new Promise<void>((resolve, reject) => {
+            const timeout = window.setTimeout(() => reject(new Error('timeout')), 3500);
+            vid.onloadedmetadata = () => {
+              if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                setDurationSec(vid.duration);
+              }
+              vid.currentTime = Math.min(1.5, Math.max(0.1, (vid.duration || 2) * 0.15));
+            };
+            vid.onseeked = () => {
+              window.clearTimeout(timeout);
+              resolve();
+            };
+            vid.onerror = () => {
+              window.clearTimeout(timeout);
+              reject(new Error('video decode err'));
+            };
+          });
+          if (cancelled) return;
+          if (vid.videoWidth > 0 && vid.videoHeight > 0) {
+            const scale = Math.min(1, THUMB_MAX_DIM / Math.max(vid.videoWidth, vid.videoHeight));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(vid.videoWidth * scale));
+            canvas.height = Math.max(1, Math.round(vid.videoHeight * scale));
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+              const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+              setThumbUrl(dataUrl);
+              if (workspaceKey) {
+                void saveCachedThumbnail(
+                  workspaceKey,
+                  `vid:${current.path}`,
+                  current.size,
+                  current.lastModified,
+                  dataUrl
+                );
+              }
+            }
+          }
+        } finally {
+          URL.revokeObjectURL(tempUrl);
+        }
+      } catch {
+        // Fallback to icon
+      }
+    };
+
+    const observer = new IntersectionObserver(
+      (obsEntries) => {
+        if (obsEntries.some((oe) => oe.isIntersecting)) {
+          void loadVideoThumb();
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '120px' }
+    );
+    observer.observe(el);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [entry.path, entry.size, entry.lastModified, workspaceKey]);
+
+  return (
+    <div
+      ref={containerRef}
+      className={`relative ${compact ? 'mt-2 h-24' : 'mt-2.5 h-28'} w-full rounded-lg overflow-hidden bg-slate-900/90 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
+    >
+      {thumbUrl ? (
+        <img
+          src={thumbUrl}
+          alt={entry.name}
+          loading="lazy"
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <Film className="w-7 h-7 text-blue-400 opacity-75" />
+      )}
+      {durationSec !== null && durationSec > 0 && (
+        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono tabular-nums text-white">
+          {Math.floor(durationSec / 60)}:
+          {String(Math.floor(durationSec % 60)).padStart(2, '0')}
+        </span>
+      )}
+    </div>
+  );
+});
+
+const GridPdfThumbnail = memo(function GridPdfThumbnail({
+  entry,
+  workspaceKey,
+  compact,
+}: {
+  entry: LocalEntry;
+  workspaceKey?: string;
+  compact: boolean;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const entryRef = useRef(entry);
+  entryRef.current = entry;
+  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  const [pageCount, setPageCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    let cancelled = false;
+    let loaded = false;
+
+    const loadPdfThumb = async () => {
+      if (loaded) return;
+      loaded = true;
+      const current = entryRef.current;
+      try {
+        if (workspaceKey) {
+          const cached = await loadCachedThumbnail(
+            workspaceKey,
+            `pdf:${current.path}`,
+            current.size,
+            current.lastModified
+          );
+          if (cancelled) return;
+          if (cached) {
+            setThumbUrl(cached);
+            return;
+          }
+        }
+        const file = await readEntryFile(current);
+        if (cancelled) return;
+        const buf = await file.arrayBuffer();
+        if (cancelled) return;
+        const pdfjsLib = await import('pdfjs-dist');
+        pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+          'pdfjs-dist/build/pdf.worker.min.mjs',
+          import.meta.url
+        ).toString();
+        const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+        const cleanupPdf = () => {
+          void (pdf as unknown as { destroy?: () => Promise<void> }).destroy?.();
+        };
+        if (cancelled) {
+          cleanupPdf();
+          return;
+        }
+        setPageCount(pdf.numPages);
+        const page = await pdf.getPage(1);
+        const viewport = page.getViewport({ scale: 0.45 });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.floor(viewport.width));
+        canvas.height = Math.max(1, Math.floor(viewport.height));
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+          if (!cancelled) {
+            setThumbUrl(dataUrl);
+            if (workspaceKey) {
+              void saveCachedThumbnail(
+                workspaceKey,
+                `pdf:${current.path}`,
+                current.size,
+                current.lastModified,
+                dataUrl
+              );
+            }
+          }
+        }
+        cleanupPdf();
+      } catch {
+        // Fallback to icon
+      }
+    };
+
+    const observer = new IntersectionObserver(
+      (obsEntries) => {
+        if (obsEntries.some((oe) => oe.isIntersecting)) {
+          void loadPdfThumb();
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '120px' }
+    );
+    observer.observe(el);
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+    };
+  }, [entry.path, entry.size, entry.lastModified, workspaceKey]);
+
+  return (
+    <div
+      ref={containerRef}
+      className={`relative ${compact ? 'mt-2 h-24' : 'mt-2.5 h-28'} w-full rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
+    >
+      {thumbUrl ? (
+        <img
+          src={thumbUrl}
+          alt={entry.name}
+          loading="lazy"
+          className="w-full h-full object-contain bg-white"
+        />
+      ) : (
+        <FileTypeIcon
+          category={entry.category}
+          extension={entry.extension}
+          className="w-7 h-7 opacity-60"
+        />
+      )}
+      {pageCount !== null && pageCount > 0 && (
+        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-slate-900/80 text-[10px] font-mono tabular-nums text-white">
+          {pageCount} pág.
+        </span>
+      )}
+    </div>
+  );
+});
+
 const HOVER_PREVIEW_DELAY_MS = 280;
 const VIDEO_PREVIEW_MAX_SEC = 10;
 
@@ -943,13 +1208,29 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         </div>
       </div>
 
-      {isImgFile && (
+      {isImgFile && !isEncrypted && (
         <GridImageThumbnail
           entry={entry}
           workspaceKey={workspaceKey}
           compact={isCompact}
         />
       )}
+      {isVidFile && !isEncrypted && (
+        <GridVideoThumbnail
+          entry={entry}
+          workspaceKey={workspaceKey}
+          compact={isCompact}
+        />
+      )}
+      {entry.kind === 'file' &&
+        entry.extension.toLowerCase() === 'pdf' &&
+        !isEncrypted && (
+          <GridPdfThumbnail
+            entry={entry}
+            workspaceKey={workspaceKey}
+            compact={isCompact}
+          />
+        )}
 
       <div className={`${isCompact ? 'mt-2' : 'mt-2.5'} min-w-0`}>
         <div className="flex items-center gap-1.5 min-w-0">

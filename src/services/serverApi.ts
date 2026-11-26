@@ -443,3 +443,160 @@ export async function optimizeFileOnServer({
     optimizedSize,
   };
 }
+
+export interface VideoToolParams {
+  file: Blob;
+  fileName: string;
+  mode: 'gif' | 'mute';
+  startTime: number;
+  endTime: number;
+  signal?: AbortSignal;
+}
+
+export async function runVideoToolOnServer({
+  file,
+  fileName,
+  mode,
+  startTime,
+  endTime,
+  signal,
+}: VideoToolParams): Promise<{ blob: Blob; fileName: string; mimeType: string }> {
+  const formData = new FormData();
+  formData.append('file', file, fileName);
+  formData.append('mode', mode);
+  formData.append('startTime', String(startTime));
+  formData.append('endTime', String(endTime));
+
+  const res = await fetch('/api/media/video-tool', {
+    method: 'POST',
+    body: formData,
+    signal,
+  });
+
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(
+      payload.error || `Erro HTTP ${res.status} ao executar ferramenta de vídeo.`
+    );
+  }
+
+  const blob = await res.blob();
+  const base = fileName.replace(/\.[^.]+$/, '') || 'video';
+  const fallbackName =
+    mode === 'gif' ? `${base}_trecho.gif` : `${base}_mudo.mp4`;
+  const outName = parseFilenameFromDisposition(
+    res.headers.get('Content-Disposition'),
+    fallbackName
+  );
+  const mimeType =
+    res.headers.get('Content-Type') ||
+    (mode === 'gif' ? 'image/gif' : 'video/mp4');
+
+  return { blob, fileName: outName, mimeType };
+}
+
+export interface YouTubeVideoInfo {
+  videoId: string;
+  canonicalUrl: string;
+  title: string;
+  author: string;
+  thumbnailUrl: string;
+  durationSeconds: number;
+  suggestedFileName: string;
+}
+
+export async function fetchYouTubeVideoInfo(
+  url: string,
+  signal?: AbortSignal
+): Promise<YouTubeVideoInfo> {
+  const res = await fetch('/api/media/youtube-info', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+    signal,
+  });
+
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(
+      payload.error || `Erro HTTP ${res.status} ao consultar vídeo do YouTube.`
+    );
+  }
+
+  return (await res.json()) as YouTubeVideoInfo;
+}
+
+export interface YouTubeDownloadParams {
+  url: string;
+  format?: 'mp3' | 'mp4';
+  bitrate?: '128' | '192' | '320';
+  customFileName?: string;
+  startTime?: number;
+  endTime?: number;
+  normalizeAudio?: boolean;
+  signal?: AbortSignal;
+}
+
+export interface YouTubeDownloadResult {
+  blob: Blob;
+  fileName: string;
+  mimeType: string;
+  title: string;
+  author: string;
+}
+
+export async function downloadYouTubeMediaOnServer({
+  url,
+  format = 'mp3',
+  bitrate = '192',
+  customFileName,
+  startTime = 0,
+  endTime = 0,
+  normalizeAudio = false,
+  signal,
+}: YouTubeDownloadParams): Promise<YouTubeDownloadResult> {
+  const res = await fetch('/api/media/youtube-download', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      url,
+      format,
+      bitrate,
+      customFileName,
+      startTime,
+      endTime,
+      normalizeAudio,
+    }),
+    signal,
+  });
+
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(
+      payload.error ||
+        `Erro HTTP ${res.status} ao baixar e converter vídeo do YouTube.`
+    );
+  }
+
+  const blob = await res.blob();
+  const fallbackName = `${customFileName || 'YouTube_Audio'}.${format}`;
+  const outName = parseFilenameFromDisposition(
+    res.headers.get('Content-Disposition'),
+    fallbackName
+  );
+  const mimeType =
+    res.headers.get('Content-Type') ||
+    (format === 'mp3' ? 'audio/mpeg' : 'video/mp4');
+  const titleHeader = res.headers.get('X-Video-Title');
+  const authorHeader = res.headers.get('X-Video-Author');
+
+  return {
+    blob,
+    fileName: outName,
+    mimeType,
+    title: titleHeader ? decodeURIComponent(titleHeader) : outName,
+    author: authorHeader ? decodeURIComponent(authorHeader) : 'YouTube',
+  };
+}
+
+

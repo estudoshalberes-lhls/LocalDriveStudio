@@ -89,6 +89,7 @@ import {
 import {
   releaseUniversalVideoStream,
   requestUniversalVideoStream,
+  runVideoToolOnServer,
   type UniversalVideoStreamResult,
 } from '../../services/serverApi';
 import {
@@ -1131,7 +1132,13 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
 
     const runMediaConversionOrTrim = useCallback(
       async (
-        mode: 'full-mp3' | 'trim-mp3' | 'trim-wav' | 'trim-webm'
+        mode:
+          | 'full-mp3'
+          | 'trim-mp3'
+          | 'trim-wav'
+          | 'trim-webm'
+          | 'trim-gif'
+          | 'trim-mute'
       ) => {
         if (mediaExportBusy) return;
         const targetEntry =
@@ -1152,7 +1159,34 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           const start = isTrimmed ? Math.max(0, trimStartSec) : undefined;
           const end = isTrimmed && effectiveTrimEnd > 0 ? effectiveTrimEnd : undefined;
 
-          if (mode === 'trim-webm') {
+          if (mode === 'trim-gif' || mode === 'trim-mute') {
+            setMediaExportLabel(
+              mode === 'trim-gif'
+                ? 'Criando GIF animado do trecho no servidor...'
+                : 'Removendo faixa de áudio do vídeo no servidor...'
+            );
+            setMediaExportPct(35);
+            const res = await runVideoToolOnServer({
+              file,
+              fileName: targetEntry.name,
+              mode: mode === 'trim-gif' ? 'gif' : 'mute',
+              startTime: start ?? 0,
+              endTime: end && end > (start ?? 0) + 0.2 ? end : (duration || 10),
+              signal: controller.signal,
+            });
+            setMediaExportPct(94);
+            if (onSaveCompanionFile) {
+              await onSaveCompanionFile(res.fileName, res.blob, res.mimeType);
+              setMediaExportDoneMsg(
+                mode === 'trim-gif'
+                  ? `GIF animado salvo na pasta: ${res.fileName}`
+                  : `Vídeo sem áudio salvo na pasta: ${res.fileName}`
+              );
+            } else {
+              downloadBlobAsFile(res.blob, res.fileName, res.mimeType);
+              setMediaExportDoneMsg(`Arquivo baixado: ${res.fileName}`);
+            }
+          } else if (mode === 'trim-webm') {
             setMediaExportLabel('Recortando clipe de vídeo WebM...');
             const blob = await trimVideoToWebmBlob(
               file,
@@ -3955,6 +3989,24 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                           className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 font-medium"
                         >
                           Clipe .WebM
+                        </button>
+                        <button
+                          type="button"
+                          disabled={mediaExportBusy}
+                          onClick={() => void runMediaConversionOrTrim('trim-gif')}
+                          className="h-7 px-2.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 font-medium"
+                          title="Gerar GIF animado (.gif) do trecho selecionado (até 15s) direto na pasta"
+                        >
+                          Criar GIF (.gif)
+                        </button>
+                        <button
+                          type="button"
+                          disabled={mediaExportBusy}
+                          onClick={() => void runMediaConversionOrTrim('trim-mute')}
+                          className="h-7 px-2.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 font-medium"
+                          title="Remover faixa de áudio e salvar vídeo mudo (.mp4) na pasta"
+                        >
+                          Vídeo sem áudio (Mudo)
                         </button>
                       </div>
                     </div>

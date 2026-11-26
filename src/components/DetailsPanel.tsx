@@ -21,6 +21,7 @@ import {
   Info,
   Loader2,
   Lock,
+  Maximize2,
   Minimize2,
   Pencil,
   Plus,
@@ -73,16 +74,18 @@ const TAG_SWATCHES = [
 
 interface SheetQuickPreview {
   sheetNames: string[];
-  rows: string[][];
+  sheetsData: Record<string, string[][]>;
 }
 
 interface PdfQuickPreview {
   dataUrl: string;
   numPages: number;
+  pageNum: number;
 }
 
 interface DocxQuickPreview {
   excerpt: string;
+  paragraphs: string[];
   wordCount: number;
 }
 
@@ -207,6 +210,9 @@ export function DetailsPanel({
   onVerifyIntegrity,
 }: DetailsPanelProps) {
   const [activeTab, setActiveTab] = useState<DetailsTab>('details');
+  const [wideMode, setWideMode] = useState(false);
+  const [pdfPageNum, setPdfPageNum] = useState(1);
+  const [activeSheetName, setActiveSheetName] = useState<string>('');
   const [activityFilter, setActivityFilter] = useState<ActivityFilter>('all');
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [textPreview, setTextPreview] = useState<string | null>(null);
@@ -233,6 +239,8 @@ export function DetailsPanel({
 
   useEffect(() => {
     setNoteDraft(entryMeta?.note ?? '');
+    setPdfPageNum(1);
+    setActiveSheetName('');
   }, [entry.path, entryMeta?.note]);
 
   const ext = entry.extension.toLowerCase();
@@ -298,9 +306,12 @@ export function DetailsPanel({
           }).promise;
           try {
             if (cancelled) return;
-            const page = await proxy.getPage(1);
+            const safePage = Math.max(1, Math.min(proxy.numPages, pdfPageNum));
+            const page = await proxy.getPage(safePage);
             const base = page.getViewport({ scale: 1 });
-            const scale = Math.min(280 / base.width, 320 / base.height);
+            const targetW = wideMode ? 410 : 280;
+            const targetH = wideMode ? 480 : 320;
+            const scale = Math.min(targetW / base.width, targetH / base.height);
             const viewport = page.getViewport({ scale: Math.max(0.2, scale) });
             const canvas = document.createElement('canvas');
             canvas.width = Math.max(1, Math.floor(viewport.width));
@@ -313,6 +324,7 @@ export function DetailsPanel({
                 setPdfPreview({
                   dataUrl: canvas.toDataURL('image/png'),
                   numPages: proxy.numPages,
+                  pageNum: safePage,
                 });
               }
             }
@@ -328,8 +340,14 @@ export function DetailsPanel({
           if (cancelled) return;
           const clean = extracted.value.trim();
           const words = clean ? clean.split(/\s+/).length : 0;
+          const paragraphs = clean
+            .split(/\n+/)
+            .map((p) => p.trim())
+            .filter(Boolean)
+            .slice(0, 14);
           setDocxPreview({
-            excerpt: clean.slice(0, 900) || '(Documento sem texto)',
+            excerpt: clean.slice(0, 1400) || '(Documento sem texto)',
+            paragraphs,
             wordCount: words,
           });
         } else if (isSheet && entry.size <= 15 * 1024 * 1024) {
@@ -337,30 +355,35 @@ export function DetailsPanel({
           if (cancelled) return;
           const wb = XLSX.read(buffer, {
             type: 'array',
-            sheetRows: 8,
+            sheetRows: 12,
             cellHTML: false,
             cellStyles: false,
           });
           if (cancelled) return;
-          const firstName = wb.SheetNames[0];
-          const firstSheet = firstName ? wb.Sheets[firstName] : null;
-          const rawRows = firstSheet
-            ? XLSX.utils.sheet_to_json<unknown[]>(firstSheet, {
-                header: 1,
-                raw: false,
-              })
-            : [];
-          const previewRows = rawRows.slice(0, 7).map((r) =>
-            (Array.isArray(r) ? r : [])
-              .slice(0, 4)
-              .map((cell) =>
-                cell === null || cell === undefined ? '' : String(cell)
-              )
-          );
+          const sheetsData: Record<string, string[][]> = {};
+          for (const sName of wb.SheetNames.slice(0, 8)) {
+            const ws = wb.Sheets[sName];
+            const rawRows = ws
+              ? XLSX.utils.sheet_to_json<unknown[]>(ws, {
+                  header: 1,
+                  raw: false,
+                })
+              : [];
+            sheetsData[sName] = rawRows.slice(0, 10).map((r) =>
+              (Array.isArray(r) ? r : [])
+                .slice(0, 6)
+                .map((cell) =>
+                  cell === null || cell === undefined ? '' : String(cell)
+                )
+            );
+          }
           setSheetPreview({
             sheetNames: wb.SheetNames,
-            rows: previewRows,
+            sheetsData,
           });
+          setActiveSheetName((prev) =>
+            prev && wb.SheetNames.includes(prev) ? prev : wb.SheetNames[0] || ''
+          );
         }
       } catch {
         // Ignore quick preview errors gracefully
@@ -383,6 +406,8 @@ export function DetailsPanel({
     isSheet,
     isTextPreviewable,
     isVideo,
+    pdfPageNum,
+    wideMode,
     workspaceKey,
   ]);
 
@@ -471,7 +496,9 @@ export function DetailsPanel({
 
   return (
     <aside
-      className="w-80 shrink-0 border-l border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 flex flex-col min-h-0"
+      className={`${
+        wideMode ? 'w-96 xl:w-[460px]' : 'w-80'
+      } shrink-0 border-l border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 flex flex-col min-h-0 transition-[width] duration-150`}
       aria-label="Detalhes, pré-visualização e atividade"
     >
       {/* Header */}
@@ -516,6 +543,23 @@ export function DetailsPanel({
               </button>
             </div>
           )}
+          <button
+            type="button"
+            onClick={() => setWideMode((w) => !w)}
+            className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800"
+            title={
+              wideMode
+                ? 'Reduzir largura do leitor rápido'
+                : 'Expandir leitor rápido lado a lado'
+            }
+            aria-label="Alternar largura do painel"
+          >
+            {wideMode ? (
+              <Minimize2 className="w-3.5 h-3.5" />
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5" />
+            )}
+          </button>
           <button
             type="button"
             onClick={onClose}
@@ -719,54 +763,121 @@ export function DetailsPanel({
             <div className="p-2.5 bg-slate-100/70 dark:bg-slate-950/60 flex flex-col items-center gap-2">
               <img
                 src={pdfPreview.dataUrl}
-                alt={`Página 1 de ${entry.name}`}
-                className="max-h-52 w-auto rounded border border-slate-200 dark:border-slate-700 bg-white shadow-xs"
+                alt={`Página ${pdfPreview.pageNum} de ${entry.name}`}
+                className={`${
+                  wideMode ? 'max-h-80' : 'max-h-56'
+                } w-auto rounded border border-slate-200 dark:border-slate-700 bg-white shadow-xs`}
               />
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                Página 1 de {pdfPreview.numPages}
-              </span>
+              <div className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                <button
+                  type="button"
+                  disabled={pdfPreview.pageNum <= 1}
+                  onClick={() => setPdfPageNum((p) => Math.max(1, p - 1))}
+                  className="p-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+                  title="Página anterior"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <span>
+                  Página <strong>{pdfPreview.pageNum}</strong> de{' '}
+                  {pdfPreview.numPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={pdfPreview.pageNum >= pdfPreview.numPages}
+                  onClick={() =>
+                    setPdfPageNum((p) => Math.min(pdfPreview.numPages, p + 1))
+                  }
+                  className="p-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+                  title="Próxima página"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           ) : docxPreview ? (
             <div className="p-3 space-y-2">
-              <p className="text-[11px] leading-relaxed text-slate-700 dark:text-slate-300 max-h-48 overflow-hidden whitespace-pre-wrap break-words">
-                {docxPreview.excerpt}
-              </p>
+              <div
+                className={`${
+                  wideMode ? 'max-h-72' : 'max-h-48'
+                } overflow-y-auto space-y-1.5 pr-1 text-[11px] leading-relaxed text-slate-700 dark:text-slate-300`}
+              >
+                {docxPreview.paragraphs.length > 0 ? (
+                  docxPreview.paragraphs.map((para, idx) => (
+                    <p key={idx} className="break-words">
+                      {para}
+                    </p>
+                  ))
+                ) : (
+                  <p className="whitespace-pre-wrap break-words">
+                    {docxPreview.excerpt}
+                  </p>
+                )}
+              </div>
               <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 text-[10px] text-slate-400 tabular-nums">
                 Word (.docx) · ~{docxPreview.wordCount} palavras
               </div>
             </div>
           ) : sheetPreview ? (
             <div className="p-2.5 space-y-2">
-              <div className="overflow-hidden rounded border border-slate-200 dark:border-slate-800">
+              {sheetPreview.sheetNames.length > 1 && (
+                <div className="flex items-center gap-1 overflow-x-auto pb-1">
+                  {sheetPreview.sheetNames.slice(0, 8).map((sName) => {
+                    const active =
+                      (activeSheetName || sheetPreview.sheetNames[0]) === sName;
+                    return (
+                      <button
+                        key={sName}
+                        type="button"
+                        onClick={() => setActiveSheetName(sName)}
+                        className={`px-2 py-0.5 rounded text-[10px] font-medium whitespace-nowrap transition-colors ${
+                          active
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {sName}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <div className="overflow-x-auto rounded border border-slate-200 dark:border-slate-800">
                 <table className="w-full border-collapse text-[10px] font-mono">
                   <tbody>
-                    {sheetPreview.rows.length > 0 ? (
-                      sheetPreview.rows.map((r, rIdx) => (
-                        <tr
-                          key={rIdx}
-                          className={
-                            rIdx === 0
-                              ? 'bg-slate-100 dark:bg-slate-800 font-semibold'
-                              : 'border-t border-slate-100 dark:border-slate-800'
-                          }
-                        >
-                          {r.map((cell, cIdx) => (
-                            <td
-                              key={cIdx}
-                              className="px-1.5 py-1 truncate max-w-[68px] text-slate-700 dark:text-slate-300 border-r last:border-r-0 border-slate-200/70 dark:border-slate-800"
-                            >
-                              {cell || '—'}
-                            </td>
-                          ))}
+                    {(() => {
+                      const activeRows =
+                        sheetPreview.sheetsData[
+                          activeSheetName || sheetPreview.sheetNames[0]
+                        ] ?? [];
+                      return activeRows.length > 0 ? (
+                        activeRows.map((r, rIdx) => (
+                          <tr
+                            key={rIdx}
+                            className={
+                              rIdx === 0
+                                ? 'bg-slate-100 dark:bg-slate-800 font-semibold'
+                                : 'border-t border-slate-100 dark:border-slate-800'
+                            }
+                          >
+                            {r.map((cell, cIdx) => (
+                              <td
+                                key={cIdx}
+                                className="px-1.5 py-1 truncate max-w-[82px] text-slate-700 dark:text-slate-300 border-r last:border-r-0 border-slate-200/70 dark:border-slate-800"
+                              >
+                                {cell || '—'}
+                              </td>
+                            ))}
+                          </tr>
+                        ))
+                      ) : (
+                        <tr>
+                          <td className="p-3 text-center text-slate-400">
+                            Planilha vazia
+                          </td>
                         </tr>
-                      ))
-                    ) : (
-                      <tr>
-                        <td className="p-3 text-center text-slate-400">
-                          Planilha vazia
-                        </td>
-                      </tr>
-                    )}
+                      );
+                    })()}
                   </tbody>
                 </table>
               </div>

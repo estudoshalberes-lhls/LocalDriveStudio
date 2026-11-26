@@ -208,6 +208,11 @@ const SpatialCanvasModal = lazy(() =>
     default: m.SpatialCanvasModal,
   }))
 );
+const YouTubeToMp3Modal = lazy(() =>
+  import('./components/YouTubeToMp3Modal').then((m) => ({
+    default: m.YouTubeToMp3Modal,
+  }))
+);
 const DiskTreemapModal = lazy(() =>
   import('./components/DiskTreemapModal').then((m) => ({
     default: m.DiskTreemapModal,
@@ -525,6 +530,7 @@ export default function App() {
 
   // Active editor & dialogs
   const [openEntry, setOpenEntry] = useState<LocalEntry | null>(null);
+  const [openEditorTabs, setOpenEditorTabs] = useState<LocalEntry[]>([]);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
   const [creatingFileType, setCreatingFileType] = useState<NewFileType | null>(
@@ -571,6 +577,7 @@ export default function App() {
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [spatialBoardOpen, setSpatialBoardOpen] = useState(false);
   const [diskTreemapOpen, setDiskTreemapOpen] = useState(false);
+  const [youtubeMp3Open, setYoutubeMp3Open] = useState(false);
   const [pinnedFolders, setPinnedFolders] = useState<PinnedFolderShortcut[]>([]);
   const [mediaResumeMap, setMediaResumeMap] = useState<
     Record<string, MediaResumeRecord>
@@ -1904,6 +1911,15 @@ export default function App() {
       }
 
       setOpenEntry(resolvedEntry);
+      setOpenEditorTabs((prev) => {
+        const exists = prev.some((t) => t.path === resolvedEntry.path);
+        if (exists) {
+          return prev.map((t) =>
+            t.path === resolvedEntry.path ? resolvedEntry : t
+          );
+        }
+        return [...prev, resolvedEntry].slice(-12);
+      });
 
       const nextRecent: RecentFileMeta = {
         path: resolvedEntry.path,
@@ -2165,6 +2181,7 @@ export default function App() {
       }
       musicControls.removeTrackByPath(deletedPath);
       setVideoPip((prev) => (prev?.entry.path === deletedPath ? null : prev));
+      setOpenEditorTabs((prev) => prev.filter((t) => t.path !== deletedPath));
       if (openEntry?.path === deletedPath) {
         const fileSiblings = displayedEntries.filter((e) => e.kind === 'file');
         const idx = fileSiblings.findIndex((e) => e.path === deletedPath);
@@ -3325,6 +3342,65 @@ export default function App() {
       });
     }
   }, [addToast, createTask, rootHandle, updateTask]);
+
+  const handleCleanOldTrash = useCallback(
+    async (days: number) => {
+      if (!rootHandle) return;
+      const cutoff = Date.now() - days * 86_400_000;
+      const expired = trashItems.filter((item) => item.deletedAt < cutoff);
+      if (expired.length === 0) {
+        addToast({
+          type: 'info',
+          title: 'Nenhum item antigo encontrado',
+          description: `Não há itens na Lixeira com mais de ${days} dias.`,
+        });
+        return;
+      }
+      const { taskId } = createTask(
+        `Limpando ${expired.length} item(ns) > ${days} dias da Lixeira`,
+        false
+      );
+      let removed = 0;
+      for (const item of expired) {
+        try {
+          await permanentlyDeleteTrashEntry(rootHandle, item.id);
+          removed += 1;
+        } catch {
+          // continue cleaning remaining items
+        }
+      }
+      await refreshTrashItems(rootHandle);
+      updateTask(taskId, {
+        status: 'done',
+        progress: 100,
+        detail: `${removed} item(ns) removido(s)`,
+      });
+      addToast({
+        type: 'success',
+        title: 'Limpeza automática concluída',
+        description: `${removed} item(ns) com mais de ${days} dias foram excluídos definitivamente.`,
+      });
+    },
+    [addToast, createTask, refreshTrashItems, rootHandle, trashItems, updateTask]
+  );
+
+  const handlePreviewTrashItem = useCallback(
+    async (item: TrashItemMeta) => {
+      if (!rootHandle || item.kind !== 'file') return;
+      const trashFilePath = `.localdrive_trash/${item.id}/${item.originalName}`;
+      const entry = await resolveFileByPath(rootHandle, trashFilePath);
+      if (!entry) {
+        addToast({
+          type: 'error',
+          title: 'Arquivo não encontrado na Lixeira',
+          description: `"${item.originalName}" não pôde ser localizado em .localdrive_trash.`,
+        });
+        return;
+      }
+      void handleOpenEntry(entry);
+    },
+    [addToast, handleOpenEntry, rootHandle]
+  );
 
   const handleExecuteUndo = useCallback(async () => {
     if (!rootHandle || !undoOp || undoBusy) return;
@@ -6490,6 +6566,58 @@ export default function App() {
           }}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onOpenYouTubeMp3={() => setYoutubeMp3Open(true)}
+          onQuickSearchChip={(chip) => {
+            setActiveSection('drive');
+            setActiveTagId(null);
+            setActiveSmartFolderId(null);
+            if (chip === 'today') {
+              setActiveFilter('all');
+              setAdvancedFilters({
+                sizeRange: 'any',
+                dateRange: 'today',
+                extension: '',
+                tagIds: [],
+                tagMatchMode: 'any',
+              });
+            } else if (chip === 'large_videos') {
+              setActiveFilter('media');
+              setAdvancedFilters({
+                sizeRange: 'large',
+                dateRange: 'any',
+                extension: 'mp4',
+                tagIds: [],
+                tagMatchMode: 'any',
+              });
+            } else if (chip === 'pdf') {
+              setActiveFilter('pdf');
+              setAdvancedFilters(DEFAULT_ADVANCED_FILTERS);
+            } else if (chip === 'docx') {
+              setActiveFilter('document');
+              setAdvancedFilters(DEFAULT_ADVANCED_FILTERS);
+            } else if (chip === 'sheets') {
+              setActiveFilter('spreadsheet');
+              setAdvancedFilters(DEFAULT_ADVANCED_FILTERS);
+            } else if (chip === 'images') {
+              setActiveFilter('media');
+              setAdvancedFilters({
+                sizeRange: 'any',
+                dateRange: 'any',
+                extension: 'png',
+                tagIds: [],
+                tagMatchMode: 'any',
+              });
+            } else if (chip === 'audio') {
+              setActiveFilter('media');
+              setAdvancedFilters({
+                sizeRange: 'any',
+                dateRange: 'any',
+                extension: 'mp3',
+                tagIds: [],
+                tagMatchMode: 'any',
+              });
+            }
+          }}
         />
 
         <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
@@ -6577,6 +6705,8 @@ export default function App() {
             onRestoreTrashItem={(item) => void handleRestoreTrashItem(item)}
             onPermanentDeleteTrashItem={(item) => void handlePermanentDeleteTrashItem(item)}
             onEmptyTrash={() => void handleEmptyTrash()}
+            onCleanOldTrash={(days) => void handleCleanOldTrash(days)}
+            onPreviewTrashItem={(item) => void handlePreviewTrashItem(item)}
             tabs={rootName ? tabs : []}
             activeTabId={activeTabId}
             onSelectTab={handleSelectTab}
@@ -6643,6 +6773,7 @@ export default function App() {
             onOpenCalendarTimeline={() => setCalendarOpen(true)}
             onOpenSpatialBoard={() => setSpatialBoardOpen(true)}
             onOpenDiskTreemap={() => setDiskTreemapOpen(true)}
+            onOpenYouTubeMp3={() => setYoutubeMp3Open(true)}
             pinnedFolderPaths={pinnedFolderPathSet}
             onTogglePinFolder={handleTogglePinFolder}
           />
@@ -6729,6 +6860,19 @@ export default function App() {
       {openEntry && (
         <EditorModal
           entry={openEntry}
+          openTabs={openEditorTabs}
+          onCloseTabEntry={(tabPath) => {
+            setOpenEditorTabs((prev) => {
+              const next = prev.filter((t) => t.path !== tabPath);
+              if (openEntry.path === tabPath) {
+                const nextActive = next[next.length - 1] ?? null;
+                setOpenHistoryOnMount(false);
+                setMediaLaunchOpts({});
+                setOpenEntry(nextActive);
+              }
+              return next;
+            });
+          }}
           siblings={displayedEntries.filter((e) => e.kind === 'file')}
           initialShowHistory={openHistoryOnMount}
           onNavigateEntry={(next, opts) => {
@@ -7118,6 +7262,32 @@ export default function App() {
               handleSelectPinnedFolder(folderPath);
             }}
             onDeleteEntry={handleDeleteEntryRequest}
+          />
+        </Suspense>
+      )}
+
+      {/* YouTube -> MP3 / MP4 Direct Folder Downloader & Converter */}
+      {youtubeMp3Open && (
+        <Suspense fallback={null}>
+          <YouTubeToMp3Modal
+            rootName={rootName}
+            currentPath={currentPath}
+            availableFolders={allFolderPaths}
+            canWriteDirectly={Boolean(rootHandle && permissionMode === 'granted')}
+            onSaveToFolder={async (fileName, data, mimeType, targetDirPath) => {
+              await handleSaveCompanionFile(
+                fileName,
+                data,
+                mimeType,
+                targetDirPath
+              );
+              addToast({
+                type: 'success',
+                title: 'Arquivo do YouTube salvo na pasta!',
+                description: `"${fileName}" foi gravado em /${targetDirPath || rootName || 'Raiz'}.`,
+              });
+            }}
+            onClose={() => setYoutubeMp3Open(false)}
           />
         </Suspense>
       )}

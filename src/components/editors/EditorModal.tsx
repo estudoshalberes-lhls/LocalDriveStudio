@@ -85,6 +85,8 @@ const FontViewer = lazy(() =>
 
 interface EditorModalProps {
   entry: LocalEntry;
+  openTabs?: LocalEntry[];
+  onCloseTabEntry?: (path: string) => void;
   siblings?: LocalEntry[];
   initialShowHistory?: boolean;
   onNavigateEntry?: (entry: LocalEntry, opts?: { autoPlay?: boolean }) => void;
@@ -139,6 +141,8 @@ const EDITABLE_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
 
 export function EditorModal({
   entry,
+  openTabs,
+  onCloseTabEntry,
   siblings,
   initialShowHistory = false,
   onNavigateEntry,
@@ -636,6 +640,19 @@ export function EditorModal({
     [currentSiblingIndex, entry.path, isDirty, onNavigateEntry, siblings]
   );
 
+  const requestSwitchTab = useCallback(
+    (target: LocalEntry) => {
+      if (!onNavigateEntry || target.path === entry.path) return;
+      if (isDirty) {
+        pendingNavEntryRef.current = target;
+        setShowUnsavedConfirm(true);
+        return;
+      }
+      onNavigateEntry(target);
+    },
+    [entry.path, isDirty, onNavigateEntry]
+  );
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -723,6 +740,58 @@ export function EditorModal({
       aria-modal="true"
       aria-label={`Editor de ${entry.name}`}
     >
+      {/* Multi-file open tabs bar */}
+      {openTabs && openTabs.length > 1 && (
+        <div className="flex items-center gap-1 px-3 pt-1.5 bg-slate-100 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar shrink-0">
+          {openTabs.map((tab) => {
+            const isActive = tab.path === entry.path;
+            return (
+              <div
+                key={tab.path}
+                className={`group inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-t-lg border-t border-x text-xs font-medium transition-colors shrink-0 max-w-[220px] ${
+                  isActive
+                    ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-blue-600 dark:text-blue-400 shadow-2xs'
+                    : 'bg-slate-200/60 dark:bg-slate-900/40 border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800/70'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => requestSwitchTab(tab)}
+                  className="flex items-center gap-1.5 truncate text-left flex-1 min-w-0"
+                  title={tab.path}
+                >
+                  <span className="truncate">{tab.name}</span>
+                  {isActive && isDirty && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+                      title="Alterações não salvas"
+                    />
+                  )}
+                </button>
+                {onCloseTabEntry && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (isActive && isDirty) {
+                        requestClose();
+                        return;
+                      }
+                      onCloseTabEntry(tab.path);
+                    }}
+                    className="p-0.5 rounded hover:bg-slate-300/70 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors shrink-0"
+                    title="Fechar guia"
+                    aria-label={`Fechar guia ${tab.name}`}
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {/* Top editor header */}
       <header className="flex items-center justify-between gap-4 px-4 sm:px-6 h-14 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
         <div className="flex items-center gap-3 min-w-0">

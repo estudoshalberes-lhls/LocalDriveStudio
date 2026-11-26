@@ -984,6 +984,8 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
     // Extract / split & batch PNG export
     const [showExtractPanel, setShowExtractPanel] = useState(false);
+    const [splitMode, setSplitMode] = useState<'range' | 'every_n'>('range');
+    const [splitChunkSize, setSplitChunkSize] = useState(1);
     const [extractRange, setExtractRange] = useState('1');
     const [extracting, setExtracting] = useState(false);
     const [exportingPng, setExportingPng] = useState(false);
@@ -1876,6 +1878,41 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
           err instanceof Error
             ? `Erro ao extrair páginas: ${err.message}`
             : 'Falha ao gerar PDF extraído.'
+        );
+      } finally {
+        setExtracting(false);
+      }
+    };
+
+    const handleSplitEveryNPages = async () => {
+      const chunk = Math.max(1, Math.min(pages.length, Math.floor(splitChunkSize) || 1));
+      setExtracting(true);
+      try {
+        const base = entry.name.replace(/\.pdf$/i, '');
+        let partNum = 1;
+        for (let i = 0; i < pages.length; i += chunk) {
+          const subset = pages.slice(i, i + chunk);
+          const bytes = await buildPdfBytesForPages(subset);
+          const startPage = i + 1;
+          const endPage = Math.min(pages.length, i + chunk);
+          const tag =
+            startPage === endPage
+              ? `pag_${String(startPage).padStart(2, '0')}`
+              : `pags_${String(startPage).padStart(2, '0')}-${String(endPage).padStart(2, '0')}`;
+          const outName = `${base}_parte_${String(partNum).padStart(2, '0')}_${tag}.pdf`;
+          if (onSaveCompanionFile) {
+            await onSaveCompanionFile(outName, bytes, 'application/pdf');
+          } else {
+            downloadBlobAsFile(bytes, outName, 'application/pdf');
+          }
+          partNum++;
+        }
+        setShowExtractPanel(false);
+      } catch (err) {
+        onError(
+          err instanceof Error
+            ? `Erro ao dividir PDF em partes: ${err.message}`
+            : 'Falha ao dividir PDF em múltiplos arquivos.'
         );
       } finally {
         setExtracting(false);
@@ -3452,30 +3489,93 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
           <>
             {/* Extract / Split Pages Bar */}
             {showExtractPanel && (
-              <div className="flex flex-wrap items-center gap-3 px-4 py-2 bg-blue-50/80 dark:bg-blue-950/40 border-b border-blue-200 dark:border-blue-900 text-xs shrink-0">
-                <span className="font-medium text-blue-900 dark:text-blue-200">
-                  Extrair páginas para novo PDF:
-                </span>
-                <input
-                  type="text"
-                  value={extractRange}
-                  onChange={(e) => setExtractRange(e.target.value)}
-                  placeholder={`Ex: 1-2, ${pages.length}`}
-                  className="w-44 px-2.5 py-1 rounded border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono"
-                />
-                <span className="text-slate-500 dark:text-slate-400 tabular-nums">
-                  ({parsePageRangeInput(extractRange, pages.length).length} de{' '}
-                  {pages.length} págs.)
-                </span>
-                <button
-                  type="button"
-                  disabled={extracting}
-                  onClick={() => void handleExtractPages()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium disabled:opacity-50"
-                >
-                  {extracting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>Criar PDF extraído</span>
-                </button>
+              <div className="flex flex-wrap items-center gap-2.5 px-4 py-2 bg-blue-50/80 dark:bg-blue-950/40 border-b border-blue-200 dark:border-blue-900 text-xs shrink-0">
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800">
+                  <button
+                    type="button"
+                    onClick={() => setSplitMode('range')}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                      splitMode === 'range'
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    Extrair intervalo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSplitMode('every_n')}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                      splitMode === 'every_n'
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    Dividir em vários PDFs
+                  </button>
+                </div>
+
+                {splitMode === 'range' ? (
+                  <>
+                    <input
+                      type="text"
+                      value={extractRange}
+                      onChange={(e) => setExtractRange(e.target.value)}
+                      placeholder={`Ex: 1-2, ${pages.length}`}
+                      className="w-40 px-2.5 py-1 rounded border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono"
+                    />
+                    <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                      ({parsePageRangeInput(extractRange, pages.length).length} de{' '}
+                      {pages.length} págs.)
+                    </span>
+                    <button
+                      type="button"
+                      disabled={extracting}
+                      onClick={() => void handleExtractPages()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium disabled:opacity-50"
+                    >
+                      {extracting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>Criar PDF extraído</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-blue-900 dark:text-blue-200 font-medium">
+                      Separar a cada:
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={Math.max(1, pages.length)}
+                      value={splitChunkSize}
+                      onChange={(e) =>
+                        setSplitChunkSize(
+                          Math.max(1, Math.min(pages.length, Number(e.target.value) || 1))
+                        )
+                      }
+                      className="w-16 px-2 py-1 rounded border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono text-center"
+                    />
+                    <span className="text-slate-600 dark:text-slate-300 tabular-nums">
+                      pág(s) → gera{' '}
+                      <strong>
+                        {Math.ceil(pages.length / Math.max(1, splitChunkSize))}
+                      </strong>{' '}
+                      arquivos PDF na pasta
+                    </span>
+                    <button
+                      type="button"
+                      disabled={extracting}
+                      onClick={() => void handleSplitEveryNPages()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium disabled:opacity-50"
+                    >
+                      {extracting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>
+                        Dividir em {Math.ceil(pages.length / Math.max(1, splitChunkSize))} PDFs
+                      </span>
+                    </button>
+                  </>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setShowExtractPanel(false)}

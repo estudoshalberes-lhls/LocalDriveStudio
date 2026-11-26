@@ -34,9 +34,15 @@ import {
   AlignRight,
   Bold,
   BookOpen,
+  Calendar,
+  CaseSensitive,
+  CheckSquare,
   FileCode2,
   FileDown,
   FileText,
+  Heading1,
+  Heading2,
+  Heading3,
   Highlighter,
   ImagePlus,
   IndentDecrease,
@@ -48,20 +54,25 @@ import {
   ListTree,
   Loader2,
   Minus,
+  Moon,
   Palette,
   PanelTop,
   Pilcrow,
   Plus,
   Printer,
+  Quote,
   Redo2,
   RemoveFormatting,
   Replace,
   Search,
   SeparatorHorizontal,
   SlidersHorizontal,
+  Sparkles,
   Strikethrough,
+  Sun,
   Table2,
   Trash2,
+  Type,
   Underline,
   Undo2,
   X,
@@ -72,6 +83,110 @@ import {
 } from '../../services/fileSystem';
 import { sanitizeDocxHtml } from '../../utils/fileHelpers';
 import type { BaseEditorProps, EditorHandle } from './types';
+
+type PaperTheme = 'white' | 'sepia' | 'night';
+
+interface SlashCommandItem {
+  id: string;
+  label: string;
+  shortcut: string;
+  keywords: string;
+  category: 'Títulos & Blocos' | 'Listas' | 'Inserir';
+}
+
+const SLASH_COMMANDS: SlashCommandItem[] = [
+  {
+    id: 'h1',
+    label: 'Título 1',
+    shortcut: '# ',
+    keywords: 'titulo 1 h1 cabecalho grande',
+    category: 'Títulos & Blocos',
+  },
+  {
+    id: 'h2',
+    label: 'Título 2',
+    shortcut: '## ',
+    keywords: 'titulo 2 h2 subtitulo secao',
+    category: 'Títulos & Blocos',
+  },
+  {
+    id: 'h3',
+    label: 'Título 3',
+    shortcut: '### ',
+    keywords: 'titulo 3 h3 topico',
+    category: 'Títulos & Blocos',
+  },
+  {
+    id: 'p',
+    label: 'Parágrafo normal',
+    shortcut: 'Texto',
+    keywords: 'paragrafo texto normal corpo',
+    category: 'Títulos & Blocos',
+  },
+  {
+    id: 'quote',
+    label: 'Citação destacada',
+    shortcut: '> ',
+    keywords: 'citacao bloco quote destaque',
+    category: 'Títulos & Blocos',
+  },
+  {
+    id: 'callout',
+    label: 'Caixa de destaque (Nota / Aviso)',
+    shortcut: '! ',
+    keywords: 'caixa destaque nota aviso callout',
+    category: 'Títulos & Blocos',
+  },
+  {
+    id: 'ul',
+    label: 'Lista com marcadores',
+    shortcut: '- ',
+    keywords: 'lista marcadores bullets',
+    category: 'Listas',
+  },
+  {
+    id: 'ol',
+    label: 'Lista numerada',
+    shortcut: '1. ',
+    keywords: 'lista numerada ordenada',
+    category: 'Listas',
+  },
+  {
+    id: 'checklist',
+    label: 'Item de tarefa (Checklist)',
+    shortcut: '[] ',
+    keywords: 'tarefa checklist todo caixa',
+    category: 'Listas',
+  },
+  {
+    id: 'table3x3',
+    label: 'Tabela 3 × 3',
+    shortcut: '3×3',
+    keywords: 'tabela grade colunas linhas',
+    category: 'Inserir',
+  },
+  {
+    id: 'divider',
+    label: 'Linha divisória horizontal',
+    shortcut: '---',
+    keywords: 'linha divisoria separador hr',
+    category: 'Inserir',
+  },
+  {
+    id: 'pagebreak',
+    label: 'Quebra de página A4',
+    shortcut: '===',
+    keywords: 'quebra pagina nova folha a4',
+    category: 'Inserir',
+  },
+  {
+    id: 'date',
+    label: 'Data de hoje por extenso',
+    shortcut: 'Hoje',
+    keywords: 'data hoje calendario',
+    category: 'Inserir',
+  },
+];
 
 interface InlineStyle {
   bold?: boolean;
@@ -1215,6 +1330,26 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const [linkLabel, setLinkLabel] = useState('');
     const [fmt, setFmt] = useState<ActiveFormattingState>(DEFAULT_ACTIVE_FMT);
 
+    // Elite Word Authoring Studio states
+    const canvasScrollRef = useRef<HTMLDivElement>(null);
+    const [paperTheme, setPaperTheme] = useState<PaperTheme>('white');
+    const [typewriterMode, setTypewriterMode] = useState(false);
+    const [smartTypography, setSmartTypography] = useState(true);
+    const [currentPageNum, setCurrentPageNum] = useState(1);
+    const [totalPagesCount, setTotalPagesCount] = useState(1);
+    const [bubbleMenu, setBubbleMenu] = useState<{
+      visible: boolean;
+      top: number;
+      left: number;
+    }>({ visible: false, top: 0, left: 0 });
+    const [slashMenu, setSlashMenu] = useState<{
+      open: boolean;
+      query: string;
+      selectedIndex: number;
+      top: number;
+      left: number;
+    }>({ open: false, query: '', selectedIndex: 0, top: 0, left: 0 });
+
     const updateDocumentStats = useCallback(() => {
       const root = editorRef.current;
       if (!root) return;
@@ -1239,6 +1374,9 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         })
         .filter((item) => item.text.length > 0);
       setOutline(nextOutline);
+      const breakCount = root.querySelectorAll('hr[data-page-break="true"]').length;
+      const heightPages = Math.max(1, Math.ceil(root.scrollHeight / 960));
+      setTotalPagesCount(Math.max(heightPages, breakCount + 1));
     }, []);
 
     const syncFormattingState = useCallback(() => {
@@ -1318,6 +1456,32 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         firstLineIndent,
         inTable: Boolean(el.closest('table')),
       });
+
+      // Update current A4 page number based on caret vertical position
+      const range = sel.getRangeAt(0);
+      const rect = range.getBoundingClientRect();
+      const rootRect = root.getBoundingClientRect();
+      if (rect.height > 0 || rect.top > 0) {
+        const relY = Math.max(0, rect.top - rootRect.top);
+        setCurrentPageNum(Math.max(1, Math.floor(relY / 960) + 1));
+      }
+
+      // Floating Selection Bubble Toolbar positioning
+      if (!sel.isCollapsed && sel.toString().trim().length > 0) {
+        const selRect = range.getBoundingClientRect();
+        if (selRect.width > 0) {
+          setBubbleMenu({
+            visible: true,
+            top: Math.max(56, selRect.top - 46),
+            left: Math.min(
+              window.innerWidth - 220,
+              Math.max(200, selRect.left + selRect.width / 2)
+            ),
+          });
+        }
+      } else {
+        setBubbleMenu((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      }
     }, []);
 
     // Track live selection changes inside the editor
@@ -1658,15 +1822,212 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       );
     }, [execCommand, restoreSavedSelection]);
 
-    // Rock-solid keyboard handling for paragraphs, Tab indentation, tables, page breaks, and Enter inside quotes
+    const cycleSelectedTextCase = useCallback(() => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) return;
+      const text = sel.toString();
+      if (!text.trim()) return;
+      let next = text.toUpperCase();
+      if (text === text.toUpperCase()) {
+        next = text.toLowerCase();
+      } else if (text === text.toLowerCase()) {
+        next = text.replace(/\b\w/g, (c) => c.toUpperCase());
+      }
+      execCommand('insertText', next);
+    }, [execCommand]);
+
+    const insertChecklistParagraph = useCallback(() => {
+      restoreSavedSelection();
+      execCommand('insertHTML', '<p data-checklist="true">☐ </p>');
+    }, [execCommand, restoreSavedSelection]);
+
+    const insertTodayDateText = useCallback(() => {
+      restoreSavedSelection();
+      const formatted = new Date().toLocaleDateString('pt-BR', {
+        day: '2-digit',
+        month: 'long',
+        year: 'numeric',
+      });
+      execCommand('insertText', formatted);
+    }, [execCommand, restoreSavedSelection]);
+
+    const filteredSlashCommands = SLASH_COMMANDS.filter((item) => {
+      const q = slashMenu.query.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        item.label.toLowerCase().includes(q) ||
+        item.keywords.toLowerCase().includes(q) ||
+        item.shortcut.toLowerCase().includes(q)
+      );
+    });
+
+    const executeSlashCommand = useCallback(
+      (cmdId: SlashCommandItem['id']) => {
+        const root = editorRef.current;
+        if (!root) return;
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0) {
+          const anchor = sel.anchorNode;
+          const block = (
+            anchor?.nodeType === Node.ELEMENT_NODE
+              ? (anchor as HTMLElement)
+              : anchor?.parentElement
+          )?.closest('p,h1,h2,h3,h4,blockquote,li,div') as HTMLElement | null;
+          if (block && block !== root) {
+            const txt = block.textContent ?? '';
+            const slashIdx = txt.lastIndexOf('/');
+            if (slashIdx !== -1) {
+              block.textContent = txt.slice(0, slashIdx);
+              if (!block.textContent) {
+                block.innerHTML = '<br>';
+              }
+              const r = document.createRange();
+              r.selectNodeContents(block);
+              r.collapse(false);
+              sel.removeAllRanges();
+              sel.addRange(r);
+            }
+          }
+        }
+        setSlashMenu((prev) => ({ ...prev, open: false, query: '' }));
+
+        switch (cmdId) {
+          case 'h1':
+            execCommand('formatBlock', 'H1');
+            break;
+          case 'h2':
+            execCommand('formatBlock', 'H2');
+            break;
+          case 'h3':
+            execCommand('formatBlock', 'H3');
+            break;
+          case 'p':
+            execCommand('formatBlock', 'P');
+            break;
+          case 'ul':
+            execCommand('insertUnorderedList');
+            break;
+          case 'ol':
+            execCommand('insertOrderedList');
+            break;
+          case 'checklist':
+            execCommand('insertText', '☐ ');
+            break;
+          case 'quote':
+            execCommand('formatBlock', 'BLOCKQUOTE');
+            break;
+          case 'table':
+            execCommand(
+              'insertHTML',
+              '<table><thead><tr><th>Coluna 1</th><th>Coluna 2</th><th>Coluna 3</th></tr></thead><tbody><tr><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr><tr><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr></tbody></table><p><br></p>'
+            );
+            break;
+          case 'divider':
+            execCommand('insertHorizontalRule');
+            break;
+          case 'pagebreak':
+            insertPageBreak();
+            break;
+          case 'date': {
+            const formatted = new Date().toLocaleDateString('pt-BR', {
+              day: '2-digit',
+              month: 'long',
+              year: 'numeric',
+            });
+            execCommand('insertText', formatted);
+            break;
+          }
+        }
+      },
+      [execCommand, insertPageBreak]
+    );
+
+    // Rock-solid keyboard handling for Slash Menu, Markdown shortcuts, Tab indentation, tables, page breaks, and quotes
     const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
       const root = editorRef.current;
       if (!root) return;
+
+      // Navigate Slash Command Menu with ArrowUp / ArrowDown / Enter / Escape
+      if (slashMenu.open && filteredSlashCommands.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setSlashMenu((prev) => ({
+            ...prev,
+            selectedIndex: (prev.selectedIndex + 1) % filteredSlashCommands.length,
+          }));
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setSlashMenu((prev) => ({
+            ...prev,
+            selectedIndex:
+              (prev.selectedIndex - 1 + filteredSlashCommands.length) %
+              filteredSlashCommands.length,
+          }));
+          return;
+        }
+        if (e.key === 'Enter' || e.key === 'Tab') {
+          e.preventDefault();
+          const chosen =
+            filteredSlashCommands[slashMenu.selectedIndex] ??
+            filteredSlashCommands[0];
+          if (chosen) {
+            executeSlashCommand(chosen.id);
+          }
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setSlashMenu((prev) => ({ ...prev, open: false, query: '' }));
+          return;
+        }
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
         insertPageBreak();
         return;
+      }
+
+      // Live Markdown block auto-formatting on Space (#, ##, ###, >, -, *, 1., [])
+      if (e.key === ' ' && !e.ctrlKey && !e.metaKey) {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0 && sel.isCollapsed) {
+          const anchor = sel.anchorNode;
+          const block = (
+            anchor?.nodeType === Node.ELEMENT_NODE
+              ? (anchor as HTMLElement)
+              : anchor?.parentElement
+          )?.closest('p,div') as HTMLElement | null;
+          if (block && block !== root) {
+            const rawPrefix = (block.textContent ?? '').replace(/\u00a0/g, ' ');
+            const markdownMap: Record<string, () => void> = {
+              '#': () => execCommand('formatBlock', 'H1'),
+              '##': () => execCommand('formatBlock', 'H2'),
+              '###': () => execCommand('formatBlock', 'H3'),
+              '>': () => execCommand('formatBlock', 'BLOCKQUOTE'),
+              '-': () => execCommand('insertUnorderedList'),
+              '*': () => execCommand('insertUnorderedList'),
+              '1.': () => execCommand('insertOrderedList'),
+              '[]': () => execCommand('insertText', '☐ '),
+              '[ ]': () => execCommand('insertText', '☐ '),
+              '[x]': () => execCommand('insertText', '☑ '),
+            };
+            const action = markdownMap[rawPrefix];
+            if (action) {
+              e.preventDefault();
+              block.innerHTML = '<br>';
+              const r = document.createRange();
+              r.selectNodeContents(block);
+              r.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(r);
+              action();
+              return;
+            }
+          }
+        }
       }
 
       // Tab / Shift+Tab: indent paragraph (1.25cm ABNT/Docs), indent list item, or move between table cells
@@ -1753,9 +2114,160 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         if (quote && !(quote.textContent ?? '').trim()) {
           e.preventDefault();
           execCommand('formatBlock', 'P');
+          return;
+        }
+
+        // Convert --- + Enter to horizontal divider, === + Enter to A4 Page Break, and auto-continue ☐ checklist lines
+        const block = anchorEl?.closest('p,div') as HTMLElement | null;
+        if (block && block !== root) {
+          const trimmed = (block.textContent ?? '').trim();
+          if (trimmed === '---') {
+            e.preventDefault();
+            block.innerHTML = '<br>';
+            execCommand('insertHorizontalRule');
+            return;
+          }
+          if (trimmed === '===') {
+            e.preventDefault();
+            block.innerHTML = '<br>';
+            insertPageBreak();
+            return;
+          }
+          if (trimmed === '☐' || trimmed === '☑') {
+            e.preventDefault();
+            block.innerHTML = '<br>';
+            return;
+          }
+          if (trimmed.startsWith('☐ ') || trimmed.startsWith('☑ ')) {
+            e.preventDefault();
+            execCommand('insertParagraph');
+            execCommand('insertText', '☐ ');
+            return;
+          }
         }
       }
     };
+
+    const handleEditorInput = useCallback(() => {
+      const root = editorRef.current;
+      if (!root) return;
+      ensureParagraphWrapper(root);
+
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && sel.isCollapsed) {
+        const range = sel.getRangeAt(0);
+        const node = range.startContainer;
+
+        // Smart typography replacements (-- -> —, ... -> …, -> -> →, <- -> ←, (c) -> ©, (r) -> ®, (tm) -> ™)
+        if (smartTypography && node.nodeType === Node.TEXT_NODE) {
+          const text = node.nodeValue ?? '';
+          const offset = range.startOffset;
+          const before = text.slice(0, offset);
+          const after = text.slice(offset);
+          const rules: Array<[RegExp, string]> = [
+            [/--$/, '—'],
+            [/\.\.\.$/, '…'],
+            [/->$/, '→'],
+            [/<-$/, '←'],
+            [/\(c\)$/i, '©'],
+            [/\(r\)$/i, '®'],
+            [/\(tm\)$/i, '™'],
+          ];
+          for (const [regex, replacement] of rules) {
+            if (regex.test(before)) {
+              const updatedBefore = before.replace(regex, replacement);
+              node.nodeValue = updatedBefore + after;
+              const nextRange = document.createRange();
+              nextRange.setStart(node, updatedBefore.length);
+              nextRange.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(nextRange);
+              break;
+            }
+          }
+        }
+
+        // Detect Slash Command trigger (`/`) at start of line
+        const anchorEl =
+          node.nodeType === Node.ELEMENT_NODE
+            ? (node as HTMLElement)
+            : node.parentElement;
+        const block = anchorEl?.closest('p,div') as HTMLElement | null;
+        if (block && block !== root) {
+          const lineText = (block.textContent ?? '').trim();
+          if (/^\/[a-zA-Z0-9À-ÿ-]*$/.test(lineText)) {
+            const rect = range.getBoundingClientRect();
+            setSlashMenu({
+              open: true,
+              query: lineText.slice(1),
+              selectedIndex: 0,
+              top: Math.min(window.innerHeight - 280, Math.max(80, rect.bottom + 8)),
+              left: Math.min(window.innerWidth - 280, Math.max(24, rect.left)),
+            });
+          } else if (slashMenu.open) {
+            setSlashMenu((prev) => ({ ...prev, open: false, query: '' }));
+          }
+        } else if (slashMenu.open) {
+          setSlashMenu((prev) => ({ ...prev, open: false, query: '' }));
+        }
+
+        // Typewriter mode: smoothly keep active caret line vertically centered
+        if (typewriterMode && canvasScrollRef.current) {
+          const caretRect = range.getBoundingClientRect();
+          const container = canvasScrollRef.current;
+          const containerRect = container.getBoundingClientRect();
+          if (caretRect.top > 0) {
+            const targetCenter = containerRect.top + containerRect.height * 0.45;
+            const delta = caretRect.top - targetCenter;
+            if (Math.abs(delta) > 28) {
+              container.scrollBy({ top: delta, behavior: 'smooth' });
+            }
+          }
+        }
+      }
+
+      onDirtyChange(true);
+      updateDocumentStats();
+    }, [
+      onDirtyChange,
+      slashMenu.open,
+      smartTypography,
+      typewriterMode,
+      updateDocumentStats,
+    ]);
+
+    // Click inside editor toggles interactive checklist boxes (☐ <-> ☑)
+    const handleEditorClick = useCallback(
+      (e: React.MouseEvent<HTMLDivElement>) => {
+        const root = editorRef.current;
+        if (!root) return;
+        const target = e.target as HTMLElement;
+        const block = target.closest('p,li,div') as HTMLElement | null;
+        if (!block || !root.contains(block)) return;
+        const text = block.textContent ?? '';
+        if (!text.startsWith('☐ ') && !text.startsWith('☑ ')) return;
+
+        const rect = block.getBoundingClientRect();
+        if (e.clientX - rect.left <= 34) {
+          const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+          const firstText = walker.nextNode();
+          if (firstText && firstText.nodeValue) {
+            if (firstText.nodeValue.startsWith('☐ ')) {
+              firstText.nodeValue = '☑ ' + firstText.nodeValue.slice(2);
+              block.style.textDecoration = 'line-through';
+              block.style.opacity = '0.72';
+            } else if (firstText.nodeValue.startsWith('☑ ')) {
+              firstText.nodeValue = '☐ ' + firstText.nodeValue.slice(2);
+              block.style.textDecoration = '';
+              block.style.opacity = '';
+            }
+            onDirtyChange(true);
+            updateDocumentStats();
+          }
+        }
+      },
+      [onDirtyChange, updateDocumentStats]
+    );
 
     const handleEditorPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
       const htmlData = e.clipboardData.getData('text/html');
@@ -2755,6 +3267,83 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   </div>
                 )}
               </div>
+
+              <div className="h-5 w-px bg-slate-300/70 dark:bg-slate-700 mx-0.5" />
+
+              {/* Checklist & Date Quick Insert + Smart Typography + Typewriter + Paper Tone */}
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  insertChecklistParagraph();
+                }}
+                className="p-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                title="Inserir item de checklist interativo (ou digite [] + Espaço)"
+              >
+                <CheckSquare className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  insertTodayDateText();
+                }}
+                className="p-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                title="Inserir data de hoje por extenso"
+              >
+                <Calendar className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  cycleSelectedTextCase();
+                }}
+                className="p-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                title="Alternar MAIÚSCULAS / minúsculas / Título no texto selecionado"
+              >
+                <CaseSensitive className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setTypewriterMode((v) => !v)}
+                className={`px-2 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition-colors ${
+                  typewriterMode
+                    ? 'bg-blue-100/90 dark:bg-blue-950/80 text-blue-700 dark:text-blue-300'
+                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                }`}
+                title="Modo Máquina de Escrever: mantém a linha em digitação sempre centralizada na tela"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">Máquina</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setPaperTheme((prev) =>
+                    prev === 'white' ? 'sepia' : prev === 'sepia' ? 'night' : 'white'
+                  )
+                }
+                className="px-2 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1 text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                title="Alternar tom da folha A4: Branco A4 · Sépia Leitura · Noturno"
+              >
+                {paperTheme === 'night' ? (
+                  <Moon className="w-3.5 h-3.5 text-indigo-500" />
+                ) : (
+                  <Sun
+                    className={`w-3.5 h-3.5 ${
+                      paperTheme === 'sepia' ? 'text-amber-600' : 'text-slate-500'
+                    }`}
+                  />
+                )}
+                <span className="hidden xl:inline">
+                  {paperTheme === 'white'
+                    ? 'A4 Branco'
+                    : paperTheme === 'sepia'
+                      ? 'Sépia'
+                      : 'Noturno'}
+                </span>
+              </button>
             </div>
           </div>
         </div>
@@ -2893,7 +3482,10 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
           {/* Document A4 Paper Canvas */}
           <div
-            className="flex-1 overflow-y-auto px-4 sm:px-8 py-6"
+            ref={canvasScrollRef}
+            className={`relative flex-1 overflow-y-auto px-4 sm:px-8 ${
+              typewriterMode ? 'py-[32vh]' : 'py-6'
+            }`}
             onClick={(e) => {
               // Clicking the paper desk outside the text focuses the editor cleanly
               if (e.target === e.currentTarget) {
@@ -2901,12 +3493,196 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
               }
             }}
           >
+            {/* Floating Selection Bubble Toolbar */}
+            {bubbleMenu.visible && (
+              <div
+                style={{
+                  top: `${bubbleMenu.top}px`,
+                  left: `${bubbleMenu.left}px`,
+                }}
+                onMouseDown={(e) => e.preventDefault()}
+                className="fixed z-50 -translate-x-1/2 flex items-center gap-0.5 px-1.5 py-1 rounded-xl bg-slate-900/95 dark:bg-slate-800/95 text-white shadow-xl border border-slate-700/80 backdrop-blur-xs"
+                role="toolbar"
+                aria-label="Formatação rápida da seleção"
+              >
+                <button
+                  type="button"
+                  onClick={() => execCommand('bold')}
+                  className={`p-1.5 rounded-lg hover:bg-slate-700/80 ${
+                    fmt.bold ? 'bg-blue-600 text-white' : ''
+                  }`}
+                  title="Negrito (Ctrl+B)"
+                >
+                  <Bold className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => execCommand('italic')}
+                  className={`p-1.5 rounded-lg hover:bg-slate-700/80 ${
+                    fmt.italic ? 'bg-blue-600 text-white' : ''
+                  }`}
+                  title="Itálico (Ctrl+I)"
+                >
+                  <Italic className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => execCommand('underline')}
+                  className={`p-1.5 rounded-lg hover:bg-slate-700/80 ${
+                    fmt.underline ? 'bg-blue-600 text-white' : ''
+                  }`}
+                  title="Sublinhado (Ctrl+U)"
+                >
+                  <Underline className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => execCommand('strikeThrough')}
+                  className={`p-1.5 rounded-lg hover:bg-slate-700/80 ${
+                    fmt.strike ? 'bg-blue-600 text-white' : ''
+                  }`}
+                  title="Tachado"
+                >
+                  <Strikethrough className="w-3.5 h-3.5" />
+                </button>
+                <div className="h-4 w-px bg-slate-700 mx-0.5" />
+                <button
+                  type="button"
+                  onClick={() => execCommand('hiliteColor', '#fef08a')}
+                  className="p-1.5 rounded-lg hover:bg-slate-700/80 text-amber-300"
+                  title="Marca-texto amarelo"
+                >
+                  <Highlighter className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyBlockStyle('H1')}
+                  className={`p-1.5 rounded-lg hover:bg-slate-700/80 ${
+                    fmt.blockTag === 'H1' ? 'bg-blue-600 text-white' : ''
+                  }`}
+                  title="Título 1"
+                >
+                  <Heading1 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyBlockStyle('H2')}
+                  className={`p-1.5 rounded-lg hover:bg-slate-700/80 ${
+                    fmt.blockTag === 'H2' ? 'bg-blue-600 text-white' : ''
+                  }`}
+                  title="Título 2"
+                >
+                  <Heading2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyBlockStyle('BLOCKQUOTE')}
+                  className={`p-1.5 rounded-lg hover:bg-slate-700/80 ${
+                    fmt.blockTag === 'BLOCKQUOTE' ? 'bg-blue-600 text-white' : ''
+                  }`}
+                  title="Citação"
+                >
+                  <Quote className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={cycleSelectedTextCase}
+                  className="p-1.5 rounded-lg hover:bg-slate-700/80"
+                  title="Alternar MAIÚSCULAS / minúsculas / Título"
+                >
+                  <CaseSensitive className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={openLinkPopover}
+                  className="p-1.5 rounded-lg hover:bg-slate-700/80"
+                  title="Inserir link"
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => execCommand('removeFormat')}
+                  className="p-1.5 rounded-lg hover:bg-slate-700/80 text-slate-300"
+                  title="Limpar formatação"
+                >
+                  <RemoveFormatting className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Slash Command Menu (`/`) */}
+            {slashMenu.open && filteredSlashCommands.length > 0 && (
+              <div
+                style={{
+                  top: `${slashMenu.top}px`,
+                  left: `${slashMenu.left}px`,
+                }}
+                onMouseDown={(e) => e.preventDefault()}
+                className="fixed z-50 w-68 max-h-72 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-1.5 text-xs"
+                role="listbox"
+                aria-label="Comandos rápidos de bloco (/)"
+              >
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                  <span>Inserir bloco rápido</span>
+                  <span className="font-mono text-[10px]">↑↓ Enter</span>
+                </div>
+                {filteredSlashCommands.map((cmd, idx) => {
+                  const active = idx === slashMenu.selectedIndex;
+                  return (
+                    <button
+                      key={cmd.id}
+                      type="button"
+                      onClick={() => executeSlashCommand(cmd.id)}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left transition-colors ${
+                        active
+                          ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 font-medium'
+                          : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        {cmd.id === 'h1' ? (
+                          <Heading1 className="w-3.5 h-3.5 shrink-0 text-blue-600" />
+                        ) : cmd.id === 'h2' ? (
+                          <Heading2 className="w-3.5 h-3.5 shrink-0 text-blue-600" />
+                        ) : cmd.id === 'h3' ? (
+                          <Heading3 className="w-3.5 h-3.5 shrink-0 text-blue-600" />
+                        ) : cmd.id === 'checklist' ? (
+                          <CheckSquare className="w-3.5 h-3.5 shrink-0 text-emerald-600" />
+                        ) : cmd.id === 'quote' ? (
+                          <Quote className="w-3.5 h-3.5 shrink-0 text-amber-600" />
+                        ) : cmd.id === 'date' ? (
+                          <Calendar className="w-3.5 h-3.5 shrink-0 text-indigo-600" />
+                        ) : (
+                          <Type className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                        )}
+                        <span className="truncate">{cmd.label}</span>
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500 shrink-0">
+                        {cmd.shortcut}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             <div
-              className={`mx-auto min-h-[1056px] flex flex-col bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-[0_1px_3px_rgba(15,23,42,0.08),0_4px_16px_rgba(15,23,42,0.04)] rounded-[2px] ${MARGIN_PRESETS[marginsPreset].paperPadClass} transition-all`}
+              className={`relative mx-auto min-h-[1056px] flex flex-col border shadow-[0_1px_3px_rgba(15,23,42,0.08),0_4px_16px_rgba(15,23,42,0.04)] rounded-[2px] ${
+                paperTheme === 'sepia'
+                  ? 'bg-[#fbf7ee] border-[#e6dcc6] text-[#2c2216]'
+                  : paperTheme === 'night'
+                    ? 'bg-[#111827] border-slate-800 text-slate-100'
+                    : 'bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800 text-slate-900 dark:text-slate-100'
+              } ${MARGIN_PRESETS[marginsPreset].paperPadClass} transition-all`}
               style={{
                 width: '100%',
                 maxWidth: `${pageWidthPx}px`,
                 fontSize: `${zoomPct}%`,
+                backgroundImage:
+                  totalPagesCount > 1
+                    ? 'repeating-linear-gradient(to bottom, transparent 0px, transparent 1054px, rgba(148, 163, 184, 0.35) 1055px, transparent 1056px)'
+                    : undefined,
               }}
             >
               {showHeaderFooter && !loading && (
@@ -2935,6 +3711,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 ref={editorRef}
                 contentEditable={!loading}
                 suppressContentEditableWarning
+                spellCheck
                 onFocus={() => {
                   try {
                     document.execCommand('defaultParagraphSeparator', false, 'p');
@@ -2946,20 +3723,19 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   }
                   syncFormattingState();
                 }}
+                onClick={handleEditorClick}
                 onKeyDown={handleEditorKeyDown}
                 onPaste={handleEditorPaste}
                 onKeyUp={syncFormattingState}
                 onMouseUp={syncFormattingState}
-                onInput={() => {
-                  if (editorRef.current) {
-                    ensureParagraphWrapper(editorRef.current);
-                  }
-                  onDirtyChange(true);
-                  updateDocumentStats();
-                }}
-                className={`ld-prose flex-1 text-slate-900 dark:text-slate-100 outline-none min-h-[780px] ${
-                  loading ? 'hidden' : 'block'
-                }`}
+                onInput={handleEditorInput}
+                className={`ld-prose flex-1 outline-none min-h-[780px] ${
+                  paperTheme === 'sepia'
+                    ? 'text-[#2c2216]'
+                    : paperTheme === 'night'
+                      ? 'text-slate-100'
+                      : 'text-slate-900 dark:text-slate-100'
+                } ${loading ? 'hidden' : 'block'}`}
                 aria-label="Editor de documento Word"
               />
 
@@ -2981,11 +3757,11 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
           </div>
         </div>
 
-        {/* Compact Status Bar */}
+        {/* Compact Elite Status Bar */}
         <div className="flex items-center justify-between px-4 py-1.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
           <div className="flex items-center gap-2.5">
-            <span>
-              ~{pageBreaksCount + Math.max(1, Math.ceil(wordCount / 450))} pág.
+            <span className="font-medium text-slate-700 dark:text-slate-200">
+              Página {Math.min(currentPageNum, Math.max(totalPagesCount, pageBreaksCount + 1))} de {Math.max(totalPagesCount, pageBreaksCount + 1)}
             </span>
             <span aria-hidden="true">·</span>
             <span>{wordCount} palavras</span>
@@ -2995,9 +3771,23 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
             <span className="hidden sm:inline">{paragraphCount} parágrafos</span>
           </div>
           <div className="flex items-center gap-3">
-            <span>~{readingMinutes} min de leitura</span>
-            <span className="hidden md:inline text-slate-400">
-              Tab: recuo · Ctrl+Enter: quebra de página · Ctrl+S salvar
+            <label
+              className="hidden lg:inline-flex items-center gap-1.5 cursor-pointer select-none"
+              title="Converte automaticamente -- em travessão (—), ... em reticências (…), -> em seta (→) e atalhos Markdown (#, -, 1., [])"
+            >
+              <input
+                type="checkbox"
+                checked={smartTypography}
+                onChange={(e) => setSmartTypography(e.target.checked)}
+                className="w-3 h-3 rounded accent-blue-600"
+              />
+              <span>Autoformatação</span>
+            </label>
+            <span>
+              ~{readingMinutes} min leitura · ~{Math.max(1, Math.ceil(wordCount / 130))} min fala
+            </span>
+            <span className="hidden xl:inline text-slate-400">
+              Digite <kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px]">/</kbd> para comandos · <kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px]">Tab</kbd> recuo
             </span>
           </div>
         </div>

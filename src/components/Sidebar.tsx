@@ -115,12 +115,12 @@ export const Sidebar = memo(function Sidebar({
   onFallbackFolder,
   onReauthorize,
 }: SidebarProps) {
-  const [openWorkspaces, setOpenWorkspaces] = useState(true);
+  const [openWorkspaces, setOpenWorkspaces] = useState(false);
   const [openFilters, setOpenFilters] = useState(true);
   const [openTags, setOpenTags] = useState(true);
-  const [openSmartFolders, setOpenSmartFolders] = useState(true);
-  const [openPinned, setOpenPinned] = useState(true);
-  const [openStorage, setOpenStorage] = useState(true);
+  const [openSmartFolders, setOpenSmartFolders] = useState(false);
+  const [openPinned, setOpenPinned] = useState(false);
+  const [openStorage, setOpenStorage] = useState(false);
 
   const navItems: {
     id: SidebarSection;
@@ -408,15 +408,48 @@ export const Sidebar = memo(function Sidebar({
 
       {/* Navigation */}
       <nav className="flex-1 overflow-y-auto px-3 space-y-4 pb-3">
-        {/* Multi-workspaces switcher (collapsible) */}
-        {workspaces.length > 0 && (
+        <div className="space-y-0.5">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeSection === item.id && !activeTagId;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  onSelectTag(null);
+                  onSelectSection(item.id);
+                  onCloseMobile();
+                }}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                  active
+                    ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {typeof item.count === 'number' && item.count > 0 && (
+                  <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Multi-workspaces switcher (collapsible, below main navigation so tabs never shift down) */}
+        {workspaces.length > 1 && (
           <div>
             <button
               type="button"
               onClick={() => setOpenWorkspaces((o) => !o)}
               className="w-full flex items-center justify-between px-2.5 pb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
             >
-              <span>Espaços de Trabalho ({workspaces.length})</span>
+              <span>Alternar Pasta Raiz ({workspaces.length})</span>
               {openWorkspaces ? (
                 <ChevronDown className="w-3.5 h-3.5" />
               ) : (
@@ -460,7 +493,7 @@ export const Sidebar = memo(function Sidebar({
                         title="Remover atalho da lista (não apaga a pasta do HD)"
                         aria-label={`Remover espaço de trabalho ${ws.name}`}
                       >
-                        <X className="w-3 h-3" />
+                        <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   );
@@ -469,39 +502,6 @@ export const Sidebar = memo(function Sidebar({
             )}
           </div>
         )}
-
-        <div className="space-y-0.5">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeSection === item.id && !activeTagId;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  onSelectTag(null);
-                  onSelectSection(item.id);
-                  onCloseMobile();
-                }}
-                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-                  active
-                    ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
-                }`}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </span>
-                {typeof item.count === 'number' && item.count > 0 && (
-                  <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
-                    {item.count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
 
         {/* Category filters (collapsible) */}
         <div>
