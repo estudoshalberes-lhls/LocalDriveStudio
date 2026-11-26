@@ -41,7 +41,53 @@ const IMAGE_EXTENSIONS = new Set([
   'ico',
   'avif',
 ]);
-const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mov', 'ogg']);
+const VIDEO_EXTENSIONS = new Set([
+  'mp4',
+  'm4v',
+  'webm',
+  'mov',
+  'mkv',
+  'ogg',
+  'ogv',
+  'avi',
+  'flv',
+  'f4v',
+  'wmv',
+  'asf',
+  'ts',
+  'mts',
+  'm2ts',
+  'vob',
+  'mpg',
+  'mpeg',
+  '3gp',
+  '3g2',
+  'divx',
+  'rmvb',
+  'rm',
+  'wtv',
+  'mxf',
+]);
+const TRANSCODE_VIDEO_EXTENSIONS = new Set([
+  'avi',
+  'flv',
+  'f4v',
+  'wmv',
+  'asf',
+  'ts',
+  'mts',
+  'm2ts',
+  'vob',
+  'mpg',
+  'mpeg',
+  '3gp',
+  '3g2',
+  'divx',
+  'rmvb',
+  'rm',
+  'wtv',
+  'mxf',
+]);
 const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'm4a', 'flac', 'aac']);
 
 export function getExtension(fileName: string): string {
@@ -96,6 +142,10 @@ export function isImageExtension(ext: string): boolean {
 
 export function isVideoExtension(ext: string): boolean {
   return VIDEO_EXTENSIONS.has(ext.toLowerCase());
+}
+
+export function isTranscodeRecommendedVideoExtension(ext: string): boolean {
+  return TRANSCODE_VIDEO_EXTENSIONS.has(ext.toLowerCase());
 }
 
 export function isAudioExtension(ext: string): boolean {
@@ -300,7 +350,20 @@ export function guessMimeType(fileName: string): string {
     gif: 'image/gif',
     svg: 'image/svg+xml',
     mp4: 'video/mp4',
+    m4v: 'video/mp4',
     webm: 'video/webm',
+    mov: 'video/quicktime',
+    mkv: 'video/x-matroska',
+    ogv: 'video/ogg',
+    ogg: 'video/ogg',
+    avi: 'video/x-msvideo',
+    flv: 'video/x-flv',
+    wmv: 'video/x-ms-wmv',
+    mts: 'video/mp2t',
+    m2ts: 'video/mp2t',
+    mpg: 'video/mpeg',
+    mpeg: 'video/mpeg',
+    '3gp': 'video/3gpp',
     mp3: 'audio/mpeg',
     wav: 'audio/wav',
     epub: 'application/epub+zip',

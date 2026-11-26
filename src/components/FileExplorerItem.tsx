@@ -28,6 +28,7 @@ import {
   formatDate,
   getCategoryLabel,
   isImageExtension,
+  isTranscodeRecommendedVideoExtension,
   isVideoExtension,
 } from '../utils/fileHelpers';
 import { FileTypeIcon } from './FileTypeIcon';
@@ -239,6 +240,9 @@ function HoverMediaPreviewPortal({
   const [totalDuration, setTotalDuration] = useState<number | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
 
+  const requiresUniversalDecode =
+    kind === 'video' && isTranscodeRecommendedVideoExtension(entry.extension);
+
   useEffect(() => {
     let cancelled = false;
     let createdUrl: string | null = null;
@@ -247,6 +251,10 @@ function HoverMediaPreviewPortal({
     setDims(null);
     setElapsedSec(0);
     setTotalDuration(null);
+
+    if (requiresUniversalDecode) {
+      return;
+    }
 
     async function loadMedia() {
       try {
@@ -266,7 +274,7 @@ function HoverMediaPreviewPortal({
         URL.revokeObjectURL(createdUrl);
       }
     };
-  }, [entry]);
+  }, [entry, requiresUniversalDecode]);
 
   if (typeof document === 'undefined') return null;
 
@@ -284,7 +292,17 @@ function HoverMediaPreviewPortal({
       role="tooltip"
     >
       <div className="relative rounded-lg overflow-hidden bg-slate-950/95 dark:bg-black flex items-center justify-center min-h-[180px] max-h-[260px]">
-        {loadFailed ? (
+        {requiresUniversalDecode ? (
+          <div className="py-10 px-4 flex flex-col items-center gap-2 text-center text-xs text-slate-300">
+            <Film className="w-6 h-6 text-blue-400" />
+            <span className="font-medium text-white">
+              Formato .{entry.extension.toUpperCase()} — Leitor Universal
+            </span>
+            <span className="text-[11px] text-slate-400">
+              Clique para abrir e reproduzir com decodificação FFmpeg automática.
+            </span>
+          </div>
+        ) : loadFailed ? (
           <div className="py-10 px-4 text-center text-xs text-slate-400">
             Prévia indisponível para este arquivo.
           </div>

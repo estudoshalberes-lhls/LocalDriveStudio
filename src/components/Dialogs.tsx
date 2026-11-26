@@ -141,7 +141,7 @@ export function ConfirmDeleteDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/55 p-4"
       role="dialog"
       aria-modal="true"
     >
@@ -236,7 +236,7 @@ export function ConfirmBatchDeleteDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/55 p-4"
       role="dialog"
       aria-modal="true"
     >

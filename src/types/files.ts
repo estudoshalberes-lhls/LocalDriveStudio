@@ -391,3 +391,54 @@ export interface EpubResumeRecord {
   scrollTop: number;
   updatedAt: number;
 }
+
+export interface SpatialBoardCard {
+  id: string;
+  entryPath: string;
+  entryName: string;
+  parentPath: string;
+  kind: 'file' | 'directory';
+  extension: string;
+  x: number;
+  y: number;
+  width: number;
+  note?: string;
+}
+
+export interface SpatialBoardNote {
+  id: string;
+  title: string;
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: 'amber' | 'blue' | 'emerald' | 'rose' | 'slate';
+}
+
+export interface SpatialBoardEdge {
+  id: string;
+  fromId: string;
+  toId: string;
+}
+
+export interface SpatialBoardState {
+  cards: SpatialBoardCard[];
+  notes: SpatialBoardNote[];
+  edges: SpatialBoardEdge[];
+  viewport: { x: number; y: number; zoom: number };
+  updatedAt: number;
+}
+
+export interface Mp3Id3Metadata {
+  title: string;
+  artist: string;
+  album: string;
+  year: string;
+  track: string;
+  lyrics: string;
+  coverDataUrl: string | null;
+  coverMime: string | null;
+  coverBytes: Uint8Array | null;
+}
+

@@ -95,11 +95,39 @@ export function getAvailableConversionsForExt(
   }
 
   // Optional FFmpeg host converters
+  const allFfmpegVideoExts = [
+    'mp4',
+    'm4v',
+    'webm',
+    'mov',
+    'avi',
+    'mkv',
+    'ogg',
+    'ogv',
+    'flv',
+    'f4v',
+    'wmv',
+    'asf',
+    'ts',
+    'mts',
+    'm2ts',
+    'vob',
+    'mpg',
+    'mpeg',
+    '3gp',
+    '3g2',
+    'divx',
+    'rmvb',
+    'rm',
+    'wtv',
+    'mxf',
+  ];
+  const allFfmpegAudioExts = ['mp3', 'wav', 'm4a', 'flac', 'aac'];
   if (
     caps?.ffmpeg &&
-    ['mp4', 'webm', 'mov', 'avi', 'mkv', 'mp3', 'wav', 'm4a', 'ogg', 'flac'].includes(ext)
+    (allFfmpegVideoExts.includes(ext) || allFfmpegAudioExts.includes(ext))
   ) {
-    const mediaTargets = ['mp4', 'webm', 'mov', 'avi', 'mkv'].includes(ext)
+    const mediaTargets = allFfmpegVideoExts.includes(ext)
       ? ['mp4', 'webm', 'mp3', 'wav']
       : ['mp3', 'wav'];
     for (const t of mediaTargets) {
@@ -115,6 +143,48 @@ export function getAvailableConversionsForExt(
     seen.add(item.ext);
     return true;
   });
+}
+
+export interface UniversalVideoStreamResult {
+  sessionId: string;
+  streamUrl: string;
+  width: number;
+  height: number;
+  duration: number;
+  vcodec: string;
+  acodec: string;
+  mode: 'remux' | 'transcode';
+}
+
+export async function requestUniversalVideoStream(
+  file: Blob,
+  fileName: string,
+  signal?: AbortSignal
+): Promise<UniversalVideoStreamResult> {
+  const formData = new FormData();
+  formData.append('file', file, fileName);
+
+  const res = await fetch('/api/media/video-preview', {
+    method: 'POST',
+    body: formData,
+    signal,
+  });
+
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(
+      payload.error || `Erro HTTP ${res.status} ao preparar vídeo no leitor universal.`
+    );
+  }
+
+  return (await res.json()) as UniversalVideoStreamResult;
+}
+
+export function releaseUniversalVideoStream(sessionId: string): void {
+  if (!sessionId) return;
+  void fetch(`/api/media/video-preview/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+  }).catch(() => {});
 }
 
 export function isOptimizableExtension(rawExt: string): boolean {

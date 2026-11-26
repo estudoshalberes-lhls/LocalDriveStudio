@@ -22,16 +22,19 @@ import {
   Expand,
   Eye,
   FastForward,
+  Film,
   FlipHorizontal2,
   FlipVertical2,
   GripVertical,
   ImageDown,
+  ImagePlus,
   Info,
   ListMusic,
   ListVideo,
   Loader2,
   Lock,
   Maximize2,
+  Mic,
   Minimize2,
   MonitorUp,
   Music2,
@@ -39,10 +42,12 @@ import {
   PictureInPicture2,
   Pipette,
   Play,
+  Plus,
   Repeat,
   Rewind,
   RotateCcw,
   RotateCw,
+  Save,
   Scaling,
   Scissors,
   Shuffle,
@@ -53,6 +58,7 @@ import {
   StepBack,
   StepForward,
   SunMedium,
+  Tag,
   Trash2,
   Undo2,
   Unlock,
@@ -73,14 +79,33 @@ import {
   downloadBlobAsFile,
   readEntryAsText,
   readEntryFile,
+  writeEntryToDisk,
 } from '../../services/fileSystem';
+import {
+  prepareCoverArtBytes,
+  readMp3Tags,
+  writeMp3Tags,
+} from '../../services/mp3Tags';
+import {
+  releaseUniversalVideoStream,
+  requestUniversalVideoStream,
+  type UniversalVideoStreamResult,
+} from '../../services/serverApi';
 import {
   formatBytes,
   formatDate,
   isAudioExtension,
   isImageExtension,
+  isTranscodeRecommendedVideoExtension,
   isVideoExtension,
 } from '../../utils/fileHelpers';
+import {
+  findActiveLrcIndex,
+  formatLrcTimestamp,
+  parseLrcText,
+  serializeLrcText,
+  type LrcLine,
+} from '../../utils/lrc';
 import {
   findActiveSubtitleCue,
   parseSubtitleText,
@@ -295,6 +320,10 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       musicState,
       musicControls,
       onMinimizeMusicEditor,
+      canMutate = false,
+      lrcSiblings = [],
+      onRequestDeleteEntry,
+      onEntryModified,
     },
     ref
   ) {
@@ -421,6 +450,50 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     const [mediaExportDoneMsg, setMediaExportDoneMsg] = useState<string | null>(null);
     const mediaExportAbortRef = useRef<AbortController | null>(null);
 
+    // Video Storyboard (Tira de Cenas)
+    const [showStoryboard, setShowStoryboard] = useState(false);
+    const [storyboardLoading, setStoryboardLoading] = useState(false);
+    const [storyboardFrames, setStoryboardFrames] = useState<
+      { timeSec: number; dataUrl: string }[]
+    >([]);
+
+    // Universal Video Reader (FFmpeg remux/transcode for AVI, MKV, FLV, WMV, TS, VOB, MOV, etc.)
+    const [universalStream, setUniversalStream] =
+      useState<UniversalVideoStreamResult | null>(null);
+    const [universalDecoding, setUniversalDecoding] = useState(false);
+    const [universalError, setUniversalError] = useState<string | null>(null);
+    const universalAbortRef = useRef<AbortController | null>(null);
+    const universalSessionIdRef = useRef<string | null>(null);
+
+    // Music Studio: Synchronized .lrc Lyrics + MP3 ID3v2 Cover & Tags
+    const [showLyricsPanel, setShowLyricsPanel] = useState(false);
+    const [lrcLines, setLrcLines] = useState<LrcLine[]>([]);
+    const [lrcSourceName, setLrcSourceName] = useState<string | null>(null);
+    const [lrcDraftText, setLrcDraftText] = useState('');
+    const [lrcEditMode, setLrcEditMode] = useState(false);
+    const [lrcSaving, setLrcSaving] = useState(false);
+    const [lrcStatusMsg, setLrcStatusMsg] = useState<string | null>(null);
+    const lrcFileInputRef = useRef<HTMLInputElement>(null);
+    const lrcDraftTextareaRef = useRef<HTMLTextAreaElement>(null);
+    const lrcActiveLineRef = useRef<HTMLButtonElement | null>(null);
+
+    const [showTagEditorPanel, setShowTagEditorPanel] = useState(false);
+    const [tagTitle, setTagTitle] = useState('');
+    const [tagArtist, setTagArtist] = useState('');
+    const [tagAlbum, setTagAlbum] = useState('');
+    const [tagYear, setTagYear] = useState('');
+    const [tagTrackNum, setTagTrackNum] = useState('');
+    const [tagCoverPreviewUrl, setTagCoverPreviewUrl] = useState<string | null>(null);
+    const [existingTagCoverBytes, setExistingTagCoverBytes] =
+      useState<Uint8Array | null>(null);
+    const [existingTagCoverMime, setExistingTagCoverMime] = useState<string | null>(null);
+    const [tagCoverDraft, setTagCoverDraft] = useState<
+      { bytes: Uint8Array; mimeType: string } | null | 'remove'
+    >(null);
+    const [tagSaving, setTagSaving] = useState(false);
+    const [tagStatusMsg, setTagStatusMsg] = useState<string | null>(null);
+    const coverImageInputRef = useRef<HTMLInputElement>(null);
+
     const imgRef = useRef<HTMLImageElement>(null);
     const cropContainerRef = useRef<HTMLDivElement>(null);
     const panDragRef = useRef<{
@@ -485,6 +558,90 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       };
     }, [entry.name, isVideo, subtitleSiblings]);
 
+    // Auto-load matching sibling .lrc lyrics for active audio track
+    const activeAudioEntry =
+      isAudio && musicState?.activeTrack ? musicState.activeTrack : entry;
+    const isActiveAudioMp3 =
+      isAudio && activeAudioEntry.extension.toLowerCase() === 'mp3';
+
+    useEffect(() => {
+      if (!isAudio) {
+        setLrcLines([]);
+        setLrcSourceName(null);
+        setLrcDraftText('');
+        return;
+      }
+      const base = activeAudioEntry.name.replace(/\.[^.]+$/, '').toLowerCase();
+      const match = lrcSiblings.find(
+        (s) => s.name.replace(/\.[^.]+$/, '').toLowerCase() === base
+      );
+      if (!match) {
+        setLrcLines([]);
+        setLrcSourceName(null);
+        setLrcDraftText('');
+        setLrcStatusMsg(null);
+        return;
+      }
+      let cancelled = false;
+      void readEntryAsText(match)
+        .then((txt) => {
+          if (cancelled) return;
+          const parsed = parseLrcText(txt);
+          setLrcLines(parsed.lines);
+          setLrcDraftText(txt);
+          setLrcSourceName(match.name);
+          setLrcStatusMsg(null);
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }, [activeAudioEntry.name, activeAudioEntry.path, isAudio, lrcSiblings]);
+
+    // Hydrate MP3 ID3 tag editor fields when opening tag editor or switching track
+    useEffect(() => {
+      if (!isActiveAudioMp3) {
+        setTagTitle('');
+        setTagArtist('');
+        setTagAlbum('');
+        setTagYear('');
+        setTagTrackNum('');
+        setTagCoverPreviewUrl(null);
+        setExistingTagCoverBytes(null);
+        setExistingTagCoverMime(null);
+        setTagCoverDraft(null);
+        setTagStatusMsg(null);
+        return;
+      }
+      let cancelled = false;
+      void readEntryFile(activeAudioEntry)
+        .then((file) => readMp3Tags(file))
+        .then((meta) => {
+          if (cancelled) return;
+          setTagTitle(meta.title || '');
+          setTagArtist(meta.artist || '');
+          setTagAlbum(meta.album || '');
+          setTagYear(meta.year || '');
+          setTagTrackNum(meta.track || '');
+          setTagCoverPreviewUrl(meta.coverDataUrl || null);
+          setExistingTagCoverBytes(meta.coverBytes || null);
+          setExistingTagCoverMime(meta.coverMime || null);
+          setTagCoverDraft(null);
+          setTagStatusMsg(null);
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }, [activeAudioEntry, isActiveAudioMp3]);
+
+    // Reset video storyboard when entry changes
+    useEffect(() => {
+      setShowStoryboard(false);
+      setStoryboardLoading(false);
+      setStoryboardFrames([]);
+    }, [entry.path]);
+
     // Reset per-video resume state when switching entry
     useEffect(() => {
       setResumedVideoFromSec(null);
@@ -539,6 +696,22 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       [currentTime, isVideo, subtitleCues]
     );
 
+    const activeAudioTime =
+      isAudio && musicState ? musicState.currentTime : currentTime;
+    const activeLrcIndex = useMemo(
+      () => (isAudio ? findActiveLrcIndex(lrcLines, activeAudioTime) : -1),
+      [activeAudioTime, isAudio, lrcLines]
+    );
+
+    useEffect(() => {
+      if (showLyricsPanel && !lrcEditMode && activeLrcIndex >= 0) {
+        lrcActiveLineRef.current?.scrollIntoView({
+          block: 'nearest',
+          behavior: 'smooth',
+        });
+      }
+    }, [activeLrcIndex, lrcEditMode, showLyricsPanel]);
+
     const handleLoadSubtitleEntry = async (subEntry: LocalEntry) => {
       try {
         const raw = await readEntryAsText(subEntry);
@@ -567,6 +740,49 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         onError('Não foi possível interpretar o arquivo de legenda.');
       }
     };
+
+    const activateUniversalDecoder = useCallback(
+      async (existingFile?: File) => {
+        if (!isVideo) return;
+        universalAbortRef.current?.abort();
+        if (universalSessionIdRef.current) {
+          releaseUniversalVideoStream(universalSessionIdRef.current);
+          universalSessionIdRef.current = null;
+        }
+        const controller = new AbortController();
+        universalAbortRef.current = controller;
+        setUniversalDecoding(true);
+        setUniversalError(null);
+        setUniversalStream(null);
+        try {
+          const file = existingFile ?? (await readEntryFile(entry));
+          if (controller.signal.aborted) return;
+          const result = await requestUniversalVideoStream(
+            file,
+            entry.name,
+            controller.signal
+          );
+          if (controller.signal.aborted) {
+            releaseUniversalVideoStream(result.sessionId);
+            return;
+          }
+          universalSessionIdRef.current = result.sessionId;
+          setUniversalStream(result);
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          setUniversalError(
+            err instanceof Error
+              ? err.message
+              : 'Não foi possível decodificar este formato de vídeo.'
+          );
+        } finally {
+          if (!controller.signal.aborted) {
+            setUniversalDecoding(false);
+          }
+        }
+      },
+      [entry, isVideo]
+    );
 
     useEffect(() => {
       let activeUrl: string | null = null;
@@ -609,6 +825,16 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         setTrimEndSec(0);
         setMediaExportDoneMsg(null);
         mediaExportAbortRef.current?.abort();
+
+        universalAbortRef.current?.abort();
+        if (universalSessionIdRef.current) {
+          releaseUniversalVideoStream(universalSessionIdRef.current);
+          universalSessionIdRef.current = null;
+        }
+        setUniversalStream(null);
+        setUniversalDecoding(false);
+        setUniversalError(null);
+
         onDirtyChange(false);
 
         if (isAudio && hasPersistentMusic) {
@@ -621,6 +847,14 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         try {
           const file = await readEntryFile(entry);
           if (cancelled) return;
+
+          if (isVideo && isTranscodeRecommendedVideoExtension(ext)) {
+            setSourceUrl(null);
+            setLoading(false);
+            void activateUniversalDecoder(file);
+            return;
+          }
+
           activeUrl = URL.createObjectURL(file);
           setSourceUrl(activeUrl);
 
@@ -647,8 +881,22 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       return () => {
         cancelled = true;
         if (activeUrl) URL.revokeObjectURL(activeUrl);
+        universalAbortRef.current?.abort();
+        if (universalSessionIdRef.current) {
+          releaseUniversalVideoStream(universalSessionIdRef.current);
+          universalSessionIdRef.current = null;
+        }
       };
-    }, [entry, ext, hasPersistentMusic, isAudio, onDirtyChange, onError]);
+    }, [
+      activateUniversalDecoder,
+      entry,
+      ext,
+      hasPersistentMusic,
+      isAudio,
+      isVideo,
+      onDirtyChange,
+      onError,
+    ]);
 
     const currentVideoIndex = useMemo(() => {
       if (!isVideo || videoQueue.length === 0) return -1;
@@ -1387,6 +1635,208 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       }
     };
 
+    const generateStoryboard = async () => {
+      const videoSrcUrl = universalStream?.streamUrl ?? sourceUrl;
+      if (!videoSrcUrl || !isVideo || storyboardLoading) return;
+      if (storyboardFrames.length > 0) {
+        setShowStoryboard((s) => !s);
+        return;
+      }
+      setShowStoryboard(true);
+      setStoryboardLoading(true);
+      const vid = document.createElement('video');
+      vid.src = videoSrcUrl;
+      vid.muted = true;
+      vid.playsInline = true;
+      vid.preload = 'auto';
+      try {
+        await new Promise<void>((resolve, reject) => {
+          vid.onloadedmetadata = () => resolve();
+          vid.onerror = () => reject(new Error('Falha ao ler metadados do vídeo'));
+        });
+        const totalDur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 0;
+        if (totalDur <= 0 || !vid.videoWidth || !vid.videoHeight) {
+          setStoryboardLoading(false);
+          return;
+        }
+        const count = 8;
+        const canvas = document.createElement('canvas');
+        const targetW = 200;
+        const targetH = Math.max(80, Math.round((vid.videoHeight / vid.videoWidth) * targetW));
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        const frames: { timeSec: number; dataUrl: string }[] = [];
+
+        for (let i = 0; i < count; i++) {
+          const t = Math.min(totalDur - 0.1, Math.max(0.1, (totalDur * (i + 0.5)) / count));
+          await new Promise<void>((resolve) => {
+            const onSeeked = () => {
+              vid.removeEventListener('seeked', onSeeked);
+              resolve();
+            };
+            vid.addEventListener('seeked', onSeeked);
+            vid.currentTime = t;
+          });
+          if (ctx) {
+            ctx.drawImage(vid, 0, 0, targetW, targetH);
+            frames.push({
+              timeSec: t,
+              dataUrl: canvas.toDataURL('image/jpeg', 0.78),
+            });
+          }
+        }
+        setStoryboardFrames(frames);
+      } catch {
+        // Ignore storyboard failures silently
+      } finally {
+        vid.src = '';
+        setStoryboardLoading(false);
+      }
+    };
+
+    const handleUploadLrcFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        setLrcDraftText(text);
+        setLrcLines(parseLrcText(text).lines);
+        setLrcSourceName(file.name);
+        setLrcEditMode(false);
+        setLrcStatusMsg(`Letra carregada de "${file.name}".`);
+      } catch {
+        onError('Não foi possível ler o arquivo .lrc selecionado.');
+      }
+    };
+
+    const handleStampCurrentLrcTime = () => {
+      const stamp = formatLrcTimestamp(activeAudioTime);
+      const ta = lrcDraftTextareaRef.current;
+      if (!ta) {
+        setLrcDraftText((prev) => `${prev ? `${prev}\n` : ''}${stamp} `);
+        return;
+      }
+      const start = ta.selectionStart ?? lrcDraftText.length;
+      const lineStart = lrcDraftText.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+      const updated =
+        lrcDraftText.slice(0, lineStart) +
+        `${stamp} ` +
+        lrcDraftText.slice(lineStart);
+      setLrcDraftText(updated);
+      requestAnimationFrame(() => {
+        ta.focus();
+        const cursor = lineStart + stamp.length + 1;
+        ta.setSelectionRange(cursor, cursor);
+      });
+    };
+
+    const handleSaveLrcFile = async () => {
+      const parsed = parseLrcText(lrcDraftText);
+      const normalized =
+        parsed.lines.length > 0
+          ? serializeLrcText(parsed.lines, {
+              title: parsed.title,
+              artist: parsed.artist,
+              album: parsed.album,
+            })
+          : lrcDraftText.trim();
+      if (!normalized) return;
+      setLrcSaving(true);
+      try {
+        const base = activeAudioEntry.name.replace(/\.[^.]+$/, '');
+        const fileName = `${base}.lrc`;
+        const blob = new Blob([normalized], { type: 'text/plain;charset=utf-8' });
+        if (onSaveCompanionFile) {
+          await onSaveCompanionFile(fileName, blob, 'text/plain;charset=utf-8');
+        } else {
+          downloadBlobAsFile(blob, fileName, 'text/plain;charset=utf-8');
+        }
+        setLrcLines(parsed.lines);
+        setLrcSourceName(fileName);
+        setLrcEditMode(false);
+        setLrcStatusMsg(`Letra salva como "${fileName}"!`);
+      } catch (err) {
+        onError(
+          err instanceof Error ? err.message : 'Falha ao salvar letra .lrc.'
+        );
+      } finally {
+        setLrcSaving(false);
+      }
+    };
+
+    const handlePickCoverImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const prepared = await prepareCoverArtBytes(file);
+        setTagCoverDraft({ bytes: prepared.bytes, mimeType: prepared.mime });
+        setTagCoverPreviewUrl(prepared.dataUrl);
+        setTagStatusMsg(null);
+      } catch {
+        onError('Não foi possível processar a imagem de capa escolhida.');
+      }
+    };
+
+    const handleSaveMp3Tags = async () => {
+      if (!isActiveAudioMp3) return;
+      setTagSaving(true);
+      setTagStatusMsg(null);
+      try {
+        const file = await readEntryFile(activeAudioEntry);
+        const resolvedCoverBytes =
+          tagCoverDraft === 'remove'
+            ? null
+            : tagCoverDraft
+              ? tagCoverDraft.bytes
+              : existingTagCoverBytes;
+        const resolvedCoverMime =
+          tagCoverDraft === 'remove'
+            ? null
+            : tagCoverDraft
+              ? tagCoverDraft.mimeType
+              : existingTagCoverMime;
+        const updatedBlob = await writeMp3Tags(file, {
+          title: tagTitle,
+          artist: tagArtist,
+          album: tagAlbum,
+          year: tagYear,
+          track: tagTrackNum,
+          lyrics: lrcDraftText || serializeLrcText(lrcLines),
+          coverBytes: resolvedCoverBytes,
+          coverMime: resolvedCoverMime,
+          coverDataUrl: tagCoverPreviewUrl,
+        });
+
+        if (canMutate && activeAudioEntry.handle?.kind === 'file') {
+          await writeEntryToDisk(activeAudioEntry, updatedBlob);
+          const now = Date.now();
+          onEntryModified?.(activeAudioEntry, {
+            size: updatedBlob.size,
+            lastModified: now,
+          });
+          setExistingTagCoverBytes(resolvedCoverBytes);
+          setExistingTagCoverMime(resolvedCoverMime);
+          musicControls?.refreshActiveTrackMeta();
+          setTagCoverDraft(null);
+          setTagStatusMsg('Capa e tags gravadas diretamente no arquivo .mp3!');
+        } else {
+          downloadBlobAsFile(updatedBlob, activeAudioEntry.name, 'audio/mpeg');
+          setTagStatusMsg('Arquivo .mp3 atualizado exportado para download.');
+        }
+      } catch (err) {
+        onError(
+          err instanceof Error
+            ? `Erro ao salvar tags MP3: ${err.message}`
+            : 'Falha ao gravar capa e tags no MP3.'
+        );
+      } finally {
+        setTagSaving(false);
+      }
+    };
+
     const hasPendingTransforms =
       rotation !== 0 ||
       flipH ||
@@ -1759,6 +2209,18 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   </>
                 )}
                 <span>{formatBytes(entry.size)}</span>
+                {canMutate && onRequestDeleteEntry && (
+                  <button
+                    type="button"
+                    onClick={() => onRequestDeleteEntry(entry)}
+                    className="ml-1 inline-flex items-center gap-1 px-2 py-1 rounded-md border border-red-200 dark:border-red-900/70 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 font-medium transition-colors"
+                    title="Excluir esta imagem do HD"
+                    aria-label="Excluir imagem"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Excluir</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -2419,10 +2881,15 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
               >
                 <video
                   ref={videoRef}
-                  src={sourceUrl ?? undefined}
+                  src={universalStream?.streamUrl ?? sourceUrl ?? undefined}
                   playsInline
                   onClick={toggleVideoPlay}
                   onDoubleClick={() => void toggleFullscreen()}
+                  onError={() => {
+                    if (!universalStream && !universalDecoding && !universalError) {
+                      void activateUniversalDecoder();
+                    }
+                  }}
                   onPlay={() => {
                     setIsPlaying(true);
                     revealVideoHud();
@@ -2542,6 +3009,47 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   className="w-full h-full object-contain cursor-pointer transition-transform duration-200"
                 />
 
+                {/* Universal Video Reader Loading / Error Overlay */}
+                {universalDecoding && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute inset-0 z-25 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center gap-3 text-white px-6 text-center"
+                  >
+                    <Loader2 className="w-8 h-8 animate-spin text-blue-400" />
+                    <div className="space-y-1 max-w-sm">
+                      <p className="text-sm font-semibold">
+                        Decodificando vídeo ({ext.toUpperCase()}) no leitor universal...
+                      </p>
+                      <p className="text-xs text-slate-300">
+                        Convertendo container e codecs para reprodução imediata no navegador.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {universalError && !universalStream && !universalDecoding && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute inset-0 z-25 bg-black/90 flex flex-col items-center justify-center gap-3 text-white px-6 text-center"
+                  >
+                    <Film className="w-8 h-8 text-red-400" />
+                    <div className="space-y-1 max-w-md">
+                      <p className="text-sm font-semibold">
+                        Não foi possível reproduzir este arquivo de vídeo
+                      </p>
+                      <p className="text-xs text-slate-300">{universalError}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void activateUniversalDecoder()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-medium text-white transition-colors"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" />
+                      <span>Tentar decodificar novamente</span>
+                    </button>
+                  </div>
+                )}
+
                 {/* Hidden local subtitle file input */}
                 <input
                   ref={subtitleInputRef}
@@ -2603,7 +3111,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                 )}
 
                 {/* Center Play Badge when paused */}
-                {!isPlaying && (
+                {!isPlaying && !universalDecoding && !(universalError && !universalStream) && (
                   <button
                     type="button"
                     onClick={toggleVideoPlay}
@@ -3092,6 +3600,9 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             onClick={() => {
                               const v = videoRef.current;
                               if (v) v.pause();
+                              const handedOffSession =
+                                universalSessionIdRef.current ?? undefined;
+                              universalSessionIdRef.current = null;
                               onEnterVideoPip({
                                 entry,
                                 currentTime: v?.currentTime ?? currentTime,
@@ -3100,6 +3611,8 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                 muted,
                                 playbackRate,
                                 loopMedia,
+                                overrideStreamUrl: universalStream?.streamUrl,
+                                overrideStreamSessionId: handedOffSession,
                               });
                             }}
                             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-100 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0"
@@ -3148,12 +3661,24 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                           <Expand className="w-4 h-4" />
                         )}
                       </button>
+
+                      {canMutate && onRequestDeleteEntry && (
+                        <button
+                          type="button"
+                          onClick={() => onRequestDeleteEntry(entry)}
+                          className="p-1.5 rounded-lg hover:bg-red-600/80 text-red-300 hover:text-white transition-colors shrink-0"
+                          title="Excluir este vídeo"
+                          aria-label="Excluir vídeo"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
               </div>
 
-              {/* Clean Video Info, Trim & MP3 Extract Strip */}
+              {/* Clean Video Info, Foto da Cena, Storyboard, Trim & MP3 Extract Strip */}
               <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
                 <div className="flex flex-wrap items-center gap-2 tabular-nums">
                   {videoDims && videoDims.w > 0 && (
@@ -3167,6 +3692,19 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   <span>{formatMediaTime(duration)}</span>
                   <span aria-hidden="true">·</span>
                   <span>{formatBytes(entry.size)}</span>
+                  {universalStream && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                        {universalStream.mode === 'remux' ? 'Remux' : 'Decodificado'} (
+                        {universalStream.vcodec.toUpperCase()}
+                        {universalStream.acodec && universalStream.acodec !== 'none'
+                          ? ` / ${universalStream.acodec.toUpperCase()}`
+                          : ''}
+                        )
+                      </span>
+                    </>
+                  )}
                   <span aria-hidden="true" className="hidden sm:inline">·</span>
                   <span className="hidden sm:inline">
                     {formatDate(entry.lastModified)}
@@ -3174,6 +3712,47 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {!universalStream && (
+                    <button
+                      type="button"
+                      disabled={universalDecoding}
+                      onClick={() => void activateUniversalDecoder()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-[11px] font-medium transition-colors"
+                      title="Decodificar com leitor universal FFmpeg (útil para codecs sem som ou formatos antigos)"
+                    >
+                      {universalDecoding ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                      ) : (
+                        <Film className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                      )}
+                      <span>Leitor universal</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => void handleCaptureVideoFrame()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-medium transition-colors"
+                    title="Salvar o quadro atual do vídeo como foto .png na mesma pasta"
+                  >
+                    <Camera className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <span>Foto da cena (.png)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void generateStoryboard()}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                      showStoryboard
+                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                    title="Gerar tira de cenas clicável ao longo do vídeo"
+                  >
+                    <Film className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <span>Cenas</span>
+                  </button>
+
                   <button
                     type="button"
                     disabled={mediaExportBusy}
@@ -3206,8 +3785,76 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     <Scissors className="w-3.5 h-3.5" />
                     <span>Recortar</span>
                   </button>
+
+                  {canMutate && onRequestDeleteEntry && (
+                    <button
+                      type="button"
+                      onClick={() => onRequestDeleteEntry(entry)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-900/70 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-[11px] font-medium transition-colors"
+                      title="Excluir este vídeo"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Excluir</span>
+                    </button>
+                  )}
                 </div>
               </div>
+
+              {/* Video Storyboard Strip (Cenas) */}
+              {showStoryboard && (
+                <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5">
+                      <Film className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                      <span>Tira de cenas (clique para ir ao momento)</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowStoryboard(false)}
+                      className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                      aria-label="Fechar tira de cenas"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {storyboardLoading ? (
+                    <div className="py-5 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                      <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                      <span>Capturando quadros ao longo do vídeo...</span>
+                    </div>
+                  ) : storyboardFrames.length === 0 ? (
+                    <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
+                      Não foi possível gerar miniaturas de cenas para este vídeo.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
+                      {storyboardFrames.map((frame) => (
+                        <button
+                          key={frame.timeSec}
+                          type="button"
+                          onClick={() => {
+                            if (videoRef.current) {
+                              videoRef.current.currentTime = frame.timeSec;
+                            }
+                            setCurrentTime(frame.timeSec);
+                          }}
+                          className="group relative rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 hover:border-blue-500 transition-colors bg-black text-left"
+                          title={`Ir para ${formatMediaTime(frame.timeSec)}`}
+                        >
+                          <img
+                            src={frame.dataUrl}
+                            alt={`Cena ${formatMediaTime(frame.timeSec)}`}
+                            className="w-full aspect-video object-cover group-hover:scale-105 transition-transform"
+                          />
+                          <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/75 text-[10px] font-mono tabular-nums text-white">
+                            {formatMediaTime(frame.timeSec)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {(showMediaTrimPanel || mediaExportBusy || mediaExportDoneMsg) && (
                 <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
@@ -3359,25 +4006,41 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                 <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm space-y-5">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                      <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-sm shrink-0">
-                        <Disc3
-                          className={`w-7 h-7 ${musicState.isPlaying ? 'animate-spin' : ''}`}
-                          style={musicState.isPlaying ? { animationDuration: '5s' } : undefined}
+                      {musicState.activeTrackMeta?.coverDataUrl ? (
+                        <img
+                          src={musicState.activeTrackMeta.coverDataUrl}
+                          alt=""
+                          className="w-14 h-14 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 shadow-sm shrink-0"
                         />
-                      </div>
+                      ) : (
+                        <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                          <Disc3
+                            className={`w-7 h-7 ${musicState.isPlaying ? 'animate-spin' : ''}`}
+                            style={musicState.isPlaying ? { animationDuration: '5s' } : undefined}
+                          />
+                        </div>
+                      )}
                       <div className="min-w-0 flex-1">
                         <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
-                          {musicState.activeTrack?.name ?? entry.name}
+                          {musicState.activeTrackMeta?.title ||
+                            musicState.activeTrack?.name ||
+                            entry.name}
                         </h3>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums truncate">
+                          {musicState.activeTrackMeta?.artist
+                            ? `${musicState.activeTrackMeta.artist}${
+                                musicState.activeTrackMeta.album
+                                  ? ` · ${musicState.activeTrackMeta.album}`
+                                  : ''
+                              } · `
+                            : ''}
                           {(musicState.activeTrack ?? entry).parentPath || 'Pasta raiz'} ·{' '}
-                          {formatBytes((musicState.activeTrack ?? entry).size)} ·{' '}
-                          {formatDate((musicState.activeTrack ?? entry).lastModified)}
+                          {formatBytes((musicState.activeTrack ?? entry).size)}
                         </p>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
                         onClick={() => {
@@ -3390,6 +4053,19 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         <PictureInPicture2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                         <span>Picture-in-Picture</span>
                       </button>
+                      {canMutate && onRequestDeleteEntry && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onRequestDeleteEntry(musicState.activeTrack ?? entry)
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900/70 bg-white dark:bg-slate-800 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors whitespace-nowrap shrink-0"
+                          title="Excluir esta música do HD"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Excluir</span>
+                        </button>
+                      )}
                       {onMinimizeMusicEditor && (
                         <button
                           type="button"
@@ -3619,6 +4295,48 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         onClick={() => {
                           setShowEqPanel(false);
                           setShowPlaylistsPanel(false);
+                          setShowMediaTrimPanel(false);
+                          setShowTagEditorPanel(false);
+                          setShowLyricsPanel((s) => !s);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                          showLyricsPanel || lrcLines.length > 0
+                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Mic className="w-3.5 h-3.5" />
+                        <span>Letras (.lrc)</span>
+                      </button>
+
+                      {isActiveAudioMp3 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowEqPanel(false);
+                            setShowPlaylistsPanel(false);
+                            setShowMediaTrimPanel(false);
+                            setShowLyricsPanel(false);
+                            setShowTagEditorPanel((s) => !s);
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                            showTagEditorPanel
+                              ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <Tag className="w-3.5 h-3.5" />
+                          <span>Capa &amp; Tags (.mp3)</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowEqPanel(false);
+                          setShowPlaylistsPanel(false);
+                          setShowLyricsPanel(false);
+                          setShowTagEditorPanel(false);
                           if (trimEndSec <= 0 && musicState.duration > 0) {
                             setTrimEndSec(Math.round(musicState.duration * 10) / 10);
                           }
@@ -3938,6 +4656,314 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                           ))}
                         </div>
                       )}
+                    </div>
+                  )}
+
+                  {/* Synchronized .lrc Lyrics Panel */}
+                  {showLyricsPanel && (
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
+                      <input
+                        ref={lrcFileInputRef}
+                        type="file"
+                        accept=".lrc,.txt"
+                        className="hidden"
+                        onChange={(e) => void handleUploadLrcFile(e)}
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Mic className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                          <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                            {lrcSourceName
+                              ? `Letra sincronizada (${lrcSourceName})`
+                              : 'Letras sincronizadas (.lrc)'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => lrcFileInputRef.current?.click()}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 font-medium"
+                          >
+                            <Upload className="w-3 h-3" />
+                            <span>Importar .lrc</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!lrcEditMode && !lrcDraftText && lrcLines.length > 0) {
+                                setLrcDraftText(serializeLrcText(lrcLines));
+                              }
+                              setLrcEditMode((m) => !m);
+                            }}
+                            className={`px-2.5 py-1 rounded-md border font-medium ${
+                              lrcEditMode
+                                ? 'border-blue-500 bg-blue-600 text-white'
+                                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            {lrcEditMode ? 'Visualizar karaokê' : 'Editar / Sincronizar'}
+                          </button>
+                        </div>
+                      </div>
+
+                      {lrcEditMode ? (
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={handleStampCurrentLrcTime}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-medium tabular-nums"
+                            >
+                              <Clock className="w-3.5 h-3.5" />
+                              <span>
+                                + Marcar tempo atual ({formatLrcTimestamp(activeAudioTime)})
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={lrcSaving || !lrcDraftText.trim()}
+                              onClick={() => void handleSaveLrcFile()}
+                              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-medium"
+                            >
+                              {lrcSaving ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Save className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {lrcSaving ? 'Salvando...' : 'Salvar .lrc na pasta'}
+                              </span>
+                            </button>
+                          </div>
+                          <textarea
+                            ref={lrcDraftTextareaRef}
+                            rows={6}
+                            value={lrcDraftText}
+                            onChange={(e) => {
+                              setLrcDraftText(e.target.value);
+                              setLrcLines(parseLrcText(e.target.value).lines);
+                            }}
+                            placeholder="[00:12.40] Primeira linha da letra..."
+                            className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-mono text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                        </div>
+                      ) : lrcLines.length === 0 ? (
+                        <div className="py-4 text-center text-slate-500 dark:text-slate-400 space-y-2">
+                          <p>
+                            Nenhuma letra .lrc encontrada com o mesmo nome desta música.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setLrcEditMode(true)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Criar ou colar letra .lrc</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="max-h-52 overflow-y-auto space-y-1 pr-1">
+                          {lrcLines.map((line, idx) => {
+                            const isActive = idx === activeLrcIndex;
+                            return (
+                              <button
+                                key={`${line.timeSec}-${idx}`}
+                                ref={isActive ? lrcActiveLineRef : undefined}
+                                type="button"
+                                onClick={() => musicControls.seekTo(line.timeSec)}
+                                className={`w-full flex items-baseline gap-2.5 px-2.5 py-1.5 rounded-lg text-left transition-colors ${
+                                  isActive
+                                    ? 'bg-blue-600 text-white font-semibold shadow-xs'
+                                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                <span
+                                  className={`text-[10px] font-mono tabular-nums shrink-0 ${
+                                    isActive
+                                      ? 'text-blue-100'
+                                      : 'text-slate-400 dark:text-slate-500'
+                                  }`}
+                                >
+                                  {formatLrcTimestamp(line.timeSec)}
+                                </span>
+                                <span className="leading-snug">
+                                  {line.text || '♪'}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {lrcStatusMsg && (
+                        <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                          {lrcStatusMsg}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* MP3 ID3v2 Cover Art & Tags Editor */}
+                  {showTagEditorPanel && isActiveAudioMp3 && (
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
+                      <input
+                        ref={coverImageInputRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => void handlePickCoverImage(e)}
+                      />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5">
+                          <Tag className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                          <span>Capa do Álbum e Metadados ID3 (.mp3)</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowTagEditorPanel(false)}
+                          className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                          aria-label="Fechar editor de tags MP3"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row gap-3.5">
+                        <div className="flex flex-col items-center gap-2 shrink-0">
+                          {tagCoverPreviewUrl ? (
+                            <img
+                              src={tagCoverPreviewUrl}
+                              alt="Capa do MP3"
+                              className="w-24 h-24 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shadow-xs"
+                            />
+                          ) : (
+                            <div className="w-24 h-24 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 flex flex-col items-center justify-center text-slate-400 gap-1">
+                              <Disc3 className="w-6 h-6" />
+                              <span className="text-[10px]">Sem capa</span>
+                            </div>
+                          )}
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => coverImageInputRef.current?.click()}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                            >
+                              <ImagePlus className="w-3 h-3" />
+                              <span>Alterar</span>
+                            </button>
+                            {tagCoverPreviewUrl && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTagCoverPreviewUrl(null);
+                                  setTagCoverDraft('remove');
+                                }}
+                                className="p-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                                title="Remover capa do MP3"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <label className="space-y-1">
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Título da faixa
+                            </span>
+                            <input
+                              type="text"
+                              value={tagTitle}
+                              onChange={(e) => setTagTitle(e.target.value)}
+                              placeholder="Título"
+                              className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Artista
+                            </span>
+                            <input
+                              type="text"
+                              value={tagArtist}
+                              onChange={(e) => setTagArtist(e.target.value)}
+                              placeholder="Artista"
+                              className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Álbum
+                            </span>
+                            <input
+                              type="text"
+                              value={tagAlbum}
+                              onChange={(e) => setTagAlbum(e.target.value)}
+                              placeholder="Álbum"
+                              className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            />
+                          </label>
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="space-y-1">
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                Ano
+                              </span>
+                              <input
+                                type="text"
+                                value={tagYear}
+                                onChange={(e) => setTagYear(e.target.value)}
+                                placeholder="2025"
+                                className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                                Faixa Nº
+                              </span>
+                              <input
+                                type="text"
+                                value={tagTrackNum}
+                                onChange={(e) => setTagTrackNum(e.target.value)}
+                                placeholder="1"
+                                className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        {tagStatusMsg ? (
+                          <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                            {tagStatusMsg}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">
+                            As tags e a imagem são gravadas diretamente no arquivo .mp3 no disco.
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={tagSaving}
+                          onClick={() => void handleSaveMp3Tags()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-medium"
+                        >
+                          {tagSaving ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Save className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {tagSaving
+                              ? 'Gravando...'
+                              : canMutate && activeAudioEntry.handle?.kind === 'file'
+                                ? 'Gravar capa e tags no MP3'
+                                : 'Baixar MP3 atualizado'}
+                          </span>
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

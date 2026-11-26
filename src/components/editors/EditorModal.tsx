@@ -50,6 +50,7 @@ import type {
   ServerCapabilities,
 } from '../../types/files';
 import { formatBytes, formatDate, isVideoExtension } from '../../utils/fileHelpers';
+import { isLrcExtension } from '../../utils/lrc';
 import { isSubtitleExtension } from '../../utils/subtitles';
 import type {
   PersistentMusicControls,
@@ -121,6 +122,8 @@ interface EditorModalProps {
     muted: boolean;
     playbackRate: number;
     loopMedia: boolean;
+    overrideStreamUrl?: string;
+    overrideStreamSessionId?: string;
   }) => void;
   musicState?: PersistentMusicState;
   musicControls?: PersistentMusicControls;
@@ -129,6 +132,7 @@ interface EditorModalProps {
   onSaveMediaResume?: (
     input: MediaResumeRecord | { path: string; remove: true }
   ) => void;
+  onRequestDeleteEntry?: (entry: LocalEntry) => void;
 }
 
 const EDITABLE_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
@@ -155,6 +159,7 @@ export function EditorModal({
   onMinimizeMusicEditor,
   mediaResumeMap,
   onSaveMediaResume,
+  onRequestDeleteEntry,
 }: EditorModalProps) {
   const editorRef = useRef<EditorHandle>(null);
   const lastKnownDiskModifiedRef = useRef<number>(entry.lastModified);
@@ -201,6 +206,10 @@ export function EditorModal({
     currentText: string | null;
     currentSize: number;
   } | null>(null);
+  const [contentCtxMenu, setContentCtxMenu] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
 
   // Reset per-file transient UI states when switching entries via carousel
   useEffect(() => {
@@ -211,8 +220,16 @@ export function EditorModal({
     setShowUnsavedConfirm(false);
     setShowConvertMenu(false);
     setComparingSnap(null);
+    setContentCtxMenu(null);
     pendingNavEntryRef.current = null;
   }, [entry.path]);
+
+  useEffect(() => {
+    if (!contentCtxMenu) return;
+    const dismiss = () => setContentCtxMenu(null);
+    window.addEventListener('mousedown', dismiss);
+    return () => window.removeEventListener('mousedown', dismiss);
+  }, [contentCtxMenu]);
 
   // Query backend converter capabilities once
   useEffect(() => {
@@ -928,6 +945,19 @@ export function EditorModal({
             </button>
           )}
 
+          {permissionMode === 'granted' && onRequestDeleteEntry && (
+            <button
+              type="button"
+              onClick={() => onRequestDeleteEntry(entry)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-red-200 dark:border-red-900/70 bg-white dark:bg-slate-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors whitespace-nowrap shrink-0"
+              title="Excluir arquivo atual do HD"
+              aria-label="Excluir arquivo atual"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Excluir</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={requestClose}
@@ -989,7 +1019,14 @@ export function EditorModal({
 
       {/* Editor content area + optional Version History drawer */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        <div className="flex-1 min-w-0 min-h-0 overflow-hidden">
+        <div
+          onContextMenu={(e) => {
+            if (e.shiftKey) return;
+            e.preventDefault();
+            setContentCtxMenu({ x: e.clientX, y: e.clientY });
+          }}
+          className="flex-1 min-w-0 min-h-0 overflow-hidden"
+        >
           {editorError ? (
             <div className="flex flex-col items-center justify-center h-full p-8 text-center">
               <AlertTriangle className="w-10 h-10 text-red-500 mb-3" />
@@ -1087,6 +1124,12 @@ export function EditorModal({
                   musicState={musicState}
                   musicControls={musicControls}
                   onMinimizeMusicEditor={onMinimizeMusicEditor ?? onClose}
+                  canMutate={permissionMode === 'granted'}
+                  lrcSiblings={(siblings ?? []).filter(
+                    (s) => s.kind === 'file' && isLrcExtension(s.extension)
+                  )}
+                  onRequestDeleteEntry={onRequestDeleteEntry}
+                  onEntryModified={onSaved}
                 />
               ) : entry.editorKind === 'zip' ? (
                 <ZipViewer
@@ -1451,6 +1494,83 @@ export function EditorModal({
               </div>
             )}
           </div>
+        </div>
+      )}
+      {/* Right-click Context Menu inside any opened file */}
+      {contentCtxMenu && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            left: Math.min(contentCtxMenu.x, Math.max(12, window.innerWidth - 236)),
+            top: Math.min(contentCtxMenu.y, Math.max(12, window.innerHeight - 210)),
+          }}
+          className="fixed z-[65] w-56 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-1.5 text-xs"
+          role="menu"
+        >
+          <div className="px-2.5 py-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500 truncate border-b border-slate-100 dark:border-slate-800 mb-1">
+            {entry.name}
+          </div>
+          {hasCarousel && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setContentCtxMenu(null);
+                  requestNavigateSibling(-1);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
+                <span>Arquivo anterior</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setContentCtxMenu(null);
+                  requestNavigateSibling(1);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                <span>Próximo arquivo</span>
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setContentCtxMenu(null);
+              handleDownloadCopy();
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <Download className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+            <span>Salvar cópia</span>
+          </button>
+          {permissionMode === 'granted' && onRequestDeleteEntry && (
+            <button
+              type="button"
+              onClick={() => {
+                setContentCtxMenu(null);
+                onRequestDeleteEntry(entry);
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 font-medium mt-0.5"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Excluir este arquivo</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setContentCtxMenu(null);
+              requestClose();
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <X className="w-3.5 h-3.5 text-slate-400" />
+            <span>Fechar visualização</span>
+          </button>
         </div>
       )}
     </div>

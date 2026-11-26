@@ -15,6 +15,7 @@ import type {
   RecentFileMeta,
   SavedSignature,
   SmartFolder,
+  SpatialBoardState,
   WorkspacePreferences,
   WorkspaceRecord,
 } from '../types/files';
@@ -727,3 +728,33 @@ export async function saveEpubResume(
   await idbSet(STORE_META, `epubResume:${workspaceKey}`, next);
 }
 
+// --- Spatial Infinite Visual Board ---
+
+export async function loadSpatialBoard(
+  workspaceKey: string
+): Promise<SpatialBoardState | null> {
+  if (!workspaceKey) return null;
+  const stored = await idbGet<SpatialBoardState>(
+    STORE_META,
+    `spatialBoard:${workspaceKey}`
+  );
+  if (!stored || !Array.isArray(stored.cards)) return null;
+  return {
+    cards: stored.cards,
+    notes: Array.isArray(stored.notes) ? stored.notes : [],
+    edges: Array.isArray(stored.edges) ? stored.edges : [],
+    viewport: stored.viewport ?? { x: 80, y: 60, zoom: 1 },
+    updatedAt: stored.updatedAt ?? Date.now(),
+  };
+}
+
+export async function saveSpatialBoard(
+  workspaceKey: string,
+  board: SpatialBoardState
+): Promise<void> {
+  if (!workspaceKey) return;
+  await idbSet(STORE_META, `spatialBoard:${workspaceKey}`, {
+    ...board,
+    updatedAt: Date.now(),
+  });
+}

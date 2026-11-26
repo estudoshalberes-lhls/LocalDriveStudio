@@ -198,6 +198,21 @@ const VectorWhiteboardModal = lazy(() =>
     default: m.VectorWhiteboardModal,
   }))
 );
+const CalendarTimelineModal = lazy(() =>
+  import('./components/CalendarTimelineModal').then((m) => ({
+    default: m.CalendarTimelineModal,
+  }))
+);
+const SpatialCanvasModal = lazy(() =>
+  import('./components/SpatialCanvasModal').then((m) => ({
+    default: m.SpatialCanvasModal,
+  }))
+);
+const DiskTreemapModal = lazy(() =>
+  import('./components/DiskTreemapModal').then((m) => ({
+    default: m.DiskTreemapModal,
+  }))
+);
 
 const NEW_FILE_LABELS: Record<
   NewFileType,
@@ -553,6 +568,9 @@ export default function App() {
     LocalEntry | null | undefined
   >(undefined);
   const [whiteboardOpen, setWhiteboardOpen] = useState(false);
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [spatialBoardOpen, setSpatialBoardOpen] = useState(false);
+  const [diskTreemapOpen, setDiskTreemapOpen] = useState(false);
   const [pinnedFolders, setPinnedFolders] = useState<PinnedFolderShortcut[]>([]);
   const [mediaResumeMap, setMediaResumeMap] = useState<
     Record<string, MediaResumeRecord>
@@ -2144,6 +2162,20 @@ export default function App() {
       contentSearchRef.current?.removePath(deletedPath);
       if (focusedEntryPath === deletedPath) {
         setFocusedEntryPath(null);
+      }
+      musicControls.removeTrackByPath(deletedPath);
+      setVideoPip((prev) => (prev?.entry.path === deletedPath ? null : prev));
+      if (openEntry?.path === deletedPath) {
+        const fileSiblings = displayedEntries.filter((e) => e.kind === 'file');
+        const idx = fileSiblings.findIndex((e) => e.path === deletedPath);
+        const remaining = fileSiblings.filter((e) => e.path !== deletedPath);
+        const nextSibling =
+          remaining.length > 0
+            ? remaining[Math.min(Math.max(0, idx), remaining.length - 1)] ?? null
+            : null;
+        setOpenHistoryOnMount(false);
+        setMediaLaunchOpts({});
+        setOpenEntry(nextSibling);
       }
       setFavorites((prev) => {
         const next = prev.filter((p) => p !== deletedPath);
@@ -5548,7 +5580,10 @@ export default function App() {
         batchFindReplaceOpen ||
         pdfDossierEntries ||
         ocrTargetEntry !== undefined ||
-        whiteboardOpen
+        whiteboardOpen ||
+        calendarOpen ||
+        spatialBoardOpen ||
+        diskTreemapOpen
     );
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -5799,6 +5834,9 @@ export default function App() {
     storageAnalyzerOpen,
     vaultModalState,
     whiteboardOpen,
+    calendarOpen,
+    spatialBoardOpen,
+    diskTreemapOpen,
   ]);
 
   const focusedEntry = useMemo(() => {
@@ -6602,6 +6640,9 @@ export default function App() {
             onConvertVideoToMp3={(entry) => void handleConvertVideoToMp3(entry)}
             onOpenOcr={(entry) => setOcrTargetEntry(entry ?? null)}
             onOpenWhiteboard={() => setWhiteboardOpen(true)}
+            onOpenCalendarTimeline={() => setCalendarOpen(true)}
+            onOpenSpatialBoard={() => setSpatialBoardOpen(true)}
+            onOpenDiskTreemap={() => setDiskTreemapOpen(true)}
             pinnedFolderPaths={pinnedFolderPathSet}
             onTogglePinFolder={handleTogglePinFolder}
           />
@@ -6676,7 +6717,12 @@ export default function App() {
 
       {/* Persistent Cross-Tab Bottom Music Dock */}
       {!isEditorOpenOnAudio && (
-        <MusicDock musicState={musicState} musicControls={musicControls} />
+        <MusicDock
+          musicState={musicState}
+          musicControls={musicControls}
+          canMutate={permissionMode === 'granted'}
+          onDeleteTrack={handleDeleteEntryRequest}
+        />
       )}
 
       {/* Integrated Document/Media Editor Modal */}
@@ -6691,6 +6737,7 @@ export default function App() {
           }}
           workspaceKey={workspaceKey}
           permissionMode={permissionMode}
+          onRequestDeleteEntry={handleDeleteEntryRequest}
           onClose={() => {
             setOpenHistoryOnMount(false);
             setMediaLaunchOpts({});
@@ -6719,6 +6766,8 @@ export default function App() {
               muted: payload.muted,
               playbackRate: payload.playbackRate,
               loopMedia: payload.loopMedia,
+              overrideStreamUrl: payload.overrideStreamUrl,
+              overrideStreamSessionId: payload.overrideStreamSessionId,
             });
             setOpenHistoryOnMount(false);
             setMediaLaunchOpts({});
@@ -6793,6 +6842,9 @@ export default function App() {
           }}
           onOpenOcr={() => setOcrTargetEntry(null)}
           onOpenWhiteboard={() => setWhiteboardOpen(true)}
+          onOpenCalendarTimeline={() => setCalendarOpen(true)}
+          onOpenSpatialBoard={() => setSpatialBoardOpen(true)}
+          onOpenDiskTreemap={() => setDiskTreemapOpen(true)}
           pinnedFolders={pinnedFolders}
           onNavigatePath={handleSelectPinnedFolder}
           onToggleTheme={() => {
@@ -7010,6 +7062,66 @@ export default function App() {
         </Suspense>
       )}
 
+      {/* Calendar & Timeline ("Achar pelo Dia em que Editei") */}
+      {calendarOpen && rootName && (
+        <Suspense fallback={null}>
+          <CalendarTimelineModal
+            rootName={rootName}
+            entries={indexedEntries.length > 0 ? indexedEntries : currentEntries}
+            canMutate={permissionMode === 'granted'}
+            onClose={() => setCalendarOpen(false)}
+            onOpenEntry={(entry) => {
+              setCalendarOpen(false);
+              void handleOpenEntry(entry);
+            }}
+            onNavigateFolder={(folderPath) => {
+              setCalendarOpen(false);
+              handleSelectPinnedFolder(folderPath);
+            }}
+            onDeleteEntry={handleDeleteEntryRequest}
+          />
+        </Suspense>
+      )}
+
+      {/* Infinite Visual Project Canvas (Mesa Infinita Visual) */}
+      {spatialBoardOpen && rootName && (
+        <Suspense fallback={null}>
+          <SpatialCanvasModal
+            workspaceKey={workspaceKey}
+            rootName={rootName}
+            currentPath={currentPath}
+            allEntries={indexedEntries.length > 0 ? indexedEntries : currentEntries}
+            canMutate={permissionMode === 'granted'}
+            onClose={() => setSpatialBoardOpen(false)}
+            onOpenEntry={(entry) => void handleOpenEntry(entry)}
+            onNavigateFolder={(folderPath) => {
+              setSpatialBoardOpen(false);
+              handleSelectPinnedFolder(folderPath);
+            }}
+            onDeleteEntry={handleDeleteEntryRequest}
+          />
+        </Suspense>
+      )}
+
+      {/* Visual Disk Space Mapper (Treemap Interativo por Tamanho) */}
+      {diskTreemapOpen && rootName && (
+        <Suspense fallback={null}>
+          <DiskTreemapModal
+            rootName={rootName}
+            initialScopePath={currentPath}
+            entries={indexedEntries.length > 0 ? indexedEntries : currentEntries}
+            canMutate={permissionMode === 'granted'}
+            onClose={() => setDiskTreemapOpen(false)}
+            onOpenEntry={(entry) => void handleOpenEntry(entry)}
+            onNavigateFolder={(folderPath) => {
+              setDiskTreemapOpen(false);
+              handleSelectPinnedFolder(folderPath);
+            }}
+            onDeleteEntry={handleDeleteEntryRequest}
+          />
+        </Suspense>
+      )}
+
       {/* Create New Folder Dialog */}
       {creatingFolder && (
         <NamePromptDialog
@@ -7165,6 +7277,9 @@ export default function App() {
         musicState={musicState}
         musicControls={musicControls}
         videoPip={videoPip}
+        canMutate={permissionMode === 'granted'}
+        onDeleteTrack={handleDeleteEntryRequest}
+        onDeleteVideoPipEntry={handleDeleteEntryRequest}
         autoPlayNextVideo={autoPlayNextVideo}
         onToggleAutoPlayNextVideo={handleToggleAutoPlayNextVideo}
         onChangeVideoPipEntry={(nextEntry, opts) => {
@@ -7175,6 +7290,8 @@ export default function App() {
                   entry: nextEntry,
                   initialTime: 0,
                   autoPlay: opts?.autoPlay ?? true,
+                  overrideStreamUrl: undefined,
+                  overrideStreamSessionId: undefined,
                 }
               : null
           );

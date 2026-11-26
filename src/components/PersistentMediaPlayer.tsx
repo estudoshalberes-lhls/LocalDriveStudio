@@ -24,11 +24,17 @@ import {
   SkipBack,
   SkipForward,
   Sliders,
+  Trash2,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { readEntryFile } from '../services/fileSystem';
+import { readMp3Tags } from '../services/mp3Tags';
+import {
+  releaseUniversalVideoStream,
+  requestUniversalVideoStream,
+} from '../services/serverApi';
 import {
   DEFAULT_EQ_SETTINGS,
   loadMusicEqSettings,
@@ -41,8 +47,10 @@ import type {
   AudioEqSettings,
   LocalEntry,
   MediaResumeRecord,
+  Mp3Id3Metadata,
   MusicPlaylist,
 } from '../types/files';
+import { isTranscodeRecommendedVideoExtension } from '../utils/fileHelpers';
 
 export type MusicSurfaceMode = 'dock' | 'pip' | 'closed';
 
@@ -85,6 +93,7 @@ export interface PersistentMusicState {
   sleepRemainingSec: number | null;
   playlists: MusicPlaylist[];
   resumedFromSec: number | null;
+  activeTrackMeta: Mp3Id3Metadata | null;
 }
 
 export interface PersistentMusicControls {
@@ -102,6 +111,8 @@ export interface PersistentMusicControls {
   playPrev: () => void;
   playNext: () => void;
   reorderQueue: (fromIndex: number, toIndex: number) => void;
+  removeTrackByPath: (path: string) => void;
+  refreshActiveTrackMeta: () => void;
   setVolume: (volume: number) => void;
   toggleMute: () => void;
   setPlaybackRate: (rate: number) => void;
@@ -132,6 +143,8 @@ export interface VideoPipState {
   muted: boolean;
   playbackRate: number;
   loopMedia: boolean;
+  overrideStreamUrl?: string;
+  overrideStreamSessionId?: string;
 }
 
 export function formatPlayerTime(seconds: number): string {
@@ -232,6 +245,8 @@ export function usePersistentMusicPlayer({
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
   const [playlists, setPlaylists] = useState<MusicPlaylist[]>([]);
   const [resumedFromSec, setResumedFromSec] = useState<number | null>(null);
+  const [activeTrackMeta, setActiveTrackMeta] = useState<Mp3Id3Metadata | null>(null);
+  const [metaRefreshSeq, setMetaRefreshSeq] = useState(0);
 
   const mediaResumeMapRef = useRef(mediaResumeMap);
   mediaResumeMapRef.current = mediaResumeMap;
@@ -414,6 +429,30 @@ export function usePersistentMusicPlayer({
       cancelled = true;
     };
   }, [activeTrack, onNotify]);
+
+  // Hydrate embedded ID3v2 cover & tags for active MP3 track
+  useEffect(() => {
+    if (!activeTrack || activeTrack.extension.toLowerCase() !== 'mp3') {
+      setActiveTrackMeta(null);
+      return;
+    }
+    let cancelled = false;
+    void readEntryFile(activeTrack)
+      .then((file) => readMp3Tags(file))
+      .then((meta) => {
+        if (!cancelled) setActiveTrackMeta(meta);
+      })
+      .catch(() => {
+        if (!cancelled) setActiveTrackMeta(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTrack, metaRefreshSeq]);
+
+  const refreshActiveTrackMeta = useCallback(() => {
+    setMetaRefreshSeq((s) => s + 1);
+  }, []);
 
   // Cleanup blob URL, Web Audio context & OS PiP stream on full unmount
   useEffect(() => {
@@ -631,6 +670,37 @@ export function usePersistentMusicPlayer({
     }
   }, [onOpenTrackInEditor]);
 
+  const removeTrackByPath = useCallback((targetPath: string) => {
+    const snap = stateSnapshotRef.current;
+    const oldIdx = snap.queue.findIndex((q) => q.path === targetPath);
+    const remaining = snap.queue.filter((q) => q.path !== targetPath);
+    setQueue(remaining);
+
+    if (snap.activeTrack?.path === targetPath) {
+      if (remaining.length > 0) {
+        const nextIdx = Math.min(Math.max(0, oldIdx), remaining.length - 1);
+        const nextTrack = remaining[nextIdx];
+        shouldAutoPlayRef.current = snap.isPlaying || snap.autoPlayNext;
+        setActiveTrack(nextTrack);
+      } else {
+        const audio = audioRef.current;
+        if (audio) {
+          audio.pause();
+          audio.currentTime = 0;
+        }
+        if (
+          document.pictureInPictureElement &&
+          document.pictureInPictureElement === osPipVideoRef.current
+        ) {
+          void document.exitPictureInPicture().catch(() => {});
+        }
+        shouldAutoPlayRef.current = false;
+        setActiveTrack(null);
+        setSurfaceMode('closed');
+      }
+    }
+  }, []);
+
   // Draw Music OS PiP Canvas frame when System PiP is active
   const drawMusicCanvasFrame = useCallback(() => {
     const canvas = osPipCanvasRef.current;
@@ -805,9 +875,14 @@ export function usePersistentMusicPlayer({
 
     try {
       ms.metadata = new MediaMetadata({
-        title: activeTrack.name.replace(/\.[^.]+$/, ''),
-        artist: activeTrack.parentPath || 'Disco Local',
-        album: 'Reprodutor Local',
+        title:
+          activeTrackMeta?.title || activeTrack.name.replace(/\.[^.]+$/, ''),
+        artist:
+          activeTrackMeta?.artist || activeTrack.parentPath || 'Disco Local',
+        album: activeTrackMeta?.album || 'Reprodutor Local',
+        artwork: activeTrackMeta?.coverDataUrl
+          ? [{ src: activeTrackMeta.coverDataUrl, sizes: '512x512', type: 'image/jpeg' }]
+          : undefined,
       });
       ms.playbackState = isPlaying ? 'playing' : 'paused';
     } catch {
@@ -852,7 +927,7 @@ export function usePersistentMusicPlayer({
       safeSet('seekbackward', null);
       safeSet('seekforward', null);
     };
-  }, [activeTrack, isPlaying, playNext, playPrev, seekTo, togglePlay]);
+  }, [activeTrack, activeTrackMeta, isPlaying, playNext, playPrev, seekTo, togglePlay]);
 
   const setEqEnabled = useCallback((enabled: boolean) => {
     ensureAudioGraph();
@@ -1018,9 +1093,11 @@ export function usePersistentMusicPlayer({
       sleepRemainingSec,
       playlists,
       resumedFromSec,
+      activeTrackMeta,
     }),
     [
       activeTrack,
+      activeTrackMeta,
       autoPlayNext,
       currentTime,
       duration,
@@ -1050,6 +1127,8 @@ export function usePersistentMusicPlayer({
       playPrev,
       playNext,
       reorderQueue,
+      removeTrackByPath,
+      refreshActiveTrackMeta,
       setVolume,
       toggleMute,
       setPlaybackRate,
@@ -1080,6 +1159,8 @@ export function usePersistentMusicPlayer({
       playNext,
       playPrev,
       playTrack,
+      refreshActiveTrackMeta,
+      removeTrackByPath,
       reorderQueue,
       saveCurrentQueueAsPlaylist,
       seekTo,
@@ -1184,15 +1265,37 @@ export function usePersistentMusicPlayer({
 interface MusicDockProps {
   musicState: PersistentMusicState;
   musicControls: PersistentMusicControls;
+  canMutate?: boolean;
+  onDeleteTrack?: (entry: LocalEntry) => void;
 }
 
-export function MusicDock({ musicState, musicControls }: MusicDockProps) {
+export function MusicDock({
+  musicState,
+  musicControls,
+  canMutate = false,
+  onDeleteTrack,
+}: MusicDockProps) {
   const [queueOpen, setQueueOpen] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [dropTarget, setDropTarget] = useState<{
     index: number;
     position: 'before' | 'after';
   } | null>(null);
+  const [dockCtxMenu, setDockCtxMenu] = useState<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!dockCtxMenu) return;
+    const dismiss = () => setDockCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDockCtxMenu(null);
+    };
+    window.addEventListener('mousedown', dismiss);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', dismiss);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [dockCtxMenu]);
 
   const track = musicState.activeTrack;
   if (!track || musicState.surfaceMode !== 'dock') return null;
@@ -1202,10 +1305,18 @@ export function MusicDock({ musicState, musicControls }: MusicDockProps) {
     musicState.duration > 0
       ? Math.max(0, Math.min(100, (musicState.currentTime / musicState.duration) * 100))
       : 0;
+  const coverUrl = musicState.activeTrackMeta?.coverDataUrl;
+  const displayTitle = musicState.activeTrackMeta?.title || track.name;
+  const displayArtist =
+    musicState.activeTrackMeta?.artist || track.parentPath || 'Pasta raiz';
 
   return (
     <section
       aria-label="Reprodutor de música em segundo plano"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setDockCtxMenu({ x: e.clientX, y: e.clientY });
+      }}
       className="relative shrink-0 z-30 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-4 py-2.5"
     >
       {queueOpen && musicState.queue.length > 0 && (
@@ -1332,12 +1443,20 @@ export function MusicDock({ musicState, musicControls }: MusicDockProps) {
       <div className="max-w-full flex flex-col sm:flex-row items-center gap-3">
         {/* Track Identity */}
         <div className="flex items-center gap-3 min-w-0 w-full sm:w-64 lg:w-72 shrink-0">
-          <div className="w-10 h-10 rounded-xl bg-blue-600/10 dark:bg-blue-500/15 border border-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-            <Disc3
-              className={`w-5 h-5 ${musicState.isPlaying ? 'animate-spin' : ''}`}
-              style={musicState.isPlaying ? { animationDuration: '5s' } : undefined}
+          {coverUrl ? (
+            <img
+              src={coverUrl}
+              alt=""
+              className="w-10 h-10 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0 shadow-xs"
             />
-          </div>
+          ) : (
+            <div className="w-10 h-10 rounded-xl bg-blue-600/10 dark:bg-blue-500/15 border border-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <Disc3
+                className={`w-5 h-5 ${musicState.isPlaying ? 'animate-spin' : ''}`}
+                style={musicState.isPlaying ? { animationDuration: '5s' } : undefined}
+              />
+            </div>
+          )}
           <div className="min-w-0 flex-1">
             <button
               type="button"
@@ -1345,10 +1464,10 @@ export function MusicDock({ musicState, musicControls }: MusicDockProps) {
               className="block w-full text-left text-xs font-semibold text-slate-900 dark:text-slate-100 truncate hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
               title="Abrir reprodutor completo"
             >
-              {track.name}
+              {displayTitle}
             </button>
             <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-              <span className="truncate">{track.parentPath || 'Pasta raiz'}</span>
+              <span className="truncate">{displayArtist}</span>
               {musicState.queue.length > 1 && currentIdx >= 0 && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -1553,6 +1672,18 @@ export function MusicDock({ musicState, musicControls }: MusicDockProps) {
             <Maximize2 className="w-4 h-4" />
           </button>
 
+          {canMutate && onDeleteTrack && (
+            <button
+              type="button"
+              onClick={() => onDeleteTrack(track)}
+              className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors shrink-0"
+              title="Excluir esta música do HD"
+              aria-label="Excluir música atual"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={musicControls.closePlayer}
@@ -1564,6 +1695,54 @@ export function MusicDock({ musicState, musicControls }: MusicDockProps) {
           </button>
         </div>
       </div>
+
+      {dockCtxMenu && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            left: Math.min(dockCtxMenu.x, Math.max(12, window.innerWidth - 220)),
+            top: Math.max(12, dockCtxMenu.y - 125),
+          }}
+          className="fixed z-[65] w-52 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-1.5 text-xs"
+          role="menu"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setDockCtxMenu(null);
+              musicControls.openInEditor();
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <Maximize2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+            <span>Abrir estúdio completo</span>
+          </button>
+          {canMutate && onDeleteTrack && (
+            <button
+              type="button"
+              onClick={() => {
+                setDockCtxMenu(null);
+                onDeleteTrack(track);
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 font-medium"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Excluir esta música</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setDockCtxMenu(null);
+              musicControls.closePlayer();
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>Fechar player</span>
+          </button>
+        </div>
+      )}
     </section>
   );
 }
@@ -1572,6 +1751,9 @@ interface FloatingMediaPipProps {
   musicState: PersistentMusicState;
   musicControls: PersistentMusicControls;
   videoPip: VideoPipState | null;
+  canMutate?: boolean;
+  onDeleteTrack?: (entry: LocalEntry) => void;
+  onDeleteVideoPipEntry?: (entry: LocalEntry) => void;
   autoPlayNextVideo: boolean;
   onToggleAutoPlayNextVideo: () => void;
   onChangeVideoPipEntry: (entry: LocalEntry, opts?: { autoPlay?: boolean }) => void;
@@ -1650,6 +1832,9 @@ export function FloatingMediaPip({
   musicState,
   musicControls,
   videoPip,
+  canMutate = false,
+  onDeleteTrack,
+  onDeleteVideoPipEntry,
   autoPlayNextVideo,
   onToggleAutoPlayNextVideo,
   onChangeVideoPipEntry,
@@ -1659,6 +1844,25 @@ export function FloatingMediaPip({
 }: FloatingMediaPipProps) {
   const showMusicPip = Boolean(musicState.activeTrack && musicState.surfaceMode === 'pip');
   const showVideoPip = Boolean(videoPip);
+  const [pipCtxMenu, setPipCtxMenu] = useState<{
+    kind: 'music' | 'video';
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!pipCtxMenu) return;
+    const dismiss = () => setPipCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPipCtxMenu(null);
+    };
+    window.addEventListener('mousedown', dismiss);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', dismiss);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [pipCtxMenu]);
 
   const musicDrag = useDraggablePipPosition(344, 210, showVideoPip ? 420 : 20);
   const videoDrag = useDraggablePipPosition(384, 300, 20);
@@ -1674,43 +1878,83 @@ export function FloatingMediaPip({
   const [videoLoading, setVideoLoading] = useState(false);
   const initialSeekAppliedRef = useRef(false);
 
+  const pipUniversalSessionRef = useRef<string | null>(null);
+
   useEffect(() => {
     if (!videoPip) {
       setVideoSrc(null);
       setVideoPlaying(false);
       setVideoCurrent(0);
       setVideoDuration(0);
+      if (pipUniversalSessionRef.current) {
+        releaseUniversalVideoStream(pipUniversalSessionRef.current);
+        pipUniversalSessionRef.current = null;
+      }
       return;
     }
 
     let cancelled = false;
     let objectUrl: string | null = null;
+    const abortCtrl = new AbortController();
     initialSeekAppliedRef.current = false;
     setVideoLoading(true);
     setVideoMuted(videoPip.muted);
     setVideoVolume(videoPip.volume);
     setVideoCurrent(videoPip.initialTime);
 
-    void readEntryFile(videoPip.entry)
-      .then((file) => {
+    const ext = videoPip.entry.extension.toLowerCase();
+
+    const loadPipSource = async () => {
+      try {
+        if (videoPip.overrideStreamUrl) {
+          pipUniversalSessionRef.current = videoPip.overrideStreamSessionId ?? null;
+          if (!cancelled) {
+            setVideoSrc(videoPip.overrideStreamUrl);
+            setVideoLoading(false);
+          }
+          return;
+        }
+        const file = await readEntryFile(videoPip.entry);
         if (cancelled) return;
+        if (isTranscodeRecommendedVideoExtension(ext)) {
+          const streamRes = await requestUniversalVideoStream(
+            file,
+            videoPip.entry.name,
+            abortCtrl.signal
+          );
+          if (cancelled) {
+            releaseUniversalVideoStream(streamRes.sessionId);
+            return;
+          }
+          pipUniversalSessionRef.current = streamRes.sessionId;
+          setVideoSrc(streamRes.streamUrl);
+          setVideoLoading(false);
+          return;
+        }
         objectUrl = URL.createObjectURL(file);
         setVideoSrc(objectUrl);
         setVideoLoading(false);
-      })
-      .catch((err) => {
-        if (cancelled) return;
+      } catch (err) {
+        if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) return;
         setVideoLoading(false);
         onNotify({
           type: 'error',
           title: 'Falha ao carregar vídeo em PiP',
           description: err instanceof Error ? err.message : 'Erro de leitura.',
         });
-      });
+      }
+    };
+
+    void loadPipSource();
 
     return () => {
       cancelled = true;
+      abortCtrl.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
+      if (pipUniversalSessionRef.current) {
+        releaseUniversalVideoStream(pipUniversalSessionRef.current);
+        pipUniversalSessionRef.current = null;
+      }
     };
   }, [onNotify, videoPip]);
 
@@ -1794,6 +2038,10 @@ export function FloatingMediaPip({
         return (
           <aside
             aria-label="Picture-in-Picture de Música"
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setPipCtxMenu({ kind: 'music', x: e.clientX, y: e.clientY });
+            }}
             style={{ left: musicDrag.pos.x, top: musicDrag.pos.y }}
             className="fixed z-[60] w-[344px] max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-lg shadow-2xl overflow-hidden select-none"
           >
@@ -1852,6 +2100,17 @@ export function FloatingMediaPip({
                 >
                   <Maximize2 className="w-3.5 h-3.5" />
                 </button>
+                {canMutate && onDeleteTrack && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteTrack(track)}
+                    className="p-1 rounded-md text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                    title="Excluir esta música"
+                    aria-label="Excluir música atual"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={musicControls.closePlayer}
@@ -1867,40 +2126,48 @@ export function FloatingMediaPip({
             {/* Body */}
             <div className="p-3.5 space-y-3">
               <div className="flex items-center gap-3 min-w-0">
-                <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-end justify-center gap-0.5 p-2.5 shrink-0 shadow-xs">
-                  <span
-                    className={`w-1 rounded-full bg-white transition-all ${
-                      musicState.isPlaying ? 'h-5 animate-bounce' : 'h-2 opacity-75'
-                    }`}
-                    style={musicState.isPlaying ? { animationDuration: '0.65s' } : undefined}
+                {musicState.activeTrackMeta?.coverDataUrl ? (
+                  <img
+                    src={musicState.activeTrackMeta.coverDataUrl}
+                    alt=""
+                    className="w-11 h-11 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0 shadow-xs"
                   />
-                  <span
-                    className={`w-1 rounded-full bg-white transition-all ${
-                      musicState.isPlaying ? 'h-6 animate-bounce' : 'h-3.5 opacity-85'
-                    }`}
-                    style={
-                      musicState.isPlaying
-                        ? { animationDuration: '0.55s', animationDelay: '0.15s' }
-                        : undefined
-                    }
-                  />
-                  <span
-                    className={`w-1 rounded-full bg-white transition-all ${
-                      musicState.isPlaying ? 'h-4 animate-bounce' : 'h-2 opacity-75'
-                    }`}
-                    style={
-                      musicState.isPlaying
-                        ? { animationDuration: '0.75s', animationDelay: '0.3s' }
-                        : undefined
-                    }
-                  />
-                </div>
+                ) : (
+                  <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-end justify-center gap-0.5 p-2.5 shrink-0 shadow-xs">
+                    <span
+                      className={`w-1 rounded-full bg-white transition-all ${
+                        musicState.isPlaying ? 'h-5 animate-bounce' : 'h-2 opacity-75'
+                      }`}
+                      style={musicState.isPlaying ? { animationDuration: '0.65s' } : undefined}
+                    />
+                    <span
+                      className={`w-1 rounded-full bg-white transition-all ${
+                        musicState.isPlaying ? 'h-6 animate-bounce' : 'h-3.5 opacity-85'
+                      }`}
+                      style={
+                        musicState.isPlaying
+                          ? { animationDuration: '0.55s', animationDelay: '0.15s' }
+                          : undefined
+                      }
+                    />
+                    <span
+                      className={`w-1 rounded-full bg-white transition-all ${
+                        musicState.isPlaying ? 'h-4 animate-bounce' : 'h-2 opacity-75'
+                      }`}
+                      style={
+                        musicState.isPlaying
+                          ? { animationDuration: '0.75s', animationDelay: '0.3s' }
+                          : undefined
+                      }
+                    />
+                  </div>
+                )}
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                    {track.name}
+                    {musicState.activeTrackMeta?.title || track.name}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                    {track.parentPath || 'Pasta raiz'}
+                    {musicState.activeTrackMeta?.artist || track.parentPath || 'Pasta raiz'}
                   </p>
                 </div>
               </div>
@@ -2022,6 +2289,10 @@ export function FloatingMediaPip({
       {showVideoPip && videoPip && (
         <aside
           aria-label="Picture-in-Picture de Vídeo"
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setPipCtxMenu({ kind: 'video', x: e.clientX, y: e.clientY });
+          }}
           style={{ left: videoDrag.pos.x, top: videoDrag.pos.y }}
           className="fixed z-[60] w-[384px] max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-700 bg-slate-950 text-white shadow-2xl overflow-hidden select-none"
         >
@@ -2067,6 +2338,17 @@ export function FloatingMediaPip({
               >
                 <Maximize2 className="w-3.5 h-3.5" />
               </button>
+              {canMutate && onDeleteVideoPipEntry && (
+                <button
+                  type="button"
+                  onClick={() => onDeleteVideoPipEntry(videoPip.entry)}
+                  className="p-1 rounded-md text-slate-300 hover:text-red-400 hover:bg-red-950/60 transition-colors"
+                  title="Excluir este vídeo"
+                  aria-label="Excluir vídeo atual"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onCloseVideoPip}
@@ -2227,6 +2509,102 @@ export function FloatingMediaPip({
             </div>
           </div>
         </aside>
+      )}
+      {/* Floating PiP Right-Click Context Menu */}
+      {pipCtxMenu && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            left: Math.min(pipCtxMenu.x, Math.max(12, window.innerWidth - 220)),
+            top: Math.min(pipCtxMenu.y, Math.max(12, window.innerHeight - 130)),
+          }}
+          className="fixed z-[65] w-52 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-1.5 text-xs"
+          role="menu"
+        >
+          {pipCtxMenu.kind === 'music' && musicState.activeTrack ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setPipCtxMenu(null);
+                  musicControls.openInEditor();
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Maximize2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>Expandir reprodutor</span>
+              </button>
+              {canMutate && onDeleteTrack && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = musicState.activeTrack;
+                    setPipCtxMenu(null);
+                    if (target) onDeleteTrack(target);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 font-medium"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Excluir música</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setPipCtxMenu(null);
+                  musicControls.closePlayer();
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Fechar player</span>
+              </button>
+            </>
+          ) : pipCtxMenu.kind === 'video' && videoPip ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setPipCtxMenu(null);
+                  onExpandVideoPip({
+                    entry: videoPip.entry,
+                    currentTime: pipVideoRef.current?.currentTime ?? videoCurrent,
+                    isPlaying: pipVideoRef.current ? !pipVideoRef.current.paused : videoPlaying,
+                  });
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Maximize2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>Voltar ao player completo</span>
+              </button>
+              {canMutate && onDeleteVideoPipEntry && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = videoPip.entry;
+                    setPipCtxMenu(null);
+                    onDeleteVideoPipEntry(target);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 font-medium"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Excluir vídeo</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setPipCtxMenu(null);
+                  onCloseVideoPip();
+                }}
+                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Fechar PiP de vídeo</span>
+              </button>
+            </>
+          ) : null}
+        </div>
       )}
     </>
   );

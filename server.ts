@@ -56,15 +56,35 @@ const ALLOWED_SOURCE_EXTS = new Set([
   'xls',
   'ods',
   'mp4',
+  'm4v',
   'webm',
   'mov',
   'avi',
   'mkv',
+  'ogg',
+  'ogv',
+  'flv',
+  'f4v',
+  'wmv',
+  'asf',
+  'ts',
+  'mts',
+  'm2ts',
+  'vob',
+  'mpg',
+  'mpeg',
+  '3gp',
+  '3g2',
+  'divx',
+  'rmvb',
+  'rm',
+  'wtv',
+  'mxf',
   'mp3',
   'wav',
   'm4a',
-  'ogg',
   'flac',
+  'aac',
   'png',
   'jpg',
   'jpeg',
@@ -750,8 +770,38 @@ async function performConversion(opts: ConvertOptions): Promise<ConvertOutput> {
   // 8. External CLI fallback (FFmpeg / LibreOffice / Pandoc) with strict temp-dir confinement
   const { bins } = await detectCapabilities();
   const isMediaPair =
-    ['mp4', 'webm', 'mov', 'avi', 'mkv', 'mp3', 'wav', 'm4a', 'ogg', 'flac'].includes(sourceExt) &&
-    ['mp4', 'webm', 'mp3', 'wav'].includes(normalizedTarget);
+    [
+      'mp4',
+      'm4v',
+      'webm',
+      'mov',
+      'avi',
+      'mkv',
+      'ogg',
+      'ogv',
+      'flv',
+      'f4v',
+      'wmv',
+      'asf',
+      'ts',
+      'mts',
+      'm2ts',
+      'vob',
+      'mpg',
+      'mpeg',
+      '3gp',
+      '3g2',
+      'divx',
+      'rmvb',
+      'rm',
+      'wtv',
+      'mxf',
+      'mp3',
+      'wav',
+      'm4a',
+      'flac',
+      'aac',
+    ].includes(sourceExt) && ['mp4', 'webm', 'mp3', 'wav'].includes(normalizedTarget);
   const isOfficePair =
     ['docx', 'doc', 'odt', 'rtf', 'xlsx', 'xls', 'ods', 'txt', 'html'].includes(sourceExt) &&
     ['pdf', 'docx', 'xlsx', 'html', 'txt'].includes(normalizedTarget);
@@ -1055,6 +1105,73 @@ const upload = multer({
     files: 1,
   },
 });
+
+const MAX_VIDEO_PREVIEW_BYTES = 512 * 1024 * 1024;
+const videoPreviewUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, UPLOAD_TMP_ROOT),
+    filename: (_req, file, cb) => {
+      const safe = sanitizeBasename(file.originalname || 'video.bin');
+      const unique = `vprev-in-${Date.now()}-${crypto.randomBytes(6).toString('hex')}-${safe}`;
+      cb(null, unique);
+    },
+  }),
+  limits: {
+    fileSize: MAX_VIDEO_PREVIEW_BYTES,
+    files: 1,
+  },
+});
+
+const UNIVERSAL_VIDEO_SOURCE_EXTS = new Set([
+  'mp4',
+  'm4v',
+  'webm',
+  'mov',
+  'mkv',
+  'ogg',
+  'ogv',
+  'avi',
+  'flv',
+  'f4v',
+  'wmv',
+  'asf',
+  'ts',
+  'mts',
+  'm2ts',
+  'vob',
+  'mpg',
+  'mpeg',
+  '3gp',
+  '3g2',
+  'divx',
+  'rmvb',
+  'rm',
+  'wtv',
+  'mxf',
+]);
+
+interface VideoPreviewSession {
+  id: string;
+  mp4Path: string;
+  sizeBytes: number;
+  width: number;
+  height: number;
+  duration: number;
+  vcodec: string;
+  acodec: string;
+  mode: 'remux' | 'transcode';
+  cleanupTimer: ReturnType<typeof setTimeout>;
+}
+
+const videoPreviewSessions = new Map<string, VideoPreviewSession>();
+
+function disposeVideoPreviewSession(id: string) {
+  const session = videoPreviewSessions.get(id);
+  if (!session) return;
+  clearTimeout(session.cleanupTimer);
+  videoPreviewSessions.delete(id);
+  void fs.rm(session.mp4Path, { force: true }).catch(() => {});
+}
 
 async function pruneThumbCache() {
   try {
@@ -1587,12 +1704,265 @@ async function createApp() {
     }
   );
 
+  // Universal Multi-Format Video Decoder (remux or fast H.264/AAC MP4 with HTTP Range streaming)
+  app.post(
+    '/api/media/video-preview',
+    heavyApiLimiter,
+    videoPreviewUpload.single('file'),
+    async (req, res) => {
+      const uploaded = req.file;
+      if (!uploaded) {
+        res.status(400).json({ error: 'Vídeo não enviado.' });
+        return;
+      }
+
+      const safeFileName = sanitizeBasename(uploaded.originalname || 'video.bin');
+      const sourceExt = path.extname(safeFileName).replace(/^\./, '').toLowerCase();
+
+      if (!UNIVERSAL_VIDEO_SOURCE_EXTS.has(sourceExt)) {
+        await fs.rm(uploaded.path, { force: true }).catch(() => {});
+        res.status(400).json({ error: `Formato .${sourceExt || 'bin'} não reconhecido como vídeo.` });
+        return;
+      }
+
+      const { bins } = await detectCapabilities();
+      if (!bins.ffmpeg) {
+        await fs.rm(uploaded.path, { force: true }).catch(() => {});
+        res.status(501).json({ error: 'Decodificador FFmpeg indisponível no servidor.' });
+        return;
+      }
+
+      const sessionId = crypto.randomBytes(16).toString('hex');
+      const outPath = path.resolve(UPLOAD_TMP_ROOT, `vprev-out-${sessionId}.mp4`);
+      if (!outPath.startsWith(UPLOAD_TMP_ROOT + path.sep)) {
+        await fs.rm(uploaded.path, { force: true }).catch(() => {});
+        res.status(400).json({ error: 'Caminho de saída inválido.' });
+        return;
+      }
+
+      try {
+        let width = 0;
+        let height = 0;
+        let duration = 0;
+        let vcodec = 'desconhecido';
+        let acodec = 'nenhum';
+        let pixFmt = '';
+
+        try {
+          const ffprobeBin = bins.ffmpeg.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1');
+          const { stdout } = await execFileAsync(
+            ffprobeBin,
+            [
+              '-v',
+              'quiet',
+              '-print_format',
+              'json',
+              '-show_format',
+              '-show_streams',
+              uploaded.path,
+            ],
+            { timeout: 15000 }
+          );
+          const parsed = JSON.parse(stdout) as {
+            format?: { duration?: string };
+            streams?: {
+              codec_type?: string;
+              codec_name?: string;
+              width?: number;
+              height?: number;
+              pix_fmt?: string;
+              duration?: string;
+            }[];
+          };
+          const vStream = parsed.streams?.find((s) => s.codec_type === 'video');
+          const aStream = parsed.streams?.find((s) => s.codec_type === 'audio');
+          if (vStream) {
+            width = Number(vStream.width) || 0;
+            height = Number(vStream.height) || 0;
+            vcodec = vStream.codec_name || 'desconhecido';
+            pixFmt = vStream.pix_fmt || '';
+          }
+          if (aStream) {
+            acodec = aStream.codec_name || 'desconhecido';
+          }
+          duration =
+            Number(parsed.format?.duration) || Number(vStream?.duration) || 0;
+        } catch {
+          // Proceed directly with transcode if ffprobe fails
+        }
+
+        const canFastRemux =
+          vcodec === 'h264' &&
+          (!pixFmt || pixFmt === 'yuv420p') &&
+          (acodec === 'aac' || acodec === 'mp3' || acodec === 'nenhum');
+
+        let mode: 'remux' | 'transcode' = 'transcode';
+        let remuxSucceeded = false;
+
+        if (canFastRemux) {
+          try {
+            await execFileAsync(
+              bins.ffmpeg,
+              [
+                '-y',
+                '-i',
+                uploaded.path,
+                '-map',
+                '0:v:0',
+                '-map',
+                '0:a:0?',
+                '-c:v',
+                'copy',
+                '-c:a',
+                'copy',
+                '-movflags',
+                '+faststart',
+                outPath,
+              ],
+              { timeout: 60000 }
+            );
+            remuxSucceeded = true;
+            mode = 'remux';
+          } catch {
+            remuxSucceeded = false;
+          }
+        }
+
+        if (!remuxSucceeded) {
+          await execFileAsync(
+            bins.ffmpeg,
+            [
+              '-y',
+              '-i',
+              uploaded.path,
+              '-map',
+              '0:v:0',
+              '-map',
+              '0:a:0?',
+              '-c:v',
+              'libx264',
+              '-preset',
+              'ultrafast',
+              '-crf',
+              '23',
+              '-pix_fmt',
+              'yuv420p',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '192k',
+              '-ac',
+              '2',
+              '-movflags',
+              '+faststart',
+              outPath,
+            ],
+            { timeout: 180000 }
+          );
+          mode = 'transcode';
+        }
+
+        const st = await fs.stat(outPath);
+        if (videoPreviewSessions.size >= 12) {
+          const oldestKey = videoPreviewSessions.keys().next().value;
+          if (oldestKey) disposeVideoPreviewSession(oldestKey);
+        }
+
+        const cleanupTimer = setTimeout(
+          () => disposeVideoPreviewSession(sessionId),
+          15 * 60 * 1000
+        );
+
+        videoPreviewSessions.set(sessionId, {
+          id: sessionId,
+          mp4Path: outPath,
+          sizeBytes: st.size,
+          width,
+          height,
+          duration,
+          vcodec,
+          acodec,
+          mode,
+          cleanupTimer,
+        });
+
+        res.json({
+          sessionId,
+          streamUrl: `/api/media/video-preview/${sessionId}`,
+          width,
+          height,
+          duration,
+          vcodec,
+          acodec,
+          mode,
+        });
+      } catch (err) {
+        await fs.rm(outPath, { force: true }).catch(() => {});
+        res.status(500).json({
+          error:
+            err instanceof Error
+              ? `Falha ao decodificar vídeo (.${sourceExt}): ${err.message}`
+              : 'Falha ao preparar vídeo no leitor universal.',
+        });
+      } finally {
+        await fs.rm(uploaded.path, { force: true }).catch(() => {});
+      }
+    }
+  );
+
+  app.get('/api/media/video-preview/:id', async (req, res) => {
+    const id = String(req.params.id || '');
+    if (!/^[a-f0-9]{16,64}$/.test(id)) {
+      res.status(400).json({ error: 'Sessão de vídeo inválida.' });
+      return;
+    }
+    const session = videoPreviewSessions.get(id);
+    if (!session) {
+      res.status(404).json({ error: 'Sessão de vídeo expirada ou removida.' });
+      return;
+    }
+
+    const total = session.sizeBytes;
+    const range = req.headers.range;
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'private, max-age=600');
+
+    if (range) {
+      const parts = range.replace(/bytes=/, '').split('-');
+      const start = Math.max(0, Number.parseInt(parts[0] || '0', 10) || 0);
+      const end = parts[1]
+        ? Math.min(total - 1, Number.parseInt(parts[1], 10))
+        : total - 1;
+      if (start >= total || end < start) {
+        res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+        return;
+      }
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+      res.setHeader('Content-Length', String(end - start + 1));
+      fsSync.createReadStream(session.mp4Path, { start, end }).pipe(res);
+    } else {
+      res.status(200);
+      res.setHeader('Content-Length', String(total));
+      fsSync.createReadStream(session.mp4Path).pipe(res);
+    }
+  });
+
+  app.delete('/api/media/video-preview/:id', (req, res) => {
+    const id = String(req.params.id || '');
+    if (/^[a-f0-9]{16,64}$/.test(id)) {
+      disposeVideoPreviewSession(id);
+    }
+    res.json({ ok: true });
+  });
+
   // Multer error handler (e.g., file too large)
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
         res.status(413).json({
-          error: 'O arquivo excede o limite máximo de 50 MB permitido pelo servidor.',
+          error: 'O arquivo excede o limite de tamanho permitido pelo servidor.',
         });
         return;
       }

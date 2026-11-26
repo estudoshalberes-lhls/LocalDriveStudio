@@ -18,6 +18,7 @@ import {
   AudioLines,
   BookmarkPlus,
   BookOpen,
+  Calendar,
   Check,
   ChevronDown,
   ChevronRight,
@@ -47,6 +48,7 @@ import {
   History,
   ImageDown,
   Layers,
+  LayoutDashboard,
   LayoutGrid,
   List,
   Loader2,
@@ -58,6 +60,7 @@ import {
   Pencil,
   PenTool,
   PictureInPicture2,
+  PieChart,
   Pin,
   Play,
   Plus,
@@ -256,6 +259,9 @@ export interface FileExplorerProps {
   onConvertVideoToMp3?: (entry: LocalEntry) => void;
   onOpenOcr?: (entry?: LocalEntry) => void;
   onOpenWhiteboard?: () => void;
+  onOpenCalendarTimeline?: () => void;
+  onOpenSpatialBoard?: () => void;
+  onOpenDiskTreemap?: () => void;
   pinnedFolderPaths?: Set<string>;
   onTogglePinFolder?: (entry: LocalEntry) => void;
 }
@@ -730,6 +736,9 @@ export const FileExplorer = memo(function FileExplorer({
   onConvertVideoToMp3,
   onOpenOcr,
   onOpenWhiteboard,
+  onOpenCalendarTimeline,
+  onOpenSpatialBoard,
+  onOpenDiskTreemap,
   pinnedFolderPaths,
   onTogglePinFolder,
 }: FileExplorerProps) {
@@ -2214,6 +2223,42 @@ export const FileExplorer = memo(function FileExplorer({
             >
               <ScanText className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
               <span className="hidden xl:inline">OCR</span>
+            </button>
+          )}
+
+          {activeSection !== 'trash' && rootName && onOpenCalendarTimeline && (
+            <button
+              type="button"
+              onClick={onOpenCalendarTimeline}
+              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              title="Calendário e Linha do Tempo (Achar pelo dia em que editei)"
+            >
+              <Calendar className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              <span className="hidden xl:inline">Calendário</span>
+            </button>
+          )}
+
+          {activeSection !== 'trash' && rootName && onOpenSpatialBoard && (
+            <button
+              type="button"
+              onClick={onOpenSpatialBoard}
+              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              title="Mesa Infinita Visual de Projetos (Canvas livre com arquivos reais)"
+            >
+              <LayoutDashboard className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span className="hidden xl:inline">Mesa Visual</span>
+            </button>
+          )}
+
+          {activeSection !== 'trash' && rootName && onOpenDiskTreemap && (
+            <button
+              type="button"
+              onClick={onOpenDiskTreemap}
+              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              title="Mapeador Visual de Espaço em Disco (Treemap Interativo por Tamanho)"
+            >
+              <PieChart className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+              <span className="hidden xl:inline">Mapa de Espaço</span>
             </button>
           )}
 

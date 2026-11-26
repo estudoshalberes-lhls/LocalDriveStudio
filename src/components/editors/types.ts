@@ -48,9 +48,18 @@ export interface MediaViewerProps extends BaseEditorProps {
     muted: boolean;
     playbackRate: number;
     loopMedia: boolean;
+    overrideStreamUrl?: string;
+    overrideStreamSessionId?: string;
   }) => void;
   musicState?: PersistentMusicState;
   musicControls?: PersistentMusicControls;
   onMinimizeMusicEditor?: () => void;
+  canMutate?: boolean;
+  lrcSiblings?: LocalEntry[];
+  onRequestDeleteEntry?: (entry: LocalEntry) => void;
+  onEntryModified?: (
+    entry: LocalEntry,
+    meta: { size: number; lastModified: number }
+  ) => void;
 }
 

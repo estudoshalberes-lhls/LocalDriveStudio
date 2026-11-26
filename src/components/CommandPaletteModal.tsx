@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  Calendar,
   FileCode2,
   FileSpreadsheet,
   FileText,
@@ -9,10 +10,12 @@ import {
   FolderSync,
   FolderTree,
   HardDrive,
+  LayoutDashboard,
   LayoutGrid,
   Moon,
   PanelRight,
   PenTool,
+  PieChart,
   Pin,
   Replace,
   ScanText,
@@ -62,6 +65,9 @@ interface CommandPaletteModalProps {
   onOpenPdfDossier?: () => void;
   onOpenOcr?: () => void;
   onOpenWhiteboard?: () => void;
+  onOpenCalendarTimeline?: () => void;
+  onOpenSpatialBoard?: () => void;
+  onOpenDiskTreemap?: () => void;
   pinnedFolders?: PinnedFolderShortcut[];
   onNavigatePath?: (path: string) => void;
   onToggleTheme: () => void;
@@ -90,6 +96,9 @@ export function CommandPaletteModal({
   onOpenPdfDossier,
   onOpenOcr,
   onOpenWhiteboard,
+  onOpenCalendarTimeline,
+  onOpenSpatialBoard,
+  onOpenDiskTreemap,
   pinnedFolders = [],
   onNavigatePath,
   onToggleTheme,
@@ -212,6 +221,39 @@ export function CommandPaletteModal({
         subtitle: 'Desenhar diagramas e fluxos com exportação SVG ou PNG',
         icon: <PenTool className="w-4 h-4 text-violet-600 dark:text-violet-400" />,
         onRun: onOpenWhiteboard,
+      });
+    }
+
+    if (onOpenCalendarTimeline) {
+      actions.push({
+        id: 'act-calendar-timeline',
+        group: 'Ações rápidas',
+        label: 'Calendário & Linha do Tempo ("Achar pelo Dia em que Editei")',
+        subtitle: 'Encontrar arquivos pela data exata de modificação no HD',
+        icon: <Calendar className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+        onRun: onOpenCalendarTimeline,
+      });
+    }
+
+    if (onOpenSpatialBoard) {
+      actions.push({
+        id: 'act-spatial-board',
+        group: 'Ações rápidas',
+        label: 'Mesa Infinita Visual de Projetos (Canvas Livre)',
+        subtitle: 'Organizar arquivos reais, notas adesivas e conexões visualmente',
+        icon: <LayoutDashboard className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
+        onRun: onOpenSpatialBoard,
+      });
+    }
+
+    if (onOpenDiskTreemap) {
+      actions.push({
+        id: 'act-disk-treemap',
+        group: 'Ações rápidas',
+        label: 'Mapeador Visual de Espaço em Disco (Treemap Interativo)',
+        subtitle: 'Visualizar blocos proporcionais ao tamanho de pastas e arquivos no HD',
+        icon: <PieChart className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />,
+        onRun: onOpenDiskTreemap,
       });
     }
 
