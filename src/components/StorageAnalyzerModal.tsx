@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronRight,
   Copy,
   Download,
   ExternalLink,
@@ -237,6 +238,8 @@ export function StorageAnalyzerModal({
   );
   const [confirmBulkOpen, setConfirmBulkOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [treemapPath, setTreemapPath] = useState('');
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const scanTokenRef = useRef(0);
 
   const fileEntries = useMemo(
@@ -298,6 +301,133 @@ export function StorageAnalyzerModal({
 
     return { categoryStats: cats, folderStats: dirs };
   }, [fileEntries]);
+
+  // Interactive squarified/binary-split Treemap nodes for active `treemapPath`
+  const treemapData = useMemo(() => {
+    const prefix = treemapPath ? `${treemapPath}/` : '';
+    const folderAgg = new Map<
+      string,
+      { name: string; path: string; bytes: number; count: number }
+    >();
+    const directFiles: {
+      id: string;
+      name: string;
+      kind: 'file';
+      path: string;
+      bytes: number;
+      entry: LocalEntry;
+    }[] = [];
+    let scopeBytes = 0;
+
+    for (const f of fileEntries) {
+      if (prefix && !f.path.startsWith(prefix)) continue;
+      const rel = prefix ? f.path.slice(prefix.length) : f.path;
+      const slashIdx = rel.indexOf('/');
+      scopeBytes += f.size;
+      if (slashIdx >= 0) {
+        const subName = rel.slice(0, slashIdx);
+        const subPath = prefix ? `${prefix}${subName}` : subName;
+        const curr = folderAgg.get(subPath) ?? {
+          name: subName,
+          path: subPath,
+          bytes: 0,
+          count: 0,
+        };
+        curr.bytes += f.size;
+        curr.count += 1;
+        folderAgg.set(subPath, curr);
+      } else {
+        directFiles.push({
+          id: `file:${f.path}`,
+          name: f.name,
+          kind: 'file',
+          path: f.path,
+          bytes: f.size,
+          entry: f,
+        });
+      }
+    }
+
+    type RawNode = {
+      id: string;
+      name: string;
+      kind: 'folder' | 'file';
+      path: string;
+      bytes: number;
+      count?: number;
+      entry?: LocalEntry;
+    };
+
+    const rawNodes: RawNode[] = [
+      ...Array.from(folderAgg.values()).map((d) => ({
+        id: `dir:${d.path}`,
+        name: d.name,
+        kind: 'folder' as const,
+        path: d.path,
+        bytes: d.bytes,
+        count: d.count,
+      })),
+      ...directFiles,
+    ]
+      .filter((n) => n.bytes > 0)
+      .sort((a, b) => b.bytes - a.bytes)
+      .slice(0, 32);
+
+    type RectNode = RawNode & {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      pct: number;
+    };
+
+    const rects: RectNode[] = [];
+    const layoutSlice = (
+      items: RawNode[],
+      x: number,
+      y: number,
+      w: number,
+      h: number
+    ) => {
+      if (items.length === 0 || w <= 0 || h <= 0) return;
+      if (items.length === 1) {
+        const it = items[0];
+        rects.push({
+          ...it,
+          x,
+          y,
+          w,
+          h,
+          pct: scopeBytes > 0 ? (it.bytes / scopeBytes) * 100 : 0,
+        });
+        return;
+      }
+      const total = items.reduce((s, i) => s + i.bytes, 0);
+      if (total <= 0) return;
+      let acc = 0;
+      let splitIdx = 1;
+      for (let i = 0; i < items.length - 1; i++) {
+        acc += items[i].bytes;
+        splitIdx = i + 1;
+        if (acc >= total * 0.45) break;
+      }
+      const left = items.slice(0, splitIdx);
+      const right = items.slice(splitIdx);
+      const ratio = left.reduce((s, i) => s + i.bytes, 0) / total;
+      if (w >= h) {
+        const lw = w * ratio;
+        layoutSlice(left, x, y, lw, h);
+        layoutSlice(right, x + lw, y, w - lw, h);
+      } else {
+        const lh = h * ratio;
+        layoutSlice(left, x, y, w, lh);
+        layoutSlice(right, x, y + lh, w, h - lh);
+      }
+    };
+
+    layoutSlice(rawNodes, 0, 0, 100, 100);
+    return { rects, scopeBytes };
+  }, [fileEntries, treemapPath]);
 
   const applyKeepStrategy = useCallback(
     (targetGroups: UnifiedDupGroup[], strategy: KeepStrategy) => {
@@ -1346,6 +1476,134 @@ export function StorageAnalyzerModal({
                     );
                   })}
                 </div>
+              </div>
+
+              {/* Interactive Treemap Explorer */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      Mapa Treemap Interativo:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setTreemapPath('')}
+                      className={`px-2 py-0.5 rounded font-medium ${
+                        treemapPath === ''
+                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      Raiz
+                    </button>
+                    {treemapPath
+                      .split('/')
+                      .filter(Boolean)
+                      .map((seg, idx, arr) => {
+                        const segPath = arr.slice(0, idx + 1).join('/');
+                        return (
+                          <span key={segPath} className="inline-flex items-center gap-1">
+                            <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                            <button
+                              type="button"
+                              onClick={() => setTreemapPath(segPath)}
+                              className={`px-2 py-0.5 rounded font-medium ${
+                                idx === arr.length - 1
+                                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              {seg}
+                            </button>
+                          </span>
+                        );
+                      })}
+                  </div>
+                  <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                    {formatBytes(treemapData.scopeBytes)}
+                  </span>
+                </div>
+
+                <div className="relative w-full h-64 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 overflow-hidden">
+                  {treemapData.rects.length === 0 ? (
+                    <div className="flex items-center justify-center h-full text-xs text-slate-400">
+                      Nenhum arquivo com tamanho neste diretório.
+                    </div>
+                  ) : (
+                    treemapData.rects.map((node, idx) => {
+                      const bgPalette =
+                        node.kind === 'folder'
+                          ? [
+                              'bg-blue-600/90 hover:bg-blue-600',
+                              'bg-indigo-600/90 hover:bg-indigo-600',
+                              'bg-sky-600/90 hover:bg-sky-600',
+                              'bg-teal-600/90 hover:bg-teal-600',
+                            ][idx % 4]
+                          : [
+                              'bg-emerald-600/85 hover:bg-emerald-600',
+                              'bg-amber-600/85 hover:bg-amber-600',
+                              'bg-slate-600/85 hover:bg-slate-600',
+                              'bg-rose-600/85 hover:bg-rose-600',
+                            ][idx % 4];
+                      const showText = node.w >= 9 && node.h >= 12;
+                      return (
+                        <button
+                          key={node.id}
+                          type="button"
+                          onMouseEnter={() => setHoveredNodeId(node.id)}
+                          onMouseLeave={() => setHoveredNodeId(null)}
+                          onClick={() => {
+                            if (node.kind === 'folder') {
+                              setTreemapPath(node.path);
+                            } else if (node.entry) {
+                              onClose();
+                              onOpenEntry(node.entry);
+                            }
+                          }}
+                          style={{
+                            left: `${node.x}%`,
+                            top: `${node.y}%`,
+                            width: `${node.w}%`,
+                            height: `${node.h}%`,
+                          }}
+                          title={`${node.kind === 'folder' ? 'Pasta' : 'Arquivo'}: ${node.name} · ${formatBytes(node.bytes)} (${node.pct.toFixed(1)}%)`}
+                          className={`absolute border border-white/80 dark:border-slate-900 p-1.5 text-left text-white transition-colors overflow-hidden flex flex-col justify-between ${bgPalette}`}
+                        >
+                          {showText && (
+                            <>
+                              <span className="text-[11px] font-semibold leading-tight truncate w-full">
+                                {node.kind === 'folder' ? `📁 ${node.name}` : node.name}
+                              </span>
+                              <span className="text-[10px] font-mono opacity-90 tabular-nums truncate w-full">
+                                {formatBytes(node.bytes)} · {node.pct.toFixed(1)}%
+                              </span>
+                            </>
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+
+                {(() => {
+                  const hovered = treemapData.rects.find((r) => r.id === hoveredNodeId);
+                  return (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between h-4">
+                      {hovered ? (
+                        <span className="truncate font-medium text-slate-700 dark:text-slate-200 tabular-nums">
+                          {hovered.kind === 'folder'
+                            ? `Pasta "${hovered.name}" (${hovered.count ?? 0} arquivos) — clique para abrir`
+                            : `Arquivo "${hovered.name}" — clique para visualizar`}{' '}
+                          · {formatBytes(hovered.bytes)} ({hovered.pct.toFixed(1)}%)
+                        </span>
+                      ) : (
+                        <span>
+                          Clique em uma pasta para ampliar o mapa ou em um arquivo para abri-lo diretamente.
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Largest folders */}

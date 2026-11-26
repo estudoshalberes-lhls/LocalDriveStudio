@@ -17,6 +17,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PieChart as PieChartIcon,
+  Pin,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -30,6 +31,7 @@ import type {
   FilterCategory,
   LocalEntry,
   PermissionMode,
+  PinnedFolderShortcut,
   SidebarSection,
   SmartFolder,
   WorkspaceRecord,
@@ -65,6 +67,10 @@ interface SidebarProps {
   activeSmartFolderId?: string | null;
   onSelectSmartFolder?: (folder: SmartFolder) => void;
   onDeleteSmartFolder?: (folderId: string) => void;
+  pinnedFolders?: PinnedFolderShortcut[];
+  currentPath?: string;
+  onSelectPinnedFolder?: (path: string) => void;
+  onUnpinFolder?: (path: string) => void;
   onOpenStorageAnalyzer: () => void;
   onConnectFolder: () => void;
   onFallbackFolder: () => void;
@@ -100,6 +106,10 @@ export const Sidebar = memo(function Sidebar({
   activeSmartFolderId = null,
   onSelectSmartFolder,
   onDeleteSmartFolder,
+  pinnedFolders = [],
+  currentPath = '',
+  onSelectPinnedFolder,
+  onUnpinFolder,
   onOpenStorageAnalyzer,
   onConnectFolder,
   onFallbackFolder,
@@ -109,6 +119,7 @@ export const Sidebar = memo(function Sidebar({
   const [openFilters, setOpenFilters] = useState(true);
   const [openTags, setOpenTags] = useState(true);
   const [openSmartFolders, setOpenSmartFolders] = useState(true);
+  const [openPinned, setOpenPinned] = useState(true);
   const [openStorage, setOpenStorage] = useState(true);
 
   const navItems: {
@@ -662,6 +673,75 @@ export const Sidebar = memo(function Sidebar({
                           className="p-0.5 rounded opacity-0 group-hover:opacity-100 text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-opacity"
                           title="Remover pasta inteligente"
                           aria-label={`Remover ${sf.name}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Pinned Folder Shortcuts (Atalhos Fixados Alt+1..9) */}
+        {rootName && pinnedFolders.length > 0 && onSelectPinnedFolder && (
+          <div>
+            <button
+              type="button"
+              onClick={() => setOpenPinned((o) => !o)}
+              className="w-full flex items-center justify-between px-2.5 pb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+            >
+              <span className="flex items-center gap-1.5">
+                <Pin className="w-3 h-3" />
+                <span>Atalhos Fixados ({pinnedFolders.length})</span>
+              </span>
+              {openPinned ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+            </button>
+            {openPinned && (
+              <div className="space-y-0.5">
+                {pinnedFolders.slice(0, 9).map((pf, idx) => {
+                  const active =
+                    activeSection === 'drive' && currentPath === pf.path;
+                  return (
+                    <div
+                      key={pf.path}
+                      className={`group flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
+                        active
+                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectPinnedFolder(pf.path);
+                          onCloseMobile();
+                        }}
+                        className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                        title={`Abrir "${pf.path || rootName}" (Alt+${idx + 1})`}
+                      >
+                        <Folder className="w-3.5 h-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+                        <span className="truncate flex-1">{pf.name}</span>
+                        <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                          Alt+{idx + 1}
+                        </span>
+                      </button>
+                      {onUnpinFolder && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onUnpinFolder(pf.path);
+                          }}
+                          className="p-0.5 rounded opacity-0 group-hover:opacity-100 text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-opacity"
+                          title="Desafixar atalho"
+                          aria-label={`Desafixar ${pf.name}`}
                         >
                           <X className="w-3 h-3" />
                         </button>

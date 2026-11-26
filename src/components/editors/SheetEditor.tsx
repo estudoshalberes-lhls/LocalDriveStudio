@@ -27,8 +27,10 @@ import {
 } from 'recharts';
 import {
   ArrowDownZA,
+  ArrowRightLeft,
   ArrowUpAZ,
   BarChart3,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -37,6 +39,7 @@ import {
   Download,
   Filter,
   Highlighter,
+  ImageDown,
   Loader2,
   Pin,
   Plus,
@@ -885,6 +888,13 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const [activeMenu, setActiveMenu] = useState<null | 'autosum' | 'export' | 'condfmt'>(null);
     const [showChart, setShowChart] = useState(false);
     const [chartType, setChartType] = useState<'bar' | 'line' | 'area' | 'pie'>('bar');
+    const chartBoxRef = useRef<HTMLDivElement>(null);
+    const [exportingChartPng, setExportingChartPng] = useState(false);
+    const [showDataConverter, setShowDataConverter] = useState(false);
+    const [convTargetFmt, setConvTargetFmt] = useState<'json' | 'csv' | 'markdown' | 'sql' | 'xlsx'>('json');
+    const [convSqlTable, setConvSqlTable] = useState('registros');
+    const [convImportText, setConvImportText] = useState('');
+    const [convCopied, setConvCopied] = useState(false);
     const [renamingTabIdx, setRenamingTabIdx] = useState<number | null>(null);
     const [renameDraft, setRenameDraft] = useState('');
 
@@ -1727,6 +1737,217 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
       return { data, series };
     }, [colCount, evaluatedGrid, showChart]);
 
+    const handleExportChartPng = useCallback(async () => {
+      if (!chartBoxRef.current || exportingChartPng) return;
+      const svgEl = chartBoxRef.current.querySelector('svg');
+      if (!svgEl) {
+        onError('Nenhum gráfico renderizado para exportar.');
+        return;
+      }
+      setExportingChartPng(true);
+      try {
+        const rect = svgEl.getBoundingClientRect();
+        const w = Math.max(480, Math.round(rect.width || 720));
+        const h = Math.max(240, Math.round(rect.height || 320));
+        const cloned = svgEl.cloneNode(true) as SVGSVGElement;
+        cloned.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+        cloned.setAttribute('width', String(w));
+        cloned.setAttribute('height', String(h));
+        const xml = new XMLSerializer().serializeToString(cloned);
+        const svgBlob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
+        const url = URL.createObjectURL(svgBlob);
+        try {
+          const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error('Falha ao rasterizar gráfico SVG.'));
+            el.src = url;
+          });
+          const canvas = document.createElement('canvas');
+          canvas.width = w * 2;
+          canvas.height = h * 2;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error('Contexto 2D indisponível.');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.scale(2, 2);
+          ctx.drawImage(img, 0, 0, w, h);
+          const pngBlob = await new Promise<Blob>((resolve, reject) => {
+            canvas.toBlob(
+              (b) => (b ? resolve(b) : reject(new Error('Falha ao gerar PNG.'))),
+              'image/png'
+            );
+          });
+          const base = entry.name.replace(/\.[^.]+$/, '');
+          const fileName = `${base}_grafico.png`;
+          if (onSaveCompanionFile) {
+            await onSaveCompanionFile(fileName, pngBlob, 'image/png');
+          } else {
+            downloadBlobAsFile(pngBlob, fileName, 'image/png');
+          }
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      } catch (err) {
+        onError(
+          err instanceof Error ? err.message : 'Erro ao exportar gráfico PNG.'
+        );
+      } finally {
+        setExportingChartPng(false);
+      }
+    }, [entry.name, exportingChartPng, onError, onSaveCompanionFile]);
+
+    const convertedPreviewText = useMemo(() => {
+      if (!showDataConverter) return '';
+      const trimmed = trimEmptyEdges(evaluatedGrid.length > 0 ? evaluatedGrid : [['']]);
+      if (trimmed.length === 0) return '';
+      const headers = (trimmed[0] ?? []).map(
+        (h, i) => h.trim() || `Coluna_${getColumnLabel(i)}`
+      );
+      const dataRows = trimmed.slice(1).filter((r) => r.some((c) => c.trim() !== ''));
+
+      if (convTargetFmt === 'csv') {
+        return serializeCsvWithDelimiter(trimmed, csvDelimiter);
+      }
+      if (convTargetFmt === 'json') {
+        const objs = dataRows.map((row) => {
+          const obj: Record<string, string | number> = {};
+          headers.forEach((h, i) => {
+            const raw = row[i] ?? '';
+            const n = parseNumericValue(raw);
+            obj[h] = n !== null && raw.trim() !== '' ? n : raw;
+          });
+          return obj;
+        });
+        return JSON.stringify(objs, null, 2);
+      }
+      if (convTargetFmt === 'markdown') {
+        const escapeMd = (v: string) => v.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+        const hdrLine = `| ${headers.map(escapeMd).join(' | ')} |`;
+        const sepLine = `| ${headers.map(() => '---').join(' | ')} |`;
+        const bodyLines = dataRows.map(
+          (row) => `| ${headers.map((_, i) => escapeMd(row[i] ?? '')).join(' | ')} |`
+        );
+        return [hdrLine, sepLine, ...bodyLines].join('\n');
+      }
+      if (convTargetFmt === 'sql') {
+        const safeIdent = (raw: string, fallback: string) => {
+          const clean = raw
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-zA-Z0-9_]/g, '_')
+            .replace(/^_+|_+$/g, '');
+          return clean ? (/^[0-9]/.test(clean) ? `t_${clean}` : clean) : fallback;
+        };
+        const tableIdent = safeIdent(convSqlTable, 'registros');
+        const colIdents = headers.map((h, i) => safeIdent(h, `col_${i + 1}`));
+        const lines = dataRows.slice(0, 500).map((row) => {
+          const vals = colIdents.map((_, i) => {
+            const raw = (row[i] ?? '').trim();
+            if (!raw) return 'NULL';
+            const n = parseNumericValue(raw);
+            if (n !== null && /^-?\d+([.,]\d+)?$/.test(raw)) {
+              return String(n);
+            }
+            return `'${raw.replace(/'/g, "''")}'`;
+          });
+          return `INSERT INTO ${tableIdent} (${colIdents.join(', ')}) VALUES (${vals.join(', ')});`;
+        });
+        return lines.join('\n') || `-- Sem linhas de dados para ${tableIdent}`;
+      }
+      return `Planilha Excel (.xlsx) pronta para exportação: ${trimmed.length} linhas × ${headers.length} colunas.`;
+    }, [convSqlTable, convTargetFmt, csvDelimiter, evaluatedGrid, showDataConverter]);
+
+    const handleSaveConvertedOutput = useCallback(async () => {
+      const base = entry.name.replace(/\.[^.]+$/, '');
+      if (convTargetFmt === 'xlsx') {
+        await handleQuickExport('xlsx');
+        return;
+      }
+      const extMap = {
+        json: { ext: 'json', mime: 'application/json;charset=utf-8' },
+        csv: { ext: 'csv', mime: 'text/csv;charset=utf-8' },
+        markdown: { ext: 'md', mime: 'text/markdown;charset=utf-8' },
+        sql: { ext: 'sql', mime: 'text/plain;charset=utf-8' },
+      } as const;
+      const meta = extMap[convTargetFmt];
+      const fileName = `${base}.${meta.ext}`;
+      const blob = new Blob([convertedPreviewText], { type: meta.mime });
+      if (onSaveCompanionFile) {
+        await onSaveCompanionFile(fileName, blob, meta.mime);
+      } else {
+        downloadBlobAsFile(blob, fileName, meta.mime);
+      }
+    }, [convTargetFmt, convertedPreviewText, entry.name, handleQuickExport, onSaveCompanionFile]);
+
+    const handleImportStructuredTextToTab = useCallback(() => {
+      const raw = convImportText.trim();
+      if (!raw) return;
+      try {
+        let importedRows: string[][] = [];
+        if (raw.startsWith('[') || raw.startsWith('{')) {
+          const parsed = JSON.parse(raw);
+          const arr = Array.isArray(parsed) ? parsed : [parsed];
+          const keySet = new Set<string>();
+          arr.forEach((item) => {
+            if (item && typeof item === 'object') {
+              Object.keys(item as Record<string, unknown>).forEach((k) => keySet.add(k));
+            }
+          });
+          const keys = Array.from(keySet);
+          if (keys.length === 0) throw new Error('JSON sem colunas reconhecíveis.');
+          importedRows.push(keys);
+          arr.forEach((item) => {
+            const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+            importedRows.push(
+              keys.map((k) =>
+                rec[k] === undefined || rec[k] === null ? '' : String(rec[k])
+              )
+            );
+          });
+        } else if (raw.split(/\r?\n/).some((line) => line.trim().startsWith('|'))) {
+          const lines = raw
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter((l) => l.startsWith('|'));
+          importedRows = lines
+            .filter((l) => !/^\|[\s:|-]+\|$/.test(l))
+            .map((l) =>
+              l
+                .replace(/^\|/, '')
+                .replace(/\|$/, '')
+                .split('|')
+                .map((cell) => cell.trim())
+            );
+        } else {
+          const delim = detectCsvDelimiter(raw);
+          importedRows = parseCsvWithDelimiter(raw, delim);
+        }
+
+        if (importedRows.length === 0) {
+          throw new Error('Nenhuma linha válida encontrada.');
+        }
+
+        if (isCsv) {
+          commitSheets(() => [{ name: 'CSV', rows: normalizeGrid(importedRows) }]);
+          setActiveSheetIdx(0);
+        } else {
+          const tabName = `Import_${sheets.length + 1}`;
+          commitSheets((prev) => [
+            ...prev,
+            { name: tabName, rows: normalizeGrid(importedRows) },
+          ]);
+          setActiveSheetIdx(sheets.length);
+        }
+        setConvImportText('');
+        setShowDataConverter(false);
+      } catch (err) {
+        onError(
+          err instanceof Error ? err.message : 'Não foi possível importar os dados.'
+        );
+      }
+    }, [commitSheets, convImportText, isCsv, onError, sheets.length]);
+
     if (loading) {
       return (
         <div className="flex flex-col items-center justify-center h-full gap-2 bg-white dark:bg-slate-900 text-sm text-slate-500 dark:text-slate-400">
@@ -2069,6 +2290,19 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
               )}
             </div>
 
+            <button
+              type="button"
+              onClick={() => {
+                setActiveMenu(null);
+                setShowDataConverter(true);
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap"
+              title="Conversor estruturado CSV ↔ JSON ↔ XLSX ↔ Markdown ↔ SQL"
+            >
+              <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+              <span className="hidden lg:inline">Converter Dados</span>
+            </button>
+
             {isCsv && (
               <div className="inline-flex items-center gap-1 ml-1 text-xs text-slate-500 dark:text-slate-400">
                 <div className="flex items-center rounded-md border border-slate-200 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-800">
@@ -2212,16 +2446,34 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   </button>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowChart(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                {chartModel && (
+                  <button
+                    type="button"
+                    disabled={exportingChartPng}
+                    onClick={() => void handleExportChartPng()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50"
+                    title="Exportar gráfico como imagem PNG"
+                  >
+                    {exportingChartPng ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <ImageDown className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    )}
+                    <span>Exportar PNG</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowChart(false)}
+                  className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
             {chartModel ? (
-              <div className="h-52 w-full">
+              <div ref={chartBoxRef} className="h-52 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   {chartType === 'bar' ? (
                     <BarChart data={chartModel.data}>
@@ -2794,6 +3046,143 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             </span>
           </div>
         </div>
+
+        {/* Structured Data Converter Modal (CSV <-> JSON <-> XLSX <-> Markdown <-> SQL) */}
+        {showDataConverter && (
+          <div
+            className="fixed inset-0 z-60 flex items-center justify-center bg-slate-950/55 p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Conversor de Dados Estruturados"
+          >
+            <div className="w-full max-w-3xl max-h-[88vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
+              <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Conversor Estruturado ({activeSheet?.name})
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Converta entre CSV, JSON, XLSX, Tabela Markdown e SQL INSERT ou importe dados para uma nova aba
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDataConverter(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-5 space-y-5">
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          ['json', 'JSON'],
+                          ['csv', 'CSV'],
+                          ['xlsx', 'Excel (.xlsx)'],
+                          ['markdown', 'Tabela Markdown'],
+                          ['sql', 'SQL INSERT'],
+                        ] as const
+                      ).map(([fmt, label]) => (
+                        <button
+                          key={fmt}
+                          type="button"
+                          onClick={() => setConvTargetFmt(fmt)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                            convTargetFmt === fmt
+                              ? 'border-blue-600 bg-blue-600 text-white'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {convTargetFmt === 'sql' && (
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                        <span>Tabela:</span>
+                        <input
+                          type="text"
+                          value={convSqlTable}
+                          onChange={(e) => setConvSqlTable(e.target.value)}
+                          className="h-7 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono text-xs w-32"
+                        />
+                      </label>
+                    )}
+                  </div>
+
+                  <textarea
+                    readOnly
+                    value={convertedPreviewText}
+                    rows={9}
+                    className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 font-mono text-xs text-slate-800 dark:text-slate-200 resize-none focus:outline-none"
+                  />
+
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    {convTargetFmt !== 'xlsx' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard
+                            .writeText(convertedPreviewText)
+                            .then(() => {
+                              setConvCopied(true);
+                              setTimeout(() => setConvCopied(false), 1800);
+                            });
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
+                      >
+                        {convCopied ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{convCopied ? 'Copiado' : 'Copiar saída'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveConvertedOutput()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>
+                        {onSaveCompanionFile ? 'Salvar na pasta' : 'Baixar arquivo'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      Importar JSON, CSV ou Tabela Markdown para {isCsv ? 'esta planilha' : 'nova aba'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!convImportText.trim()}
+                      onClick={handleImportStructuredTextToTab}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-medium"
+                    >
+                      Aplicar na planilha
+                    </button>
+                  </div>
+                  <textarea
+                    value={convImportText}
+                    onChange={(e) => setConvImportText(e.target.value)}
+                    rows={5}
+                    placeholder='Cole aqui um array JSON ([{"nome":"Ana","valor":10}]), CSV ou tabela Markdown...'
+                    className="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 font-mono text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

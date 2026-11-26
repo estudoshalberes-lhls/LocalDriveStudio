@@ -1,4 +1,4 @@
-import type { LocalEntry } from '../../types/files';
+import type { LocalEntry, MediaResumeRecord } from '../../types/files';
 import type {
   PersistentMusicControls,
   PersistentMusicState,
@@ -27,6 +27,11 @@ export interface BaseEditorProps {
 
 export interface MediaViewerProps extends BaseEditorProps {
   videoQueue?: LocalEntry[];
+  subtitleSiblings?: LocalEntry[];
+  mediaResumeRecord?: MediaResumeRecord | null;
+  onSaveMediaResume?: (
+    input: MediaResumeRecord | { path: string; remove: true }
+  ) => void;
   autoPlayNextVideo?: boolean;
   onToggleAutoPlayNextVideo?: () => void;
   autoPlayOnLoad?: boolean;

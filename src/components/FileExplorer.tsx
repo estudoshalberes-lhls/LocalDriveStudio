@@ -15,7 +15,9 @@ import {
   ArrowRightLeft,
   ArrowUp,
   ArrowUpAZ,
+  AudioLines,
   BookmarkPlus,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
@@ -37,11 +39,14 @@ import {
   FolderOpen,
   FolderOutput,
   FolderPlus,
+  FolderSync,
+  FolderTree,
   FolderUp,
   GitCompareArrows,
   HardDrive,
   History,
   ImageDown,
+  Layers,
   LayoutGrid,
   List,
   Loader2,
@@ -51,15 +56,20 @@ import {
   PackagePlus,
   PanelRight,
   Pencil,
+  PenTool,
   PictureInPicture2,
+  Pin,
   Play,
   Plus,
   RefreshCw,
+  Replace,
   RotateCcw,
   Rows2,
   Rows3,
+  ScanText,
   Scissors,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Star,
   Tag,
@@ -113,6 +123,7 @@ import {
 } from '../utils/fileHelpers';
 import { FileExplorerItem } from './FileExplorerItem';
 import { FileTypeIcon } from './FileTypeIcon';
+import { isDossierCompatibleEntry } from './PdfDossierModal';
 
 export interface FileExplorerProps {
   rootName: string | null;
@@ -235,6 +246,18 @@ export interface FileExplorerProps {
   onOpenEntryHistory?: (entry: LocalEntry) => void;
   onPlayAudioBackground?: (entry: LocalEntry, mode: 'dock' | 'pip') => void;
   onPlayVideoPip?: (entry: LocalEntry) => void;
+  workspaceKey?: string;
+  onOpenFolderOrganizer?: () => void;
+  onOpenBatchMacro?: () => void;
+  onOpenIntegrityChecker?: (targetEntries?: LocalEntry[]) => void;
+  onOpenFolderSync?: () => void;
+  onOpenBatchFindReplace?: () => void;
+  onOpenPdfDossier?: (targetEntries?: LocalEntry[]) => void;
+  onConvertVideoToMp3?: (entry: LocalEntry) => void;
+  onOpenOcr?: (entry?: LocalEntry) => void;
+  onOpenWhiteboard?: () => void;
+  pinnedFolderPaths?: Set<string>;
+  onTogglePinFolder?: (entry: LocalEntry) => void;
 }
 
 const FILTER_TITLES: Record<FilterCategory, string> = {
@@ -261,6 +284,7 @@ function computeGridCols(width: number): number {
 }
 
 interface SharedVirtualRowData {
+  workspaceKey?: string;
   density: ListDensity;
   favorites: Set<string>;
   selectedPaths: Set<string>;
@@ -319,6 +343,7 @@ function VirtualizedListRow({
   ariaAttributes,
   index,
   style,
+  workspaceKey,
   entries,
   density,
   favorites,
@@ -370,6 +395,7 @@ function VirtualizedListRow({
     <div {...ariaAttributes} style={style}>
       <FileExplorerItem
         entry={entry}
+        workspaceKey={workspaceKey}
         variant="list"
         density={density}
         isFavorite={favorites.has(entry.path)}
@@ -406,6 +432,7 @@ function VirtualizedGridRow({
   ariaAttributes,
   index,
   style,
+  workspaceKey,
   rows,
   gridCols,
   density,
@@ -481,6 +508,7 @@ function VirtualizedGridRow({
             <FileExplorerItem
               key={folder.path}
               entry={folder}
+              workspaceKey={workspaceKey}
               variant="grid-folder"
               density={density}
               isFavorite={false}
@@ -531,6 +559,7 @@ function VirtualizedGridRow({
             <FileExplorerItem
               key={file.path}
               entry={file}
+              workspaceKey={workspaceKey}
               variant="grid-file"
               density={density}
               isFavorite={favorites.has(file.path)}
@@ -691,6 +720,18 @@ export const FileExplorer = memo(function FileExplorer({
   onOpenEntryHistory,
   onPlayAudioBackground,
   onPlayVideoPip,
+  workspaceKey,
+  onOpenFolderOrganizer,
+  onOpenBatchMacro,
+  onOpenIntegrityChecker,
+  onOpenFolderSync,
+  onOpenBatchFindReplace,
+  onOpenPdfDossier,
+  onConvertVideoToMp3,
+  onOpenOcr,
+  onOpenWhiteboard,
+  pinnedFolderPaths,
+  onTogglePinFolder,
 }: FileExplorerProps) {
   const [floatingMenu, setFloatingMenu] = useState<ContextMenuState | null>(
     null
@@ -1020,6 +1061,14 @@ export const FileExplorer = memo(function FileExplorer({
   const allSelected = useMemo(
     () =>
       entries.length > 0 && entries.every((e) => selectedPaths.has(e.path)),
+    [entries, selectedPaths]
+  );
+
+  const selectedDossierEntries = useMemo(
+    () =>
+      entries.filter(
+        (e) => selectedPaths.has(e.path) && isDossierCompatibleEntry(e)
+      ),
     [entries, selectedPaths]
   );
 
@@ -1393,6 +1442,7 @@ export const FileExplorer = memo(function FileExplorer({
   // Memoized react-window rowProps & sizing helpers
   const sharedRowData = useMemo<SharedVirtualRowData>(
     () => ({
+      workspaceKey,
       density,
       favorites,
       selectedPaths,
@@ -1452,6 +1502,7 @@ export const FileExplorer = memo(function FileExplorer({
       selectedPaths,
       tagById,
       transferringPath,
+      workspaceKey,
     ]
   );
 
@@ -2092,8 +2143,80 @@ export const FileExplorer = memo(function FileExplorer({
           )}
         </div>
 
-        {/* Right: Advanced Filter Toggle, Sort, View & Details controls */}
+        {/* Right: Folder Tools, Advanced Filter Toggle, Sort, View & Details controls */}
         <div className="flex items-center gap-2 shrink-0">
+          {canMutate && activeSection === 'drive' && !isGlobalQuery && files.length > 0 && onOpenFolderOrganizer && (
+            <button
+              type="button"
+              onClick={onOpenFolderOrganizer}
+              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              title="Organizar arquivos desta pasta automaticamente em subpastas"
+            >
+              <FolderTree className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              <span className="hidden lg:inline">Arrumar pasta</span>
+            </button>
+          )}
+
+          {canMutate && activeSection === 'drive' && !isGlobalQuery && onOpenFolderSync && (
+            <button
+              type="button"
+              onClick={onOpenFolderSync}
+              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              title="Backup e espelhamento incremental entre pastas"
+            >
+              <FolderSync className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+              <span className="hidden xl:inline">Sync</span>
+            </button>
+          )}
+
+          {activeSection !== 'trash' && files.length > 0 && onOpenBatchFindReplace && (
+            <button
+              type="button"
+              onClick={onOpenBatchFindReplace}
+              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              title="Busca e substituição em lote (Regex)"
+            >
+              <Replace className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              <span className="hidden xl:inline">Substituir</span>
+            </button>
+          )}
+
+          {activeSection !== 'trash' && files.length > 0 && onOpenIntegrityChecker && (
+            <button
+              type="button"
+              onClick={() => onOpenIntegrityChecker(files)}
+              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              title="Gerar ou conferir manifesto de integridade (.sha256)"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span className="hidden xl:inline">SHA-256</span>
+            </button>
+          )}
+
+          {activeSection !== 'trash' && rootName && onOpenWhiteboard && (
+            <button
+              type="button"
+              onClick={onOpenWhiteboard}
+              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              title="Abrir Quadro Branco Vetorial (.svg)"
+            >
+              <PenTool className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
+              <span className="hidden xl:inline">Quadro SVG</span>
+            </button>
+          )}
+
+          {activeSection !== 'trash' && files.length > 0 && onOpenOcr && (
+            <button
+              type="button"
+              onClick={() => onOpenOcr()}
+              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              title="Extrair texto (OCR local) de imagens ou PDFs escaneados"
+            >
+              <ScanText className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
+              <span className="hidden xl:inline">OCR</span>
+            </button>
+          )}
+
           {onChangeAdvancedFilters && activeSection !== 'trash' && (
             <button
               type="button"
@@ -2523,6 +2646,18 @@ export const FileExplorer = memo(function FileExplorer({
               </button>
             )}
 
+            {selectedDossierEntries.length >= 2 && onOpenPdfDossier && (
+              <button
+                type="button"
+                onClick={() => onOpenPdfDossier(selectedDossierEntries)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-violet-200 dark:border-violet-800 bg-white dark:bg-slate-900 text-violet-700 dark:text-violet-300 hover:bg-violet-50 dark:hover:bg-violet-950/60 whitespace-nowrap"
+                title="Montar Dossiê PDF misto com os PDFs, imagens e textos selecionados"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>Dossiê PDF</span>
+              </button>
+            )}
+
             {canBatchProcessImages && canMutate && onOpenBatchImageModal && (
               <button
                 type="button"
@@ -2542,6 +2677,34 @@ export const FileExplorer = memo(function FileExplorer({
               >
                 <GitCompareArrows className="w-3.5 h-3.5" />
                 <span>Comparar 2 arquivos</span>
+              </button>
+            )}
+
+            {onOpenBatchMacro && (
+              <button
+                type="button"
+                onClick={onOpenBatchMacro}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                title="Executar fluxo sequencial de ações em lote (otimizar, renomear, etiquetar, ZIP)"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Fluxo em lote</span>
+              </button>
+            )}
+
+            {onOpenIntegrityChecker && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenIntegrityChecker(
+                    entries.filter((e) => e.kind === 'file' && selectedPaths.has(e.path))
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 whitespace-nowrap"
+                title="Gerar ou conferir hashes SHA-256 dos selecionados"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>SHA-256</span>
               </button>
             )}
 
@@ -2999,6 +3162,30 @@ export const FileExplorer = memo(function FileExplorer({
               </button>
             )}
 
+            {entry.kind === 'directory' && onTogglePinFolder && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onTogglePinFolder(entry);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+              >
+                <Pin
+                  className={`w-3.5 h-3.5 ${
+                    pinnedFolderPaths?.has(entry.path)
+                      ? 'text-amber-500'
+                      : 'text-slate-400'
+                  }`}
+                />
+                <span>
+                  {pinnedFolderPaths?.has(entry.path)
+                    ? 'Desafixar atalho'
+                    : 'Fixar atalho (Alt+1..9)'}
+                </span>
+              </button>
+            )}
+
             {entry.kind === 'file' && isAudioExtension(ext) && onPlayAudioBackground && (
               <>
                 <button
@@ -3039,6 +3226,36 @@ export const FileExplorer = memo(function FileExplorer({
                 <span>Assistir em Picture-in-Picture</span>
               </button>
             )}
+
+            {entry.kind === 'file' && isVideoExtension(ext) && onConvertVideoToMp3 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onConvertVideoToMp3(entry);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-left"
+              >
+                <AudioLines className="w-3.5 h-3.5" />
+                <span>Converter vídeo em audio .mp3</span>
+              </button>
+            )}
+
+            {entry.kind === 'file' &&
+              ((isImageExtension(ext) && ext !== 'svg') || ext === 'pdf') &&
+              onOpenOcr && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFloatingMenu(null);
+                    onOpenOcr(entry);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-cyan-700 dark:text-cyan-300 hover:bg-cyan-50 dark:hover:bg-cyan-950/50 text-left"
+                >
+                  <ScanText className="w-3.5 h-3.5" />
+                  <span>Extrair texto (OCR)</span>
+                </button>
+              )}
 
             <button
               type="button"
@@ -3267,6 +3484,20 @@ export const FileExplorer = memo(function FileExplorer({
                   <Download className="w-3.5 h-3.5 text-slate-400" />
                   <span>Baixar cópia</span>
                 </button>
+
+                {onOpenIntegrityChecker && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFloatingMenu(null);
+                      onOpenIntegrityChecker([entry]);
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                    <span>Verificar SHA-256</span>
+                  </button>
+                )}
 
                 <button
                   type="button"

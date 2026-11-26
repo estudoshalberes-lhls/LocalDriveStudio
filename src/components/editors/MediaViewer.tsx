@@ -8,9 +8,13 @@ import {
   useState,
 } from 'react';
 import {
+  AudioLines,
+  BookmarkPlus,
   Camera,
+  Captions,
   Check,
   ClipboardCopy,
+  Clock,
   Columns2,
   Copy,
   Crop,
@@ -20,10 +24,12 @@ import {
   FastForward,
   FlipHorizontal2,
   FlipVertical2,
+  GripVertical,
   ImageDown,
   Info,
   ListMusic,
   ListVideo,
+  Loader2,
   Lock,
   Maximize2,
   Minimize2,
@@ -38,22 +44,36 @@ import {
   RotateCcw,
   RotateCw,
   Scaling,
+  Scissors,
   Shuffle,
   SkipBack,
   SkipForward,
+  Sliders,
   SlidersHorizontal,
   StepBack,
   StepForward,
   SunMedium,
+  Trash2,
   Undo2,
   Unlock,
+  Upload,
   Volume2,
   VolumeX,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { downloadBlobAsFile, readEntryFile } from '../../services/fileSystem';
+import {
+  decodeMediaAudioBuffer,
+  encodeAudioBufferToMp3Blob,
+  encodeAudioBufferToWavBlob,
+  trimVideoToWebmBlob,
+} from '../../services/audioTools';
+import {
+  downloadBlobAsFile,
+  readEntryAsText,
+  readEntryFile,
+} from '../../services/fileSystem';
 import {
   formatBytes,
   formatDate,
@@ -61,7 +81,17 @@ import {
   isImageExtension,
   isVideoExtension,
 } from '../../utils/fileHelpers';
-import { formatPlayerTime } from '../PersistentMediaPlayer';
+import {
+  findActiveSubtitleCue,
+  parseSubtitleText,
+  type SubtitleCue,
+} from '../../utils/subtitles';
+import {
+  EQ_BANDS,
+  EQ_PRESETS,
+  formatPlayerTime,
+} from '../PersistentMediaPlayer';
+import type { LocalEntry } from '../../types/files';
 import type { EditorHandle, MediaViewerProps } from './types';
 
 interface CropBox {
@@ -253,6 +283,9 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       onError,
       onSaveCompanionFile,
       videoQueue = [],
+      subtitleSiblings = [],
+      mediaResumeRecord = null,
+      onSaveMediaResume,
       autoPlayNextVideo = false,
       onToggleAutoPlayNextVideo,
       autoPlayOnLoad = false,
@@ -354,6 +387,40 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     const [loopA, setLoopA] = useState<number | null>(null);
     const [loopB, setLoopB] = useState<number | null>(null);
 
+    // Subtitles (.srt / .vtt) & video auto-resume
+    const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([]);
+    const [subtitleSourceLabel, setSubtitleSourceLabel] = useState<string | null>(
+      null
+    );
+    const [showSubtitleMenu, setShowSubtitleMenu] = useState(false);
+    const subtitleInputRef = useRef<HTMLInputElement>(null);
+    const [resumedVideoFromSec, setResumedVideoFromSec] = useState<number | null>(
+      null
+    );
+    const lastResumeSavedAtRef = useRef<number>(0);
+
+    // Music Studio controls (EQ, Sleep Timer, Playlists, Spectrum)
+    const spectrumCanvasRef = useRef<HTMLCanvasElement>(null);
+    const [showEqPanel, setShowEqPanel] = useState(false);
+    const [showPlaylistsPanel, setShowPlaylistsPanel] = useState(false);
+    const [newPlaylistName, setNewPlaylistName] = useState('');
+    const [draggedQueueIdx, setDraggedQueueIdx] = useState<number | null>(null);
+    const [queueDropTarget, setQueueDropTarget] = useState<{
+      index: number;
+      position: 'before' | 'after';
+    } | null>(null);
+
+    // Media Trim & Audio/MP3 Extraction Studio
+    const [showMediaTrimPanel, setShowMediaTrimPanel] = useState(false);
+    const [trimStartSec, setTrimStartSec] = useState(0);
+    const [trimEndSec, setTrimEndSec] = useState(0);
+    const [trimBitrate, setTrimBitrate] = useState<128 | 192 | 320>(192);
+    const [mediaExportBusy, setMediaExportBusy] = useState(false);
+    const [mediaExportPct, setMediaExportPct] = useState(0);
+    const [mediaExportLabel, setMediaExportLabel] = useState('');
+    const [mediaExportDoneMsg, setMediaExportDoneMsg] = useState<string | null>(null);
+    const mediaExportAbortRef = useRef<AbortController | null>(null);
+
     const imgRef = useRef<HTMLImageElement>(null);
     const cropContainerRef = useRef<HTMLDivElement>(null);
     const panDragRef = useRef<{
@@ -378,6 +445,128 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
 
     const initialSeekAppliedRef = useRef(false);
     const hasPersistentMusic = Boolean(musicState && musicControls);
+
+    // Auto-load matching sibling subtitle (.srt / .vtt) for videos
+    useEffect(() => {
+      if (!isVideo) {
+        setSubtitleCues([]);
+        setSubtitleSourceLabel(null);
+        return;
+      }
+      let cancelled = false;
+      const base = entry.name.replace(/\.[^.]+$/, '').toLowerCase();
+      const matching = subtitleSiblings.find((sub) => {
+        const subBase = sub.name.replace(/\.[^.]+$/, '').toLowerCase();
+        return subBase === base || subBase.startsWith(`${base}.`);
+      });
+
+      if (!matching) {
+        setSubtitleCues([]);
+        setSubtitleSourceLabel(null);
+        return;
+      }
+
+      void readEntryAsText(matching)
+        .then((raw) => {
+          if (cancelled) return;
+          const cues = parseSubtitleText(raw, matching.extension);
+          setSubtitleCues(cues);
+          setSubtitleSourceLabel(matching.name);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setSubtitleCues([]);
+            setSubtitleSourceLabel(null);
+          }
+        });
+
+      return () => {
+        cancelled = true;
+      };
+    }, [entry.name, isVideo, subtitleSiblings]);
+
+    // Reset per-video resume state when switching entry
+    useEffect(() => {
+      setResumedVideoFromSec(null);
+      setShowSubtitleMenu(false);
+      lastResumeSavedAtRef.current = 0;
+    }, [entry.path]);
+
+    // Real-time Web Audio spectrum canvas (runs RAF only while playing)
+    useEffect(() => {
+      const canvas = spectrumCanvasRef.current;
+      if (!canvas || !isAudio || !musicState || !musicControls) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const drawBars = (bins: Uint8Array | null) => {
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+        const barCount = 28;
+        const gap = 3;
+        const barW = Math.max(2, (w - gap * (barCount - 1)) / barCount);
+
+        for (let i = 0; i < barCount; i++) {
+          const val = bins && bins.length > i ? bins[i] / 255 : 0;
+          const barH = Math.max(3, Math.round(val * (h - 6)));
+          const x = i * (barW + gap);
+          const y = h - barH;
+          ctx.fillStyle =
+            bins && val > 0.04 ? 'rgba(37, 99, 235, 0.85)' : 'rgba(148, 163, 184, 0.35)';
+          ctx.beginPath();
+          ctx.roundRect(x, y, barW, barH, 2);
+          ctx.fill();
+        }
+      };
+
+      if (!musicState.isPlaying) {
+        drawBars(null);
+        return;
+      }
+
+      let rafId = 0;
+      const render = () => {
+        drawBars(musicControls.getFrequencyBins());
+        rafId = requestAnimationFrame(render);
+      };
+      rafId = requestAnimationFrame(render);
+      return () => cancelAnimationFrame(rafId);
+    }, [isAudio, musicControls, musicState, musicState?.isPlaying]);
+
+    const activeSubtitleCue = useMemo(
+      () => (isVideo ? findActiveSubtitleCue(subtitleCues, currentTime) : null),
+      [currentTime, isVideo, subtitleCues]
+    );
+
+    const handleLoadSubtitleEntry = async (subEntry: LocalEntry) => {
+      try {
+        const raw = await readEntryAsText(subEntry);
+        const cues = parseSubtitleText(raw, subEntry.extension);
+        setSubtitleCues(cues);
+        setSubtitleSourceLabel(subEntry.name);
+        setShowSubtitleMenu(false);
+      } catch (err) {
+        onError(
+          err instanceof Error
+            ? `Não foi possível ler a legenda: ${err.message}`
+            : 'Falha ao ler arquivo de legenda.'
+        );
+      }
+    };
+
+    const handleUploadSubtitleFile = async (file: File) => {
+      try {
+        const raw = await file.text();
+        const extName = file.name.split('.').pop() || 'srt';
+        const cues = parseSubtitleText(raw, extName);
+        setSubtitleCues(cues);
+        setSubtitleSourceLabel(file.name);
+        setShowSubtitleMenu(false);
+      } catch {
+        onError('Não foi possível interpretar o arquivo de legenda.');
+      }
+    };
 
     useEffect(() => {
       let activeUrl: string | null = null;
@@ -415,6 +604,11 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         setShowVideoTune(false);
         setLoopA(null);
         setLoopB(null);
+        setShowMediaTrimPanel(false);
+        setTrimStartSec(0);
+        setTrimEndSec(0);
+        setMediaExportDoneMsg(null);
+        mediaExportAbortRef.current?.abort();
         onDirtyChange(false);
 
         if (isAudio && hasPersistentMusic) {
@@ -678,6 +872,126 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         // Ignore PiP failure
       }
     }, []);
+
+    const activeMediaDuration =
+      isAudio && musicState ? musicState.duration : duration;
+
+    const effectiveTrimEnd =
+      trimEndSec > trimStartSec + 0.2
+        ? Math.min(trimEndSec, activeMediaDuration || trimEndSec)
+        : activeMediaDuration;
+
+    const runMediaConversionOrTrim = useCallback(
+      async (
+        mode: 'full-mp3' | 'trim-mp3' | 'trim-wav' | 'trim-webm'
+      ) => {
+        if (mediaExportBusy) return;
+        const targetEntry =
+          isAudio && musicState?.activeTrack ? musicState.activeTrack : entry;
+        const controller = new AbortController();
+        mediaExportAbortRef.current = controller;
+        setMediaExportBusy(true);
+        setMediaExportPct(4);
+        setMediaExportDoneMsg(null);
+        setMediaExportLabel('Lendo mídia local...');
+
+        try {
+          const file = await readEntryFile(targetEntry);
+          if (controller.signal.aborted) return;
+
+          const base = targetEntry.name.replace(/\.[^.]+$/, '');
+          const isTrimmed = mode !== 'full-mp3';
+          const start = isTrimmed ? Math.max(0, trimStartSec) : undefined;
+          const end = isTrimmed && effectiveTrimEnd > 0 ? effectiveTrimEnd : undefined;
+
+          if (mode === 'trim-webm') {
+            setMediaExportLabel('Recortando clipe de vídeo WebM...');
+            const blob = await trimVideoToWebmBlob(
+              file,
+              start ?? 0,
+              end && end > (start ?? 0) + 0.2 ? end : (duration || 10),
+              {
+                signal: controller.signal,
+                onProgress: (p) => setMediaExportPct(p),
+              }
+            );
+            const fileName = `${base}_recorte.webm`;
+            if (onSaveCompanionFile) {
+              await onSaveCompanionFile(fileName, blob, 'video/webm');
+              setMediaExportDoneMsg(`Clipe salvo na pasta: ${fileName}`);
+            } else {
+              downloadBlobAsFile(blob, fileName, 'video/webm');
+              setMediaExportDoneMsg(`Clipe baixado: ${fileName}`);
+            }
+          } else {
+            setMediaExportLabel('Decodificando faixa de áudio...');
+            setMediaExportPct(14);
+            const audioBuffer = await decodeMediaAudioBuffer(file);
+            if (controller.signal.aborted) return;
+
+            if (mode === 'trim-wav') {
+              setMediaExportLabel('Gerando áudio WAV...');
+              const wavBlob = encodeAudioBufferToWavBlob(audioBuffer, {
+                startSec: start,
+                endSec: end,
+              });
+              setMediaExportPct(95);
+              const fileName = `${base}_recorte.wav`;
+              if (onSaveCompanionFile) {
+                await onSaveCompanionFile(fileName, wavBlob, 'audio/wav');
+                setMediaExportDoneMsg(`Áudio WAV salvo na pasta: ${fileName}`);
+              } else {
+                downloadBlobAsFile(wavBlob, fileName, 'audio/wav');
+                setMediaExportDoneMsg(`Áudio WAV baixado: ${fileName}`);
+              }
+            } else {
+              setMediaExportLabel(`Codificando MP3 (${trimBitrate} kbps)...`);
+              const mp3Blob = await encodeAudioBufferToMp3Blob(audioBuffer, {
+                kbps: trimBitrate,
+                startSec: start,
+                endSec: end,
+                signal: controller.signal,
+                onProgress: (p) => setMediaExportPct(Math.max(18, p)),
+              });
+              if (controller.signal.aborted) return;
+              const fileName =
+                mode === 'full-mp3' ? `${base}.mp3` : `${base}_recorte.mp3`;
+              if (onSaveCompanionFile) {
+                await onSaveCompanionFile(fileName, mp3Blob, 'audio/mpeg');
+                setMediaExportDoneMsg(`MP3 salvo na pasta: ${fileName}`);
+              } else {
+                downloadBlobAsFile(mp3Blob, fileName, 'audio/mpeg');
+                setMediaExportDoneMsg(`MP3 baixado: ${fileName}`);
+              }
+            }
+          }
+          setMediaExportPct(100);
+        } catch (err) {
+          if (!controller.signal.aborted) {
+            onError(
+              err instanceof Error
+                ? err.message
+                : 'Não foi possível processar o áudio/vídeo.'
+            );
+          }
+        } finally {
+          mediaExportAbortRef.current = null;
+          setMediaExportBusy(false);
+        }
+      },
+      [
+        duration,
+        effectiveTrimEnd,
+        entry,
+        isAudio,
+        mediaExportBusy,
+        musicState?.activeTrack,
+        onError,
+        onSaveCompanionFile,
+        trimBitrate,
+        trimStartSec,
+      ]
+    );
 
     // Video timeline scrubbing pointer listeners
     const seekByClientX = useCallback((clientX: number) => {
@@ -2120,6 +2434,9 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   onEnded={() => {
                     setIsPlaying(false);
                     setHudVisible(true);
+                    if (onSaveMediaResume) {
+                      onSaveMediaResume({ path: entry.path, remove: true });
+                    }
                     if (
                       !loopMedia &&
                       autoPlayNextVideo &&
@@ -2137,18 +2454,30 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     v.muted = muted;
                     v.playbackRate = playbackRate;
                     v.loop = loopMedia;
-                    if (
-                      !initialSeekAppliedRef.current &&
-                      initialSeekTime !== null &&
-                      Number.isFinite(initialSeekTime) &&
-                      initialSeekTime > 0
-                    ) {
-                      initialSeekAppliedRef.current = true;
-                      v.currentTime = Math.min(
-                        initialSeekTime,
-                        Number.isFinite(v.duration) ? v.duration : initialSeekTime
-                      );
-                      setCurrentTime(v.currentTime);
+                    if (!initialSeekAppliedRef.current) {
+                      if (
+                        initialSeekTime !== null &&
+                        Number.isFinite(initialSeekTime) &&
+                        initialSeekTime > 0
+                      ) {
+                        initialSeekAppliedRef.current = true;
+                        v.currentTime = Math.min(
+                          initialSeekTime,
+                          Number.isFinite(v.duration) ? v.duration : initialSeekTime
+                        );
+                        setCurrentTime(v.currentTime);
+                      } else if (
+                        mediaResumeRecord &&
+                        Number.isFinite(v.duration) &&
+                        v.duration > 30 &&
+                        mediaResumeRecord.position > 5 &&
+                        mediaResumeRecord.position < v.duration * 0.95
+                      ) {
+                        initialSeekAppliedRef.current = true;
+                        v.currentTime = mediaResumeRecord.position;
+                        setCurrentTime(mediaResumeRecord.position);
+                        setResumedVideoFromSec(mediaResumeRecord.position);
+                      }
                     }
                     if (autoPlayOnLoad) {
                       void v.play().catch(() => {});
@@ -2168,6 +2497,27 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       return;
                     }
                     setCurrentTime(t);
+                    if (
+                      onSaveMediaResume &&
+                      Number.isFinite(v.duration) &&
+                      v.duration > 30
+                    ) {
+                      const now = Date.now();
+                      if (t / v.duration >= 0.95) {
+                        if (lastResumeSavedAtRef.current !== -1) {
+                          lastResumeSavedAtRef.current = -1;
+                          onSaveMediaResume({ path: entry.path, remove: true });
+                        }
+                      } else if (t > 5 && now - lastResumeSavedAtRef.current > 4000) {
+                        lastResumeSavedAtRef.current = now;
+                        onSaveMediaResume({
+                          path: entry.path,
+                          position: t,
+                          duration: v.duration,
+                          updatedAt: now,
+                        });
+                      }
+                    }
                   }}
                   onProgress={(e) => {
                     const v = e.currentTarget;
@@ -2192,6 +2542,66 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   className="w-full h-full object-contain cursor-pointer transition-transform duration-200"
                 />
 
+                {/* Hidden local subtitle file input */}
+                <input
+                  ref={subtitleInputRef}
+                  type="file"
+                  accept=".srt,.vtt"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) void handleUploadSubtitleFile(file);
+                  }}
+                />
+
+                {/* Video Auto-Resume Prompt Chip */}
+                {resumedVideoFromSec !== null && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute top-3.5 left-3.5 z-20 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-black/80 text-white border border-white/15 text-xs backdrop-blur-sm"
+                  >
+                    <span className="tabular-nums">
+                      Retomado de {formatMediaTime(resumedVideoFromSec)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (videoRef.current) {
+                          videoRef.current.currentTime = 0;
+                        }
+                        setCurrentTime(0);
+                        setResumedVideoFromSec(null);
+                        onSaveMediaResume?.({ path: entry.path, remove: true });
+                      }}
+                      className="font-semibold text-blue-400 hover:text-blue-300"
+                    >
+                      Do início
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setResumedVideoFromSec(null)}
+                      className="text-slate-400 hover:text-white"
+                      aria-label="Dispensar aviso"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {/* Active Subtitle Cue Overlay */}
+                {activeSubtitleCue && (
+                  <div
+                    className={`pointer-events-none absolute inset-x-4 z-10 flex justify-center transition-all duration-200 ${
+                      hudVisible || !isPlaying ? 'bottom-24' : 'bottom-8'
+                    }`}
+                  >
+                    <div className="max-w-[85%] px-3.5 py-1.5 rounded-md bg-black/78 text-white text-sm sm:text-base font-medium leading-snug text-center whitespace-pre-line shadow-lg">
+                      {activeSubtitleCue.text}
+                    </div>
+                  </div>
+                )}
+
                 {/* Center Play Badge when paused */}
                 {!isPlaying && (
                   <button
@@ -2202,6 +2612,66 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   >
                     <Play className="w-7 h-7 fill-current ml-1" />
                   </button>
+                )}
+
+                {/* Video Subtitles Popover */}
+                {showSubtitleMenu && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute bottom-20 right-14 z-30 w-64 p-2.5 rounded-xl bg-slate-950/94 text-white border border-white/15 shadow-2xl space-y-1.5 text-xs backdrop-blur-md"
+                  >
+                    <div className="flex items-center justify-between px-1 pb-1 border-b border-white/10">
+                      <span className="font-semibold">Legendas (.SRT / .VTT)</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowSubtitleMenu(false)}
+                        className="text-slate-400 hover:text-white"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSubtitleCues([]);
+                        setSubtitleSourceLabel(null);
+                        setShowSubtitleMenu(false);
+                      }}
+                      className={`w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-left ${
+                        subtitleSourceLabel === null
+                          ? 'bg-blue-600 text-white'
+                          : 'text-slate-200 hover:bg-white/10'
+                      }`}
+                    >
+                      <span>Desativadas</span>
+                      {subtitleSourceLabel === null && <Check className="w-3.5 h-3.5" />}
+                    </button>
+                    {subtitleSiblings.map((sub) => (
+                      <button
+                        key={sub.path}
+                        type="button"
+                        onClick={() => void handleLoadSubtitleEntry(sub)}
+                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left ${
+                          subtitleSourceLabel === sub.name
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-200 hover:bg-white/10'
+                        }`}
+                      >
+                        <span className="truncate">{sub.name}</span>
+                        {subtitleSourceLabel === sub.name && (
+                          <Check className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => subtitleInputRef.current?.click()}
+                      className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-blue-300 hover:bg-white/10 border-t border-white/10 mt-1 pt-2 text-left"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Carregar arquivo .srt / .vtt...</span>
+                    </button>
+                  </div>
                 )}
 
                 {/* Video Brightness/Contrast Popover */}
@@ -2568,7 +3038,31 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
 
                       <button
                         type="button"
-                        onClick={() => setShowVideoTune((s) => !s)}
+                        onClick={() => {
+                          setShowVideoTune(false);
+                          setShowSubtitleMenu((s) => !s);
+                        }}
+                        className={`p-1.5 rounded-lg transition-colors shrink-0 ${
+                          showSubtitleMenu || subtitleCues.length > 0
+                            ? 'bg-blue-600 text-white'
+                            : 'hover:bg-white/15 text-slate-200'
+                        }`}
+                        title={
+                          subtitleSourceLabel
+                            ? `Legenda ativa: ${subtitleSourceLabel}`
+                            : 'Legendas (.srt / .vtt)'
+                        }
+                        aria-label="Legendas"
+                      >
+                        <Captions className="w-4 h-4" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowSubtitleMenu(false);
+                          setShowVideoTune((s) => !s);
+                        }}
                         className={`p-1.5 rounded-lg transition-colors shrink-0 ${
                           showVideoTune ||
                           videoBrightness !== 100 ||
@@ -2659,7 +3153,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                 </div>
               </div>
 
-              {/* Clean Video Info & Shortcut Strip */}
+              {/* Clean Video Info, Trim & MP3 Extract Strip */}
               <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
                 <div className="flex flex-wrap items-center gap-2 tabular-nums">
                   {videoDims && videoDims.w > 0 && (
@@ -2678,16 +3172,185 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     {formatDate(entry.lastModified)}
                   </span>
                 </div>
-                <div className="hidden md:flex items-center gap-2 text-[11px] text-slate-400">
-                  <span>Espaço: Play/Pause</span>
-                  <span>·</span>
-                  <span>J / L: ±10s</span>
-                  <span>·</span>
-                  <span>Shift+P / N: Vídeo ant./próx.</span>
-                  <span>·</span>
-                  <span>F: Tela cheia</span>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={mediaExportBusy}
+                    onClick={() => void runMediaConversionOrTrim('full-mp3')}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-medium transition-colors"
+                    title="Converter áudio do vídeo para .mp3 diretamente na mesma pasta"
+                  >
+                    {mediaExportBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <AudioLines className="w-3.5 h-3.5" />
+                    )}
+                    <span>Converter em .MP3</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (trimEndSec <= 0 && duration > 0) {
+                        setTrimEndSec(Math.round(duration * 10) / 10);
+                      }
+                      setShowMediaTrimPanel((s) => !s);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                      showMediaTrimPanel
+                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Scissors className="w-3.5 h-3.5" />
+                    <span>Recortar</span>
+                  </button>
                 </div>
               </div>
+
+              {(showMediaTrimPanel || mediaExportBusy || mediaExportDoneMsg) && (
+                <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
+                  {showMediaTrimPanel && (
+                    <div className="flex flex-wrap items-end justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                          <span>Início (seg)</span>
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="number"
+                              min={0}
+                              max={Math.max(0, activeMediaDuration)}
+                              step={0.1}
+                              value={trimStartSec}
+                              onChange={(e) =>
+                                setTrimStartSec(Math.max(0, Number(e.target.value) || 0))
+                              }
+                              className="w-20 h-7 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono tabular-nums"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTrimStartSec(Math.round(currentTime * 10) / 10)
+                              }
+                              className="h-7 px-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-[11px]"
+                              title="Usar tempo atual do vídeo como início"
+                            >
+                              Atual
+                            </button>
+                          </div>
+                        </label>
+
+                        <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                          <span>Fim (seg)</span>
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="number"
+                              min={0}
+                              max={Math.max(0, activeMediaDuration)}
+                              step={0.1}
+                              value={trimEndSec || Math.round(activeMediaDuration * 10) / 10}
+                              onChange={(e) =>
+                                setTrimEndSec(Math.max(0, Number(e.target.value) || 0))
+                              }
+                              className="w-20 h-7 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono tabular-nums"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTrimEndSec(Math.round(currentTime * 10) / 10)
+                              }
+                              className="h-7 px-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-[11px]"
+                              title="Usar tempo atual do vídeo como fim"
+                            >
+                              Atual
+                            </button>
+                          </div>
+                        </label>
+
+                        <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                          <span>Bitrate MP3</span>
+                          <select
+                            value={trimBitrate}
+                            onChange={(e) =>
+                              setTrimBitrate(Number(e.target.value) as 128 | 192 | 320)
+                            }
+                            className="h-7 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
+                          >
+                            <option value={128}>128 kbps</option>
+                            <option value={192}>192 kbps</option>
+                            <option value={320}>320 kbps</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={mediaExportBusy}
+                          onClick={() => void runMediaConversionOrTrim('trim-mp3')}
+                          className="h-7 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white font-medium"
+                        >
+                          Extrair trecho .MP3
+                        </button>
+                        <button
+                          type="button"
+                          disabled={mediaExportBusy}
+                          onClick={() => void runMediaConversionOrTrim('trim-wav')}
+                          className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 font-medium"
+                        >
+                          Trecho .WAV
+                        </button>
+                        <button
+                          type="button"
+                          disabled={mediaExportBusy}
+                          onClick={() => void runMediaConversionOrTrim('trim-webm')}
+                          className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 font-medium"
+                        >
+                          Clipe .WebM
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {mediaExportBusy && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                        <span>{mediaExportLabel}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono">{mediaExportPct}%</span>
+                          <button
+                            type="button"
+                            onClick={() => mediaExportAbortRef.current?.abort()}
+                            className="text-red-600 hover:underline"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-600 transition-[width] duration-150"
+                          style={{ width: `${Math.max(4, mediaExportPct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {mediaExportDoneMsg && !mediaExportBusy && (
+                    <div className="flex items-center justify-between text-[11px] text-emerald-700 dark:text-emerald-400">
+                      <span>{mediaExportDoneMsg}</span>
+                      <button
+                        type="button"
+                        onClick={() => setMediaExportDoneMsg(null)}
+                        className="text-slate-400 hover:text-slate-700"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           ) : isAudio ? (
             musicState && musicControls ? (
@@ -2877,38 +3540,527 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       </select>
                     </div>
                   </div>
+
+                  {/* Live Frequency Spectrum Visualizer Canvas */}
+                  <div className="pt-1">
+                    <canvas
+                      ref={spectrumCanvasRef}
+                      width={520}
+                      height={48}
+                      className="w-full h-12 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800"
+                      aria-label="Espectro de frequências em tempo real"
+                    />
+                  </div>
+
+                  {/* Auto-Resume Banner + Secondary Tool Bar (Equalizer, Sleep Timer, Playlists) */}
+                  {musicState.resumedFromSec !== null && (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 text-xs text-blue-800 dark:text-blue-200">
+                      <span className="tabular-nums">
+                        Retomado de {formatPlayerTime(musicState.resumedFromSec)}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            musicControls.seekTo(0);
+                            musicControls.dismissResumedHint();
+                          }}
+                          className="font-semibold hover:underline"
+                        >
+                          Do início
+                        </button>
+                        <button
+                          type="button"
+                          onClick={musicControls.dismissResumedHint}
+                          className="text-blue-600 dark:text-blue-300"
+                          aria-label="Fechar aviso"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowPlaylistsPanel(false);
+                          setShowEqPanel((s) => !s);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                          showEqPanel || musicState.eq.enabled
+                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Sliders className="w-3.5 h-3.5" />
+                        <span>Equalizador</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowEqPanel(false);
+                          setShowPlaylistsPanel((s) => !s);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                          showPlaylistsPanel
+                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <BookmarkPlus className="w-3.5 h-3.5" />
+                        <span>Playlists ({musicState.playlists.length})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowEqPanel(false);
+                          setShowPlaylistsPanel(false);
+                          if (trimEndSec <= 0 && musicState.duration > 0) {
+                            setTrimEndSec(Math.round(musicState.duration * 10) / 10);
+                          }
+                          setShowMediaTrimPanel((s) => !s);
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                          showMediaTrimPanel
+                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Scissors className="w-3.5 h-3.5" />
+                        <span>Recortar / MP3</span>
+                      </button>
+                    </div>
+
+                    {/* Sleep Timer Selector */}
+                    <div className="inline-flex items-center gap-1.5 text-xs">
+                      <Clock
+                        className={`w-3.5 h-3.5 ${
+                          musicState.sleepRemainingSec !== null
+                            ? 'text-blue-600 dark:text-blue-400'
+                            : 'text-slate-400'
+                        }`}
+                      />
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === 'off') {
+                            musicControls.setSleepTimerMinutes(null);
+                          } else if (v) {
+                            musicControls.setSleepTimerMinutes(Number(v));
+                          }
+                        }}
+                        aria-label="Sleep timer"
+                        className="h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 tabular-nums"
+                      >
+                        <option value="">
+                          {musicState.sleepRemainingSec !== null
+                            ? `Timer: ${formatPlayerTime(musicState.sleepRemainingSec)}`
+                            : 'Timer: Desligado'}
+                        </option>
+                        {musicState.sleepRemainingSec !== null && (
+                          <option value="off">Desativar timer</option>
+                        )}
+                        <option value="5">Pausar em 5 min</option>
+                        <option value="15">Pausar em 15 min</option>
+                        <option value="30">Pausar em 30 min</option>
+                        <option value="45">Pausar em 45 min</option>
+                        <option value="60">Pausar em 60 min</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Collapsible Audio Trim & MP3/WAV Export Drawer */}
+                  {(showMediaTrimPanel || mediaExportBusy || mediaExportDoneMsg) && (
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
+                      {showMediaTrimPanel && (
+                        <div className="flex flex-wrap items-end justify-between gap-2.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                              <span>Início (s)</span>
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={Math.max(0, musicState.duration)}
+                                  step={0.1}
+                                  value={trimStartSec}
+                                  onChange={(e) =>
+                                    setTrimStartSec(Math.max(0, Number(e.target.value) || 0))
+                                  }
+                                  className="w-16 h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTrimStartSec(
+                                      Math.round(musicState.currentTime * 10) / 10
+                                    )
+                                  }
+                                  className="h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
+                                >
+                                  Atual
+                                </button>
+                              </div>
+                            </label>
+                            <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                              <span>Fim (s)</span>
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={Math.max(0, musicState.duration)}
+                                  step={0.1}
+                                  value={
+                                    trimEndSec ||
+                                    Math.round(musicState.duration * 10) / 10
+                                  }
+                                  onChange={(e) =>
+                                    setTrimEndSec(Math.max(0, Number(e.target.value) || 0))
+                                  }
+                                  className="w-16 h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTrimEndSec(
+                                      Math.round(musicState.currentTime * 10) / 10
+                                    )
+                                  }
+                                  className="h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
+                                >
+                                  Atual
+                                </button>
+                              </div>
+                            </label>
+                            <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                              <span>Qualidade</span>
+                              <select
+                                value={trimBitrate}
+                                onChange={(e) =>
+                                  setTrimBitrate(Number(e.target.value) as 128 | 192 | 320)
+                                }
+                                className="h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
+                              >
+                                <option value={128}>128k</option>
+                                <option value={192}>192k</option>
+                                <option value={320}>320k</option>
+                              </select>
+                            </label>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={mediaExportBusy}
+                              onClick={() => void runMediaConversionOrTrim('trim-mp3')}
+                              className="h-7 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white font-medium"
+                            >
+                              Salvar trecho .MP3
+                            </button>
+                            <button
+                              type="button"
+                              disabled={mediaExportBusy}
+                              onClick={() => void runMediaConversionOrTrim('trim-wav')}
+                              className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 font-medium"
+                            >
+                              Trecho .WAV
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {mediaExportBusy && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                            <span>{mediaExportLabel}</span>
+                            <span className="font-mono">{mediaExportPct}%</span>
+                          </div>
+                          <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-blue-600 transition-[width] duration-150"
+                              style={{ width: `${Math.max(4, mediaExportPct)}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {mediaExportDoneMsg && !mediaExportBusy && (
+                        <div className="flex items-center justify-between text-[11px] text-emerald-700 dark:text-emerald-400">
+                          <span>{mediaExportDoneMsg}</span>
+                          <button
+                            type="button"
+                            onClick={() => setMediaExportDoneMsg(null)}
+                            className="text-slate-400 hover:text-slate-700"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Collapsible 5-Band Equalizer Panel */}
+                  {showEqPanel && (
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={musicState.eq.enabled}
+                            onChange={(e) => musicControls.setEqEnabled(e.target.checked)}
+                            className="w-3.5 h-3.5 rounded accent-blue-600"
+                          />
+                          <span>Ativar Equalizador (5 bandas)</span>
+                        </label>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {(Object.keys(EQ_PRESETS) as (keyof typeof EQ_PRESETS)[]).map(
+                            (presetKey) => (
+                              <button
+                                key={presetKey}
+                                type="button"
+                                onClick={() => musicControls.setEqPreset(presetKey)}
+                                className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                                  musicState.eq.preset === presetKey
+                                    ? 'border-blue-500 bg-blue-600 text-white'
+                                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                {EQ_PRESETS[presetKey].label}
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-5 gap-2">
+                        {EQ_BANDS.map((band, idx) => {
+                          const gain = musicState.eq.bands[idx] ?? 0;
+                          return (
+                            <label
+                              key={band.freq}
+                              className="flex flex-col items-center gap-1.5 text-[11px]"
+                            >
+                              <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                {gain > 0 ? `+${gain}` : gain}dB
+                              </span>
+                              <input
+                                type="range"
+                                min={-12}
+                                max={12}
+                                step={1}
+                                value={gain}
+                                disabled={!musicState.eq.enabled}
+                                onChange={(e) =>
+                                  musicControls.setEqBandGain(idx, Number(e.target.value))
+                                }
+                                className="w-full accent-blue-600 disabled:opacity-45 cursor-pointer"
+                                aria-label={`Banda ${band.label}`}
+                              />
+                              <span className="font-mono text-[10px] font-medium text-slate-700 dark:text-slate-300">
+                                {band.label}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Collapsible Saved Playlists Drawer */}
+                  {showPlaylistsPanel && (
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-3">
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const trimmed = newPlaylistName.trim();
+                          if (!trimmed) return;
+                          void musicControls.saveCurrentQueueAsPlaylist(trimmed);
+                          setNewPlaylistName('');
+                        }}
+                        className="flex items-center gap-2"
+                      >
+                        <input
+                          type="text"
+                          value={newPlaylistName}
+                          onChange={(e) => setNewPlaylistName(e.target.value)}
+                          placeholder="Nome da playlist para salvar a fila atual..."
+                          maxLength={48}
+                          className="flex-1 h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!newPlaylistName.trim() || musicState.queue.length === 0}
+                          className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-medium whitespace-nowrap shrink-0"
+                        >
+                          Salvar fila
+                        </button>
+                      </form>
+
+                      {musicState.playlists.length === 0 ? (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 text-center py-2">
+                          Nenhuma playlist salva neste espaço de trabalho.
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                          {musicState.playlists.map((pl) => (
+                            <div
+                              key={pl.id}
+                              className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => void musicControls.loadPlaylist(pl)}
+                                className="flex-1 min-w-0 text-left flex items-center gap-2 hover:text-blue-600 dark:hover:text-blue-400"
+                              >
+                                <Play className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                                <span className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+                                  {pl.name}
+                                </span>
+                                <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                                  ({pl.trackPaths.length})
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void musicControls.deletePlaylist(pl.id)}
+                                className="p-1 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                                title="Excluir playlist"
+                                aria-label={`Excluir playlist ${pl.name}`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Queue Track List */}
                 {musicState.queue.length > 0 && (
                   <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-                    <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
                       <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                         Fila de reprodução ({musicState.queue.length})
                       </span>
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Continua tocando ao fechar ou trocar de aba
+                        {musicState.queue.length > 1
+                          ? 'Arraste para reordenar · Continua tocando ao fechar ou trocar de aba'
+                          : 'Continua tocando ao fechar ou trocar de aba'}
                       </span>
                     </div>
-                    <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                    <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                       {musicState.queue.map((trackItem, qIdx) => {
                         const isActive = musicState.activeTrack?.path === trackItem.path;
+                        const isDragging = draggedQueueIdx === qIdx;
+                        const indicatorBefore =
+                          queueDropTarget?.index === qIdx &&
+                          queueDropTarget.position === 'before';
+                        const indicatorAfter =
+                          queueDropTarget?.index === qIdx &&
+                          queueDropTarget.position === 'after';
+
                         return (
-                          <button
+                          <div
                             key={trackItem.path}
-                            type="button"
+                            role="button"
+                            tabIndex={0}
+                            draggable={musicState.queue.length > 1}
+                            onDragStart={(e) => {
+                              setDraggedQueueIdx(qIdx);
+                              e.dataTransfer.effectAllowed = 'move';
+                              e.dataTransfer.setData('text/plain', String(qIdx));
+                            }}
+                            onDragOver={(e) => {
+                              if (draggedQueueIdx === null || draggedQueueIdx === qIdx) {
+                                return;
+                              }
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = 'move';
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const position =
+                                e.clientY - rect.top < rect.height / 2
+                                  ? 'before'
+                                  : 'after';
+                              setQueueDropTarget((prev) =>
+                                prev?.index === qIdx && prev.position === position
+                                  ? prev
+                                  : { index: qIdx, position }
+                              );
+                            }}
+                            onDragLeave={(e) => {
+                              if (
+                                !e.currentTarget.contains(
+                                  e.relatedTarget as Node | null
+                                )
+                              ) {
+                                setQueueDropTarget((prev) =>
+                                  prev?.index === qIdx ? null : prev
+                                );
+                              }
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              const rawFrom =
+                                draggedQueueIdx ??
+                                Number(e.dataTransfer.getData('text/plain'));
+                              const pos = queueDropTarget?.position ?? 'before';
+                              setDraggedQueueIdx(null);
+                              setQueueDropTarget(null);
+                              if (!Number.isInteger(rawFrom) || rawFrom === qIdx) {
+                                return;
+                              }
+                              const rawTarget = pos === 'after' ? qIdx + 1 : qIdx;
+                              const finalTarget =
+                                rawFrom < rawTarget ? rawTarget - 1 : rawTarget;
+                              musicControls.reorderQueue(rawFrom, finalTarget);
+                            }}
+                            onDragEnd={() => {
+                              setDraggedQueueIdx(null);
+                              setQueueDropTarget(null);
+                            }}
                             onClick={() =>
                               musicControls.playTrack(trackItem, musicState.queue, {
                                 autoPlay: true,
                               })
                             }
-                            className={`w-full flex items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors ${
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                musicControls.playTrack(trackItem, musicState.queue, {
+                                  autoPlay: true,
+                                });
+                              }
+                            }}
+                            className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left cursor-pointer transition-colors ${
+                              isDragging
+                                ? 'opacity-45 bg-slate-100 dark:bg-slate-800'
+                                : ''
+                            } ${
+                              indicatorBefore ? 'border-t-2 border-t-blue-500' : ''
+                            } ${
+                              indicatorAfter ? 'border-b-2 border-b-blue-500' : ''
+                            } ${
                               isActive
                                 ? 'bg-blue-50/80 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
                                 : 'hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-200'
                             }`}
                           >
-                            <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="flex items-center gap-2 min-w-0">
+                              {musicState.queue.length > 1 && (
+                                <span
+                                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 cursor-grab active:cursor-grabbing shrink-0"
+                                  title="Arraste para alterar a ordem"
+                                >
+                                  <GripVertical className="w-3.5 h-3.5" />
+                                </span>
+                              )}
                               <span className="w-5 text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
                                 {qIdx + 1}
                               </span>
@@ -2928,7 +4080,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                 ? 'Tocando'
                                 : formatBytes(trackItem.size)}
                             </span>
-                          </button>
+                          </div>
                         );
                       })}
                     </div>

@@ -7,6 +7,8 @@ import {
   Activity,
   ArrowRightLeft,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   Download,
@@ -24,6 +26,7 @@ import {
   Plus,
   RotateCcw,
   Save,
+  ShieldCheck,
   Star,
   StickyNote,
   Tag,
@@ -103,6 +106,11 @@ interface DetailsPanelProps {
   onCreateTag: (name: string, color: string) => void;
   onUpdateNote: (entryPath: string, note: string) => void;
   onEncryptOrDecrypt: (entry: LocalEntry) => void;
+  canGoPrev?: boolean;
+  canGoNext?: boolean;
+  siblingPositionLabel?: string;
+  onNavigateSibling?: (direction: -1 | 1) => void;
+  onVerifyIntegrity?: (entry: LocalEntry) => void;
 }
 
 type DetailsTab = 'details' | 'activity';
@@ -192,6 +200,11 @@ export function DetailsPanel({
   onCreateTag,
   onUpdateNote,
   onEncryptOrDecrypt,
+  canGoPrev = false,
+  canGoNext = false,
+  siblingPositionLabel,
+  onNavigateSibling,
+  onVerifyIntegrity,
 }: DetailsPanelProps) {
   const [activeTab, setActiveTab] = useState<DetailsTab>('details');
   const [activityFilter, setActivityFilter] = useState<ActivityFilter>('all');
@@ -462,7 +475,7 @@ export function DetailsPanel({
       aria-label="Detalhes, pré-visualização e atividade"
     >
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
+      <div className="flex items-center justify-between gap-1.5 px-3.5 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <FileTypeIcon
             category={entry.category}
@@ -473,14 +486,45 @@ export function DetailsPanel({
             {entry.name}
           </h2>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800"
-          aria-label="Fechar painel de detalhes"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-0.5 shrink-0">
+          {onNavigateSibling && (canGoPrev || canGoNext) && (
+            <div className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 mr-1">
+              <button
+                type="button"
+                disabled={!canGoPrev}
+                onClick={() => onNavigateSibling(-1)}
+                className="p-1 text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 rounded-l-md"
+                title="Item anterior nesta pasta"
+                aria-label="Item anterior"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              {siblingPositionLabel && (
+                <span className="px-1.5 text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  {siblingPositionLabel}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={!canGoNext}
+                onClick={() => onNavigateSibling(1)}
+                className="p-1 text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 rounded-r-md"
+                title="Próximo item nesta pasta"
+                aria-label="Próximo item"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800"
+            aria-label="Fechar painel de detalhes"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* Tab Switcher: Detalhes | Atividade */}
@@ -1019,21 +1063,34 @@ export function DetailsPanel({
                       {sha256}
                     </span>
                   ) : (
-                    <button
-                      type="button"
-                      disabled={hashing}
-                      onClick={() => void handleComputeSha256()}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
-                    >
-                      {hashing ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : (
-                        <Fingerprint className="w-3 h-3 text-slate-400" />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={hashing}
+                        onClick={() => void handleComputeSha256()}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                      >
+                        {hashing ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Fingerprint className="w-3 h-3 text-slate-400" />
+                        )}
+                        <span>
+                          {hashing ? 'Calculando...' : 'Calcular SHA-256'}
+                        </span>
+                      </button>
+                      {onVerifyIntegrity && (
+                        <button
+                          type="button"
+                          onClick={() => onVerifyIntegrity(entry)}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          title="Abrir verificador / manifesto .sha256"
+                        >
+                          <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                          <span>Manifesto</span>
+                        </button>
                       )}
-                      <span>
-                        {hashing ? 'Calculando...' : 'Calcular SHA-256'}
-                      </span>
-                    </button>
+                    </div>
                   )}
                 </dd>
               </div>

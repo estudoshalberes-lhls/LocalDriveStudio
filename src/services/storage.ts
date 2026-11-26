@@ -1,23 +1,33 @@
 import type {
+  AudioEqSettings,
   CachedFileHashRecord,
+  CachedThumbnailRecord,
+  EpubResumeRecord,
   ExtendedFileSystemDirectoryHandle,
   FileActivityEvent,
   FileAnnotationMeta,
   FileSnapshot,
   FileTag,
+  FolderOrganizeRoutine,
+  MediaResumeRecord,
+  MusicPlaylist,
+  PinnedFolderShortcut,
   RecentFileMeta,
+  SavedSignature,
   SmartFolder,
   WorkspacePreferences,
   WorkspaceRecord,
 } from '../types/files';
 
 const DB_NAME = 'localdrive-studio-db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE_HANDLES = 'handles';
 const STORE_META = 'meta';
 const STORE_WORKSPACES = 'workspaces';
 const STORE_SNAPSHOTS = 'snapshots';
 const STORE_HASHES = 'hashes';
+const STORE_THUMBS = 'thumbnails';
+const MAX_THUMBS_PER_WORKSPACE = 300;
 
 const MAX_SNAPSHOTS_PER_FILE = 12;
 const MAX_SNAPSHOT_BYTES = 15 * 1024 * 1024; // 15 MB safety cap per snapshot
@@ -62,6 +72,14 @@ function openDatabase(): Promise<IDBDatabase> {
           keyPath: 'key',
         });
         hashStore.createIndex('by_workspace', 'workspaceKey', {
+          unique: false,
+        });
+      }
+      if (!db.objectStoreNames.contains(STORE_THUMBS)) {
+        const thumbStore = db.createObjectStore(STORE_THUMBS, {
+          keyPath: 'key',
+        });
+        thumbStore.createIndex('by_workspace', 'workspaceKey', {
           unique: false,
         });
       }
@@ -453,5 +471,259 @@ export async function loadSmartFolders(): Promise<SmartFolder[]> {
 
 export async function saveSmartFolders(folders: SmartFolder[]): Promise<void> {
   await idbSet(STORE_META, 'smartFolders', folders.slice(0, 30));
+}
+
+// --- IndexedDB Thumbnail Cache ---
+
+export async function loadCachedThumbnail(
+  workspaceKey: string,
+  path: string,
+  size: number,
+  lastModified: number
+): Promise<string | null> {
+  if (!workspaceKey || !path) return null;
+  try {
+    const rec = await idbGet<CachedThumbnailRecord>(
+      STORE_THUMBS,
+      `${workspaceKey}::${path}`
+    );
+    if (!rec) return null;
+    if (rec.size !== size || rec.lastModified !== lastModified) return null;
+    return rec.dataUrl || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCachedThumbnail(
+  workspaceKey: string,
+  path: string,
+  size: number,
+  lastModified: number,
+  dataUrl: string
+): Promise<void> {
+  if (!workspaceKey || !path || !dataUrl) return;
+  try {
+    const db = await openDatabase();
+    const record: CachedThumbnailRecord = {
+      key: `${workspaceKey}::${path}`,
+      workspaceKey,
+      path,
+      size,
+      lastModified,
+      dataUrl,
+      updatedAt: Date.now(),
+    };
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_THUMBS, 'readwrite');
+      tx.objectStore(STORE_THUMBS).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+
+    const allForWs = await new Promise<CachedThumbnailRecord[]>(
+      (resolve, reject) => {
+        const tx = db.transaction(STORE_THUMBS, 'readonly');
+        const idx = tx.objectStore(STORE_THUMBS).index('by_workspace');
+        const req = idx.getAll(workspaceKey);
+        req.onsuccess = () =>
+          resolve((req.result as CachedThumbnailRecord[]) ?? []);
+        req.onerror = () => reject(req.error);
+      }
+    );
+
+    if (allForWs.length > MAX_THUMBS_PER_WORKSPACE) {
+      const sorted = allForWs.sort((a, b) => a.updatedAt - b.updatedAt);
+      const excess = sorted.slice(0, allForWs.length - MAX_THUMBS_PER_WORKSPACE);
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_THUMBS, 'readwrite');
+        const store = tx.objectStore(STORE_THUMBS);
+        for (const item of excess) {
+          store.delete(item.key);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+  } catch {
+    // Ignore IDB quota failures gracefully
+  }
+}
+
+// --- Music Equalizer, Saved Playlists & Auto-Resume ---
+
+export const DEFAULT_EQ_SETTINGS: AudioEqSettings = {
+  enabled: false,
+  preset: 'flat',
+  bands: [0, 0, 0, 0, 0],
+};
+
+export async function loadMusicEqSettings(): Promise<AudioEqSettings> {
+  const stored = await idbGet<Partial<AudioEqSettings>>(STORE_META, 'musicEq');
+  if (!stored || !Array.isArray(stored.bands) || stored.bands.length !== 5) {
+    return DEFAULT_EQ_SETTINGS;
+  }
+  return {
+    enabled: Boolean(stored.enabled),
+    preset: stored.preset ?? 'flat',
+    bands: [
+      Number(stored.bands[0]) || 0,
+      Number(stored.bands[1]) || 0,
+      Number(stored.bands[2]) || 0,
+      Number(stored.bands[3]) || 0,
+      Number(stored.bands[4]) || 0,
+    ],
+  };
+}
+
+export async function saveMusicEqSettings(
+  settings: AudioEqSettings
+): Promise<void> {
+  await idbSet(STORE_META, 'musicEq', settings);
+}
+
+export async function loadMusicPlaylists(
+  workspaceKey: string
+): Promise<MusicPlaylist[]> {
+  if (!workspaceKey) return [];
+  const stored = await idbGet<MusicPlaylist[]>(
+    STORE_META,
+    `playlists:${workspaceKey}`
+  );
+  return Array.isArray(stored) ? stored : [];
+}
+
+export async function saveMusicPlaylists(
+  workspaceKey: string,
+  playlists: MusicPlaylist[]
+): Promise<void> {
+  if (!workspaceKey) return;
+  await idbSet(STORE_META, `playlists:${workspaceKey}`, playlists.slice(0, 50));
+}
+
+export async function loadMediaResumeMap(
+  workspaceKey: string
+): Promise<Record<string, MediaResumeRecord>> {
+  if (!workspaceKey) return {};
+  const stored = await idbGet<Record<string, MediaResumeRecord>>(
+    STORE_META,
+    `mediaResume:${workspaceKey}`
+  );
+  return stored && typeof stored === 'object' ? stored : {};
+}
+
+export async function saveMediaResumePosition(
+  workspaceKey: string,
+  input: MediaResumeRecord | { path: string; remove: true }
+): Promise<Record<string, MediaResumeRecord>> {
+  if (!workspaceKey) return {};
+  const current = await loadMediaResumeMap(workspaceKey);
+  const next: Record<string, MediaResumeRecord> = { ...current };
+  if ('remove' in input && input.remove) {
+    delete next[input.path];
+  } else {
+    const rec = input as MediaResumeRecord;
+    next[rec.path] = rec;
+    const entries = Object.values(next).sort((a, b) => b.updatedAt - a.updatedAt);
+    if (entries.length > 150) {
+      const kept: Record<string, MediaResumeRecord> = {};
+      for (const item of entries.slice(0, 150)) {
+        kept[item.path] = item;
+      }
+      await idbSet(STORE_META, `mediaResume:${workspaceKey}`, kept);
+      return kept;
+    }
+  }
+  await idbSet(STORE_META, `mediaResume:${workspaceKey}`, next);
+  return next;
+}
+
+// --- Saved Folder Organization Routines ---
+
+export async function loadFolderRoutines(
+  workspaceKey: string
+): Promise<FolderOrganizeRoutine[]> {
+  if (!workspaceKey) return [];
+  const stored = await idbGet<FolderOrganizeRoutine[]>(
+    STORE_META,
+    `folderRoutines:${workspaceKey}`
+  );
+  return Array.isArray(stored) ? stored : [];
+}
+
+export async function saveFolderRoutines(
+  workspaceKey: string,
+  routines: FolderOrganizeRoutine[]
+): Promise<void> {
+  if (!workspaceKey) return;
+  await idbSet(
+    STORE_META,
+    `folderRoutines:${workspaceKey}`,
+    routines.slice(0, 30)
+  );
+}
+
+// --- Saved Handwritten Signatures (PDF) ---
+
+export async function loadSavedSignatures(): Promise<SavedSignature[]> {
+  const stored = await idbGet<SavedSignature[]>(STORE_META, 'pdfSignatures');
+  return Array.isArray(stored) ? stored : [];
+}
+
+export async function saveSavedSignatures(
+  signatures: SavedSignature[]
+): Promise<void> {
+  await idbSet(STORE_META, 'pdfSignatures', signatures.slice(0, 20));
+}
+
+// --- Pinned Folder Shortcuts (Alt+1..9) ---
+
+export async function loadPinnedFolders(
+  workspaceKey: string
+): Promise<PinnedFolderShortcut[]> {
+  if (!workspaceKey) return [];
+  const stored = await idbGet<PinnedFolderShortcut[]>(
+    STORE_META,
+    `pinnedFolders:${workspaceKey}`
+  );
+  return Array.isArray(stored) ? stored.slice(0, 9) : [];
+}
+
+export async function savePinnedFolders(
+  workspaceKey: string,
+  shortcuts: PinnedFolderShortcut[]
+): Promise<void> {
+  if (!workspaceKey) return;
+  await idbSet(
+    STORE_META,
+    `pinnedFolders:${workspaceKey}`,
+    shortcuts.slice(0, 9)
+  );
+}
+
+// --- EPUB Reader Progress ---
+
+export async function loadEpubResumeMap(
+  workspaceKey: string
+): Promise<Record<string, EpubResumeRecord>> {
+  if (!workspaceKey) return {};
+  const stored = await idbGet<Record<string, EpubResumeRecord>>(
+    STORE_META,
+    `epubResume:${workspaceKey}`
+  );
+  return stored && typeof stored === 'object' ? stored : {};
+}
+
+export async function saveEpubResume(
+  workspaceKey: string,
+  record: EpubResumeRecord
+): Promise<void> {
+  if (!workspaceKey || !record.path) return;
+  const current = await loadEpubResumeMap(workspaceKey);
+  const next: Record<string, EpubResumeRecord> = {
+    ...current,
+    [record.path]: record,
+  };
+  await idbSet(STORE_META, `epubResume:${workspaceKey}`, next);
 }
 

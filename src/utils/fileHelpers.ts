@@ -4,6 +4,8 @@ import type { EditorKind, FileCategory } from '../types/files';
 const DOC_EXTENSIONS = new Set(['docx']);
 const SHEET_EXTENSIONS = new Set(['xlsx', 'xls', 'ods']);
 const PDF_EXTENSIONS = new Set(['pdf']);
+const EPUB_EXTENSIONS = new Set(['epub']);
+const FONT_EXTENSIONS = new Set(['ttf', 'otf', 'woff', 'woff2']);
 const TEXT_EXTENSIONS = new Set([
   'txt',
   'md',
@@ -63,6 +65,9 @@ export function classifyFile(
   if (DOC_EXTENSIONS.has(ext)) {
     return { category: 'document', editorKind: 'docx' };
   }
+  if (EPUB_EXTENSIONS.has(ext)) {
+    return { category: 'document', editorKind: 'epub' };
+  }
   if (SHEET_EXTENSIONS.has(ext) || ext === 'csv') {
     return { category: 'spreadsheet', editorKind: 'spreadsheet' };
   }
@@ -74,6 +79,9 @@ export function classifyFile(
   }
   if (TEXT_EXTENSIONS.has(ext)) {
     return { category: 'text', editorKind: 'text' };
+  }
+  if (FONT_EXTENSIONS.has(ext)) {
+    return { category: 'other', editorKind: 'font' };
   }
   if (ext === 'zip') {
     return { category: 'other', editorKind: 'zip' };
@@ -94,11 +102,21 @@ export function isAudioExtension(ext: string): boolean {
   return AUDIO_EXTENSIONS.has(ext.toLowerCase());
 }
 
+export function isFontExtension(ext: string): boolean {
+  return FONT_EXTENSIONS.has(ext.toLowerCase());
+}
+
+export function isEpubExtension(ext: string): boolean {
+  return EPUB_EXTENSIONS.has(ext.toLowerCase());
+}
+
 export function getCategoryLabel(category: FileCategory, extension?: string): string {
+  const extLower = extension?.toLowerCase() ?? '';
   switch (category) {
     case 'folder':
       return 'Pasta';
     case 'document':
+      if (extLower === 'epub') return 'Livro EPUB';
       return 'Documento Word';
     case 'spreadsheet':
       return extension === 'csv' ? 'Planilha CSV' : 'Planilha Excel';
@@ -111,8 +129,9 @@ export function getCategoryLabel(category: FileCategory, extension?: string): st
       if (extension && isAudioExtension(extension)) return 'Áudio';
       return 'Imagem';
     default:
-      if (extension?.toLowerCase() === 'ldenc') return 'Cofre Criptografado';
-      if (extension?.toLowerCase() === 'zip') return 'Arquivo ZIP';
+      if (extLower === 'ldenc') return 'Cofre Criptografado';
+      if (extLower === 'zip') return 'Arquivo ZIP';
+      if (isFontExtension(extLower)) return `Fonte (${extLower.toUpperCase()})`;
       return extension ? `Arquivo ${extension.toUpperCase()}` : 'Arquivo';
   }
 }
@@ -284,6 +303,11 @@ export function guessMimeType(fileName: string): string {
     webm: 'video/webm',
     mp3: 'audio/mpeg',
     wav: 'audio/wav',
+    epub: 'application/epub+zip',
+    ttf: 'font/ttf',
+    otf: 'font/otf',
+    woff: 'font/woff',
+    woff2: 'font/woff2',
     zip: 'application/zip',
     ldenc: 'application/octet-stream',
   };

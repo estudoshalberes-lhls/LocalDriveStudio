@@ -50,6 +50,7 @@ import {
   moveOrCopyEntryToDirectory,
   permanentlyDeleteTrashEntry,
   pickLocalDirectory,
+  readEntryAsText,
   readEntryFile,
   renameEntryInDirectory,
   requestHandlePermission,
@@ -57,6 +58,7 @@ import {
   resolveFileByPath,
   restoreTrashEntry,
   TRASH_DIR_NAME,
+  writeEntryToDisk,
   writeNewBinaryFileInDirectory,
   type FileTemplateKind,
   type FileTransferProgress,
@@ -71,6 +73,8 @@ import {
   loadActiveWorkspaceId,
   loadCustomTags,
   loadFavorites,
+  loadMediaResumeMap,
+  loadPinnedFolders,
   loadPreferences,
   loadRecents,
   loadRootDirectoryHandle,
@@ -82,6 +86,9 @@ import {
   saveActiveWorkspaceId,
   saveCustomTags,
   saveFavorites,
+  saveFileSnapshot,
+  saveMediaResumePosition,
+  savePinnedFolders,
   savePreferences,
   saveRecents,
   saveRootDirectoryHandle,
@@ -104,9 +111,11 @@ import type {
   FilterCategory,
   ListDensity,
   LocalEntry,
+  MediaResumeRecord,
   NavLocation,
   NewFileType,
   PermissionMode,
+  PinnedFolderShortcut,
   RecentFileMeta,
   SearchMode,
   ServerCapabilities,
@@ -121,6 +130,14 @@ import type {
   ViewMode,
   WorkspaceRecord,
 } from './types/files';
+import type { BatchMacroConfig } from './components/BatchMacroModal';
+import type {
+  OrganizeFolderPlanGroup,
+  OrganizeRuleMode,
+} from './components/FolderOrganizerModal';
+import type { SyncDiffEntry } from './components/FolderSyncModal';
+import { buildSearchRegex } from './components/BatchFindReplaceModal';
+import { isDossierCompatibleEntry } from './components/PdfDossierModal';
 import {
   classifyFile,
   formatBytes,
@@ -139,6 +156,46 @@ const FileCompareModal = lazy(() =>
 const StorageAnalyzerModal = lazy(() =>
   import('./components/StorageAnalyzerModal').then((m) => ({
     default: m.StorageAnalyzerModal,
+  }))
+);
+const FolderOrganizerModal = lazy(() =>
+  import('./components/FolderOrganizerModal').then((m) => ({
+    default: m.FolderOrganizerModal,
+  }))
+);
+const BatchMacroModal = lazy(() =>
+  import('./components/BatchMacroModal').then((m) => ({
+    default: m.BatchMacroModal,
+  }))
+);
+const IntegrityCheckerModal = lazy(() =>
+  import('./components/IntegrityCheckerModal').then((m) => ({
+    default: m.IntegrityCheckerModal,
+  }))
+);
+const FolderSyncModal = lazy(() =>
+  import('./components/FolderSyncModal').then((m) => ({
+    default: m.FolderSyncModal,
+  }))
+);
+const BatchFindReplaceModal = lazy(() =>
+  import('./components/BatchFindReplaceModal').then((m) => ({
+    default: m.BatchFindReplaceModal,
+  }))
+);
+const PdfDossierModal = lazy(() =>
+  import('./components/PdfDossierModal').then((m) => ({
+    default: m.PdfDossierModal,
+  }))
+);
+const OcrModal = lazy(() =>
+  import('./components/OcrModal').then((m) => ({
+    default: m.OcrModal,
+  }))
+);
+const VectorWhiteboardModal = lazy(() =>
+  import('./components/VectorWhiteboardModal').then((m) => ({
+    default: m.VectorWhiteboardModal,
   }))
 );
 
@@ -187,6 +244,7 @@ export default function App() {
   const [rootHandle, setRootHandle] =
     useState<ExtendedFileSystemDirectoryHandle | null>(null);
   const [fallbackTree, setFallbackTree] = useState<FallbackTree | null>(null);
+  const workspaceKey = activeWorkspaceId || fallbackTree?.rootName || 'default';
   const [permissionMode, setPermissionMode] =
     useState<PermissionMode>('disconnected');
   const [currentPath, setCurrentPath] = useState('');
@@ -393,6 +451,7 @@ export default function App() {
     Record<string, FileActivityEvent[]>
   >({});
   const workspaceKeyRef = useRef<string>('default');
+  workspaceKeyRef.current = workspaceKey;
 
   const recordFileActivity = useCallback(
     (entryPath: string, type: FileActivityType, detail?: string) => {
@@ -480,6 +539,24 @@ export default function App() {
   const [compareEntries, setCompareEntries] = useState<
     [LocalEntry, LocalEntry] | null
   >(null);
+  const [folderOrganizerOpen, setFolderOrganizerOpen] = useState(false);
+  const [batchMacroEntries, setBatchMacroEntries] = useState<LocalEntry[]>([]);
+  const [integrityModalEntries, setIntegrityModalEntries] = useState<
+    LocalEntry[] | null
+  >(null);
+  const [folderSyncOpen, setFolderSyncOpen] = useState(false);
+  const [batchFindReplaceOpen, setBatchFindReplaceOpen] = useState(false);
+  const [pdfDossierEntries, setPdfDossierEntries] = useState<LocalEntry[] | null>(
+    null
+  );
+  const [ocrTargetEntry, setOcrTargetEntry] = useState<
+    LocalEntry | null | undefined
+  >(undefined);
+  const [whiteboardOpen, setWhiteboardOpen] = useState(false);
+  const [pinnedFolders, setPinnedFolders] = useState<PinnedFolderShortcut[]>([]);
+  const [mediaResumeMap, setMediaResumeMap] = useState<
+    Record<string, MediaResumeRecord>
+  >({});
 
   // Local Trash & Undo stack
   const [trashItems, setTrashItems] = useState<TrashItemMeta[]>([]);
@@ -549,7 +626,31 @@ export default function App() {
   }>({});
   const [videoPip, setVideoPip] = useState<VideoPipState | null>(null);
 
+  const handleSaveMediaResume = useCallback(
+    (input: MediaResumeRecord | { path: string; remove: true }) => {
+      void saveMediaResumePosition(workspaceKey, input).then((updated) => {
+        setMediaResumeMap(updated);
+      });
+    },
+    [workspaceKey]
+  );
+
+  const resolveTrackByPath = useCallback(async (trackPath: string) => {
+    const cached =
+      indexedEntriesRef.current.find((e) => e.path === trackPath) ??
+      displayedEntriesRef.current.find((e) => e.path === trackPath);
+    if (cached) return cached;
+    if (rootHandleRef.current) {
+      return await resolveFileByPath(rootHandleRef.current, trackPath);
+    }
+    return null;
+  }, []);
+
   const { musicState, musicControls, audioElement } = usePersistentMusicPlayer({
+    workspaceKey,
+    mediaResumeMap,
+    onSaveMediaResume: handleSaveMediaResume,
+    resolveTrackByPath,
     onOpenTrackInEditor: (track) => {
       void handleOpenEntryRef.current?.(track);
     },
@@ -3278,10 +3379,8 @@ export default function App() {
   ]);
 
   const rootName = rootHandle?.name ?? fallbackTree?.rootName ?? null;
-  const workspaceKey = activeWorkspaceId || fallbackTree?.rootName || 'default';
-  workspaceKeyRef.current = workspaceKey;
 
-  // Hydrate per-workspace tags, local notes & activity history whenever workspaceKey changes
+  // Hydrate per-workspace tags, local notes, activity history & media auto-resume whenever workspaceKey changes
   useEffect(() => {
     let cancelled = false;
     void loadWorkspaceAnnotations(workspaceKey).then((map) => {
@@ -3289,6 +3388,12 @@ export default function App() {
     });
     void loadWorkspaceActivity(workspaceKey).then((map) => {
       if (!cancelled) setActivityMap(map);
+    });
+    void loadMediaResumeMap(workspaceKey).then((map) => {
+      if (!cancelled) setMediaResumeMap(map);
+    });
+    void loadPinnedFolders(workspaceKey).then((list) => {
+      if (!cancelled) setPinnedFolders(list);
     });
     return () => {
       cancelled = true;
@@ -3383,14 +3488,25 @@ export default function App() {
     [activeTagId, customTags]
   );
 
-  // Determine whether current 2 selected files can be side-by-side compared
+  // Determine whether current 2 selected files can be side-by-side compared (Text/Code, Spreadsheets, or Images)
   const comparablePair = useMemo<[LocalEntry, LocalEntry] | null>(() => {
     if (selectedEntries.length !== 2) return null;
     const [a, b] = selectedEntries;
+    if (a.kind !== 'file' || b.kind !== 'file') return null;
     const isTextLike = (e: LocalEntry) =>
-      e.kind === 'file' &&
-      (e.editorKind === 'text' || e.extension.toLowerCase() === 'csv');
-    return isTextLike(a) && isTextLike(b) ? [a, b] : null;
+      e.editorKind === 'text' || e.extension.toLowerCase() === 'csv';
+    const isSheetLike = (e: LocalEntry) =>
+      e.editorKind === 'spreadsheet' ||
+      ['xlsx', 'xls', 'ods', 'csv'].includes(e.extension.toLowerCase());
+    const isImgLike = (e: LocalEntry) => isImageExtension(e.extension);
+    if (
+      (isTextLike(a) && isTextLike(b)) ||
+      (isSheetLike(a) && isSheetLike(b)) ||
+      (isImgLike(a) && isImgLike(b))
+    ) {
+      return [a, b];
+    }
+    return null;
   }, [selectedEntries]);
 
   // Save companion/derived files (DOCX->PDF, PDF split, PDF->PNG, Image convert, Vault .ldenc)
@@ -3933,6 +4049,863 @@ export default function App() {
       }
     },
     [batchImageEntries, createTask, handleSaveCompanionFile, updateTask]
+  );
+
+  // Automatic Folder Organizer ("Arrumar Pasta")
+  const handleOrganizeCurrentFolder = useCallback(
+    async (groups: OrganizeFolderPlanGroup[], mode: OrganizeRuleMode) => {
+      if (!rootHandle || permissionMode !== 'granted' || groups.length === 0) {
+        return;
+      }
+      const totalFiles = groups.reduce((sum, g) => sum + g.files.length, 0);
+      if (totalFiles === 0) return;
+
+      const modeLabel =
+        mode === 'category'
+          ? 'categoria'
+          : mode === 'extension'
+            ? 'extensão'
+            : 'ano/mês';
+      const { taskId, signal } = createTask(
+        `Organizando pasta por ${modeLabel}`,
+        true
+      );
+      updateTask(taskId, {
+        progress: 0,
+        completedItems: 0,
+        totalItems: totalFiles,
+        currentItemName: groups[0].files[0]?.name,
+      });
+
+      let movedCount = 0;
+      let processed = 0;
+      let firstError: string | null = null;
+      const movedRemaps: { oldPath: string; newPath: string; isDir: boolean }[] = [];
+      const movedUndoItems: { entry: LocalEntry; originalParentPath: string }[] = [];
+
+      try {
+        const baseDirHandle = await resolveDirectoryByPath(rootHandle, currentPath);
+        for (const group of groups) {
+          if (signal.aborted) break;
+          const segments = group.folderName
+            .split('/')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (segments.length === 0) continue;
+
+          let targetDirHandle = baseDirHandle;
+          for (const seg of segments) {
+            targetDirHandle = await targetDirHandle.getDirectoryHandle(seg, {
+              create: true,
+            });
+          }
+          const targetDirPath = currentPath
+            ? `${currentPath}/${segments.join('/')}`
+            : segments.join('/');
+
+          for (const fileEntry of group.files) {
+            if (signal.aborted) break;
+            processed += 1;
+            updateTaskThrottled(
+              taskId,
+              {
+                progress: Math.round((processed / totalFiles) * 100),
+                completedItems: movedCount,
+                totalItems: totalFiles,
+                currentItemName: fileEntry.name,
+              },
+              processed === 1 || processed === totalFiles
+            );
+            try {
+              const movedEntry = await moveOrCopyEntryToDirectory(
+                rootHandle,
+                fileEntry,
+                targetDirPath,
+                'move',
+                { signal }
+              );
+              movedCount += 1;
+              if (movedEntry.path !== fileEntry.path) {
+                movedRemaps.push({
+                  oldPath: fileEntry.path,
+                  newPath: movedEntry.path,
+                  isDir: false,
+                });
+                movedUndoItems.push({
+                  entry: movedEntry,
+                  originalParentPath: fileEntry.parentPath,
+                });
+              }
+            } catch (err) {
+              if (err instanceof DOMException && err.name === 'AbortError') {
+                throw err;
+              }
+              if (!firstError) {
+                firstError =
+                  err instanceof Error
+                    ? err.message
+                    : 'Erro ao mover arquivo durante organização.';
+              }
+            }
+          }
+        }
+      } catch (err) {
+        if (!(err instanceof DOMException && err.name === 'AbortError')) {
+          firstError =
+            firstError ??
+            (err instanceof Error ? err.message : 'Falha ao organizar pasta.');
+        }
+      }
+
+      if (movedRemaps.length > 0) {
+        remapActivityPaths(movedRemaps);
+        for (const m of movedRemaps) {
+          recordFileActivity(
+            m.newPath,
+            'moved',
+            `Organizado automaticamente por ${modeLabel}`
+          );
+        }
+        const remapPath = (p: string): string => {
+          const hit = movedRemaps.find((m) => m.oldPath === p);
+          return hit ? hit.newPath : p;
+        };
+        setFavorites((prev) => {
+          const updated = prev.map(remapPath);
+          void saveFavorites(updated);
+          return updated;
+        });
+        setRecents((prev) => {
+          const updated = prev.map((r) => {
+            const mapped = remapPath(r.path);
+            return mapped !== r.path ? { ...r, path: mapped } : r;
+          });
+          void saveRecents(updated);
+          return updated;
+        });
+      }
+
+      if (movedUndoItems.length > 0) {
+        pushUndo({
+          id: `undo-${Date.now()}`,
+          type: 'move',
+          label: `${movedUndoItems.length} ${
+            movedUndoItems.length === 1
+              ? 'arquivo organizado'
+              : 'arquivos organizados'
+          } em subpastas`,
+          movedEntries: movedUndoItems,
+        });
+      }
+
+      setSelectedPaths(new Set());
+      await loadDirectoryContents(currentPath);
+      setSplitRefreshSignal((n) => n + 1);
+      void refreshRecursiveIndex(rootHandle);
+
+      if (signal.aborted) {
+        updateTask(taskId, {
+          status: 'cancelled',
+          detail: `${movedCount}/${totalFiles} movido(s) antes do cancelamento`,
+        });
+        return;
+      }
+
+      updateTask(taskId, {
+        status: movedCount > 0 ? 'done' : 'error',
+        progress: 100,
+        completedItems: movedCount,
+        totalItems: totalFiles,
+        currentItemName: undefined,
+        detail:
+          movedCount > 0
+            ? `${movedCount}/${totalFiles} organizado(s)`
+            : firstError || 'Nenhum arquivo movido',
+      });
+
+      if (movedCount > 0) {
+        addToast({
+          type: firstError ? 'warning' : 'success',
+          title: 'Pasta organizada automaticamente',
+          description: firstError
+            ? `${movedCount} arquivo(s) movido(s); alguns falharam: ${firstError}`
+            : `${movedCount} ${
+                movedCount === 1 ? 'arquivo organizado' : 'arquivos organizados'
+              } por ${modeLabel}.`,
+        });
+      } else if (firstError) {
+        addToast({
+          type: 'error',
+          title: 'Falha ao organizar pasta',
+          description: firstError,
+        });
+      }
+    },
+    [
+      addToast,
+      createTask,
+      currentPath,
+      loadDirectoryContents,
+      permissionMode,
+      pushUndo,
+      recordFileActivity,
+      refreshRecursiveIndex,
+      remapActivityPaths,
+      rootHandle,
+      updateTask,
+      updateTaskThrottled,
+    ]
+  );
+
+  // Batch Macro Workflow (Convert Images -> Rename -> Tag -> Zip)
+  const handleRunBatchMacro = useCallback(
+    async (config: BatchMacroConfig) => {
+      if (config.entries.length === 0) return;
+      const { taskId, signal } = createTask(
+        `Fluxo em lote (${config.entries.length} ${
+          config.entries.length === 1 ? 'arquivo' : 'arquivos'
+        })`,
+        true
+      );
+      let workingEntries = [...config.entries];
+
+      const convertImageViaCanvas = async (
+        file: File,
+        format: 'webp' | 'jpeg' | 'png',
+        qualityPct: number,
+        maxDim: number
+      ): Promise<{ blob: Blob; fileName: string; mimeType: string }> => {
+        const mimeType =
+          format === 'webp'
+            ? 'image/webp'
+            : format === 'jpeg'
+              ? 'image/jpeg'
+              : 'image/png';
+        const url = URL.createObjectURL(file);
+        try {
+          const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () =>
+              reject(new Error('Falha ao decodificar imagem no navegador.'));
+            el.src = url;
+          });
+          let targetW = img.naturalWidth || img.width;
+          let targetH = img.naturalHeight || img.height;
+          if (maxDim > 0 && (targetW > maxDim || targetH > maxDim)) {
+            const ratio = Math.min(maxDim / targetW, maxDim / targetH);
+            targetW = Math.max(1, Math.round(targetW * ratio));
+            targetH = Math.max(1, Math.round(targetH * ratio));
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error('Contexto Canvas 2D indisponível.');
+          if (format === 'jpeg') {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, targetW, targetH);
+          }
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const blob = await new Promise<Blob>((resolve, reject) => {
+            canvas.toBlob(
+              (b) =>
+                b ? resolve(b) : reject(new Error('Falha ao codificar imagem.')),
+              mimeType,
+              format === 'png'
+                ? undefined
+                : Math.max(0.1, Math.min(1, qualityPct / 100))
+            );
+          });
+          const dotIdx = file.name.lastIndexOf('.');
+          const base = dotIdx > 0 ? file.name.slice(0, dotIdx) : file.name;
+          const ext = format === 'jpeg' ? 'jpg' : format;
+          return { blob, fileName: `${base}.${ext}`, mimeType };
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      };
+
+      try {
+        // Step 1: Optimize / Convert images
+        if (config.optimizeImages && rootHandle && permissionMode === 'granted') {
+          const nextWorking: LocalEntry[] = [];
+          for (let i = 0; i < workingEntries.length; i++) {
+            if (signal.aborted) break;
+            const item = workingEntries[i];
+            if (!isImageExtension(item.extension)) {
+              nextWorking.push(item);
+              continue;
+            }
+            updateTaskThrottled(taskId, {
+              progress: Math.round((i / workingEntries.length) * 30),
+              currentItemName: item.name,
+              detail: `Convertendo imagem ${item.name}...`,
+            });
+            try {
+              const file = await readEntryFile(item);
+              let outResult: { blob: Blob; fileName: string; mimeType: string };
+              try {
+                const srv = await optimizeFileOnServer({
+                  file,
+                  fileName: item.name,
+                  targetFormat: config.imageFormat,
+                  quality: config.imageQuality,
+                  maxWidth: config.imageMaxDim > 0 ? config.imageMaxDim : undefined,
+                  maxHeight: config.imageMaxDim > 0 ? config.imageMaxDim : undefined,
+                  signal,
+                });
+                outResult = {
+                  blob: srv.blob,
+                  fileName: srv.fileName,
+                  mimeType: srv.mimeType,
+                };
+              } catch {
+                outResult = await convertImageViaCanvas(
+                  file,
+                  config.imageFormat,
+                  config.imageQuality,
+                  config.imageMaxDim
+                );
+              }
+              const targetDir = await resolveDirectoryByPath(
+                rootHandle,
+                item.parentPath
+              );
+              const created = await writeNewBinaryFileInDirectory(
+                targetDir,
+                item.parentPath,
+                outResult.fileName,
+                outResult.blob,
+                { signal }
+              );
+              recordFileActivity(
+                created.path,
+                'converted',
+                `Fluxo em lote (${config.imageFormat.toUpperCase()})`
+              );
+              nextWorking.push(created);
+            } catch (err) {
+              if (err instanceof DOMException && err.name === 'AbortError') {
+                throw err;
+              }
+              nextWorking.push(item);
+            }
+          }
+          workingEntries = nextWorking;
+        }
+
+        // Step 2: Rename sequentially
+        if (config.renameFiles && rootHandle && permissionMode === 'granted') {
+          const renamedList: LocalEntry[] = [];
+          for (let i = 0; i < workingEntries.length; i++) {
+            if (signal.aborted) break;
+            const item = workingEntries[i];
+            const seqStr = String(config.renameStartSeq + i).padStart(2, '0');
+            const dotIdx = item.name.lastIndexOf('.');
+            const base = dotIdx > 0 ? item.name.slice(0, dotIdx) : item.name;
+            const ext = dotIdx > 0 ? item.name.slice(dotIdx) : '';
+            const rawNew = `${config.renamePrefix}${base}${config.renameSuffix}_${seqStr}${ext}`;
+            const safeNew = rawNew.replace(/[<>:"/\\|?*]+/g, '_').trim();
+            updateTaskThrottled(taskId, {
+              progress: 35 + Math.round((i / workingEntries.length) * 30),
+              currentItemName: item.name,
+              detail: `Renomeando para ${safeNew}...`,
+            });
+            try {
+              const parentDir = await resolveDirectoryByPath(
+                rootHandle,
+                item.parentPath
+              );
+              const updated = await renameEntryInDirectory(
+                parentDir,
+                item,
+                safeNew
+              );
+              remapActivityPaths([
+                { oldPath: item.path, newPath: updated.path, isDir: false },
+              ]);
+              recordFileActivity(
+                updated.path,
+                'renamed',
+                `Fluxo em lote (${item.name} → ${updated.name})`
+              );
+              renamedList.push(updated);
+            } catch (err) {
+              if (err instanceof DOMException && err.name === 'AbortError') {
+                throw err;
+              }
+              renamedList.push(item);
+            }
+          }
+          workingEntries = renamedList;
+        }
+
+        // Step 3: Apply Tags
+        if (config.applyTags && config.tagIds.length > 0 && !signal.aborted) {
+          updateTask(taskId, {
+            progress: 70,
+            detail: 'Aplicando etiquetas...',
+          });
+          setAnnotationsMap((prev) => {
+            const nextMap = { ...prev };
+            for (const item of workingEntries) {
+              const curr = nextMap[item.path] ?? {
+                tags: [],
+                note: '',
+                updatedAt: Date.now(),
+              };
+              const merged = Array.from(
+                new Set([...curr.tags, ...config.tagIds])
+              );
+              nextMap[item.path] = {
+                ...curr,
+                tags: merged,
+                updatedAt: Date.now(),
+              };
+            }
+            void saveWorkspaceAnnotations(workspaceKey, nextMap);
+            return nextMap;
+          });
+          for (const item of workingEntries) {
+            recordFileActivity(
+              item.path,
+              'tagged',
+              `${config.tagIds.length} etiqueta(s) aplicada(s) em lote`
+            );
+          }
+        }
+
+        // Step 4: Create ZIP package
+        if (config.createZip && !signal.aborted) {
+          const zipFileName = config.zipName.toLowerCase().endsWith('.zip')
+            ? config.zipName
+            : `${config.zipName}.zip`;
+          updateTask(taskId, {
+            progress: 80,
+            currentItemName: zipFileName,
+            detail: 'Gerando pacote .ZIP...',
+          });
+          const zipBlob = await createZipFromEntries(
+            rootHandle,
+            workingEntries,
+            fallbackTree,
+            {
+              signal,
+              onProgress: (p) => {
+                updateTaskThrottled(taskId, {
+                  progress: 80 + Math.round(p.progress * 0.18),
+                  detail: p.detail,
+                });
+              },
+            }
+          );
+          await handleSaveCompanionFile(
+            zipFileName,
+            zipBlob,
+            'application/zip',
+            currentPath,
+            { trackTask: false }
+          );
+        }
+
+        if (signal.aborted) {
+          updateTask(taskId, {
+            status: 'cancelled',
+            detail: 'Fluxo em lote cancelado',
+          });
+          return;
+        }
+
+        setSelectedPaths(new Set());
+        await loadDirectoryContents(currentPath);
+        setSplitRefreshSignal((n) => n + 1);
+        if (rootHandle) {
+          void refreshRecursiveIndex(rootHandle);
+        }
+        updateTask(taskId, {
+          status: 'done',
+          progress: 100,
+          currentItemName: undefined,
+          detail: `${workingEntries.length} arquivo(s) processado(s)`,
+        });
+        addToast({
+          type: 'success',
+          title: 'Fluxo em lote concluído',
+          description: `${workingEntries.length} ${
+            workingEntries.length === 1
+              ? 'arquivo processado'
+              : 'arquivos processados'
+          } com sucesso.`,
+        });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          updateTask(taskId, {
+            status: 'cancelled',
+            detail: 'Fluxo em lote cancelado',
+          });
+          return;
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Erro ao executar fluxo em lote.';
+        updateTask(taskId, { status: 'error', detail: msg });
+        addToast({
+          type: 'error',
+          title: 'Falha no fluxo em lote',
+          description: msg,
+        });
+      }
+    },
+    [
+      addToast,
+      createTask,
+      currentPath,
+      fallbackTree,
+      handleSaveCompanionFile,
+      loadDirectoryContents,
+      permissionMode,
+      recordFileActivity,
+      refreshRecursiveIndex,
+      remapActivityPaths,
+      rootHandle,
+      updateTask,
+      updateTaskThrottled,
+      workspaceKey,
+    ]
+  );
+
+  // Incremental Folder Sync (Local Mirror / Backup)
+  const handleExecuteFolderSync = useCallback(
+    async ({
+      destHandle,
+      destName,
+      selectedItems,
+      deleteExtras,
+    }: {
+      destHandle: ExtendedFileSystemDirectoryHandle;
+      destName: string;
+      selectedItems: SyncDiffEntry[];
+      deleteExtras: boolean;
+    }) => {
+      if (selectedItems.length === 0) return;
+
+      const writeItems = selectedItems.filter(
+        (item) =>
+          (item.kind === 'new' || item.kind === 'modified') && item.sourceFile
+      );
+      const extraItems = deleteExtras
+        ? selectedItems.filter((item) => item.kind === 'extra')
+        : [];
+      const totalOps = writeItems.length + extraItems.length;
+      if (totalOps === 0) return;
+
+      const { taskId, signal } = createTask(
+        `Espelhando para "${destName}"`,
+        true
+      );
+      const totalBytes = writeItems.reduce((acc, it) => acc + it.sourceSize, 0);
+      const startedAt = performance.now();
+      let bytesTransferred = 0;
+      let completedItems = 0;
+      let copiedCount = 0;
+      let deletedCount = 0;
+
+      updateTask(taskId, {
+        progress: 0,
+        bytesTransferred: 0,
+        totalBytes,
+        completedItems: 0,
+        totalItems: totalOps,
+      });
+
+      const resolveDestParent = async (
+        relPath: string,
+        createMissing: boolean
+      ): Promise<{
+        dir: ExtendedFileSystemDirectoryHandle;
+        fileName: string;
+      } | null> => {
+        const parts = relPath.split('/').filter(Boolean);
+        const fileName = parts.pop();
+        if (!fileName) return null;
+        let dir = destHandle;
+        for (const seg of parts) {
+          try {
+            dir = (await dir.getDirectoryHandle(seg, {
+              create: createMissing,
+            })) as ExtendedFileSystemDirectoryHandle;
+          } catch {
+            return null;
+          }
+        }
+        return { dir, fileName };
+      };
+
+      try {
+        const perm = await requestHandlePermission(destHandle, 'readwrite');
+        if (perm !== 'granted') {
+          throw new Error(
+            'Permissão de escrita negada na pasta de destino.'
+          );
+        }
+
+        for (const item of writeItems) {
+          if (signal.aborted) {
+            throw new DOMException('Cancelado', 'AbortError');
+          }
+          const resolved = await resolveDestParent(item.relativePath, true);
+          if (!resolved || !item.sourceFile) continue;
+
+          const file = await item.sourceFile.getFile();
+          const destFileHandle = (await resolved.dir.getFileHandle(
+            resolved.fileName,
+            { create: true }
+          )) as unknown as {
+            createWritable: () => Promise<FileSystemWritableFileStream>;
+          };
+
+          const writable = await destFileHandle.createWritable();
+          try {
+            const chunkSize = 256 * 1024;
+            let offset = 0;
+            while (offset < file.size) {
+              if (signal.aborted) {
+                throw new DOMException('Cancelado', 'AbortError');
+              }
+              const slice = file.slice(
+                offset,
+                Math.min(file.size, offset + chunkSize)
+              );
+              const buf = await slice.arrayBuffer();
+              await writable.write(buf);
+              offset += slice.size;
+              bytesTransferred += slice.size;
+              const elapsed = Math.max(
+                0.05,
+                (performance.now() - startedAt) / 1000
+              );
+              updateTaskThrottled(taskId, {
+                progress:
+                  totalBytes > 0
+                    ? Math.min(
+                        99,
+                        Math.round((bytesTransferred / totalBytes) * 100)
+                      )
+                    : Math.round((completedItems / totalOps) * 100),
+                bytesTransferred,
+                totalBytes,
+                speedBps: bytesTransferred / elapsed,
+                completedItems,
+                totalItems: totalOps,
+                currentItemName: item.relativePath,
+              });
+            }
+            await writable.close();
+          } catch (innerErr) {
+            try {
+              await writable.abort();
+            } catch {
+              // ignore abort error
+            }
+            throw innerErr;
+          }
+
+          copiedCount += 1;
+          completedItems += 1;
+        }
+
+        for (const extra of extraItems) {
+          if (signal.aborted) {
+            throw new DOMException('Cancelado', 'AbortError');
+          }
+          const resolved = await resolveDestParent(extra.relativePath, false);
+          if (resolved) {
+            try {
+              await resolved.dir.removeEntry(resolved.fileName);
+              deletedCount += 1;
+            } catch {
+              // Ignore missing target
+            }
+          }
+          completedItems += 1;
+          updateTaskThrottled(taskId, {
+            progress: Math.min(99, Math.round((completedItems / totalOps) * 100)),
+            completedItems,
+            totalItems: totalOps,
+            currentItemName: extra.relativePath,
+          });
+        }
+
+        updateTask(taskId, {
+          status: 'done',
+          progress: 100,
+          bytesTransferred: totalBytes,
+          totalBytes,
+          completedItems: totalOps,
+          totalItems: totalOps,
+          currentItemName: undefined,
+          detail: `${copiedCount} copiado(s)${
+            deletedCount > 0 ? ` · ${deletedCount} extra(s) removido(s)` : ''
+          }`,
+        });
+        addToast({
+          type: 'success',
+          title: 'Sincronização concluída',
+          description: `${copiedCount} arquivo(s) espelhado(s) em "${destName}"${
+            deletedCount > 0 ? ` e ${deletedCount} removido(s)` : ''
+          }.`,
+        });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          updateTask(taskId, {
+            status: 'cancelled',
+            detail: 'Sincronização cancelada pelo usuário',
+          });
+          return;
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Erro ao sincronizar com a pasta de destino.';
+        updateTask(taskId, { status: 'error', detail: msg });
+        addToast({
+          type: 'error',
+          title: 'Falha na sincronização',
+          description: msg,
+        });
+      }
+    },
+    [addToast, createTask, updateTask, updateTaskThrottled]
+  );
+
+  // Batch Multi-File Regex Find & Replace directly on local HD
+  const handleExecuteBatchReplace = useCallback(
+    async ({
+      targets,
+      pattern,
+      replacement,
+      isRegex,
+      caseSensitive,
+      wholeWord,
+    }: {
+      targets: LocalEntry[];
+      pattern: string;
+      replacement: string;
+      isRegex: boolean;
+      caseSensitive: boolean;
+      wholeWord: boolean;
+    }) => {
+      if (targets.length === 0) return;
+      if (!rootHandle || permissionMode !== 'granted') {
+        addToast({
+          type: 'warning',
+          title: 'Substituição direta indisponível',
+          description: 'Conecte uma pasta local com permissão de gravação.',
+        });
+        return;
+      }
+
+      const { taskId, signal } = createTask(
+        `Substituindo em ${targets.length} arquivo(s)`,
+        true
+      );
+      let updatedFiles = 0;
+
+      try {
+        const regex = buildSearchRegex(pattern, {
+          isRegex,
+          caseSensitive,
+          wholeWord,
+        });
+
+        for (let i = 0; i < targets.length; i++) {
+          if (signal.aborted) {
+            throw new DOMException('Cancelado', 'AbortError');
+          }
+          const target = targets[i];
+          updateTaskThrottled(taskId, {
+            progress: Math.round((i / targets.length) * 100),
+            completedItems: i,
+            totalItems: targets.length,
+            currentItemName: target.name,
+          });
+
+          try {
+            const rawFile = await readEntryFile(target);
+            const buf = await rawFile.arrayBuffer();
+            await saveFileSnapshot(
+              workspaceKey,
+              target.path,
+              target.name,
+              target.mimeType || 'text/plain',
+              buf
+            );
+          } catch {
+            // Snapshot failure should not block replacement
+          }
+
+          const originalText = await readEntryAsText(target);
+          regex.lastIndex = 0;
+          const nextText = originalText.replace(regex, replacement);
+          if (nextText !== originalText) {
+            const meta = await writeEntryToDisk(target, nextText, { signal });
+            handleFileSaved(target, meta);
+            updatedFiles += 1;
+          }
+        }
+
+        await loadDirectoryContents(currentPath);
+        setSplitRefreshSignal((n) => n + 1);
+        void refreshRecursiveIndex(rootHandle);
+
+        updateTask(taskId, {
+          status: 'done',
+          progress: 100,
+          completedItems: targets.length,
+          totalItems: targets.length,
+          currentItemName: undefined,
+          detail: `${updatedFiles} arquivo(s) atualizado(s)`,
+        });
+        addToast({
+          type: 'success',
+          title: 'Substituição em lote concluída',
+          description: `${updatedFiles} de ${targets.length} arquivo(s) salvo(s) no HD local (snapshots criados).`,
+        });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          updateTask(taskId, {
+            status: 'cancelled',
+            detail: 'Substituição cancelada',
+          });
+          return;
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Erro ao substituir texto nos arquivos.';
+        updateTask(taskId, { status: 'error', detail: msg });
+        addToast({
+          type: 'error',
+          title: 'Falha na substituição em lote',
+          description: msg,
+        });
+      }
+    },
+    [
+      addToast,
+      createTask,
+      currentPath,
+      handleFileSaved,
+      loadDirectoryContents,
+      permissionMode,
+      refreshRecursiveIndex,
+      rootHandle,
+      updateTask,
+      updateTaskThrottled,
+      workspaceKey,
+    ]
   );
 
   // Smart Folders handlers
@@ -4567,7 +5540,15 @@ export default function App() {
         batchRenameOpen ||
         storageAnalyzerOpen ||
         vaultModalState ||
-        compareEntries
+        compareEntries ||
+        folderOrganizerOpen ||
+        batchMacroEntries.length > 0 ||
+        integrityModalEntries ||
+        folderSyncOpen ||
+        batchFindReplaceOpen ||
+        pdfDossierEntries ||
+        ocrTargetEntry !== undefined ||
+        whiteboardOpen
     );
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -4591,6 +5572,20 @@ export default function App() {
           activeEl.isContentEditable)
       ) {
         return;
+      }
+
+      // Alt+1..9 jumps to Pinned Folder Shortcuts
+      if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-9]$/.test(e.key)) {
+        const shortcut = pinnedFolders[Number(e.key) - 1];
+        if (shortcut) {
+          e.preventDefault();
+          setActiveSection('drive');
+          setActiveFilter('all');
+          setActiveTagId(null);
+          setActiveSmartFolderId(null);
+          void loadDirectoryContents(shortcut.path);
+          return;
+        }
       }
 
       // Alt+C chord prefix (Drive-style: Alt+C then F = Nova pasta, U = Carregar arquivo, I = Carregar pasta)
@@ -4772,6 +5767,7 @@ export default function App() {
     };
   }, [
     batchDeleteOpen,
+    batchMacroEntries.length,
     batchMoveOpen,
     batchRenameOpen,
     clipboard,
@@ -4784,18 +5780,25 @@ export default function App() {
     detailsOpen,
     displayedEntries,
     focusedEntryPath,
+    folderOrganizerOpen,
     handleGoBack,
     handleGoForward,
     handleGoUp,
     handleOpenEntry,
     handlePasteClipboard,
+    integrityModalEntries,
+    loadDirectoryContents,
+    ocrTargetEntry,
     openEntry,
+    pdfDossierEntries,
     permissionMode,
+    pinnedFolders,
     renamingEntry,
     selectedEntries,
     singleMoveEntry,
     storageAnalyzerOpen,
     vaultModalState,
+    whiteboardOpen,
   ]);
 
   const focusedEntry = useMemo(() => {
@@ -4804,6 +5807,33 @@ export default function App() {
     }
     return selectedEntries[0] ?? null;
   }, [focusedEntryPath, indexedByPath, selectedEntries]);
+
+  const focusedSiblingIndex = useMemo(() => {
+    if (!focusedEntry) return -1;
+    return displayedEntries.findIndex((e) => e.path === focusedEntry.path);
+  }, [displayedEntries, focusedEntry]);
+
+  const handleNavigateDetailsSibling = useCallback(
+    (direction: -1 | 1) => {
+      if (displayedEntries.length === 0) return;
+      const currentIdx =
+        focusedEntryPath !== null
+          ? displayedEntries.findIndex((e) => e.path === focusedEntryPath)
+          : -1;
+      const nextIdx =
+        currentIdx === -1
+          ? 0
+          : Math.max(
+              0,
+              Math.min(displayedEntries.length - 1, currentIdx + direction)
+            );
+      const target = displayedEntries[nextIdx];
+      if (target) {
+        setFocusedEntryPath(target.path);
+      }
+    },
+    [displayedEntries, focusedEntryPath]
+  );
 
   // Stable refs & memoized callbacks so React.memo(FileExplorer/Sidebar) skip unrelated re-renders
   const latestActionsRef = useRef({
@@ -4920,6 +5950,159 @@ export default function App() {
     setViewMode(mode);
     latestActionsRef.current.persistPrefs({ viewMode: mode });
   }, []);
+
+  const pinnedFolderPathSet = useMemo(
+    () => new Set(pinnedFolders.map((p) => p.path)),
+    [pinnedFolders]
+  );
+
+  const handleTogglePinFolder = useCallback(
+    (entryOrPath: LocalEntry | string) => {
+      const targetPath =
+        typeof entryOrPath === 'string' ? entryOrPath : entryOrPath.path;
+      const targetName =
+        typeof entryOrPath === 'string'
+          ? entryOrPath.split('/').pop() || rootName || 'Raiz'
+          : entryOrPath.name;
+
+      setPinnedFolders((prev) => {
+        const exists = prev.some((p) => p.path === targetPath);
+        if (exists) {
+          const next = prev.filter((p) => p.path !== targetPath);
+          void savePinnedFolders(workspaceKey, next);
+          addToast({
+            type: 'info',
+            title: 'Atalho desafixado',
+            description: `"${targetName}" removido dos atalhos rápidos.`,
+          });
+          return next;
+        }
+        if (prev.length >= 9) {
+          addToast({
+            type: 'warning',
+            title: 'Limite de atalhos atingido',
+            description:
+              'Você pode fixar até 9 pastas (Alt+1 a Alt+9). Desafixe uma antes de adicionar outra.',
+          });
+          return prev;
+        }
+        const next: PinnedFolderShortcut[] = [
+          ...prev,
+          { path: targetPath, name: targetName, pinnedAt: Date.now() },
+        ];
+        void savePinnedFolders(workspaceKey, next);
+        addToast({
+          type: 'success',
+          title: 'Pasta fixada nos atalhos',
+          description: `"${targetName}" disponível via Alt+${next.length}.`,
+        });
+        return next;
+      });
+    },
+    [addToast, rootName, workspaceKey]
+  );
+
+  const handleSelectPinnedFolder = useCallback(
+    (path: string) => {
+      setActiveSection('drive');
+      setActiveFilter('all');
+      setActiveTagId(null);
+      setActiveSmartFolderId(null);
+      void loadDirectoryContents(path);
+    },
+    [loadDirectoryContents]
+  );
+
+  const handleConvertVideoToMp3 = useCallback(
+    async (entry: LocalEntry) => {
+      const baseName = entry.name.replace(/\.[^.]+$/, '') || entry.name;
+      const mp3FileName = `${baseName}.mp3`;
+      const { taskId, signal } = createTask(
+        `Extraindo áudio .MP3 de "${entry.name}"`,
+        true
+      );
+      updateTask(taskId, {
+        progress: 5,
+        currentItemName: entry.name,
+        detail: 'Lendo vídeo local...',
+      });
+
+      try {
+        const file = await readEntryFile(entry);
+        if (signal.aborted) {
+          throw new DOMException('Conversão cancelada', 'AbortError');
+        }
+        updateTask(taskId, {
+          progress: 15,
+          currentItemName: entry.name,
+          detail: 'Decodificando trilha de áudio...',
+        });
+        const { decodeMediaAudioBuffer, encodeAudioBufferToMp3Blob } =
+          await import('./services/audioTools');
+        const audioBuffer = await decodeMediaAudioBuffer(file);
+        if (signal.aborted) {
+          throw new DOMException('Conversão cancelada', 'AbortError');
+        }
+        const mp3Blob = await encodeAudioBufferToMp3Blob(audioBuffer, {
+          kbps: 192,
+          signal,
+          onProgress: (pct) => {
+            const scaled = Math.min(95, 25 + Math.round(pct * 0.7));
+            updateTaskThrottled(taskId, {
+              progress: scaled,
+              currentItemName: mp3FileName,
+              detail: `Codificando MP3 (${pct}%)...`,
+            });
+          },
+        });
+        if (signal.aborted) {
+          throw new DOMException('Conversão cancelada', 'AbortError');
+        }
+        updateTask(taskId, {
+          progress: 96,
+          currentItemName: mp3FileName,
+          detail: 'Gravando .mp3 na pasta do vídeo...',
+        });
+        await handleSaveCompanionFile(
+          mp3FileName,
+          mp3Blob,
+          'audio/mpeg',
+          entry.parentPath,
+          { trackTask: false }
+        );
+        updateTask(taskId, {
+          status: 'done',
+          progress: 100,
+          bytesTransferred: mp3Blob.size,
+          totalBytes: mp3Blob.size,
+          currentItemName: undefined,
+          detail: `${mp3FileName} (${formatBytes(mp3Blob.size)})`,
+        });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          updateTask(taskId, {
+            status: 'cancelled',
+            detail: 'Extração para .mp3 cancelada.',
+          });
+          return;
+        }
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Falha ao extrair áudio deste vídeo.';
+        updateTask(taskId, {
+          status: 'error',
+          detail: message,
+        });
+        addToast({
+          type: 'error',
+          title: 'Não foi possível converter para .mp3',
+          description: message,
+        });
+      }
+    },
+    [addToast, createTask, handleSaveCompanionFile, updateTask, updateTaskThrottled]
+  );
 
   const handleChangeDensityStable = useCallback((next: ListDensity) => {
     setDensity(next);
@@ -5232,6 +6415,10 @@ export default function App() {
         activeSmartFolderId={activeSmartFolderId}
         onSelectSmartFolder={handleSelectSmartFolder}
         onDeleteSmartFolder={handleDeleteSmartFolder}
+        pinnedFolders={pinnedFolders}
+        currentPath={currentPath}
+        onSelectPinnedFolder={handleSelectPinnedFolder}
+        onUnpinFolder={(path) => handleTogglePinFolder(path)}
         onOpenStorageAnalyzer={() => setStorageAnalyzerOpen(true)}
         onConnectFolder={() => void handleConnectLocalFolder()}
         onFallbackFolder={() => fallbackDirInputRef.current?.click()}
@@ -5269,6 +6456,7 @@ export default function App() {
 
         <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
           <FileExplorer
+            workspaceKey={workspaceKey}
             rootName={rootName}
             currentPath={currentPath}
             entries={displayedEntries}
@@ -5392,6 +6580,30 @@ export default function App() {
               void handlePlayAudioBackgroundStable(entry, mode)
             }
             onPlayVideoPip={(entry) => void handlePlayVideoPipStable(entry)}
+            onOpenFolderOrganizer={() => setFolderOrganizerOpen(true)}
+            onOpenBatchMacro={() => setBatchMacroEntries(selectedEntries)}
+            onOpenIntegrityChecker={(items) =>
+              setIntegrityModalEntries(
+                items && items.length > 0
+                  ? items
+                  : displayedEntries.filter((e) => e.kind === 'file')
+              )
+            }
+            onOpenFolderSync={() => setFolderSyncOpen(true)}
+            onOpenBatchFindReplace={() => setBatchFindReplaceOpen(true)}
+            onOpenPdfDossier={(entries) => {
+              if (entries && entries.length > 0) {
+                setPdfDossierEntries(entries);
+              } else {
+                const compatible = displayedEntries.filter(isDossierCompatibleEntry);
+                setPdfDossierEntries(compatible.slice(0, 6));
+              }
+            }}
+            onConvertVideoToMp3={(entry) => void handleConvertVideoToMp3(entry)}
+            onOpenOcr={(entry) => setOcrTargetEntry(entry ?? null)}
+            onOpenWhiteboard={() => setWhiteboardOpen(true)}
+            pinnedFolderPaths={pinnedFolderPathSet}
+            onTogglePinFolder={handleTogglePinFolder}
           />
 
           {/* Secondary Split View Folder Pane */}
@@ -5444,6 +6656,18 @@ export default function App() {
                       : 'encrypt',
                 })
               }
+              canGoPrev={focusedSiblingIndex > 0}
+              canGoNext={
+                focusedSiblingIndex !== -1 &&
+                focusedSiblingIndex < displayedEntries.length - 1
+              }
+              siblingPositionLabel={
+                focusedSiblingIndex !== -1
+                  ? `${focusedSiblingIndex + 1} / ${displayedEntries.length}`
+                  : undefined
+              }
+              onNavigateSibling={handleNavigateDetailsSibling}
+              onVerifyIntegrity={(entry) => setIntegrityModalEntries([entry])}
             />
           )}
         </div>
@@ -5507,6 +6731,8 @@ export default function App() {
             setMediaLaunchOpts({});
             setOpenEntry(null);
           }}
+          mediaResumeMap={mediaResumeMap}
+          onSaveMediaResume={handleSaveMediaResume}
         />
       )}
 
@@ -5541,6 +6767,34 @@ export default function App() {
             setCreatingFileType(type);
           }}
           onOpenStorageAnalyzer={() => setStorageAnalyzerOpen(true)}
+          onOpenFolderOrganizer={() => {
+            setActiveSection('drive');
+            setFolderOrganizerOpen(true);
+          }}
+          onOpenIntegrityChecker={() =>
+            setIntegrityModalEntries(
+              displayedEntries.filter((e) => e.kind === 'file')
+            )
+          }
+          onOpenFolderSync={() => {
+            setActiveSection('drive');
+            setFolderSyncOpen(true);
+          }}
+          onOpenBatchFindReplace={() => setBatchFindReplaceOpen(true)}
+          onOpenPdfDossier={() => {
+            const selectedCompatible = selectedEntries.filter(
+              isDossierCompatibleEntry
+            );
+            setPdfDossierEntries(
+              selectedCompatible.length > 0
+                ? selectedCompatible
+                : displayedEntries.filter(isDossierCompatibleEntry).slice(0, 6)
+            );
+          }}
+          onOpenOcr={() => setOcrTargetEntry(null)}
+          onOpenWhiteboard={() => setWhiteboardOpen(true)}
+          pinnedFolders={pinnedFolders}
+          onNavigatePath={handleSelectPinnedFolder}
           onToggleTheme={() => {
             const next = theme === 'dark' ? 'light' : 'dark';
             setTheme(next);
@@ -5623,6 +6877,135 @@ export default function App() {
             leftEntry={compareEntries[0]}
             rightEntry={compareEntries[1]}
             onClose={() => setCompareEntries(null)}
+          />
+        </Suspense>
+      )}
+
+      {/* Automatic Folder Organizer Modal */}
+      {folderOrganizerOpen && (
+        <Suspense fallback={null}>
+          <FolderOrganizerModal
+            workspaceKey={workspaceKey}
+            currentFolderLabel={currentPath || rootName || 'Raiz'}
+            entries={currentEntries}
+            onClose={() => setFolderOrganizerOpen(false)}
+            onOrganize={handleOrganizeCurrentFolder}
+          />
+        </Suspense>
+      )}
+
+      {/* Batch Macro Workflow Modal */}
+      {batchMacroEntries.length > 0 && (
+        <Suspense fallback={null}>
+          <BatchMacroModal
+            entries={batchMacroEntries}
+            tags={customTags}
+            canMutate={permissionMode === 'granted'}
+            onClose={() => setBatchMacroEntries([])}
+            onRun={handleRunBatchMacro}
+          />
+        </Suspense>
+      )}
+
+      {/* SHA-256 Integrity Checker Modal */}
+      {integrityModalEntries && (
+        <Suspense fallback={null}>
+          <IntegrityCheckerModal
+            targetEntries={integrityModalEntries}
+            allWorkspaceEntries={
+              indexedEntries.length > 0 ? indexedEntries : currentEntries
+            }
+            canWriteDirect={permissionMode === 'granted'}
+            onClose={() => setIntegrityModalEntries(null)}
+            onSaveManifestFile={(fileName, data, mimeType) =>
+              handleSaveCompanionFile(fileName, data, mimeType, currentPath)
+            }
+          />
+        </Suspense>
+      )}
+
+      {/* Local Incremental Folder Sync Modal */}
+      {folderSyncOpen && rootHandle && rootName && (
+        <Suspense fallback={null}>
+          <FolderSyncModal
+            rootHandle={rootHandle}
+            rootName={rootName}
+            currentPath={currentPath}
+            onClose={() => setFolderSyncOpen(false)}
+            onExecuteSync={handleExecuteFolderSync}
+          />
+        </Suspense>
+      )}
+
+      {/* Multi-file Regex Find & Replace Modal */}
+      {batchFindReplaceOpen && (
+        <Suspense fallback={null}>
+          <BatchFindReplaceModal
+            entries={
+              indexedEntries.length > 0 ? indexedEntries : currentEntries
+            }
+            canMutate={permissionMode === 'granted'}
+            onClose={() => setBatchFindReplaceOpen(false)}
+            onExecuteReplace={handleExecuteBatchReplace}
+          />
+        </Suspense>
+      )}
+
+      {/* Mixed PDF Dossier Builder Modal */}
+      {pdfDossierEntries !== null && (
+        <Suspense fallback={null}>
+          <PdfDossierModal
+            initialEntries={pdfDossierEntries}
+            allWorkspaceEntries={
+              indexedEntries.length > 0 ? indexedEntries : currentEntries
+            }
+            onClose={() => setPdfDossierEntries(null)}
+            onSaveDossier={(fileName, pdfBytes) =>
+              handleSaveCompanionFile(
+                fileName,
+                pdfBytes,
+                'application/pdf',
+                currentPath
+              )
+            }
+          />
+        </Suspense>
+      )}
+
+      {/* Local Offline OCR Modal */}
+      {ocrTargetEntry !== undefined && (
+        <Suspense fallback={null}>
+          <OcrModal
+            initialEntry={ocrTargetEntry}
+            candidateEntries={
+              displayedEntries.some((e) => e.kind === 'file')
+                ? displayedEntries
+                : indexedEntries
+            }
+            onClose={() => setOcrTargetEntry(undefined)}
+            onSaveCompanionFile={(fileName, data, mimeType, parentPath) =>
+              handleSaveCompanionFile(
+                fileName,
+                data,
+                mimeType,
+                parentPath ?? currentPath
+              )
+            }
+            onNotify={addToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Vector SVG Whiteboard Modal */}
+      {whiteboardOpen && (
+        <Suspense fallback={null}>
+          <VectorWhiteboardModal
+            currentFolderLabel={currentPath || rootName || 'Raiz'}
+            canWriteDirect={permissionMode === 'granted'}
+            onClose={() => setWhiteboardOpen(false)}
+            onSaveFile={(fileName, data, mimeType) =>
+              handleSaveCompanionFile(fileName, data, mimeType, currentPath)
+            }
           />
         </Suspense>
       )}

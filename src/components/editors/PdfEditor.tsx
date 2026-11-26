@@ -62,7 +62,12 @@ import {
   readEntryAsArrayBuffer,
 } from '../../services/fileSystem';
 import { optimizeFileOnServer } from '../../services/serverApi';
+import {
+  loadSavedSignatures,
+  saveSavedSignatures,
+} from '../../services/storage';
 import { formatBytes } from '../../utils/fileHelpers';
+import type { SavedSignature } from '../../types/files';
 import type { BaseEditorProps, EditorHandle } from './types';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -74,7 +79,7 @@ type SidebarTab = 'thumbs' | 'outline';
 
 interface PdfAnnotation {
   id: string;
-  kind: 'text' | 'highlight' | 'redact' | 'rect';
+  kind: 'text' | 'highlight' | 'redact' | 'rect' | 'signature';
   xPct: number;
   yPct: number;
   wPct: number;
@@ -82,6 +87,7 @@ interface PdfAnnotation {
   text: string;
   color: string;
   fontSize: number;
+  imageDataUrl?: string;
 }
 
 interface PdfStroke {
@@ -860,6 +866,15 @@ const PdfPageSurface = memo(function PdfPageSurface({
                   </div>
                 ))}
 
+              {ann.kind === 'signature' && ann.imageDataUrl && (
+                <img
+                  src={ann.imageDataUrl}
+                  alt={ann.text || 'Assinatura'}
+                  draggable={false}
+                  className="w-full h-full object-contain pointer-events-none select-none"
+                />
+              )}
+
               {ann.kind !== 'text' && isSelected && (
                 <div
                   onPointerDown={(e) => {
@@ -982,10 +997,24 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const [signPlacement, setSignPlacement] = useState<'bottom-right' | 'bottom-left' | 'center'>('bottom-right');
     const [signColor, setSignColor] = useState('#1d4ed8');
     const [signStrokes, setSignStrokes] = useState<{ x: number; y: number }[][]>([]);
+    const [savedSignatures, setSavedSignatures] = useState<SavedSignature[]>([]);
+    const [sigNameDraft, setSigNameDraft] = useState('Minha Assinatura');
+    const [saveSigToLibrary, setSaveSigToLibrary] = useState(true);
     const signCanvasRef = useRef<HTMLCanvasElement>(null);
+    const signFileInputRef = useRef<HTMLInputElement>(null);
     const signDrawingRef = useRef(false);
     const [optimizingPdf, setOptimizingPdf] = useState(false);
     const [optimizeBanner, setOptimizeBanner] = useState<string | null>(null);
+
+    useEffect(() => {
+      let cancelled = false;
+      void loadSavedSignatures().then((list) => {
+        if (!cancelled) setSavedSignatures(list);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }, []);
 
     // Drag-to-reorder thumbnail state
     const [draggedThumbIdx, setDraggedThumbIdx] = useState<number | null>(null);
@@ -1442,6 +1471,11 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
           loadedSources.push(doc);
         }
 
+        const embeddedPngCache = new Map<
+          string,
+          Awaited<ReturnType<PDFDocument['embedPng']>>
+        >();
+
         for (let pIdx = 0; pIdx < targetPages.length; pIdx++) {
           const logical = targetPages[pIdx];
           const srcDoc = loadedSources[logical.sourceIdx];
@@ -1492,6 +1526,28 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 height: rectH,
                 borderColor: color,
                 borderWidth: 2,
+              });
+            } else if (ann.kind === 'signature' && ann.imageDataUrl) {
+              let embedded = embeddedPngCache.get(ann.imageDataUrl);
+              if (!embedded) {
+                const commaIdx = ann.imageDataUrl.indexOf(',');
+                const b64 =
+                  commaIdx >= 0
+                    ? ann.imageDataUrl.slice(commaIdx + 1)
+                    : ann.imageDataUrl;
+                const bin = atob(b64);
+                const bytes = new Uint8Array(bin.length);
+                for (let b = 0; b < bin.length; b++) {
+                  bytes[b] = bin.charCodeAt(b);
+                }
+                embedded = await outPdf.embedPng(bytes);
+                embeddedPngCache.set(ann.imageDataUrl, embedded);
+              }
+              copiedPage.drawImage(embedded, {
+                x,
+                y,
+                width: rectW,
+                height: rectH,
               });
             } else if (ann.kind === 'text' && ann.text.trim()) {
               const lines = ann.text.split('\n');
@@ -1716,6 +1772,22 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
               ann.hPct * h
             );
             ctx.restore();
+          } else if (ann.kind === 'signature' && ann.imageDataUrl) {
+            await new Promise<void>((resolve) => {
+              const img = new Image();
+              img.onload = () => {
+                ctx.drawImage(
+                  img,
+                  ann.xPct * w,
+                  ann.yPct * h,
+                  ann.wPct * w,
+                  ann.hPct * h
+                );
+                resolve();
+              };
+              img.onerror = () => resolve();
+              img.src = ann.imageDataUrl!;
+            });
           } else if (ann.kind === 'text' && ann.text.trim()) {
             ctx.save();
             ctx.fillStyle = ann.color;
@@ -1884,34 +1956,196 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
       [mutateActivePage, signPlacement]
     );
 
-    const applyDrawnSignature = useCallback(() => {
-      const canvas = signCanvasRef.current;
-      if (!canvas || signStrokes.length === 0) return;
-      const box =
-        signPlacement === 'bottom-right'
-          ? { x: 0.62, y: 0.82, w: 0.30, h: 0.11 }
-          : signPlacement === 'bottom-left'
-            ? { x: 0.08, y: 0.82, w: 0.30, h: 0.11 }
-            : { x: 0.35, y: 0.44, w: 0.30, h: 0.11 };
-      const converted: PdfStroke[] = signStrokes
-        .filter((s) => s.length >= 2)
-        .map((pts, idx) => ({
-          id: `sig-${Date.now()}-${idx}`,
-          color: signColor,
-          width: 2.2,
-          points: pts.map((pt) => ({
-            xPct: box.x + (pt.x / canvas.width) * box.w,
-            yPct: box.y + (pt.y / canvas.height) * box.h,
-          })),
+    const insertSignatureAnnotation = useCallback(
+      (dataUrl: string, label: string, aspectRatio = 2.8) => {
+        const wPct = 0.28;
+        const hPct = Math.max(0.06, Math.min(0.22, (wPct / Math.max(0.5, aspectRatio)) * 0.72));
+        const pos =
+          signPlacement === 'bottom-right'
+            ? { xPct: 0.63, yPct: Math.max(0.1, 0.92 - hPct) }
+            : signPlacement === 'bottom-left'
+              ? { xPct: 0.08, yPct: Math.max(0.1, 0.92 - hPct) }
+              : { xPct: 0.36, yPct: 0.44 };
+        const annId = `sig-img-${Date.now()}`;
+        mutateActivePage((p) => ({
+          ...p,
+          annotations: [
+            ...p.annotations,
+            {
+              id: annId,
+              kind: 'signature',
+              xPct: pos.xPct,
+              yPct: pos.yPct,
+              wPct,
+              hPct,
+              text: label,
+              color: '#0f172a',
+              fontSize: 12,
+              imageDataUrl: dataUrl,
+            },
+          ],
         }));
-      if (converted.length === 0) return;
+        setSelectedAnnId(annId);
+        setTool('select');
+        setShowSignModal(false);
+      },
+      [mutateActivePage, signPlacement]
+    );
+
+    const buildCroppedSignatureDataUrl = useCallback((): {
+      dataUrl: string;
+      aspectRatio: number;
+    } | null => {
+      const validStrokes = signStrokes.filter((s) => s.length >= 2);
+      if (validStrokes.length === 0) return null;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const s of validStrokes) {
+        for (const pt of s) {
+          if (pt.x < minX) minX = pt.x;
+          if (pt.y < minY) minY = pt.y;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.y > maxY) maxY = pt.y;
+        }
+      }
+      const pad = 12;
+      const w = Math.max(40, Math.ceil(maxX - minX + pad * 2));
+      const h = Math.max(24, Math.ceil(maxY - minY + pad * 2));
+      const off = document.createElement('canvas');
+      off.width = w * 2;
+      off.height = h * 2;
+      const ctx = off.getContext('2d');
+      if (!ctx) return null;
+      ctx.scale(2, 2);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = 2.8;
+      ctx.strokeStyle = signColor;
+      for (const s of validStrokes) {
+        ctx.beginPath();
+        ctx.moveTo(s[0].x - minX + pad, s[0].y - minY + pad);
+        for (let i = 1; i < s.length; i++) {
+          ctx.lineTo(s[i].x - minX + pad, s[i].y - minY + pad);
+        }
+        ctx.stroke();
+      }
+      return {
+        dataUrl: off.toDataURL('image/png'),
+        aspectRatio: w / h,
+      };
+    }, [signColor, signStrokes]);
+
+    const applyDrawnSignature = useCallback(async () => {
+      const built = buildCroppedSignatureDataUrl();
+      if (!built) return;
+      const label = sigNameDraft.trim() || 'Assinatura';
+      if (saveSigToLibrary) {
+        const newSig: SavedSignature = {
+          id: `sig-${Date.now()}`,
+          name: label,
+          dataUrl: built.dataUrl,
+          createdAt: Date.now(),
+        };
+        const updated = [newSig, ...savedSignatures].slice(0, 12);
+        setSavedSignatures(updated);
+        void saveSavedSignatures(updated);
+      }
+      setSignStrokes([]);
+      insertSignatureAnnotation(built.dataUrl, label, built.aspectRatio);
+    }, [
+      buildCroppedSignatureDataUrl,
+      insertSignatureAnnotation,
+      saveSigToLibrary,
+      savedSignatures,
+      sigNameDraft,
+    ]);
+
+    const handleUploadSignaturePng = useCallback(
+      async (file: File) => {
+        try {
+          const url = URL.createObjectURL(file);
+          const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error('Imagem inválida.'));
+            el.src = url;
+          });
+          URL.revokeObjectURL(url);
+          const maxW = 640;
+          const scale = img.width > maxW ? maxW / img.width : 1;
+          const w = Math.max(24, Math.round(img.width * scale));
+          const h = Math.max(16, Math.round(img.height * scale));
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext('2d');
+          if (!ctx) return;
+          ctx.drawImage(img, 0, 0, w, h);
+          const pngDataUrl = c.toDataURL('image/png');
+          const cleanName = file.name.replace(/\.[^.]+$/, '') || 'Assinatura PNG';
+          const newSig: SavedSignature = {
+            id: `sig-${Date.now()}`,
+            name: cleanName,
+            dataUrl: pngDataUrl,
+            createdAt: Date.now(),
+          };
+          const updated = [newSig, ...savedSignatures].slice(0, 12);
+          setSavedSignatures(updated);
+          void saveSavedSignatures(updated);
+          insertSignatureAnnotation(pngDataUrl, cleanName, w / h);
+        } catch (err) {
+          onError(
+            err instanceof Error
+              ? err.message
+              : 'Não foi possível importar a imagem de assinatura.'
+          );
+        }
+      },
+      [insertSignatureAnnotation, onError, savedSignatures]
+    );
+
+    const handleDeleteSavedSignature = useCallback(
+      (id: string) => {
+        const next = savedSignatures.filter((s) => s.id !== id);
+        setSavedSignatures(next);
+        void saveSavedSignatures(next);
+      },
+      [savedSignatures]
+    );
+
+    const applyDateStamp = useCallback(() => {
+      const now = new Date();
+      const stampText = `${now.toLocaleDateString('pt-BR')} ${now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+      const pos =
+        signPlacement === 'bottom-right'
+          ? { xPct: 0.66, yPct: 0.88 }
+          : signPlacement === 'bottom-left'
+            ? { xPct: 0.08, yPct: 0.88 }
+            : { xPct: 0.38, yPct: 0.48 };
+      const id = `stamp-date-${Date.now()}`;
       mutateActivePage((p) => ({
         ...p,
-        strokes: [...p.strokes, ...converted],
+        annotations: [
+          ...p.annotations,
+          {
+            id,
+            kind: 'text',
+            xPct: pos.xPct,
+            yPct: pos.yPct,
+            wPct: 0.24,
+            hPct: 0.04,
+            text: `Assinado em ${stampText}`,
+            color: '#334155',
+            fontSize: 11,
+          },
+        ],
       }));
-      setSignStrokes([]);
+      setSelectedAnnId(id);
+      setTool('select');
       setShowSignModal(false);
-    }, [mutateActivePage, signColor, signPlacement, signStrokes]);
+    }, [mutateActivePage, signPlacement]);
 
     const handleOptimizePdf = useCallback(async () => {
       if (optimizingPdf) return;
@@ -3345,7 +3579,9 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                       ? 'Destaque'
                       : selectedAnnotation.kind === 'redact'
                         ? 'Tarja'
-                        : 'Retângulo'}
+                        : selectedAnnotation.kind === 'signature'
+                          ? 'Assinatura'
+                          : 'Retângulo'}
                 </span>
                 {selectedAnnotation.kind === 'text' && (
                   <>
@@ -3374,7 +3610,8 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                     </label>
                   </>
                 )}
-                {selectedAnnotation.kind !== 'redact' && (
+                {selectedAnnotation.kind !== 'redact' &&
+                  selectedAnnotation.kind !== 'signature' && (
                   <label className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
                     <span>Cor:</span>
                     <input
@@ -4125,14 +4362,14 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
             aria-modal="true"
             aria-label="Assinar ou carimbar página"
           >
-            <div className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
-              <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+            <div className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
+              <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                     Assinar e carimbar página {activePageIdx + 1}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Carimbos e assinaturas são incorporados em vetor ao salvar o PDF
+                    Assinaturas podem ser arrastadas, redimensionadas e salvas para uso futuro
                   </p>
                 </div>
                 <button
@@ -4144,7 +4381,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 </button>
               </div>
 
-              <div className="p-5 space-y-5">
+              <div className="p-5 space-y-4 overflow-y-auto">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="font-medium text-slate-700 dark:text-slate-300">
                     Posição na página:
@@ -4173,7 +4410,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   </div>
                 </div>
 
-                {/* Quick stamps */}
+                {/* Quick stamps + Date stamp */}
                 <div className="space-y-2">
                   <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
                     Carimbos rápidos (clique para inserir)
@@ -4191,19 +4428,71 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                         type="button"
                         onClick={() => applyQuickStamp(st.label, st.color)}
                         style={{ borderColor: st.color, color: st.color }}
-                        className="px-3 py-1.5 text-xs font-bold tracking-wide rounded-lg border-2 hover:opacity-80 transition-opacity"
+                        className="px-2.5 py-1 text-xs font-bold tracking-wide rounded-lg border-2 hover:opacity-80 transition-opacity"
                       >
                         {st.label}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      onClick={applyDateStamp}
+                      className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                    >
+                      Data e Hora Atual
+                    </button>
                   </div>
                 </div>
 
-                {/* Drawn Signature Pad */}
+                {/* Saved Signatures Library */}
+                {savedSignatures.length > 0 && (
+                  <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Assinaturas salvas ({savedSignatures.length})
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {savedSignatures.map((sig) => (
+                        <div
+                          key={sig.id}
+                          className="group relative rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-2 hover:border-blue-500 transition-colors"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              insertSignatureAnnotation(sig.dataUrl, sig.name)
+                            }
+                            className="w-full text-left"
+                            title={`Inserir "${sig.name}" na página`}
+                          >
+                            <div className="h-12 flex items-center justify-center bg-white rounded border border-slate-100 overflow-hidden p-1">
+                              <img
+                                src={sig.dataUrl}
+                                alt={sig.name}
+                                className="max-h-full max-w-full object-contain"
+                              />
+                            </div>
+                            <p className="mt-1 text-[11px] font-medium text-slate-700 dark:text-slate-300 truncate">
+                              {sig.name}
+                            </p>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSavedSignature(sig.id)}
+                            className="absolute top-1 right-1 p-1 rounded bg-white/90 dark:bg-slate-800/90 text-slate-400 hover:text-red-600 opacity-0 group-hover:opacity-100 transition-opacity"
+                            title="Remover assinatura salva"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Drawn Signature Pad + Import PNG */}
                 <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Desenhar assinatura à mão livre
+                      Desenhar ou importar assinatura PNG
                     </span>
                     <div className="flex items-center gap-2">
                       {['#0f172a', '#1d4ed8', '#b91c1c'].map((hex) => (
@@ -4220,10 +4509,28 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                           aria-label={`Cor da tinta ${hex}`}
                         />
                       ))}
+                      <input
+                        ref={signFileInputRef}
+                        type="file"
+                        accept="image/png,image/webp,image/jpeg"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (file) void handleUploadSignaturePng(file);
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => signFileInputRef.current?.click()}
+                        className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                      >
+                        Importar PNG
+                      </button>
                       <button
                         type="button"
                         onClick={() => setSignStrokes([])}
-                        className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 underline ml-1"
+                        className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 underline"
                       >
                         Limpar
                       </button>
@@ -4255,11 +4562,31 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                     onPointerUp={() => {
                       signDrawingRef.current = false;
                     }}
-                    className="w-full h-36 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 cursor-crosshair touch-none"
+                    className="w-full h-32 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 cursor-crosshair touch-none"
                   />
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={saveSigToLibrary}
+                        onChange={(e) => setSaveSigToLibrary(e.target.checked)}
+                        className="rounded accent-blue-600"
+                      />
+                      <span>Salvar assinatura reutilizável</span>
+                    </label>
+                    {saveSigToLibrary && (
+                      <input
+                        type="text"
+                        value={sigNameDraft}
+                        onChange={(e) => setSigNameDraft(e.target.value)}
+                        placeholder="Nome da assinatura"
+                        className="h-7 px-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 w-44"
+                      />
+                    )}
+                  </div>
                 </div>
 
-                <div className="flex items-center justify-end gap-2">
+                <div className="flex items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
                     onClick={() => setShowSignModal(false)}
@@ -4270,7 +4597,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   <button
                     type="button"
                     disabled={signStrokes.length === 0}
-                    onClick={applyDrawnSignature}
+                    onClick={() => void applyDrawnSignature()}
                     className="px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white"
                   >
                     Inserir assinatura na página

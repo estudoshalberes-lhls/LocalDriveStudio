@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Archive,
   ArrowRightLeft,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -44,10 +45,12 @@ import {
 import type {
   FileSnapshot,
   LocalEntry,
+  MediaResumeRecord,
   PermissionMode,
   ServerCapabilities,
 } from '../../types/files';
 import { formatBytes, formatDate, isVideoExtension } from '../../utils/fileHelpers';
+import { isSubtitleExtension } from '../../utils/subtitles';
 import type {
   PersistentMusicControls,
   PersistentMusicState,
@@ -71,6 +74,12 @@ const TextCodeEditor = lazy(() =>
 );
 const ZipViewer = lazy(() =>
   import('./ZipViewer').then((m) => ({ default: m.ZipViewer }))
+);
+const EpubViewer = lazy(() =>
+  import('./EpubViewer').then((m) => ({ default: m.EpubViewer }))
+);
+const FontViewer = lazy(() =>
+  import('./FontViewer').then((m) => ({ default: m.FontViewer }))
 );
 
 interface EditorModalProps {
@@ -116,6 +125,10 @@ interface EditorModalProps {
   musicState?: PersistentMusicState;
   musicControls?: PersistentMusicControls;
   onMinimizeMusicEditor?: () => void;
+  mediaResumeMap?: Record<string, MediaResumeRecord>;
+  onSaveMediaResume?: (
+    input: MediaResumeRecord | { path: string; remove: true }
+  ) => void;
 }
 
 const EDITABLE_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
@@ -140,6 +153,8 @@ export function EditorModal({
   musicState,
   musicControls,
   onMinimizeMusicEditor,
+  mediaResumeMap,
+  onSaveMediaResume,
 }: EditorModalProps) {
   const editorRef = useRef<EditorHandle>(null);
   const lastKnownDiskModifiedRef = useRef<number>(entry.lastModified);
@@ -669,6 +684,14 @@ export function EditorModal({
         return (
           <Archive className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
         );
+      case 'epub':
+        return (
+          <BookOpen className="w-5 h-5 text-teal-600 dark:text-teal-400 shrink-0" />
+        );
+      case 'font':
+        return (
+          <Type className="w-5 h-5 text-violet-600 dark:text-violet-400 shrink-0" />
+        );
       default:
         return (
           <FileCode2 className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
@@ -1012,6 +1035,7 @@ export function EditorModal({
                   entry={entry}
                   onDirtyChange={setIsDirty}
                   onError={setEditorError}
+                  onSaveCompanionFile={onSaveCompanionFile}
                 />
               ) : entry.editorKind === 'pdf' ? (
                 <PdfEditor
@@ -1042,6 +1066,11 @@ export function EditorModal({
                   videoQueue={(siblings ?? []).filter(
                     (s) => s.kind === 'file' && isVideoExtension(s.extension)
                   )}
+                  subtitleSiblings={(siblings ?? []).filter(
+                    (s) => s.kind === 'file' && isSubtitleExtension(s.extension)
+                  )}
+                  mediaResumeRecord={mediaResumeMap?.[entry.path] ?? null}
+                  onSaveMediaResume={onSaveMediaResume}
                   autoPlayNextVideo={autoPlayNextVideo}
                   onToggleAutoPlayNextVideo={onToggleAutoPlayNextVideo}
                   autoPlayOnLoad={mediaAutoPlayOnLoad}
@@ -1066,6 +1095,19 @@ export function EditorModal({
                   canExtractToDisk={permissionMode === 'granted'}
                   onError={setEditorError}
                   onExtractFiles={onExtractZipFiles}
+                />
+              ) : entry.editorKind === 'epub' ? (
+                <EpubViewer
+                  key={`epub-${entry.path}-${editorMountKey}`}
+                  entry={entry}
+                  workspaceKey={workspaceKey}
+                  onError={setEditorError}
+                />
+              ) : entry.editorKind === 'font' ? (
+                <FontViewer
+                  key={`font-${entry.path}-${editorMountKey}`}
+                  entry={entry}
+                  onError={setEditorError}
                 />
               ) : (
                 <div className="flex flex-col items-center justify-center h-full p-8 text-center">

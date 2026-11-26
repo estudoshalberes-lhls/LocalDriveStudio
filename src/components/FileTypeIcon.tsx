@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   File,
   FileAudio,
   FileCode2,
@@ -7,9 +8,15 @@ import {
   FileText,
   FileVideo,
   Folder,
+  Type,
 } from 'lucide-react';
 import type { FileCategory } from '../types/files';
-import { isAudioExtension, isVideoExtension } from '../utils/fileHelpers';
+import {
+  isAudioExtension,
+  isEpubExtension,
+  isFontExtension,
+  isVideoExtension,
+} from '../utils/fileHelpers';
 
 interface FileTypeIconProps {
   category: FileCategory;
@@ -30,6 +37,13 @@ export function FileTypeIcon({
         />
       );
     case 'document':
+      if (isEpubExtension(extension)) {
+        return (
+          <BookOpen
+            className={`${className} text-violet-600 dark:text-violet-400 shrink-0`}
+          />
+        );
+      }
       return (
         <FileText
           className={`${className} text-blue-600 dark:text-blue-400 shrink-0`}
@@ -74,6 +88,13 @@ export function FileTypeIcon({
         />
       );
     default:
+      if (isFontExtension(extension)) {
+        return (
+          <Type
+            className={`${className} text-teal-600 dark:text-teal-400 shrink-0`}
+          />
+        );
+      }
       return (
         <File
           className={`${className} text-slate-400 dark:text-slate-500 shrink-0`}

@@ -1,7 +1,10 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   Eye,
+  Film,
+  Image as ImageIcon,
   Loader2,
   Lock,
   MoreVertical,
@@ -9,6 +12,10 @@ import {
   StickyNote,
 } from 'lucide-react';
 import { readEntryFile } from '../services/fileSystem';
+import {
+  loadCachedThumbnail,
+  saveCachedThumbnail,
+} from '../services/storage';
 import type {
   ContentSearchHit,
   FileAnnotationMeta,
@@ -21,14 +28,55 @@ import {
   formatDate,
   getCategoryLabel,
   isImageExtension,
+  isVideoExtension,
 } from '../utils/fileHelpers';
 import { FileTypeIcon } from './FileTypeIcon';
 
+const THUMB_MAX_DIM = 240;
+
+async function buildDownscaledThumbnailDataUrl(file: File): Promise<string | null> {
+  if (typeof document === 'undefined') return null;
+  const tempUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Falha ao decodificar imagem'));
+      el.src = tempUrl;
+    });
+    const natW = img.naturalWidth || 0;
+    const natH = img.naturalHeight || 0;
+    if (natW <= 0 || natH <= 0) return null;
+
+    const scale = Math.min(1, THUMB_MAX_DIM / Math.max(natW, natH));
+    const w = Math.max(1, Math.round(natW * scale));
+    const h = Math.max(1, Math.round(natH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, w, h);
+
+    const webpUrl = canvas.toDataURL('image/webp', 0.78);
+    if (webpUrl.startsWith('data:image/webp')) {
+      return webpUrl;
+    }
+    return canvas.toDataURL('image/jpeg', 0.8);
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(tempUrl);
+  }
+}
+
 const GridImageThumbnail = memo(function GridImageThumbnail({
   entry,
+  workspaceKey,
   compact,
 }: {
   entry: LocalEntry;
+  workspaceKey?: string;
   compact: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -44,13 +92,46 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
     let objectUrl: string | null = null;
     let loaded = false;
     setFailed(false);
+    setThumbUrl(null);
 
     const loadThumb = async () => {
       if (loaded) return;
       loaded = true;
+      const current = entryRef.current;
       try {
-        const file = await readEntryFile(entryRef.current);
+        if (workspaceKey) {
+          const cached = await loadCachedThumbnail(
+            workspaceKey,
+            current.path,
+            current.size,
+            current.lastModified
+          );
+          if (cancelled) return;
+          if (cached) {
+            setThumbUrl(cached);
+            return;
+          }
+        }
+
+        const file = await readEntryFile(current);
         if (cancelled) return;
+
+        if (workspaceKey && current.extension.toLowerCase() !== 'svg') {
+          const compactDataUrl = await buildDownscaledThumbnailDataUrl(file);
+          if (cancelled) return;
+          if (compactDataUrl) {
+            setThumbUrl(compactDataUrl);
+            void saveCachedThumbnail(
+              workspaceKey,
+              current.path,
+              current.size,
+              current.lastModified,
+              compactDataUrl
+            );
+            return;
+          }
+        }
+
         objectUrl = URL.createObjectURL(file);
         setThumbUrl(objectUrl);
       } catch {
@@ -82,7 +163,7 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
       observer.disconnect();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [entry.path, entry.size, entry.lastModified]);
+  }, [entry.path, entry.size, entry.lastModified, workspaceKey]);
 
   return (
     <div
@@ -108,8 +189,207 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
   );
 });
 
+const HOVER_PREVIEW_DELAY_MS = 280;
+const VIDEO_PREVIEW_MAX_SEC = 10;
+
+interface HoverPreviewAnchor {
+  top: number;
+  left: number;
+  width: number;
+}
+
+function computeHoverAnchor(rect: DOMRect): HoverPreviewAnchor {
+  const cardWidth = 376;
+  const estimatedHeight = 320;
+  let left = rect.right + 12;
+  if (left + cardWidth > window.innerWidth - 12) {
+    const leftSide = rect.left - cardWidth - 12;
+    if (leftSide >= 12) {
+      left = leftSide;
+    } else {
+      left = Math.max(
+        12,
+        Math.min(
+          rect.left + rect.width / 2 - cardWidth / 2,
+          window.innerWidth - cardWidth - 12
+        )
+      );
+    }
+  }
+  const top = Math.max(
+    12,
+    Math.min(rect.top - 16, window.innerHeight - estimatedHeight - 12)
+  );
+  return { top, left, width: cardWidth };
+}
+
+function HoverMediaPreviewPortal({
+  entry,
+  kind,
+  anchor,
+}: {
+  entry: LocalEntry;
+  kind: 'image' | 'video';
+  anchor: HoverPreviewAnchor;
+}) {
+  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [totalDuration, setTotalDuration] = useState<number | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let createdUrl: string | null = null;
+    setObjectUrl(null);
+    setLoadFailed(false);
+    setDims(null);
+    setElapsedSec(0);
+    setTotalDuration(null);
+
+    async function loadMedia() {
+      try {
+        const file = await readEntryFile(entry);
+        if (cancelled) return;
+        createdUrl = URL.createObjectURL(file);
+        setObjectUrl(createdUrl);
+      } catch {
+        if (!cancelled) setLoadFailed(true);
+      }
+    }
+    void loadMedia();
+
+    return () => {
+      cancelled = true;
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [entry]);
+
+  if (typeof document === 'undefined') return null;
+
+  const capSec =
+    totalDuration && totalDuration > 0
+      ? Math.min(VIDEO_PREVIEW_MAX_SEC, totalDuration)
+      : VIDEO_PREVIEW_MAX_SEC;
+  const progressPct =
+    capSec > 0 ? Math.min(100, Math.round((elapsedSec / capSec) * 100)) : 0;
+
+  return createPortal(
+    <div
+      className="pointer-events-none fixed z-50 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 shadow-2xl p-2.5 select-none"
+      style={{ top: anchor.top, left: anchor.left, width: anchor.width }}
+      role="tooltip"
+    >
+      <div className="relative rounded-lg overflow-hidden bg-slate-950/95 dark:bg-black flex items-center justify-center min-h-[180px] max-h-[260px]">
+        {loadFailed ? (
+          <div className="py-10 px-4 text-center text-xs text-slate-400">
+            Prévia indisponível para este arquivo.
+          </div>
+        ) : !objectUrl ? (
+          <div className="py-10 flex items-center gap-2 text-xs text-slate-300">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>Carregando prévia...</span>
+          </div>
+        ) : kind === 'image' ? (
+          <img
+            src={objectUrl}
+            alt={entry.name}
+            onLoad={(e) => {
+              const img = e.currentTarget;
+              if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                setDims({ w: img.naturalWidth, h: img.naturalHeight });
+              }
+            }}
+            onError={() => setLoadFailed(true)}
+            className="max-w-full max-h-[256px] w-auto h-auto object-contain"
+          />
+        ) : (
+          <video
+            ref={videoRef}
+            src={objectUrl}
+            muted
+            autoPlay
+            playsInline
+            preload="metadata"
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              if (v.videoWidth > 0 && v.videoHeight > 0) {
+                setDims({ w: v.videoWidth, h: v.videoHeight });
+              }
+              if (Number.isFinite(v.duration) && v.duration > 0) {
+                setTotalDuration(v.duration);
+              }
+              v.currentTime = 0;
+              void v.play().catch(() => {});
+            }}
+            onTimeUpdate={(e) => {
+              const v = e.currentTarget;
+              if (v.currentTime >= VIDEO_PREVIEW_MAX_SEC) {
+                v.currentTime = 0;
+                setElapsedSec(0);
+                void v.play().catch(() => {});
+                return;
+              }
+              setElapsedSec(v.currentTime);
+            }}
+            onEnded={(e) => {
+              const v = e.currentTarget;
+              v.currentTime = 0;
+              setElapsedSec(0);
+              void v.play().catch(() => {});
+            }}
+            onError={() => setLoadFailed(true)}
+            className="max-w-full max-h-[256px] w-full object-contain"
+          />
+        )}
+      </div>
+
+      {kind === 'video' && objectUrl && !loadFailed && (
+        <div className="mt-2 space-y-1">
+          <div className="h-1 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+            <div
+              className="h-full bg-blue-600 dark:bg-blue-400 transition-[width] duration-100"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1">
+              <Film className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+              <span>Prévia dos primeiros {Math.round(capSec)}s (sem áudio)</span>
+            </span>
+            <span>
+              0:{String(Math.floor(Math.min(capSec, elapsedSec))).padStart(2, '0')} / 0:
+              {String(Math.round(capSec)).padStart(2, '0')}
+            </span>
+          </div>
+        </div>
+      )}
+
+      <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+        <span className="inline-flex items-center gap-1.5 min-w-0 font-medium text-slate-900 dark:text-slate-100 truncate">
+          {kind === 'image' ? (
+            <ImageIcon className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          ) : (
+            <Film className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+          )}
+          <span className="truncate">{entry.name}</span>
+        </span>
+        <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+          {dims ? `${dims.w}×${dims.h} · ` : ''}
+          {formatBytes(entry.size)}
+        </span>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 export interface FileExplorerItemProps {
   entry: LocalEntry;
+  workspaceKey?: string;
   variant: 'list' | 'grid-folder' | 'grid-file';
   density: ListDensity;
   isFavorite: boolean;
@@ -151,6 +431,7 @@ export interface FileExplorerItemProps {
 
 export const FileExplorerItem = memo(function FileExplorerItem({
   entry,
+  workspaceKey,
   variant,
   density,
   isFavorite,
@@ -195,6 +476,47 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   const lowerExt = useMemo(() => entry.extension.toLowerCase(), [entry.extension]);
   const isEncrypted = lowerExt === 'ldenc';
   const isImgFile = useMemo(() => isImageExtension(lowerExt), [lowerExt]);
+  const isVidFile = useMemo(() => isVideoExtension(lowerExt), [lowerExt]);
+  const supportsHoverPreview =
+    entry.kind === 'file' && (isImgFile || isVidFile) && !isMenuOpen && !isDragging;
+
+  const hoverTimerRef = useRef<number | null>(null);
+  const [hoverAnchor, setHoverAnchor] = useState<HoverPreviewAnchor | null>(null);
+
+  const clearHoverPreview = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoverAnchor(null);
+  }, []);
+
+  useEffect(() => {
+    if (!supportsHoverPreview) {
+      clearHoverPreview();
+    }
+  }, [clearHoverPreview, supportsHoverPreview]);
+
+  useEffect(() => clearHoverPreview, [clearHoverPreview]);
+
+  const handlePreviewMouseEnter = useCallback(
+    (e: React.MouseEvent<HTMLElement>) => {
+      if (!supportsHoverPreview) return;
+      const targetEl = e.currentTarget;
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+      hoverTimerRef.current = window.setTimeout(() => {
+        hoverTimerRef.current = null;
+        if (!targetEl.isConnected) return;
+        const rect = targetEl.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) return;
+        setHoverAnchor(computeHoverAnchor(rect));
+      }, HOVER_PREVIEW_DELAY_MS);
+    },
+    [supportsHoverPreview]
+  );
+
   const categoryLabel = useMemo(
     () => getCategoryLabel(entry.category, entry.extension),
     [entry.category, entry.extension]
@@ -209,6 +531,15 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   );
 
   const hasNote = Boolean(entryMeta?.note?.trim());
+
+  const hoverPortal =
+    hoverAnchor && supportsHoverPreview ? (
+      <HoverMediaPreviewPortal
+        entry={entry}
+        kind={isVidFile ? 'video' : 'image'}
+        anchor={hoverAnchor}
+      />
+    ) : null;
 
   const menuButton = (
     <button
@@ -231,10 +562,17 @@ export const FileExplorerItem = memo(function FileExplorerItem({
 
   if (variant === 'list') {
     return (
+      <>
       <div
         data-entry-path={entry.path}
         draggable={canMutate && !isTransferring}
-        onDragStart={(e) => onDragStart(e, entry)}
+        onMouseEnter={supportsHoverPreview ? handlePreviewMouseEnter : undefined}
+        onMouseLeave={supportsHoverPreview ? clearHoverPreview : undefined}
+        onMouseDown={supportsHoverPreview ? clearHoverPreview : undefined}
+        onDragStart={(e) => {
+          clearHoverPreview();
+          onDragStart(e, entry);
+        }}
         onDragEnd={onDragEnd}
         onDragOver={
           entry.kind === 'directory'
@@ -252,7 +590,10 @@ export const FileExplorerItem = memo(function FileExplorerItem({
             : undefined
         }
         onClick={(e) => onItemClick(e, entry)}
-        onContextMenu={(e) => onContextMenu(e, entry)}
+        onContextMenu={(e) => {
+          clearHoverPreview();
+          onContextMenu(e, entry);
+        }}
         onDoubleClick={() => onOpenEntry(entry)}
         className={`group flex items-center h-full w-full border-b border-slate-100 dark:border-slate-800/70 cursor-pointer transition-colors select-none rounded-md ${
           isDropTarget
@@ -420,6 +761,8 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           </div>
         </div>
       </div>
+      {hoverPortal}
+      </>
     );
   }
 
@@ -488,13 +831,23 @@ export const FileExplorerItem = memo(function FileExplorerItem({
 
   // variant === 'grid-file'
   return (
+    <>
     <div
       data-entry-path={entry.path}
       draggable={canMutate && !isTransferring}
-      onDragStart={(e) => onDragStart(e, entry)}
+      onMouseEnter={supportsHoverPreview ? handlePreviewMouseEnter : undefined}
+      onMouseLeave={supportsHoverPreview ? clearHoverPreview : undefined}
+      onMouseDown={supportsHoverPreview ? clearHoverPreview : undefined}
+      onDragStart={(e) => {
+        clearHoverPreview();
+        onDragStart(e, entry);
+      }}
       onDragEnd={onDragEnd}
       onClick={(e) => onItemClick(e, entry)}
-      onContextMenu={(e) => onContextMenu(e, entry)}
+      onContextMenu={(e) => {
+        clearHoverPreview();
+        onContextMenu(e, entry);
+      }}
       onDoubleClick={() => onOpenEntry(entry)}
       className={`group flex flex-col justify-between ${isCompact ? 'p-3' : 'p-3.5'} rounded-xl border cursor-pointer transition-colors h-full select-none ${
         isSelected || isFocused
@@ -572,7 +925,13 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         </div>
       </div>
 
-      {isImgFile && <GridImageThumbnail entry={entry} compact={isCompact} />}
+      {isImgFile && (
+        <GridImageThumbnail
+          entry={entry}
+          workspaceKey={workspaceKey}
+          compact={isCompact}
+        />
+      )}
 
       <div className={`${isCompact ? 'mt-2' : 'mt-2.5'} min-w-0`}>
         <div className="flex items-center gap-1.5 min-w-0">
@@ -619,5 +978,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         )}
       </div>
     </div>
+    {hoverPortal}
+    </>
   );
 });

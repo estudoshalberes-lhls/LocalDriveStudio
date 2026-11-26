@@ -1,21 +1,30 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookOpen,
   FileCode2,
   FileSpreadsheet,
   FileText,
   Folder,
   FolderPlus,
+  FolderSync,
+  FolderTree,
   HardDrive,
   LayoutGrid,
   Moon,
   PanelRight,
+  PenTool,
+  Pin,
+  Replace,
+  ScanText,
   Search,
+  ShieldCheck,
   Sun,
   X,
 } from 'lucide-react';
 import type {
   LocalEntry,
   NewFileType,
+  PinnedFolderShortcut,
   ThemeMode,
   ViewMode,
   WorkspaceRecord,
@@ -46,6 +55,15 @@ interface CommandPaletteModalProps {
   onCreateFolder: () => void;
   onCreateFile: (type: NewFileType) => void;
   onOpenStorageAnalyzer: () => void;
+  onOpenFolderOrganizer?: () => void;
+  onOpenIntegrityChecker?: () => void;
+  onOpenFolderSync?: () => void;
+  onOpenBatchFindReplace?: () => void;
+  onOpenPdfDossier?: () => void;
+  onOpenOcr?: () => void;
+  onOpenWhiteboard?: () => void;
+  pinnedFolders?: PinnedFolderShortcut[];
+  onNavigatePath?: (path: string) => void;
   onToggleTheme: () => void;
   onToggleViewMode: () => void;
   onToggleDetails: () => void;
@@ -65,6 +83,15 @@ export function CommandPaletteModal({
   onCreateFolder,
   onCreateFile,
   onOpenStorageAnalyzer,
+  onOpenFolderOrganizer,
+  onOpenIntegrityChecker,
+  onOpenFolderSync,
+  onOpenBatchFindReplace,
+  onOpenPdfDossier,
+  onOpenOcr,
+  onOpenWhiteboard,
+  pinnedFolders = [],
+  onNavigatePath,
   onToggleTheme,
   onToggleViewMode,
   onToggleDetails,
@@ -133,7 +160,95 @@ export function CommandPaletteModal({
       },
     ];
 
+    if (onOpenBatchFindReplace) {
+      actions.push({
+        id: 'act-batch-find-replace',
+        group: 'Ações rápidas',
+        label: 'Busca e substituição em lote (Regex multi-arquivos)',
+        subtitle: 'Pesquisar e substituir padrões em vários arquivos de texto e código',
+        icon: <Replace className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+        onRun: onOpenBatchFindReplace,
+      });
+    }
+
+    if (onOpenPdfDossier) {
+      actions.push({
+        id: 'act-pdf-dossier',
+        group: 'Ações rápidas',
+        label: 'Montar Dossiê PDF misto (PDF + Imagens + Markdown)',
+        subtitle: 'Combinar múltiplos formatos com capa e sumário em PDF',
+        icon: <BookOpen className="w-4 h-4 text-violet-600 dark:text-violet-400" />,
+        onRun: onOpenPdfDossier,
+      });
+    }
+
+    if (onOpenIntegrityChecker) {
+      actions.push({
+        id: 'act-integrity',
+        group: 'Ações rápidas',
+        label: 'Verificador de integridade SHA-256 (.sha256)',
+        subtitle: 'Gerar ou conferir manifesto de arquivos locais',
+        icon: <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
+        onRun: onOpenIntegrityChecker,
+      });
+    }
+
+    if (onOpenOcr) {
+      actions.push({
+        id: 'act-ocr',
+        group: 'Ações rápidas',
+        label: 'OCR Local: extrair texto de imagem ou PDF',
+        subtitle: 'Reconhecimento de texto offline em português, inglês e espanhol',
+        icon: <ScanText className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />,
+        onRun: onOpenOcr,
+      });
+    }
+
+    if (onOpenWhiteboard) {
+      actions.push({
+        id: 'act-whiteboard',
+        group: 'Ações rápidas',
+        label: 'Quadro Branco Vetorial (.svg)',
+        subtitle: 'Desenhar diagramas e fluxos com exportação SVG ou PNG',
+        icon: <PenTool className="w-4 h-4 text-violet-600 dark:text-violet-400" />,
+        onRun: onOpenWhiteboard,
+      });
+    }
+
+    if (onNavigatePath && pinnedFolders.length > 0) {
+      pinnedFolders.slice(0, 9).forEach((pf, idx) => {
+        actions.push({
+          id: `act-pin-${pf.path}`,
+          group: 'Ações rápidas',
+          label: `Ir para pasta fixada "${pf.name}" (Alt+${idx + 1})`,
+          subtitle: pf.path || 'Pasta raiz',
+          icon: <Pin className="w-4 h-4 text-amber-500 dark:text-amber-400" />,
+          onRun: () => onNavigatePath(pf.path),
+        });
+      });
+    }
+
     if (canMutate) {
+      if (onOpenFolderSync) {
+        actions.unshift({
+          id: 'act-folder-sync',
+          group: 'Ações rápidas',
+          label: 'Sync Local: backup incremental entre pastas',
+          subtitle: 'Comparar e espelhar arquivos novos ou modificados para outra pasta',
+          icon: <FolderSync className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />,
+          onRun: onOpenFolderSync,
+        });
+      }
+      if (onOpenFolderOrganizer) {
+        actions.unshift({
+          id: 'act-organize-folder',
+          group: 'Ações rápidas',
+          label: 'Arrumar pasta automaticamente em subpastas',
+          subtitle: 'Agrupar por categoria, extensão ou ano/mês',
+          icon: <FolderTree className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+          onRun: onOpenFolderOrganizer,
+        });
+      }
       actions.unshift(
         {
           id: 'act-new-folder',
@@ -237,12 +352,21 @@ export function CommandPaletteModal({
     onConnectFolder,
     onCreateFile,
     onCreateFolder,
+    onNavigatePath,
+    onOpenBatchFindReplace,
     onOpenEntry,
+    onOpenFolderOrganizer,
+    onOpenFolderSync,
+    onOpenIntegrityChecker,
+    onOpenOcr,
+    onOpenPdfDossier,
     onOpenStorageAnalyzer,
+    onOpenWhiteboard,
     onSelectWorkspace,
     onToggleDetails,
     onToggleTheme,
     onToggleViewMode,
+    pinnedFolders,
     query,
     theme,
     viewMode,

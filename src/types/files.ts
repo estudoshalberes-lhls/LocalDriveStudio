@@ -41,6 +41,8 @@ export type EditorKind =
   | 'text'
   | 'media'
   | 'zip'
+  | 'epub'
+  | 'font'
   | 'unsupported';
 
 export type NewFileType = 'txt' | 'md' | 'csv' | 'xlsx' | 'docx';
@@ -327,4 +329,65 @@ export interface ConversionOption {
   label: string;
 }
 
+export type AudioEqPresetId = 'flat' | 'pop' | 'rock' | 'bass' | 'vocal' | 'custom';
 
+export interface AudioEqSettings {
+  enabled: boolean;
+  preset: AudioEqPresetId;
+  /** 5-band gain in dB for [60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz], range -12..12 */
+  bands: [number, number, number, number, number];
+}
+
+export interface MusicPlaylist {
+  id: string;
+  name: string;
+  trackPaths: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MediaResumeRecord {
+  path: string;
+  position: number;
+  duration: number;
+  updatedAt: number;
+}
+
+export interface CachedThumbnailRecord {
+  key: string;
+  workspaceKey: string;
+  path: string;
+  size: number;
+  lastModified: number;
+  dataUrl: string;
+  updatedAt: number;
+}
+
+export interface FolderOrganizeRoutine {
+  id: string;
+  name: string;
+  mode: 'category' | 'extension' | 'date';
+  minAgeDays: number;
+  createdAt: number;
+  lastRunAt?: number;
+}
+
+export interface SavedSignature {
+  id: string;
+  name: string;
+  dataUrl: string;
+  createdAt: number;
+}
+
+export interface PinnedFolderShortcut {
+  path: string;
+  name: string;
+  pinnedAt: number;
+}
+
+export interface EpubResumeRecord {
+  path: string;
+  chapterIndex: number;
+  scrollTop: number;
+  updatedAt: number;
+}
