@@ -1,21 +1,39 @@
-import express from 'express';
+import compression from 'compression';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import mammoth from 'mammoth';
+import { marked } from 'marked';
+import multer from 'multer';
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { marked } from 'marked';
+import { PDFDocument } from 'pdf-lib';
+import sharp from 'sharp';
+import * as XLSX from 'xlsx';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const MAX_BINARY_BYTES = 50 * 1024 * 1024; // 50 MB decoded cap
+const MAX_BINARY_BYTES = 50 * 1024 * 1024; // 50 MB hard cap
+const UPLOAD_TMP_ROOT = path.join(os.tmpdir(), 'localdrive-uploads');
+const THUMB_CACHE_ROOT = path.join(os.tmpdir(), 'localdrive-thumbs');
+const MAX_THUMB_CACHE_FILES = 180;
+const MAX_CONCURRENT_JOBS = 2;
+const MAX_STORED_JOBS = 30;
+const JOB_TTL_MS = 10 * 60 * 1000;
+
+fsSync.mkdirSync(UPLOAD_TMP_ROOT, { recursive: true });
+fsSync.mkdirSync(THUMB_CACHE_ROOT, { recursive: true });
 
 interface HostCapabilities {
   nodeConverters: boolean;
+  sharp: boolean;
   libreoffice: boolean;
   pandoc: boolean;
   ffmpeg: boolean;
@@ -37,9 +55,6 @@ const ALLOWED_SOURCE_EXTS = new Set([
   'xlsx',
   'xls',
   'ods',
-  'pptx',
-  'ppt',
-  'odp',
   'mp4',
   'webm',
   'mov',
@@ -54,6 +69,10 @@ const ALLOWED_SOURCE_EXTS = new Set([
   'jpg',
   'jpeg',
   'webp',
+  'avif',
+  'gif',
+  'tiff',
+  'pdf',
 ]);
 
 const ALLOWED_TARGET_EXTS = new Set([
@@ -65,11 +84,28 @@ const ALLOWED_TARGET_EXTS = new Set([
   'docx',
   'xlsx',
   'txt',
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'avif',
   'mp4',
   'mp3',
   'wav',
   'webm',
 ]);
+
+const IMAGE_SOURCE_EXTS = new Set([
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'avif',
+  'gif',
+  'tiff',
+]);
+const IMAGE_TARGET_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'avif']);
+const TEXT_SOURCE_EXTS = new Set(['md', 'markdown', 'html', 'htm', 'csv', 'json', 'txt']);
 
 function guessOutputMime(ext: string): string {
   switch (ext) {
@@ -89,6 +125,15 @@ function guessOutputMime(ext: string): string {
       return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     case 'xlsx':
       return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    case 'png':
+      return 'image/png';
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'webp':
+      return 'image/webp';
+    case 'avif':
+      return 'image/avif';
     case 'mp4':
       return 'video/mp4';
     case 'webm':
@@ -100,6 +145,162 @@ function guessOutputMime(ext: string): string {
     default:
       return 'application/octet-stream';
   }
+}
+
+function sanitizeBasename(rawName: string): string {
+  const base = path
+    .basename(rawName)
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .replace(/^\.+/, '');
+  return base.slice(0, 120) || 'arquivo.bin';
+}
+
+function sanitizeHeaderFilename(name: string): string {
+  return name.replace(/["\\\r\n]/g, '_');
+}
+
+function clampInt(val: unknown, min: number, max: number, fallback?: number): number | undefined {
+  if (val === undefined || val === null || val === '') return fallback;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+/**
+ * Magic-byte signature verification to reject spoofed file extensions.
+ */
+function validateMagicBytes(buf: Buffer, ext: string): { ok: boolean; reason?: string } {
+  if (buf.length === 0) {
+    return { ok: false, reason: 'Arquivo vazio.' };
+  }
+
+  const head = buf.subarray(0, Math.min(buf.length, 32));
+
+  if (ext === 'pdf') {
+    if (head.subarray(0, 5).toString('ascii') !== '%PDF-') {
+      return { ok: false, reason: 'Assinatura binária não corresponde a um arquivo PDF válido.' };
+    }
+    return { ok: true };
+  }
+
+  if (ext === 'png') {
+    const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    if (head.length < 8 || !head.subarray(0, 8).equals(pngSig)) {
+      return { ok: false, reason: 'Assinatura binária não corresponde a um PNG válido.' };
+    }
+    return { ok: true };
+  }
+
+  if (ext === 'jpg' || ext === 'jpeg') {
+    if (head.length < 3 || head[0] !== 0xff || head[1] !== 0xd8 || head[2] !== 0xff) {
+      return { ok: false, reason: 'Assinatura binária não corresponde a um JPEG válido.' };
+    }
+    return { ok: true };
+  }
+
+  if (ext === 'webp') {
+    if (
+      head.length < 12 ||
+      head.subarray(0, 4).toString('ascii') !== 'RIFF' ||
+      head.subarray(8, 12).toString('ascii') !== 'WEBP'
+    ) {
+      return { ok: false, reason: 'Assinatura binária não corresponde a um WebP válido.' };
+    }
+    return { ok: true };
+  }
+
+  if (ext === 'gif') {
+    const sig = head.subarray(0, 6).toString('ascii');
+    if (sig !== 'GIF87a' && sig !== 'GIF89a') {
+      return { ok: false, reason: 'Assinatura binária não corresponde a um GIF válido.' };
+    }
+    return { ok: true };
+  }
+
+  if (ext === 'avif') {
+    if (head.length < 12 || head.subarray(4, 8).toString('ascii') !== 'ftyp') {
+      return { ok: false, reason: 'Assinatura binária não corresponde a um AVIF válido.' };
+    }
+    return { ok: true };
+  }
+
+  if (ext === 'tiff') {
+    const sig = head.subarray(0, 4).toString('hex');
+    if (sig !== '49492a00' && sig !== '4d4d002a') {
+      return { ok: false, reason: 'Assinatura binária não corresponde a um TIFF válido.' };
+    }
+    return { ok: true };
+  }
+
+  if (ext === 'docx' || ext === 'xlsx' || ext === 'odt' || ext === 'ods') {
+    // OpenXML / OpenDocument are ZIP containers starting with PK\x03\x04 or PK\x05\x06
+    if (head.length < 4 || head[0] !== 0x50 || head[1] !== 0x4b) {
+      return {
+        ok: false,
+        reason: `Assinatura binária não corresponde a um arquivo .${ext} válido.`,
+      };
+    }
+    return { ok: true };
+  }
+
+  if (ext === 'doc' || ext === 'xls') {
+    const ole2 = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    const isOle = head.length >= 8 && head.subarray(0, 8).equals(ole2);
+    const isZip = head.length >= 2 && head[0] === 0x50 && head[1] === 0x4b;
+    const isText = !buf.subarray(0, Math.min(buf.length, 512)).includes(0x00);
+    if (!isOle && !isZip && !isText) {
+      return { ok: false, reason: `Assinatura binária inválida para .${ext}.` };
+    }
+    return { ok: true };
+  }
+
+  if (ext === 'wav') {
+    if (
+      head.length < 12 ||
+      head.subarray(0, 4).toString('ascii') !== 'RIFF' ||
+      head.subarray(8, 12).toString('ascii') !== 'WAVE'
+    ) {
+      return { ok: false, reason: 'Assinatura binária não corresponde a um WAV válido.' };
+    }
+    return { ok: true };
+  }
+
+  if (ext === 'mp4' || ext === 'mov' || ext === 'm4a') {
+    if (head.length < 8 || head.subarray(4, 8).toString('ascii') !== 'ftyp') {
+      // Allow MOV quicktime atoms (moov/mdat/wide/free)
+      const atom = head.subarray(4, 8).toString('ascii');
+      if (!['ftyp', 'moov', 'mdat', 'wide', 'free'].includes(atom)) {
+        return { ok: false, reason: `Assinatura binária inválida para .${ext}.` };
+      }
+    }
+    return { ok: true };
+  }
+
+  if (ext === 'webm' || ext === 'mkv') {
+    if (
+      head.length < 4 ||
+      head[0] !== 0x1a ||
+      head[1] !== 0x45 ||
+      head[2] !== 0xdf ||
+      head[3] !== 0xa3
+    ) {
+      return { ok: false, reason: `Assinatura binária inválida para .${ext}.` };
+    }
+    return { ok: true };
+  }
+
+  if (TEXT_SOURCE_EXTS.has(ext)) {
+    const sample = buf.subarray(0, Math.min(buf.length, 4096));
+    if (sample.includes(0x00)) {
+      return {
+        ok: false,
+        reason: `Conteúdo binário detectado em arquivo de texto .${ext}.`,
+      };
+    }
+    return { ok: true };
+  }
+
+  return { ok: true };
 }
 
 async function checkCommand(candidates: string[], args: string[]): Promise<string | null> {
@@ -114,36 +315,59 @@ async function checkCommand(candidates: string[], args: string[]): Promise<strin
   return null;
 }
 
+let cachedCapsResult: {
+  caps: HostCapabilities;
+  bins: { libreoffice: string | null; pandoc: string | null; ffmpeg: string | null };
+  checkedAt: number;
+} | null = null;
+
 async function detectCapabilities(): Promise<{
   caps: HostCapabilities;
   bins: { libreoffice: string | null; pandoc: string | null; ffmpeg: string | null };
 }> {
+  if (cachedCapsResult && Date.now() - cachedCapsResult.checkedAt < 60_000) {
+    return { caps: cachedCapsResult.caps, bins: cachedCapsResult.bins };
+  }
+
   const [libreoffice, pandoc, ffmpeg] = await Promise.all([
     checkCommand(['soffice', 'libreoffice'], ['--version']),
     checkCommand(['pandoc'], ['--version']),
     checkCommand(['ffmpeg'], ['-version']),
   ]);
 
-  return {
+  const result = {
     caps: {
       nodeConverters: true,
+      sharp: true,
       libreoffice: Boolean(libreoffice),
       pandoc: Boolean(pandoc),
       ffmpeg: Boolean(ffmpeg),
       builtInFormats: [
         { from: ['md', 'markdown'], to: 'html' },
+        { from: ['md', 'markdown'], to: 'txt' },
         { from: ['html', 'htm'], to: 'md' },
+        { from: ['html', 'htm'], to: 'txt' },
         { from: ['csv'], to: 'json' },
+        { from: ['csv'], to: 'xlsx' },
         { from: ['json'], to: 'csv' },
+        { from: ['json'], to: 'xlsx' },
+        { from: ['xlsx', 'xls', 'ods'], to: 'csv' },
+        { from: ['xlsx', 'xls', 'ods'], to: 'json' },
+        { from: ['xlsx', 'xls', 'ods'], to: 'html' },
+        { from: ['docx'], to: 'html' },
+        { from: ['docx'], to: 'md' },
+        { from: ['docx'], to: 'txt' },
+        { from: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'tiff'], to: 'webp' },
+        { from: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'tiff'], to: 'jpg' },
+        { from: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'tiff'], to: 'png' },
+        { from: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'tiff'], to: 'avif' },
       ],
     },
     bins: { libreoffice, pandoc, ffmpeg },
   };
-}
 
-function sanitizeBasename(rawName: string): string {
-  const base = path.basename(rawName).replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^\.+/, '');
-  return base.slice(0, 120) || 'arquivo.bin';
+  cachedCapsResult = { ...result, checkedAt: Date.now() };
+  return result;
 }
 
 function escapeHtml(value: string): string {
@@ -172,10 +396,13 @@ function htmlToMarkdown(rawHtml: string): string {
     .replace(/<(?:em|i)[^>]*>([\s\S]*?)<\/(?:em|i)>/gi, '*$1*')
     .replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, '`$1`')
     .replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, '\n```\n$1\n```\n')
-    .replace(/<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, text: string) => {
-      const safeHref = /^(https?:|mailto:)/i.test(href.trim()) ? href.trim() : '#';
-      return `[${text.trim()}](${safeHref})`;
-    })
+    .replace(
+      /<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
+      (_m, href: string, text: string) => {
+        const safeHref = /^(https?:|mailto:)/i.test(href.trim()) ? href.trim() : '#';
+        return `[${text.trim()}](${safeHref})`;
+      }
+    )
     .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (_m, inner: string) => `- ${inner.trim()}\n`)
     .replace(/<blockquote[^>]*>([\s\S]*?)<\/blockquote>/gi, (_m, inner: string) =>
       inner
@@ -195,6 +422,22 @@ function htmlToMarkdown(rawHtml: string): string {
     .trim();
 
   return `${out}\n`;
+}
+
+function stripHtmlToPlainText(rawHtml: string): string {
+  return rawHtml
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<\/(?:p|div|h[1-6]|li|tr|blockquote)>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim() + '\n';
 }
 
 function parseCsvLine(line: string, delimiter: string): string[] {
@@ -225,17 +468,19 @@ function parseCsvLine(line: string, delimiter: string): string[] {
   return result;
 }
 
-function csvToJsonText(csvText: string): string {
+function csvToJsonObjects(csvText: string): Record<string, string>[] {
   const cleaned = csvText.replace(/^\uFEFF/, '');
   const lines = cleaned.split(/\r?\n/).filter((l) => l.trim().length > 0);
-  if (lines.length === 0) return '[]';
+  if (lines.length === 0) return [];
   const firstLine = lines[0];
   const delimiter =
     (firstLine.match(/;/g)?.length ?? 0) >= (firstLine.match(/,/g)?.length ?? 0)
       ? ';'
       : ',';
-  const headers = parseCsvLine(firstLine, delimiter).map((h, idx) => h.trim() || `col_${idx + 1}`);
-  const rows = lines.slice(1).map((line) => {
+  const headers = parseCsvLine(firstLine, delimiter).map(
+    (h, idx) => h.trim() || `col_${idx + 1}`
+  );
+  return lines.slice(1).map((line) => {
     const values = parseCsvLine(line, delimiter);
     const obj: Record<string, string> = {};
     headers.forEach((h, i) => {
@@ -243,7 +488,10 @@ function csvToJsonText(csvText: string): string {
     });
     return obj;
   });
-  return JSON.stringify(rows, null, 2);
+}
+
+function csvToJsonText(csvText: string): string {
+  return JSON.stringify(csvToJsonObjects(csvText), null, 2);
 }
 
 function jsonTextToCsv(jsonText: string): string {
@@ -264,7 +512,12 @@ function jsonTextToCsv(jsonText: string): string {
   }
   const headers = Array.from(keySet);
   const escapeCell = (val: unknown) => {
-    const s = val === null || val === undefined ? '' : typeof val === 'object' ? JSON.stringify(val) : String(val);
+    const s =
+      val === null || val === undefined
+        ? ''
+        : typeof val === 'object'
+          ? JSON.stringify(val)
+          : String(val);
     return `"${s.replace(/"/g, '""')}"`;
   };
   const lines = [
@@ -274,11 +527,599 @@ function jsonTextToCsv(jsonText: string): string {
   return `\uFEFF${lines.join('\r\n')}`;
 }
 
+function wrapHtmlDocument(title: string, bodyHtml: string): string {
+  return `<!doctype html>\n<html lang="pt-BR">\n<head>\n<meta charset="utf-8" />\n<title>${escapeHtml(title)}</title>\n<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:860px;margin:40px auto;padding:0 20px;line-height:1.6;color:#0f172a}table{border-collapse:collapse;width:100%;margin:16px 0}th,td{border:1px solid #cbd5e1;padding:6px 10px;text-align:left;font-size:13px}th{background:#f8fafc}pre,code{background:#f1f5f9;border-radius:4px;padding:2px 5px}pre{padding:14px;overflow:auto}</style>\n</head>\n<body>\n${bodyHtml}\n</body>\n</html>\n`;
+}
+
+interface ConvertOptions {
+  inputBuffer: Buffer;
+  safeFileName: string;
+  sourceExt: string;
+  targetExt: string;
+  quality?: number;
+  maxWidth?: number;
+  maxHeight?: number;
+  signal?: AbortSignal;
+  onProgress?: (progress: number, detail: string) => void;
+}
+
+interface ConvertOutput {
+  buffer: Buffer;
+  fileName: string;
+  mimeType: string;
+}
+
+async function performConversion(opts: ConvertOptions): Promise<ConvertOutput> {
+  const {
+    inputBuffer,
+    safeFileName,
+    sourceExt,
+    targetExt,
+    quality,
+    maxWidth,
+    maxHeight,
+    signal,
+    onProgress,
+  } = opts;
+
+  if (signal?.aborted) {
+    throw new DOMException('Conversão cancelada.', 'AbortError');
+  }
+
+  const baseWithoutExt = safeFileName.slice(
+    0,
+    Math.max(1, safeFileName.length - (sourceExt ? sourceExt.length + 1 : 0))
+  );
+  const normalizedTarget = targetExt === 'jpeg' ? 'jpg' : targetExt;
+  const outputFileName = `${baseWithoutExt}.${normalizedTarget}`;
+  const outMime = guessOutputMime(normalizedTarget);
+
+  onProgress?.(35, `Convertendo .${sourceExt} para .${normalizedTarget}...`);
+
+  // 1. Markdown -> HTML / TXT
+  if (sourceExt === 'md' || sourceExt === 'markdown') {
+    const rendered = await marked.parse(inputBuffer.toString('utf8'));
+    if (normalizedTarget === 'html') {
+      return {
+        buffer: Buffer.from(wrapHtmlDocument(baseWithoutExt, rendered), 'utf8'),
+        fileName: outputFileName,
+        mimeType: outMime,
+      };
+    }
+    if (normalizedTarget === 'txt') {
+      return {
+        buffer: Buffer.from(stripHtmlToPlainText(rendered), 'utf8'),
+        fileName: outputFileName,
+        mimeType: outMime,
+      };
+    }
+  }
+
+  // 2. HTML -> MD / TXT
+  if (sourceExt === 'html' || sourceExt === 'htm') {
+    const rawHtml = inputBuffer.toString('utf8');
+    if (normalizedTarget === 'md') {
+      return {
+        buffer: Buffer.from(htmlToMarkdown(rawHtml), 'utf8'),
+        fileName: outputFileName,
+        mimeType: outMime,
+      };
+    }
+    if (normalizedTarget === 'txt') {
+      return {
+        buffer: Buffer.from(stripHtmlToPlainText(rawHtml), 'utf8'),
+        fileName: outputFileName,
+        mimeType: outMime,
+      };
+    }
+  }
+
+  // 3. CSV -> JSON / XLSX
+  if (sourceExt === 'csv') {
+    const csvStr = inputBuffer.toString('utf8');
+    if (normalizedTarget === 'json') {
+      return {
+        buffer: Buffer.from(csvToJsonText(csvStr), 'utf8'),
+        fileName: outputFileName,
+        mimeType: outMime,
+      };
+    }
+    if (normalizedTarget === 'xlsx') {
+      const rows = csvToJsonObjects(csvStr);
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet(rows);
+      XLSX.utils.book_append_sheet(wb, ws, 'Dados');
+      const out = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+      return { buffer: out, fileName: outputFileName, mimeType: outMime };
+    }
+  }
+
+  // 4. JSON -> CSV / XLSX
+  if (sourceExt === 'json') {
+    const jsonStr = inputBuffer.toString('utf8');
+    if (normalizedTarget === 'csv') {
+      return {
+        buffer: Buffer.from(jsonTextToCsv(jsonStr), 'utf8'),
+        fileName: outputFileName,
+        mimeType: outMime,
+      };
+    }
+    if (normalizedTarget === 'xlsx') {
+      const parsed: unknown = JSON.parse(jsonStr);
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        throw new Error('O JSON precisa ser uma lista (array) não vazia de objetos.');
+      }
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet(parsed as Record<string, unknown>[]);
+      XLSX.utils.book_append_sheet(wb, ws, 'Dados');
+      const out = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+      return { buffer: out, fileName: outputFileName, mimeType: outMime };
+    }
+  }
+
+  // 5. XLSX / XLS / ODS -> CSV / JSON / HTML
+  if (sourceExt === 'xlsx' || sourceExt === 'xls' || sourceExt === 'ods') {
+    if (['csv', 'json', 'html'].includes(normalizedTarget)) {
+      const wb = XLSX.read(inputBuffer, { type: 'buffer' });
+      const firstSheetName = wb.SheetNames[0];
+      if (!firstSheetName) {
+        throw new Error('A planilha não contém abas legíveis.');
+      }
+      const ws = wb.Sheets[firstSheetName];
+      if (normalizedTarget === 'csv') {
+        const csvOut = '\uFEFF' + XLSX.utils.sheet_to_csv(ws, { FS: ';' });
+        return {
+          buffer: Buffer.from(csvOut, 'utf8'),
+          fileName: outputFileName,
+          mimeType: outMime,
+        };
+      }
+      if (normalizedTarget === 'json') {
+        const rows = XLSX.utils.sheet_to_json(ws, { defval: '' });
+        return {
+          buffer: Buffer.from(JSON.stringify(rows, null, 2), 'utf8'),
+          fileName: outputFileName,
+          mimeType: outMime,
+        };
+      }
+      if (normalizedTarget === 'html') {
+        const tableHtml = XLSX.utils.sheet_to_html(ws, { editable: false });
+        return {
+          buffer: Buffer.from(wrapHtmlDocument(baseWithoutExt, tableHtml), 'utf8'),
+          fileName: outputFileName,
+          mimeType: outMime,
+        };
+      }
+    }
+  }
+
+  // 6. DOCX -> HTML / MD / TXT (via Mammoth)
+  if (sourceExt === 'docx' && ['html', 'md', 'txt'].includes(normalizedTarget)) {
+    const res = await mammoth.convertToHtml({ buffer: inputBuffer });
+    if (normalizedTarget === 'html') {
+      return {
+        buffer: Buffer.from(wrapHtmlDocument(baseWithoutExt, res.value), 'utf8'),
+        fileName: outputFileName,
+        mimeType: outMime,
+      };
+    }
+    if (normalizedTarget === 'md') {
+      return {
+        buffer: Buffer.from(htmlToMarkdown(res.value), 'utf8'),
+        fileName: outputFileName,
+        mimeType: outMime,
+      };
+    }
+    if (normalizedTarget === 'txt') {
+      const txtRes = await mammoth.extractRawText({ buffer: inputBuffer });
+      return {
+        buffer: Buffer.from(txtRes.value, 'utf8'),
+        fileName: outputFileName,
+        mimeType: outMime,
+      };
+    }
+  }
+
+  // 7. Native Image conversion & resizing via Sharp
+  if (IMAGE_SOURCE_EXTS.has(sourceExt) && IMAGE_TARGET_EXTS.has(normalizedTarget)) {
+    onProgress?.(55, `Processando imagem (${normalizedTarget.toUpperCase()})...`);
+    let pipeline = sharp(inputBuffer, { failOn: 'none' }).rotate();
+    if (maxWidth || maxHeight) {
+      pipeline = pipeline.resize({
+        width: maxWidth,
+        height: maxHeight,
+        fit: 'inside',
+        withoutEnlargement: true,
+      });
+    }
+    const q = clampInt(quality, 10, 100, 82) ?? 82;
+    if (normalizedTarget === 'jpg') {
+      pipeline = pipeline.flatten({ background: '#ffffff' }).jpeg({ quality: q, mozjpeg: true });
+    } else if (normalizedTarget === 'webp') {
+      pipeline = pipeline.webp({ quality: q });
+    } else if (normalizedTarget === 'avif') {
+      pipeline = pipeline.avif({ quality: Math.max(20, Math.min(90, q)) });
+    } else if (normalizedTarget === 'png') {
+      pipeline = pipeline.png({ compressionLevel: 9, palette: q < 90, quality: q });
+    }
+    const outBuf = await pipeline.toBuffer();
+    onProgress?.(85, 'Finalizando imagem...');
+    return { buffer: outBuf, fileName: outputFileName, mimeType: outMime };
+  }
+
+  // 8. External CLI fallback (FFmpeg / LibreOffice / Pandoc) with strict temp-dir confinement
+  const { bins } = await detectCapabilities();
+  const isMediaPair =
+    ['mp4', 'webm', 'mov', 'avi', 'mkv', 'mp3', 'wav', 'm4a', 'ogg', 'flac'].includes(sourceExt) &&
+    ['mp4', 'webm', 'mp3', 'wav'].includes(normalizedTarget);
+  const isOfficePair =
+    ['docx', 'doc', 'odt', 'rtf', 'xlsx', 'xls', 'ods', 'txt', 'html'].includes(sourceExt) &&
+    ['pdf', 'docx', 'xlsx', 'html', 'txt'].includes(normalizedTarget);
+
+  if (!isMediaPair && !isOfficePair) {
+    throw Object.assign(
+      new Error(`Conversão de .${sourceExt} para .${normalizedTarget} não está habilitada.`),
+      { statusCode: 400 }
+    );
+  }
+
+  if (isMediaPair && !bins.ffmpeg) {
+    throw Object.assign(
+      new Error('FFmpeg não está instalado no servidor para conversão de áudio/vídeo.'),
+      { statusCode: 501 }
+    );
+  }
+
+  if (
+    isOfficePair &&
+    !bins.libreoffice &&
+    !(bins.pandoc && ['docx', 'html', 'txt', 'md'].includes(normalizedTarget))
+  ) {
+    throw Object.assign(
+      new Error('LibreOffice ou Pandoc não está instalado no servidor para conversão de documentos.'),
+      { statusCode: 501 }
+    );
+  }
+
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'localdrive-conv-'));
+  try {
+    const inputPath = path.resolve(tempDir, safeFileName);
+    if (!inputPath.startsWith(tempDir + path.sep)) {
+      throw Object.assign(new Error('Caminho de entrada inválido.'), { statusCode: 400 });
+    }
+    await fs.writeFile(inputPath, inputBuffer);
+
+    const expectedOutPath = path.resolve(tempDir, outputFileName);
+    if (!expectedOutPath.startsWith(tempDir + path.sep)) {
+      throw Object.assign(new Error('Caminho de saída inválido.'), { statusCode: 400 });
+    }
+
+    onProgress?.(60, 'Executando conversor no servidor...');
+
+    if (isMediaPair && bins.ffmpeg) {
+      await execFileAsync(bins.ffmpeg, ['-y', '-i', inputPath, expectedOutPath], {
+        cwd: tempDir,
+        timeout: 45000,
+        signal,
+      });
+    } else if (bins.libreoffice) {
+      await execFileAsync(
+        bins.libreoffice,
+        ['--headless', '--convert-to', normalizedTarget, '--outdir', tempDir, inputPath],
+        { cwd: tempDir, timeout: 45000, signal }
+      );
+    } else if (bins.pandoc) {
+      await execFileAsync(bins.pandoc, [inputPath, '-o', expectedOutPath], {
+        cwd: tempDir,
+        timeout: 45000,
+        signal,
+      });
+    }
+
+    const outBuf = await fs.readFile(expectedOutPath);
+    return { buffer: outBuf, fileName: outputFileName, mimeType: outMime };
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// --- Async Conversion Job Queue with Concurrency Cap & SSE ---
+
+type JobStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled';
+
+interface ConversionJob {
+  id: string;
+  status: JobStatus;
+  progress: number;
+  detail: string;
+  error?: string;
+  inputFilePath: string;
+  safeFileName: string;
+  sourceExt: string;
+  targetExt: string;
+  quality?: number;
+  maxWidth?: number;
+  maxHeight?: number;
+  outputFilePath?: string;
+  outputFileName?: string;
+  outputMimeType?: string;
+  abortController: AbortController;
+  listeners: Set<Response>;
+  createdAt: number;
+  cleanupTimer?: ReturnType<typeof setTimeout>;
+}
+
+const jobsMap = new Map<string, ConversionJob>();
+const jobQueue: string[] = [];
+let activeJobCount = 0;
+
+function emitJobEvent(job: ConversionJob) {
+  const payload = JSON.stringify({
+    jobId: job.id,
+    status: job.status,
+    progress: job.progress,
+    detail: job.detail,
+    error: job.error,
+    fileName: job.outputFileName,
+  });
+  for (const res of job.listeners) {
+    try {
+      res.write(`data: ${payload}\n\n`);
+      if (job.status === 'done' || job.status === 'error' || job.status === 'cancelled') {
+        res.end();
+      }
+    } catch {
+      // Ignore closed stream
+    }
+  }
+  if (job.status === 'done' || job.status === 'error' || job.status === 'cancelled') {
+    job.listeners.clear();
+  }
+}
+
+function scheduleJobCleanup(job: ConversionJob) {
+  if (job.cleanupTimer) clearTimeout(job.cleanupTimer);
+  job.cleanupTimer = setTimeout(() => {
+    void cleanupJobFiles(job);
+    jobsMap.delete(job.id);
+  }, JOB_TTL_MS);
+}
+
+async function cleanupJobFiles(job: ConversionJob) {
+  await fs.rm(job.inputFilePath, { force: true }).catch(() => {});
+  if (job.outputFilePath) {
+    await fs.rm(job.outputFilePath, { force: true }).catch(() => {});
+  }
+}
+
+function pruneOldJobs() {
+  if (jobsMap.size <= MAX_STORED_JOBS) return;
+  const sorted = Array.from(jobsMap.values()).sort((a, b) => a.createdAt - b.createdAt);
+  for (const old of sorted) {
+    if (jobsMap.size <= MAX_STORED_JOBS) break;
+    if (old.status !== 'running' && old.status !== 'queued') {
+      if (old.cleanupTimer) clearTimeout(old.cleanupTimer);
+      void cleanupJobFiles(old);
+      jobsMap.delete(old.id);
+    }
+  }
+}
+
+function pumpJobQueue() {
+  while (activeJobCount < MAX_CONCURRENT_JOBS && jobQueue.length > 0) {
+    const nextId = jobQueue.shift();
+    if (!nextId) break;
+    const job = jobsMap.get(nextId);
+    if (!job || job.status !== 'queued') continue;
+
+    activeJobCount += 1;
+    void runQueuedJob(job).finally(() => {
+      activeJobCount = Math.max(0, activeJobCount - 1);
+      pumpJobQueue();
+    });
+  }
+}
+
+async function runQueuedJob(job: ConversionJob) {
+  if (job.abortController.signal.aborted) {
+    job.status = 'cancelled';
+    job.detail = 'Cancelado';
+    emitJobEvent(job);
+    await cleanupJobFiles(job);
+    scheduleJobCleanup(job);
+    return;
+  }
+
+  job.status = 'running';
+  job.progress = 25;
+  job.detail = 'Lendo arquivo enviado...';
+  emitJobEvent(job);
+
+  try {
+    const inputBuffer = await fs.readFile(job.inputFilePath);
+    const sigCheck = validateMagicBytes(inputBuffer, job.sourceExt);
+    if (!sigCheck.ok) {
+      throw Object.assign(new Error(sigCheck.reason || 'Assinatura binária inválida.'), {
+        statusCode: 415,
+      });
+    }
+
+    const result = await performConversion({
+      inputBuffer,
+      safeFileName: job.safeFileName,
+      sourceExt: job.sourceExt,
+      targetExt: job.targetExt,
+      quality: job.quality,
+      maxWidth: job.maxWidth,
+      maxHeight: job.maxHeight,
+      signal: job.abortController.signal,
+      onProgress: (progress, detail) => {
+        if (job.status === 'running') {
+          job.progress = progress;
+          job.detail = detail;
+          emitJobEvent(job);
+        }
+      },
+    });
+
+    if (job.abortController.signal.aborted) {
+      job.status = 'cancelled';
+      job.detail = 'Cancelado';
+      emitJobEvent(job);
+      await cleanupJobFiles(job);
+      scheduleJobCleanup(job);
+      return;
+    }
+
+    const outPath = path.resolve(
+      UPLOAD_TMP_ROOT,
+      `out-${job.id}-${sanitizeBasename(result.fileName)}`
+    );
+    if (!outPath.startsWith(UPLOAD_TMP_ROOT + path.sep)) {
+      throw new Error('Caminho de saída inválido.');
+    }
+    await fs.writeFile(outPath, result.buffer);
+    await fs.rm(job.inputFilePath, { force: true }).catch(() => {});
+
+    job.outputFilePath = outPath;
+    job.outputFileName = result.fileName;
+    job.outputMimeType = result.mimeType;
+    job.status = 'done';
+    job.progress = 90;
+    job.detail = 'Pronto para download';
+    emitJobEvent(job);
+    scheduleJobCleanup(job);
+  } catch (err) {
+    await fs.rm(job.inputFilePath, { force: true }).catch(() => {});
+    if (
+      job.abortController.signal.aborted ||
+      (err instanceof Error && err.name === 'AbortError')
+    ) {
+      job.status = 'cancelled';
+      job.detail = 'Cancelado pelo usuário';
+    } else {
+      job.status = 'error';
+      job.error =
+        err instanceof Error ? err.message : 'Erro interno ao converter arquivo.';
+      job.detail = 'Falha na conversão';
+    }
+    emitJobEvent(job);
+    scheduleJobCleanup(job);
+  }
+}
+
+// --- Sliding-Window In-Memory Rate Limiter ---
+
+function createRateLimiter(maxRequests: number, windowMs: number) {
+  const buckets = new Map<string, number[]>();
+  return (req: Request, res: Response, next: NextFunction) => {
+    const ip = req.ip || req.socket.remoteAddress || 'local';
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const timestamps = (buckets.get(ip) ?? []).filter((t) => t > cutoff);
+    if (timestamps.length >= maxRequests) {
+      const retryAfterSec = Math.max(
+        1,
+        Math.ceil((timestamps[0] + windowMs - now) / 1000)
+      );
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        error: `Muitas requisições em sequência. Aguarde ${retryAfterSec}s e tente novamente.`,
+      });
+      return;
+    }
+    timestamps.push(now);
+    buckets.set(ip, timestamps);
+    if (buckets.size > 500) {
+      // Bound map growth
+      const firstKey = buckets.keys().next().value;
+      if (firstKey) buckets.delete(firstKey);
+    }
+    next();
+  };
+}
+
+// --- Multer disk storage strictly confined to UPLOAD_TMP_ROOT ---
+
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, UPLOAD_TMP_ROOT),
+    filename: (_req, file, cb) => {
+      const safe = sanitizeBasename(file.originalname || 'upload.bin');
+      const unique = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}-${safe}`;
+      cb(null, unique);
+    },
+  }),
+  limits: {
+    fileSize: MAX_BINARY_BYTES,
+    files: 1,
+  },
+});
+
+async function pruneThumbCache() {
+  try {
+    const names = await fs.readdir(THUMB_CACHE_ROOT);
+    if (names.length <= MAX_THUMB_CACHE_FILES) return;
+    const stats = await Promise.all(
+      names.map(async (name) => {
+        const full = path.join(THUMB_CACHE_ROOT, name);
+        const st = await fs.stat(full).catch(() => null);
+        return { full, mtimeMs: st?.mtimeMs ?? 0 };
+      })
+    );
+    stats.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    const removeCount = stats.length - Math.floor(MAX_THUMB_CACHE_FILES * 0.75);
+    for (let i = 0; i < removeCount; i++) {
+      await fs.rm(stats[i].full, { force: true }).catch(() => {});
+    }
+  } catch {
+    // Ignore cache cleanup errors
+  }
+}
+
 async function createApp() {
   const app = express();
+  app.disable('x-powered-by');
+
+  // Security headers (iframe-safe: explicitly omit X-Frame-Options)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    next();
+  });
+
+  // HTTP gzip/deflate compression (skip SSE streams so events flush immediately)
+  app.use(
+    compression({
+      filter: (req, res) => {
+        if (req.path.endsWith('/events')) return false;
+        const ct = String(res.getHeader('Content-Type') || '');
+        if (ct.includes('text/event-stream')) return false;
+        return compression.filter(req, res);
+      },
+    })
+  );
+
   app.use(express.json({ limit: '70mb' }));
 
-  app.get('/api/capabilities', async (_req, res) => {
+  const heavyApiLimiter = createRateLimiter(60, 60_000);
+  const lightApiLimiter = createRateLimiter(240, 60_000);
+
+  // Health & capabilities
+  app.get('/api/health', lightApiLimiter, async (_req, res) => {
+    const { caps } = await detectCapabilities();
+    res.json({
+      status: 'ok',
+      uptimeSec: Math.round(process.uptime()),
+      activeJobs: activeJobCount,
+      queuedJobs: jobQueue.length,
+      capabilities: caps,
+    });
+  });
+
+  app.get('/api/capabilities', lightApiLimiter, async (_req, res) => {
     try {
       const { caps } = await detectCapabilities();
       res.json(caps);
@@ -287,182 +1128,478 @@ async function createApp() {
     }
   });
 
-  app.post('/api/convert', async (req, res) => {
-    const body = req.body as {
-      fileName?: unknown;
-      contentBase64?: unknown;
-      targetFormat?: unknown;
-    } | undefined;
+  // Async streaming conversion job queue (multipart/form-data + SSE progress)
+  app.post(
+    '/api/jobs/convert',
+    heavyApiLimiter,
+    upload.single('file'),
+    async (req, res) => {
+      const uploaded = req.file;
+      if (!uploaded) {
+        res.status(400).json({ error: 'Nenhum arquivo enviado para conversão.' });
+        return;
+      }
 
-    if (
-      !body ||
-      typeof body.fileName !== 'string' ||
-      typeof body.contentBase64 !== 'string' ||
-      typeof body.targetFormat !== 'string'
-    ) {
-      res.status(400).json({ error: 'Parâmetros inválidos para conversão.' });
+      const rawTarget = typeof req.body?.targetFormat === 'string' ? req.body.targetFormat : '';
+      const safeFileName = sanitizeBasename(uploaded.originalname || 'arquivo.bin');
+      const sourceExt = path.extname(safeFileName).replace(/^\./, '').toLowerCase();
+      const targetExt = rawTarget.trim().toLowerCase().replace(/^\./, '');
+
+      if (!ALLOWED_SOURCE_EXTS.has(sourceExt) || !ALLOWED_TARGET_EXTS.has(targetExt)) {
+        await fs.rm(uploaded.path, { force: true }).catch(() => {});
+        res.status(400).json({
+          error: `Formato não suportado para conversão (${sourceExt || '?'} → ${targetExt || '?'}).`,
+        });
+        return;
+      }
+
+      pruneOldJobs();
+      const jobId = crypto.randomBytes(12).toString('hex');
+      const job: ConversionJob = {
+        id: jobId,
+        status: 'queued',
+        progress: 15,
+        detail: 'Na fila de processamento...',
+        inputFilePath: uploaded.path,
+        safeFileName,
+        sourceExt,
+        targetExt,
+        quality: clampInt(req.body?.quality, 10, 100),
+        maxWidth: clampInt(req.body?.maxWidth, 32, 8192),
+        maxHeight: clampInt(req.body?.maxHeight, 32, 8192),
+        abortController: new AbortController(),
+        listeners: new Set(),
+        createdAt: Date.now(),
+      };
+
+      jobsMap.set(jobId, job);
+      jobQueue.push(jobId);
+      pumpJobQueue();
+
+      res.status(202).json({ jobId, status: job.status });
+    }
+  );
+
+  // SSE stream for conversion job progress
+  app.get('/api/jobs/:id/events', lightApiLimiter, (req, res) => {
+    const jobId = String(req.params.id || '');
+    if (!/^[a-f0-9]{16,32}$/.test(jobId)) {
+      res.status(400).json({ error: 'Identificador de tarefa inválido.' });
+      return;
+    }
+    const job = jobsMap.get(jobId);
+    if (!job) {
+      res.status(404).json({ error: 'Tarefa não encontrada ou expirada.' });
       return;
     }
 
-    const safeFileName = sanitizeBasename(body.fileName);
-    const sourceExt = path.extname(safeFileName).replace(/^\./, '').toLowerCase();
-    const targetExt = body.targetFormat.trim().toLowerCase().replace(/^\./, '');
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
 
-    if (!ALLOWED_SOURCE_EXTS.has(sourceExt) || !ALLOWED_TARGET_EXTS.has(targetExt)) {
-      res.status(400).json({
-        error: `Formato não suportado para conversão (${sourceExt || '?'} → ${targetExt || '?'}).`,
-      });
+    const initialPayload = JSON.stringify({
+      jobId: job.id,
+      status: job.status,
+      progress: job.progress,
+      detail: job.detail,
+      error: job.error,
+      fileName: job.outputFileName,
+    });
+    res.write(`data: ${initialPayload}\n\n`);
+
+    if (job.status === 'done' || job.status === 'error' || job.status === 'cancelled') {
+      res.end();
       return;
     }
 
-    let inputBuffer: Buffer;
-    try {
-      inputBuffer = Buffer.from(body.contentBase64, 'base64');
-    } catch {
-      res.status(400).json({ error: 'Conteúdo base64 inválido.' });
+    job.listeners.add(res);
+    req.on('close', () => {
+      job.listeners.delete(res);
+    });
+  });
+
+  // Binary stream download for completed conversion job
+  app.get('/api/jobs/:id/download', lightApiLimiter, async (req, res) => {
+    const jobId = String(req.params.id || '');
+    if (!/^[a-f0-9]{16,32}$/.test(jobId)) {
+      res.status(400).json({ error: 'Identificador de tarefa inválido.' });
+      return;
+    }
+    const job = jobsMap.get(jobId);
+    if (!job || job.status !== 'done' || !job.outputFilePath || !job.outputFileName) {
+      res.status(404).json({ error: 'Arquivo convertido indisponível ou expirado.' });
       return;
     }
 
-    if (inputBuffer.length === 0 || inputBuffer.length > MAX_BINARY_BYTES) {
-      res.status(413).json({ error: 'Arquivo vazio ou acima do limite de 50 MB para conversão.' });
+    const resolvedOut = path.resolve(job.outputFilePath);
+    if (!resolvedOut.startsWith(UPLOAD_TMP_ROOT + path.sep)) {
+      res.status(400).json({ error: 'Caminho de saída inválido.' });
       return;
     }
 
-    const baseWithoutExt = safeFileName.slice(
-      0,
-      Math.max(1, safeFileName.length - (sourceExt ? sourceExt.length + 1 : 0))
+    res.setHeader('Content-Type', job.outputMimeType || 'application/octet-stream');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${sanitizeHeaderFilename(job.outputFileName)}"`
     );
-    const outputFileName = `${baseWithoutExt}.${targetExt}`;
 
-    // Built-in pure Node converters (no external binaries required)
-    if ((sourceExt === 'md' || sourceExt === 'markdown') && targetExt === 'html') {
-      const rendered = await marked.parse(inputBuffer.toString('utf8'));
-      const fullHtml = `<!doctype html>\n<html lang="pt-BR">\n<head>\n<meta charset="utf-8" />\n<title>${escapeHtml(baseWithoutExt)}</title>\n<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:780px;margin:40px auto;padding:0 20px;line-height:1.6;color:#0f172a}pre,code{background:#f1f5f9;border-radius:4px;padding:2px 5px}pre{padding:14px;overflow:auto}</style>\n</head>\n<body>\n${rendered}\n</body>\n</html>\n`;
-      res.json({
-        fileName: outputFileName,
-        mimeType: guessOutputMime('html'),
-        contentBase64: Buffer.from(fullHtml, 'utf8').toString('base64'),
-      });
+    const stream = fsSync.createReadStream(resolvedOut);
+    stream.on('error', () => {
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Falha ao ler arquivo convertido.' });
+      }
+    });
+    stream.pipe(res);
+  });
+
+  // Cancel queued or running job
+  app.post('/api/jobs/:id/cancel', lightApiLimiter, (req, res) => {
+    const jobId = String(req.params.id || '');
+    const job = jobsMap.get(jobId);
+    if (!job) {
+      res.status(404).json({ error: 'Tarefa não encontrada.' });
       return;
     }
-
-    if ((sourceExt === 'html' || sourceExt === 'htm') && targetExt === 'md') {
-      const md = htmlToMarkdown(inputBuffer.toString('utf8'));
-      res.json({
-        fileName: outputFileName,
-        mimeType: guessOutputMime('md'),
-        contentBase64: Buffer.from(md, 'utf8').toString('base64'),
-      });
-      return;
+    if (job.status === 'queued' || job.status === 'running') {
+      job.abortController.abort();
+      if (job.status === 'queued') {
+        job.status = 'cancelled';
+        job.detail = 'Cancelado pelo usuário';
+        emitJobEvent(job);
+        void cleanupJobFiles(job);
+        scheduleJobCleanup(job);
+      }
     }
+    res.json({ ok: true, status: job.status });
+  });
 
-    if (sourceExt === 'csv' && targetExt === 'json') {
-      const jsonOut = csvToJsonText(inputBuffer.toString('utf8'));
-      res.json({
-        fileName: outputFileName,
-        mimeType: guessOutputMime('json'),
-        contentBase64: Buffer.from(jsonOut, 'utf8').toString('base64'),
-      });
-      return;
-    }
+  // Direct /api/convert supporting BOTH streaming multipart/form-data AND legacy JSON Base64
+  app.post(
+    '/api/convert',
+    heavyApiLimiter,
+    (req, res, next) => {
+      if (req.is('multipart/form-data')) {
+        upload.single('file')(req, res, next);
+      } else {
+        next();
+      }
+    },
+    async (req, res) => {
+      const isMultipart = Boolean(req.file);
+      let tempUploadedPath: string | null = req.file?.path ?? null;
 
-    if (sourceExt === 'json' && targetExt === 'csv') {
       try {
-        const csvOut = jsonTextToCsv(inputBuffer.toString('utf8'));
-        res.json({
-          fileName: outputFileName,
-          mimeType: guessOutputMime('csv'),
-          contentBase64: Buffer.from(csvOut, 'utf8').toString('base64'),
+        let inputBuffer: Buffer;
+        let rawFileName: string;
+        let rawTarget: string;
+        let quality: number | undefined;
+        let maxWidth: number | undefined;
+        let maxHeight: number | undefined;
+
+        if (isMultipart && req.file) {
+          inputBuffer = await fs.readFile(req.file.path);
+          rawFileName = req.file.originalname || 'arquivo.bin';
+          rawTarget = typeof req.body?.targetFormat === 'string' ? req.body.targetFormat : '';
+          quality = clampInt(req.body?.quality, 10, 100);
+          maxWidth = clampInt(req.body?.maxWidth, 32, 8192);
+          maxHeight = clampInt(req.body?.maxHeight, 32, 8192);
+        } else {
+          const body = req.body as
+            | {
+                fileName?: unknown;
+                contentBase64?: unknown;
+                targetFormat?: unknown;
+                quality?: unknown;
+                maxWidth?: unknown;
+                maxHeight?: unknown;
+              }
+            | undefined;
+
+          if (
+            !body ||
+            typeof body.fileName !== 'string' ||
+            typeof body.contentBase64 !== 'string' ||
+            typeof body.targetFormat !== 'string'
+          ) {
+            res.status(400).json({ error: 'Parâmetros inválidos para conversão.' });
+            return;
+          }
+          rawFileName = body.fileName;
+          rawTarget = body.targetFormat;
+          inputBuffer = Buffer.from(body.contentBase64, 'base64');
+          quality = clampInt(body.quality, 10, 100);
+          maxWidth = clampInt(body.maxWidth, 32, 8192);
+          maxHeight = clampInt(body.maxHeight, 32, 8192);
+        }
+
+        if (inputBuffer.length === 0 || inputBuffer.length > MAX_BINARY_BYTES) {
+          res.status(413).json({
+            error: 'Arquivo vazio ou acima do limite de 50 MB para conversão.',
+          });
+          return;
+        }
+
+        const safeFileName = sanitizeBasename(rawFileName);
+        const sourceExt = path.extname(safeFileName).replace(/^\./, '').toLowerCase();
+        const targetExt = rawTarget.trim().toLowerCase().replace(/^\./, '');
+
+        if (!ALLOWED_SOURCE_EXTS.has(sourceExt) || !ALLOWED_TARGET_EXTS.has(targetExt)) {
+          res.status(400).json({
+            error: `Formato não suportado para conversão (${sourceExt || '?'} → ${targetExt || '?'}).`,
+          });
+          return;
+        }
+
+        const sigCheck = validateMagicBytes(inputBuffer, sourceExt);
+        if (!sigCheck.ok) {
+          res.status(415).json({ error: sigCheck.reason });
+          return;
+        }
+
+        const output = await performConversion({
+          inputBuffer,
+          safeFileName,
+          sourceExt,
+          targetExt,
+          quality,
+          maxWidth,
+          maxHeight,
+        });
+
+        if (isMultipart) {
+          res.setHeader('Content-Type', output.mimeType);
+          res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="${sanitizeHeaderFilename(output.fileName)}"`
+          );
+          res.send(output.buffer);
+        } else {
+          res.json({
+            fileName: output.fileName,
+            mimeType: output.mimeType,
+            contentBase64: output.buffer.toString('base64'),
+          });
+        }
+      } catch (err) {
+        const status =
+          typeof (err as { statusCode?: number }).statusCode === 'number'
+            ? (err as { statusCode: number }).statusCode
+            : 500;
+        res.status(status).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Erro interno na conversão do arquivo.',
+        });
+      } finally {
+        if (tempUploadedPath) {
+          await fs.rm(tempUploadedPath, { force: true }).catch(() => {});
+        }
+      }
+    }
+  );
+
+  // Image & PDF Optimization / Compression endpoint (multipart binary stream)
+  app.post(
+    '/api/optimize',
+    heavyApiLimiter,
+    upload.single('file'),
+    async (req, res) => {
+      const uploaded = req.file;
+      if (!uploaded) {
+        res.status(400).json({ error: 'Nenhum arquivo enviado para otimização.' });
+        return;
+      }
+
+      try {
+        const inputBuffer = await fs.readFile(uploaded.path);
+        const safeFileName = sanitizeBasename(uploaded.originalname || 'arquivo.bin');
+        const sourceExt = path.extname(safeFileName).replace(/^\./, '').toLowerCase();
+        const baseWithoutExt = safeFileName.slice(
+          0,
+          Math.max(1, safeFileName.length - (sourceExt ? sourceExt.length + 1 : 0))
+        );
+
+        const sigCheck = validateMagicBytes(inputBuffer, sourceExt);
+        if (!sigCheck.ok) {
+          res.status(415).json({ error: sigCheck.reason });
+          return;
+        }
+
+        const quality = clampInt(req.body?.quality, 15, 100, 78) ?? 78;
+        const maxWidth = clampInt(req.body?.maxWidth, 64, 8192);
+        const maxHeight = clampInt(req.body?.maxHeight, 64, 8192);
+        const requestedFormat =
+          typeof req.body?.targetFormat === 'string' && req.body.targetFormat.trim()
+            ? req.body.targetFormat.trim().toLowerCase().replace(/^\./, '')
+            : '';
+
+        if (sourceExt === 'pdf') {
+          const pdfDoc = await PDFDocument.load(inputBuffer, {
+            ignoreEncryption: true,
+          });
+          // Re-serialize with compressed object streams and clean metadata
+          const outBytes = await pdfDoc.save({
+            useObjectStreams: true,
+            addDefaultPage: false,
+            objectsPerTick: 100,
+          });
+          const outBuf = Buffer.from(outBytes);
+          const bestBuf = outBuf.length <= inputBuffer.length ? outBuf : inputBuffer;
+          const outName = `${baseWithoutExt}_otimizado.pdf`;
+          res.setHeader('Content-Type', 'application/pdf');
+          res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="${sanitizeHeaderFilename(outName)}"`
+          );
+          res.setHeader('X-Original-Size', String(inputBuffer.length));
+          res.setHeader('X-Optimized-Size', String(bestBuf.length));
+          res.send(bestBuf);
+          return;
+        }
+
+        if (IMAGE_SOURCE_EXTS.has(sourceExt)) {
+          const targetExt =
+            requestedFormat && IMAGE_TARGET_EXTS.has(requestedFormat)
+              ? requestedFormat === 'jpeg'
+                ? 'jpg'
+                : requestedFormat
+              : sourceExt === 'jpeg'
+                ? 'jpg'
+                : IMAGE_TARGET_EXTS.has(sourceExt)
+                  ? sourceExt
+                  : 'webp';
+
+          const output = await performConversion({
+            inputBuffer,
+            safeFileName,
+            sourceExt,
+            targetExt,
+            quality,
+            maxWidth,
+            maxHeight,
+          });
+
+          const outName =
+            requestedFormat || maxWidth || maxHeight
+              ? output.fileName
+              : `${baseWithoutExt}_otimizado.${targetExt}`;
+
+          res.setHeader('Content-Type', output.mimeType);
+          res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="${sanitizeHeaderFilename(outName)}"`
+          );
+          res.setHeader('X-Original-Size', String(inputBuffer.length));
+          res.setHeader('X-Optimized-Size', String(output.buffer.length));
+          res.send(output.buffer);
+          return;
+        }
+
+        res.status(400).json({
+          error: `Otimização disponível apenas para imagens (PNG, JPG, WebP, AVIF) e PDF.`,
         });
       } catch (err) {
-        res.status(400).json({
-          error: err instanceof Error ? err.message : 'JSON inválido para tabela CSV.',
+        res.status(500).json({
+          error:
+            err instanceof Error
+              ? `Falha ao otimizar arquivo: ${err.message}`
+              : 'Erro interno ao otimizar arquivo.',
         });
+      } finally {
+        await fs.rm(uploaded.path, { force: true }).catch(() => {});
       }
-      return;
     }
+  );
 
-    // External CLI converters with strict temp-dir confinement and execFile (no shell)
-    const { bins } = await detectCapabilities();
-    const isMediaPair =
-      ['mp4', 'webm', 'mov', 'avi', 'mkv', 'mp3', 'wav', 'm4a', 'ogg', 'flac'].includes(sourceExt) &&
-      ['mp4', 'webm', 'mp3', 'wav'].includes(targetExt);
-    const isOfficePair =
-      ['docx', 'doc', 'odt', 'rtf', 'xlsx', 'xls', 'ods', 'pptx', 'ppt', 'odp', 'txt', 'html'].includes(sourceExt) &&
-      ['pdf', 'docx', 'xlsx', 'html', 'txt'].includes(targetExt);
-
-    if (!isMediaPair && !isOfficePair) {
-      res.status(400).json({
-        error: `Conversão de .${sourceExt} para .${targetExt} não está habilitada.`,
-      });
-      return;
-    }
-
-    if (isMediaPair && !bins.ffmpeg) {
-      res.status(501).json({
-        error: 'FFmpeg não está instalado no servidor para conversão de áudio/vídeo.',
-        missingTool: 'ffmpeg',
-      });
-      return;
-    }
-
-    if (isOfficePair && !bins.libreoffice && !(bins.pandoc && ['docx', 'html', 'txt', 'md'].includes(targetExt))) {
-      res.status(501).json({
-        error: 'LibreOffice ou Pandoc não está instalado no servidor para conversão de documentos.',
-        missingTool: 'libreoffice',
-      });
-      return;
-    }
-
-    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'localdrive-'));
-    try {
-      const inputPath = path.resolve(tempDir, safeFileName);
-      if (!inputPath.startsWith(tempDir + path.sep)) {
-        res.status(400).json({ error: 'Caminho de entrada inválido.' });
-        return;
-      }
-      await fs.writeFile(inputPath, inputBuffer);
-
-      const expectedOutPath = path.resolve(tempDir, outputFileName);
-      if (!expectedOutPath.startsWith(tempDir + path.sep)) {
-        res.status(400).json({ error: 'Caminho de saída inválido.' });
+  // Fast WebP Thumbnail Generator with bounded SHA-256 disk cache
+  app.post(
+    '/api/thumbnail',
+    lightApiLimiter,
+    upload.single('file'),
+    async (req, res) => {
+      const uploaded = req.file;
+      if (!uploaded) {
+        res.status(400).json({ error: 'Imagem não enviada.' });
         return;
       }
 
-      if (isMediaPair && bins.ffmpeg) {
-        await execFileAsync(bins.ffmpeg, ['-y', '-i', inputPath, expectedOutPath], {
-          cwd: tempDir,
-          timeout: 30000,
-        });
-      } else if (bins.libreoffice) {
-        await execFileAsync(
-          bins.libreoffice,
-          ['--headless', '--convert-to', targetExt, '--outdir', tempDir, inputPath],
-          { cwd: tempDir, timeout: 30000 }
-        );
-      } else if (bins.pandoc) {
-        await execFileAsync(bins.pandoc, [inputPath, '-o', expectedOutPath], {
-          cwd: tempDir,
-          timeout: 30000,
-        });
-      }
+      try {
+        const inputBuffer = await fs.readFile(uploaded.path);
+        const safeFileName = sanitizeBasename(uploaded.originalname || 'image.png');
+        const sourceExt = path.extname(safeFileName).replace(/^\./, '').toLowerCase();
 
-      const outBuf = await fs.readFile(expectedOutPath);
-      res.json({
-        fileName: outputFileName,
-        mimeType: guessOutputMime(targetExt),
-        contentBase64: outBuf.toString('base64'),
-      });
-    } catch (err) {
-      res.status(500).json({
-        error:
-          err instanceof Error
-            ? `Falha ao converter arquivo no servidor: ${err.message}`
-            : 'Erro interno na conversão do arquivo.',
-      });
-    } finally {
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+        if (!IMAGE_SOURCE_EXTS.has(sourceExt)) {
+          res.status(400).json({ error: 'Formato não suportado para miniatura.' });
+          return;
+        }
+
+        const sigCheck = validateMagicBytes(inputBuffer, sourceExt);
+        if (!sigCheck.ok) {
+          res.status(415).json({ error: sigCheck.reason });
+          return;
+        }
+
+        const width = clampInt(req.body?.width, 32, 640, 280) ?? 280;
+        const height = clampInt(req.body?.height, 32, 640, 280) ?? 280;
+        const hash = crypto
+          .createHash('sha256')
+          .update(inputBuffer)
+          .update(`|${width}x${height}`)
+          .digest('hex');
+
+        const cachePath = path.resolve(THUMB_CACHE_ROOT, `${hash}.webp`);
+        if (!cachePath.startsWith(THUMB_CACHE_ROOT + path.sep)) {
+          res.status(400).json({ error: 'Chave de cache inválida.' });
+          return;
+        }
+
+        try {
+          const cached = await fs.readFile(cachePath);
+          res.setHeader('Content-Type', 'image/webp');
+          res.setHeader('Cache-Control', 'private, max-age=86400');
+          res.setHeader('X-Thumb-Cache', 'HIT');
+          res.send(cached);
+          return;
+        } catch {
+          // Cache miss -> generate
+        }
+
+        const thumb = await sharp(inputBuffer, { failOn: 'none' })
+          .rotate()
+          .resize({ width, height, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 75 })
+          .toBuffer();
+
+        await fs.writeFile(cachePath, thumb).catch(() => {});
+        void pruneThumbCache();
+
+        res.setHeader('Content-Type', 'image/webp');
+        res.setHeader('Cache-Control', 'private, max-age=86400');
+        res.setHeader('X-Thumb-Cache', 'MISS');
+        res.send(thumb);
+      } catch {
+        res.status(500).json({ error: 'Falha ao gerar miniatura.' });
+      } finally {
+        await fs.rm(uploaded.path, { force: true }).catch(() => {});
+      }
     }
+  );
+
+  // Multer error handler (e.g., file too large)
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (err instanceof multer.MulterError) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        res.status(413).json({
+          error: 'O arquivo excede o limite máximo de 50 MB permitido pelo servidor.',
+        });
+        return;
+      }
+      res.status(400).json({ error: `Erro no envio do arquivo: ${err.message}` });
+      return;
+    }
+    next(err);
   });
 
   if (process.env.NODE_ENV === 'production') {

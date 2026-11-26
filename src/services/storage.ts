@@ -1,10 +1,12 @@
 import type {
   CachedFileHashRecord,
   ExtendedFileSystemDirectoryHandle,
+  FileActivityEvent,
   FileAnnotationMeta,
   FileSnapshot,
   FileTag,
   RecentFileMeta,
+  SmartFolder,
   WorkspacePreferences,
   WorkspaceRecord,
 } from '../types/files';
@@ -367,6 +369,31 @@ export async function saveWorkspaceAnnotations(
   await idbSet(STORE_META, `annotations:${workspaceKey}`, map);
 }
 
+// --- Per-File Activity History ---
+
+export async function loadWorkspaceActivity(
+  workspaceKey: string
+): Promise<Record<string, FileActivityEvent[]>> {
+  const stored = await idbGet<Record<string, FileActivityEvent[]>>(
+    STORE_META,
+    `activity:${workspaceKey}`
+  );
+  return stored && typeof stored === 'object' ? stored : {};
+}
+
+export async function saveWorkspaceActivity(
+  workspaceKey: string,
+  map: Record<string, FileActivityEvent[]>
+): Promise<void> {
+  const pruned: Record<string, FileActivityEvent[]> = {};
+  for (const [filePath, events] of Object.entries(map)) {
+    if (Array.isArray(events) && events.length > 0) {
+      pruned[filePath] = events.slice(0, 60);
+    }
+  }
+  await idbSet(STORE_META, `activity:${workspaceKey}`, pruned);
+}
+
 // --- SHA-256 Duplicate Hash Cache ---
 
 export async function loadCachedHashes(
@@ -416,3 +443,15 @@ export async function saveCachedHashes(
     // Ignore IDB write quota errors gracefully
   }
 }
+
+// --- Smart Folders (Saved Combinable Filters) ---
+
+export async function loadSmartFolders(): Promise<SmartFolder[]> {
+  const stored = await idbGet<SmartFolder[]>(STORE_META, 'smartFolders');
+  return Array.isArray(stored) ? stored : [];
+}
+
+export async function saveSmartFolders(folders: SmartFolder[]): Promise<void> {
+  await idbSet(STORE_META, 'smartFolders', folders.slice(0, 30));
+}
+

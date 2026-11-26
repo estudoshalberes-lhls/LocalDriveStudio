@@ -12,11 +12,15 @@ import {
   ArrowDownAZ,
   ArrowLeft,
   ArrowRight,
+  ArrowRightLeft,
   ArrowUp,
   ArrowUpAZ,
+  BookmarkPlus,
   Check,
+  ChevronDown,
   ChevronRight,
   ClipboardPaste,
+  Columns2,
   Copy,
   CopyPlus,
   CornerLeftUp,
@@ -26,28 +30,36 @@ import {
   FileCode2,
   FilePlus2,
   FileSpreadsheet,
+  FileStack,
   FileText,
   FileUp,
   FolderInput,
   FolderOpen,
+  FolderOutput,
   FolderPlus,
   FolderUp,
   GitCompareArrows,
   HardDrive,
+  History,
+  ImageDown,
   LayoutGrid,
   List,
   Loader2,
   Lock,
+  Minimize2,
   PackagePlus,
   PanelRight,
   Pencil,
+  Plus,
   RefreshCw,
   RotateCcw,
   Rows2,
   Rows3,
   Scissors,
   ShieldAlert,
+  SlidersHorizontal,
   Star,
+  Tag,
   TextCursorInput,
   Trash2,
   Unlock,
@@ -60,16 +72,23 @@ import {
   type RowComponentProps,
 } from 'react-window';
 import type {
+  AdvancedFilterState,
   ContentSearchHit,
+  DateFilterRange,
+  ExplorerTab,
   FileAnnotationMeta,
   FileTag,
   FilterCategory,
+  TagMatchMode,
   ListDensity,
   LocalEntry,
+  NavLocation,
   NewFileType,
   PermissionMode,
   SearchMode,
+  ServerCapabilities,
   SidebarSection,
+  SizeFilterRange,
   SortDirection,
   SortField,
   TrashItemMeta,
@@ -77,6 +96,10 @@ import type {
   WorkspaceRecord,
 } from '../types/files';
 import type { FileTemplateKind } from '../services/fileSystem';
+import {
+  getAvailableConversionsForExt,
+  isOptimizableExtension,
+} from '../services/serverApi';
 import {
   classifyFile,
   formatBytes,
@@ -178,6 +201,33 @@ export interface FileExplorerProps {
   onRestoreTrashItem?: (item: TrashItemMeta) => void;
   onPermanentDeleteTrashItem?: (item: TrashItemMeta) => void;
   onEmptyTrash?: () => void;
+  // Tabs & Split View
+  tabs?: ExplorerTab[];
+  activeTabId?: string;
+  onSelectTab?: (tabId: string) => void;
+  onAddTab?: (initialPath?: string) => void;
+  onCloseTab?: (tabId: string) => void;
+  splitViewOpen?: boolean;
+  onToggleSplitView?: () => void;
+  // History dropdown & Editable Path Bar
+  navHistory?: NavLocation[];
+  navHistoryIdx?: number;
+  onJumpToHistory?: (idx: number) => void;
+  availableDirectoryPaths?: string[];
+  // Advanced Filters & Smart Folders
+  advancedFilters?: AdvancedFilterState;
+  onChangeAdvancedFilters?: (next: AdvancedFilterState) => void;
+  onSaveSmartFolder?: (name: string) => void;
+  // Server conversion / optimization & batch PDF/Image tools
+  serverCaps?: ServerCapabilities | null;
+  canMergePdfs?: boolean;
+  canBatchProcessImages?: boolean;
+  onBatchMergePdfs?: () => void;
+  onOpenBatchImageModal?: () => void;
+  onConvertEntry?: (entry: LocalEntry, targetExt: string) => void;
+  onOptimizeEntry?: (entry: LocalEntry) => void;
+  onExtractZipEntry?: (entry: LocalEntry) => void;
+  onOpenEntryHistory?: (entry: LocalEntry) => void;
 }
 
 const FILTER_TITLES: Record<FilterCategory, string> = {
@@ -514,6 +564,7 @@ interface FloatingMenuState {
   entry: LocalEntry;
   top: number;
   left: number;
+  openSubmenu?: 'convert' | null;
 }
 
 interface WorkspaceMenuState {
@@ -608,10 +659,43 @@ export const FileExplorer = memo(function FileExplorer({
   onRestoreTrashItem,
   onPermanentDeleteTrashItem,
   onEmptyTrash,
+  tabs = [],
+  activeTabId,
+  onSelectTab,
+  onAddTab,
+  onCloseTab,
+  splitViewOpen = false,
+  onToggleSplitView,
+  navHistory = [],
+  navHistoryIdx = 0,
+  onJumpToHistory,
+  availableDirectoryPaths = [],
+  advancedFilters,
+  onChangeAdvancedFilters,
+  onSaveSmartFolder,
+  serverCaps = null,
+  canMergePdfs = false,
+  canBatchProcessImages = false,
+  onBatchMergePdfs,
+  onOpenBatchImageModal,
+  onConvertEntry,
+  onOptimizeEntry,
+  onExtractZipEntry,
+  onOpenEntryHistory,
 }: FileExplorerProps) {
   const [floatingMenu, setFloatingMenu] = useState<ContextMenuState | null>(
     null
   );
+  const [historyMenuOpen, setHistoryMenuOpen] = useState(false);
+  const historyDropdownRef = useRef<HTMLDivElement>(null);
+  const [editingPath, setEditingPath] = useState(false);
+  const [pathDraft, setPathDraft] = useState('');
+  const pathInputRef = useRef<HTMLInputElement>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [tagFilterQuery, setTagFilterQuery] = useState('');
+  const [savingSmartFolder, setSavingSmartFolder] = useState(false);
+  const [smartFolderName, setSmartFolderName] = useState('');
+
   const [draggedEntries, setDraggedEntries] = useState<LocalEntry[]>([]);
   const [dropTarget, setDropTarget] = useState<{
     path: string;
@@ -620,6 +704,86 @@ export const FileExplorer = memo(function FileExplorer({
   const [isCopyDrag, setIsCopyDrag] = useState(false);
   const [externalDragOver, setExternalDragOver] = useState(false);
   const externalDragDepthRef = useRef(0);
+
+  const activeAdvancedFilterCount = useMemo(() => {
+    if (!advancedFilters) return 0;
+    let count = 0;
+    if (advancedFilters.sizeRange !== 'any') count += 1;
+    if (advancedFilters.dateRange !== 'any') count += 1;
+    if (advancedFilters.extension.trim()) count += 1;
+    if (advancedFilters.tagIds.length > 0) count += advancedFilters.tagIds.length;
+    return count;
+  }, [advancedFilters]);
+
+  const hasAdvancedFilters = activeAdvancedFilterCount > 0;
+
+  useEffect(() => {
+    if (!historyMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        historyDropdownRef.current &&
+        !historyDropdownRef.current.contains(e.target as Node)
+      ) {
+        setHistoryMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setHistoryMenuOpen(false);
+    };
+    window.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      window.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [historyMenuOpen]);
+
+  useEffect(() => {
+    const handleCtrlL = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+        if (!rootName) return;
+        e.preventDefault();
+        setPathDraft(currentPath);
+        setEditingPath(true);
+        window.setTimeout(() => {
+          pathInputRef.current?.focus();
+          pathInputRef.current?.select();
+        }, 10);
+      }
+    };
+    window.addEventListener('keydown', handleCtrlL);
+    return () => window.removeEventListener('keydown', handleCtrlL);
+  }, [currentPath, rootName]);
+
+  const formatHistoryLabel = useCallback(
+    (loc: NavLocation) => {
+      if (loc.section === 'recent') return 'Recentes';
+      if (loc.section === 'favorites') return 'Favoritos';
+      if (loc.section === 'trash') return 'Lixeira local';
+      if (loc.tagId) {
+        const t = tags.find((x) => x.id === loc.tagId);
+        return t ? `Etiqueta: ${t.name}` : 'Etiqueta';
+      }
+      if (loc.filter !== 'all') return FILTER_TITLES[loc.filter];
+      if (!loc.path) return rootName || 'Raiz';
+      const parts = loc.path.split('/').filter(Boolean);
+      return parts[parts.length - 1] || loc.path;
+    },
+    [rootName, tags]
+  );
+
+  const commitPathEdit = useCallback(() => {
+    const cleaned = pathDraft
+      .trim()
+      .replace(/\\/g, '/')
+      .replace(/^\/+|\/+$/g, '');
+    setEditingPath(false);
+    if (cleaned !== currentPath) {
+      onNavigatePath(cleaned);
+    }
+  }, [currentPath, onNavigatePath, pathDraft]);
 
   // Marquee / Rubber-band drag selection state
   const [marqueeBox, setMarqueeBox] = useState<{
@@ -839,8 +1003,9 @@ export const FileExplorer = memo(function FileExplorer({
       activeSection !== 'drive' ||
       activeFilter !== 'all' ||
       activeTag !== null ||
+      hasAdvancedFilters ||
       searchQuery.trim().length > 0,
-    [activeFilter, activeSection, activeTag, searchQuery]
+    [activeFilter, activeSection, activeTag, hasAdvancedFilters, searchQuery]
   );
 
   const allSelected = useMemo(
@@ -1547,25 +1712,113 @@ export const FileExplorer = memo(function FileExplorer({
         </div>
       )}
 
-      {/* Contextual sub-header: Back/Forward/Up + Breadcrumbs + Sort + View switcher + Details toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
-        {/* Left: Navigation buttons + Breadcrumbs or section heading */}
-        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+      {/* Folder Tabs Bar + Split View Toggle */}
+      {tabs.length > 0 && (
+        <div className="flex items-center justify-between gap-2 px-3 sm:px-5 pt-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 shrink-0">
           <div
-            className="flex items-center gap-1 shrink-0"
+            className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
+            role="tablist"
+            aria-label="Abas de pastas"
+          >
+            {tabs.map((tab) => {
+              const isActive = tab.id === activeTabId;
+              return (
+                <div
+                  key={tab.id}
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => onSelectTab?.(tab.id)}
+                  className={`group flex items-center gap-1.5 pl-3 pr-2 py-1.5 text-xs font-medium rounded-t-lg border-t border-x cursor-pointer max-w-[200px] shrink-0 transition-colors ${
+                    isActive
+                      ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 -mb-px pb-[7px]'
+                      : 'bg-transparent border-transparent text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                  title={tab.path || rootName || 'Raiz'}
+                >
+                  <FolderOpen
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      isActive
+                        ? 'text-blue-600 dark:text-blue-400'
+                        : 'text-slate-400'
+                    }`}
+                  />
+                  <span className="truncate">{tab.title}</span>
+                  {tabs.length > 1 && onCloseTab && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCloseTab(tab.id);
+                      }}
+                      className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 opacity-70 group-hover:opacity-100"
+                      title="Fechar aba"
+                      aria-label={`Fechar aba ${tab.title}`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+
+            {onAddTab && (
+              <button
+                type="button"
+                onClick={() => onAddTab()}
+                className="p-1.5 mb-1 rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-100 transition-colors shrink-0"
+                title="Abrir nova aba na pasta atual"
+                aria-label="Nova aba"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {onToggleSplitView && (
+            <button
+              type="button"
+              onClick={onToggleSplitView}
+              className={`mb-1 px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 whitespace-nowrap ${
+                splitViewOpen
+                  ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+              title="Alternar Modo Painel Duplo para mover/copiar entre pastas lado a lado"
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Painel duplo</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Contextual sub-header: Back/Forward/Up + Breadcrumbs/Path bar + Sort + View switcher + Details toggle */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
+        {/* Left: Navigation buttons + History Dropdown + Breadcrumbs or Editable Path */}
+        <div className="flex items-center gap-2 min-w-0 flex-1 flex-wrap">
+          <div
+            ref={historyDropdownRef}
+            className="relative flex items-center gap-1 shrink-0"
             role="group"
             aria-label="Navegação entre pastas"
           >
             <button
               type="button"
               onClick={() => onGoBack?.()}
+              onContextMenu={(e) => {
+                if (navHistory.length > 1) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setHistoryMenuOpen((v) => !v);
+                }
+              }}
               disabled={!canGoBack}
               className={`h-9 px-2.5 sm:px-3 rounded-lg border inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium transition-all ${
                 canGoBack
                   ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
                   : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-400 dark:text-slate-600 cursor-not-allowed'
               }`}
-              title="Voltar para a pasta ou visualização anterior (Alt+← ou Backspace)"
+              title="Voltar (Alt+← ou Backspace · Botão direito: histórico)"
               aria-label="Voltar"
             >
               <ArrowLeft className="w-4 h-4 shrink-0" />
@@ -1574,17 +1827,39 @@ export const FileExplorer = memo(function FileExplorer({
             <button
               type="button"
               onClick={() => onGoForward?.()}
+              onContextMenu={(e) => {
+                if (navHistory.length > 1) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setHistoryMenuOpen((v) => !v);
+                }
+              }}
               disabled={!canGoForward}
               className={`h-9 w-9 rounded-lg border inline-flex items-center justify-center transition-all ${
                 canGoForward
                   ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
                   : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-400 dark:text-slate-600 cursor-not-allowed'
               }`}
-              title="Avançar para a próxima pasta ou visualização (Alt+→)"
+              title="Avançar (Alt+→ · Botão direito: histórico)"
               aria-label="Avançar"
             >
               <ArrowRight className="w-4 h-4 shrink-0" />
             </button>
+            {navHistory.length > 1 && onJumpToHistory && (
+              <button
+                type="button"
+                onClick={() => setHistoryMenuOpen((v) => !v)}
+                className={`h-9 w-7 rounded-lg border inline-flex items-center justify-center transition-colors ${
+                  historyMenuOpen
+                    ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                }`}
+                title="Histórico de pastas visitadas"
+                aria-label="Abrir histórico de navegação"
+              >
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onGoUp?.()}
@@ -1600,70 +1875,174 @@ export const FileExplorer = memo(function FileExplorer({
               <CornerLeftUp className="w-4 h-4 shrink-0" />
               <span className="hidden md:inline">Acima</span>
             </button>
+
+            {historyMenuOpen && navHistory.length > 0 && onJumpToHistory && (
+              <div className="absolute left-0 top-full mt-1.5 w-64 max-h-72 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
+                <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Histórico desta aba
+                </div>
+                {navHistory
+                  .map((loc, idx) => ({ loc, idx }))
+                  .reverse()
+                  .map(({ loc, idx }) => {
+                    const isCurrent = idx === navHistoryIdx;
+                    return (
+                      <button
+                        key={`${idx}-${loc.section}-${loc.path}-${loc.filter}-${loc.tagId ?? ''}`}
+                        type="button"
+                        onClick={() => {
+                          setHistoryMenuOpen(false);
+                          onJumpToHistory(idx);
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-xs text-left transition-colors ${
+                          isCurrent
+                            ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate">{formatHistoryLabel(loc)}</div>
+                          {loc.section === 'drive' && loc.path && (
+                            <div className="text-[10px] text-slate-400 truncate">
+                              /{loc.path}
+                            </div>
+                          )}
+                        </div>
+                        {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+              </div>
+            )}
           </div>
 
           <div className="h-5 w-px bg-slate-200 dark:bg-slate-700 shrink-0" />
 
-          {activeSection === 'drive' &&
-          !searchQuery.trim() &&
-          activeFilter === 'all' &&
-          !activeTag ? (
-            <nav
-              aria-label="Navegação de pastas"
-              className="flex items-center gap-1 min-w-0 flex-wrap"
+          {editingPath ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                commitPathEdit();
+              }}
+              className="flex items-center gap-1.5 flex-1 min-w-[200px] max-w-xl"
             >
+              <div className="relative flex-1">
+                <input
+                  ref={pathInputRef}
+                  type="text"
+                  list="localdrive-dir-paths"
+                  value={pathDraft}
+                  onChange={(e) => setPathDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setEditingPath(false);
+                    }
+                  }}
+                  placeholder="Digite o caminho relativo (vazio = raiz)..."
+                  className="w-full h-9 px-3 rounded-lg border border-blue-400 dark:border-blue-600 bg-white dark:bg-slate-950 text-xs sm:text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
+                />
+                <datalist id="localdrive-dir-paths">
+                  <option value="" label={`${rootName || 'Raiz'} (pasta raiz)`} />
+                  {availableDirectoryPaths.slice(0, 300).map((dirPath) => (
+                    <option key={dirPath} value={dirPath} />
+                  ))}
+                </datalist>
+              </div>
+              <button
+                type="submit"
+                className="h-9 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium shrink-0"
+              >
+                Ir
+              </button>
               <button
                 type="button"
-                onClick={() => onNavigatePath('')}
-                onDragOver={(e) =>
-                  handleTargetDragOver(e, '', rootName || 'Pasta raiz')
-                }
-                onDragLeave={(e) => handleTargetDragLeave(e, '')}
-                onDrop={(e) => handleTargetDrop(e, '')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-sm font-medium transition-colors truncate max-w-[220px] ${
-                  dropTarget?.path === ''
-                    ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 ring-2 ring-blue-500'
-                    : breadcrumbs.length === 0
-                      ? 'bg-slate-100/80 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 font-semibold'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
-                }`}
-                title={`Ir para a pasta raiz (${rootName || 'Raiz'})`}
+                onClick={() => setEditingPath(false)}
+                className="h-9 w-9 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center justify-center shrink-0"
+                title="Cancelar edição do caminho"
               >
-                <HardDrive className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
-                <span className="truncate">{rootName}</span>
+                <X className="w-4 h-4" />
               </button>
-              {breadcrumbs.map((segment, index) => {
-                const fullPath = breadcrumbs.slice(0, index + 1).join('/');
-                const isLast = index === breadcrumbs.length - 1;
-                const isDropHere = dropTarget?.path === fullPath;
-                return (
-                  <div
-                    key={fullPath}
-                    className="flex items-center gap-1 min-w-0"
-                  >
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                    <button
-                      type="button"
-                      onClick={() => onNavigatePath(fullPath)}
-                      onDragOver={(e) =>
-                        handleTargetDragOver(e, fullPath, segment)
-                      }
-                      onDragLeave={(e) => handleTargetDragLeave(e, fullPath)}
-                      onDrop={(e) => handleTargetDrop(e, fullPath)}
-                      className={`px-2.5 py-1.5 rounded-lg text-sm transition-colors truncate max-w-[190px] ${
-                        isDropHere
-                          ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 ring-2 ring-blue-500 font-medium'
-                          : isLast
-                            ? 'bg-slate-100/80 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 font-semibold'
-                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                      }`}
+            </form>
+          ) : activeSection === 'drive' &&
+            !searchQuery.trim() &&
+            activeFilter === 'all' &&
+            !activeTag &&
+            !hasAdvancedFilters ? (
+            <div className="flex items-center gap-1 min-w-0 flex-wrap">
+              <nav
+                aria-label="Navegação de pastas"
+                className="flex items-center gap-1 min-w-0 flex-wrap"
+              >
+                <button
+                  type="button"
+                  onClick={() => onNavigatePath('')}
+                  onDragOver={(e) =>
+                    handleTargetDragOver(e, '', rootName || 'Pasta raiz')
+                  }
+                  onDragLeave={(e) => handleTargetDragLeave(e, '')}
+                  onDrop={(e) => handleTargetDrop(e, '')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-sm font-medium transition-colors truncate max-w-[220px] ${
+                    dropTarget?.path === ''
+                      ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 ring-2 ring-blue-500'
+                      : breadcrumbs.length === 0
+                        ? 'bg-slate-100/80 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 font-semibold'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                  title={`Ir para a pasta raiz (${rootName || 'Raiz'})`}
+                >
+                  <HardDrive className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                  <span className="truncate">{rootName}</span>
+                </button>
+                {breadcrumbs.map((segment, index) => {
+                  const fullPath = breadcrumbs.slice(0, index + 1).join('/');
+                  const isLast = index === breadcrumbs.length - 1;
+                  const isDropHere = dropTarget?.path === fullPath;
+                  return (
+                    <div
+                      key={fullPath}
+                      className="flex items-center gap-1 min-w-0"
                     >
-                      {segment}
-                    </button>
-                  </div>
-                );
-              })}
-            </nav>
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                      <button
+                        type="button"
+                        onClick={() => onNavigatePath(fullPath)}
+                        onDragOver={(e) =>
+                          handleTargetDragOver(e, fullPath, segment)
+                        }
+                        onDragLeave={(e) => handleTargetDragLeave(e, fullPath)}
+                        onDrop={(e) => handleTargetDrop(e, fullPath)}
+                        className={`px-2.5 py-1.5 rounded-lg text-sm transition-colors truncate max-w-[190px] ${
+                          isDropHere
+                            ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 ring-2 ring-blue-500 font-medium'
+                            : isLast
+                              ? 'bg-slate-100/80 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 font-semibold'
+                              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {segment}
+                      </button>
+                    </div>
+                  );
+                })}
+              </nav>
+              <button
+                type="button"
+                onClick={() => {
+                  setPathDraft(currentPath);
+                  setEditingPath(true);
+                  window.setTimeout(() => {
+                    pathInputRef.current?.focus();
+                    pathInputRef.current?.select();
+                  }, 10);
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                title="Digitar ou colar caminho da pasta (Ctrl+L)"
+                aria-label="Editar caminho"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+            </div>
           ) : (
             <div className="flex items-center gap-2 min-w-0">
               {activeTag && (
@@ -1681,11 +2060,13 @@ export const FileExplorer = memo(function FileExplorer({
                       : `Resultados para "${searchQuery.trim()}"`
                     : activeTag
                       ? `Etiqueta: ${activeTag.name}`
-                      : activeSection === 'recent'
-                        ? 'Arquivos Recentes'
-                        : activeSection === 'favorites'
-                          ? 'Favoritos'
-                          : FILTER_TITLES[activeFilter]}
+                      : hasAdvancedFilters
+                        ? 'Filtro avançado'
+                        : activeSection === 'recent'
+                          ? 'Arquivos Recentes'
+                          : activeSection === 'favorites'
+                            ? 'Favoritos'
+                            : FILTER_TITLES[activeFilter]}
               </h1>
               <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
                 · {activeSection === 'trash' ? trashItems.length : entries.length}{' '}
@@ -1702,8 +2083,29 @@ export const FileExplorer = memo(function FileExplorer({
           )}
         </div>
 
-        {/* Right: Sort, View & Details controls */}
+        {/* Right: Advanced Filter Toggle, Sort, View & Details controls */}
         <div className="flex items-center gap-2 shrink-0">
+          {onChangeAdvancedFilters && activeSection !== 'trash' && (
+            <button
+              type="button"
+              onClick={() => setFiltersOpen((v) => !v)}
+              className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                filtersOpen || hasAdvancedFilters
+                  ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+              }`}
+              title="Filtros avançados combináveis e Pastas Inteligentes"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Filtros</span>
+              {activeAdvancedFilterCount > 0 && (
+                <span className="tabular-nums font-semibold">
+                  ({activeAdvancedFilterCount})
+                </span>
+              )}
+            </button>
+          )}
+
           <div className="flex items-center gap-1">
             <select
               value={sortField}
@@ -1831,6 +2233,244 @@ export const FileExplorer = memo(function FileExplorer({
         </div>
       </div>
 
+      {/* Collapsible Combinable Advanced Filters Bar */}
+      {(filtersOpen || hasAdvancedFilters) &&
+        advancedFilters &&
+        onChangeAdvancedFilters &&
+        activeSection !== 'trash' && (
+          <div className="px-4 sm:px-6 py-2.5 bg-slate-50/90 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 space-y-2.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={advancedFilters.sizeRange}
+                onChange={(e) =>
+                  onChangeAdvancedFilters({
+                    ...advancedFilters,
+                    sizeRange: e.target.value as SizeFilterRange,
+                  })
+                }
+                aria-label="Filtrar por tamanho"
+                className="h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+              >
+                <option value="any">Tamanho: qualquer</option>
+                <option value="small">Menor que 1 MB</option>
+                <option value="medium">1 MB a 10 MB</option>
+                <option value="large">10 MB a 100 MB</option>
+                <option value="huge">Maior que 100 MB</option>
+              </select>
+
+              <select
+                value={advancedFilters.dateRange}
+                onChange={(e) =>
+                  onChangeAdvancedFilters({
+                    ...advancedFilters,
+                    dateRange: e.target.value as DateFilterRange,
+                  })
+                }
+                aria-label="Filtrar por data de modificação"
+                className="h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+              >
+                <option value="any">Data: qualquer</option>
+                <option value="today">Últimas 24h</option>
+                <option value="week">Últimos 7 dias</option>
+                <option value="month">Últimos 30 dias</option>
+                <option value="year">Último ano</option>
+              </select>
+
+              <input
+                type="text"
+                value={advancedFilters.extension}
+                onChange={(e) =>
+                  onChangeAdvancedFilters({
+                    ...advancedFilters,
+                    extension: e.target.value,
+                  })
+                }
+                placeholder="Extensão (ex: pdf, png)"
+                className="h-8 w-40 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+
+              <div className="ml-auto flex items-center gap-1.5">
+                {hasAdvancedFilters && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTagFilterQuery('');
+                      onChangeAdvancedFilters({
+                        sizeRange: 'any',
+                        dateRange: 'any',
+                        extension: '',
+                        tagIds: [],
+                        tagMatchMode: 'all',
+                      });
+                    }}
+                    className="h-8 px-2.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 whitespace-nowrap"
+                  >
+                    Limpar filtros
+                  </button>
+                )}
+
+                {onSaveSmartFolder &&
+                  (savingSmartFolder ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const trimmed = smartFolderName.trim();
+                        if (!trimmed) return;
+                        onSaveSmartFolder(trimmed);
+                        setSmartFolderName('');
+                        setSavingSmartFolder(false);
+                      }}
+                      className="flex items-center gap-1"
+                    >
+                      <input
+                        type="text"
+                        autoFocus
+                        value={smartFolderName}
+                        onChange={(e) => setSmartFolderName(e.target.value)}
+                        placeholder="Nome da pasta inteligente..."
+                        className="h-8 w-44 px-2.5 text-xs rounded-lg border border-blue-400 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!smartFolderName.trim()}
+                        className="h-8 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-medium"
+                      >
+                        Salvar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSavingSmartFolder(false);
+                          setSmartFolderName('');
+                        }}
+                        className="h-8 w-8 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 inline-flex items-center justify-center"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setSavingSmartFolder(true)}
+                      className="h-8 px-2.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <BookmarkPlus className="w-3.5 h-3.5" />
+                      <span>Salvar Pasta Inteligente</span>
+                    </button>
+                  ))}
+              </div>
+            </div>
+
+            {/* Multi-tag simultaneous filter bar */}
+            {tags.length > 0 && (
+              <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 shrink-0">
+                  <Tag className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Múltiplas tags:</span>
+                </div>
+
+                <select
+                  value={advancedFilters.tagMatchMode ?? 'all'}
+                  onChange={(e) =>
+                    onChangeAdvancedFilters({
+                      ...advancedFilters,
+                      tagMatchMode: e.target.value as TagMatchMode,
+                    })
+                  }
+                  aria-label="Correspondência de múltiplas tags"
+                  className="h-7 px-2 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 shrink-0"
+                  title="Define se o arquivo precisa ter todas as tags selecionadas simultaneamente ou qualquer uma delas"
+                >
+                  <option value="all">Todas simultaneamente (E)</option>
+                  <option value="any">Qualquer uma (OU)</option>
+                </select>
+
+                {tags.length > 5 && (
+                  <input
+                    type="text"
+                    value={tagFilterQuery}
+                    onChange={(e) => setTagFilterQuery(e.target.value)}
+                    placeholder="Buscar tag..."
+                    aria-label="Filtrar lista de tags disponíveis"
+                    className="h-7 w-28 px-2 text-[11px] rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                )}
+
+                <div
+                  className="flex items-center gap-1.5 flex-wrap"
+                  role="group"
+                  aria-label="Selecionar múltiplas tags para pesquisar"
+                >
+                  {tags
+                    .filter((tag) =>
+                      tagFilterQuery.trim()
+                        ? tag.name
+                            .toLowerCase()
+                            .includes(tagFilterQuery.trim().toLowerCase())
+                        : true
+                    )
+                    .map((tag) => {
+                      const selected = advancedFilters.tagIds.includes(tag.id);
+                      return (
+                        <button
+                          key={tag.id}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => {
+                            const nextTagIds = selected
+                              ? advancedFilters.tagIds.filter((id) => id !== tag.id)
+                              : [...advancedFilters.tagIds, tag.id];
+                            onChangeAdvancedFilters({
+                              ...advancedFilters,
+                              tagIds: nextTagIds,
+                            });
+                          }}
+                          className={`h-7 px-2 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                            selected
+                              ? 'border-blue-500 dark:border-blue-500 bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-200'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: tag.color }}
+                          />
+                          <span>{tag.name}</span>
+                          {selected && <Check className="w-3 h-3 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                </div>
+
+                {advancedFilters.tagIds.length > 0 && (
+                  <div className="flex items-center gap-2 ml-auto text-[11px] shrink-0">
+                    <span className="text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+                      {advancedFilters.tagIds.length}{' '}
+                      {advancedFilters.tagIds.length === 1
+                        ? 'tag selecionada'
+                        : (advancedFilters.tagMatchMode ?? 'all') === 'all'
+                          ? 'tags simultâneas'
+                          : 'tags (qualquer)'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeAdvancedFilters({
+                          ...advancedFilters,
+                          tagIds: [],
+                        })
+                      }
+                      className="font-medium text-slate-500 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 whitespace-nowrap"
+                    >
+                      Limpar tags
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
       {/* Contextual Batch Action Bar */}
       {selectedPaths.size > 0 && (
         <div className="px-4 sm:px-6 py-2 bg-blue-50 dark:bg-blue-950/50 border-b border-blue-200 dark:border-blue-900 flex flex-wrap items-center justify-between gap-2 shrink-0">
@@ -1862,6 +2502,28 @@ export const FileExplorer = memo(function FileExplorer({
               )}
               <span>{exportingZip ? 'Compactando...' : 'Baixar .ZIP'}</span>
             </button>
+
+            {canMergePdfs && canMutate && onBatchMergePdfs && (
+              <button
+                type="button"
+                onClick={onBatchMergePdfs}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/60 whitespace-nowrap"
+              >
+                <FileStack className="w-3.5 h-3.5" />
+                <span>Unir PDFs</span>
+              </button>
+            )}
+
+            {canBatchProcessImages && canMutate && onOpenBatchImageModal && (
+              <button
+                type="button"
+                onClick={onOpenBatchImageModal}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 whitespace-nowrap"
+              >
+                <ImageDown className="w-3.5 h-3.5" />
+                <span>Converter imagens</span>
+              </button>
+            )}
 
             {canCompareSelected && (
               <button
@@ -2264,228 +2926,357 @@ export const FileExplorer = memo(function FileExplorer({
       </footer>
 
       {/* Floating Item Context Menu */}
-      {floatingMenu?.kind === 'item' && (
-        <div
-          ref={floatingMenuRef}
-          className="fixed w-60 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 shadow-xl py-1.5 z-50 select-none"
-          style={{ top: floatingMenu.top, left: floatingMenu.left }}
-          onClick={(e) => e.stopPropagation()}
-          onContextMenu={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => {
-              const target = floatingMenu.entry;
-              setFloatingMenu(null);
-              onOpenEntry(target);
+      {floatingMenu?.kind === 'item' && (() => {
+        const entry = floatingMenu.entry;
+        const ext = entry.extension.toLowerCase();
+        const convertOptions =
+          entry.kind === 'file'
+            ? getAvailableConversionsForExt(ext, serverCaps)
+            : [];
+        const canOptimize =
+          entry.kind === 'file' && isOptimizableExtension(ext);
+        const canViewHistory =
+          entry.kind === 'file' &&
+          ext !== 'zip' &&
+          entry.editorKind !== 'unsupported';
+        const flipSubmenuLeft = floatingMenu.left + 250 + 210 > window.innerWidth;
+        const subPositionClass = flipSubmenuLeft
+          ? 'right-full mr-1'
+          : 'left-full ml-1';
+
+        return (
+          <div
+            ref={floatingMenuRef}
+            className="fixed w-60 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 shadow-xl py-1.5 z-50 select-none"
+            style={{ top: floatingMenu.top, left: floatingMenu.left }}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
             }}
-            className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
           >
-            <span className="flex items-center gap-2.5">
-              <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
-              <span>
-                {floatingMenu.entry.kind === 'directory'
-                  ? 'Abrir pasta'
-                  : 'Abrir / Editar'}
-              </span>
-            </span>
-            <span className="text-[10px] text-slate-400">Enter</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              const target = floatingMenu.entry;
-              setFloatingMenu(null);
-              onFocusEntry(target, true);
-            }}
-            className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
-          >
-            <span className="flex items-center gap-2.5">
-              <Eye className="w-3.5 h-3.5 text-slate-400" />
-              <span>Detalhes e prévia</span>
-            </span>
-            <span className="text-[10px] text-slate-400">Espaço</span>
-          </button>
-
-          <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
-
-          {canMutate && onDuplicateEntry && (
             <button
               type="button"
               onClick={() => {
-                const target = floatingMenu.entry;
                 setFloatingMenu(null);
-                onDuplicateEntry(target);
+                onOpenEntry(entry);
               }}
-              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+              className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
             >
-              <CopyPlus className="w-3.5 h-3.5 text-slate-400" />
-              <span>Fazer uma cópia</span>
-            </button>
-          )}
-
-          {canMutate && onCopyOrCutEntry && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  const target = floatingMenu.entry;
-                  setFloatingMenu(null);
-                  onCopyOrCutEntry(target, 'copy');
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
-              >
-                <Copy className="w-3.5 h-3.5 text-slate-400" />
-                <span>Copiar para colar em outra pasta</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const target = floatingMenu.entry;
-                  setFloatingMenu(null);
-                  onCopyOrCutEntry(target, 'cut');
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
-              >
-                <Scissors className="w-3.5 h-3.5 text-slate-400" />
-                <span>Recortar</span>
-              </button>
-            </>
-          )}
-
-          {canMutate && onMoveSingleEntry && (
-            <button
-              type="button"
-              onClick={() => {
-                const target = floatingMenu.entry;
-                setFloatingMenu(null);
-                onMoveSingleEntry(target);
-              }}
-              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
-            >
-              <FolderInput className="w-3.5 h-3.5 text-slate-400" />
-              <span>Mover para pasta...</span>
-            </button>
-          )}
-
-          {onZipEntry && (
-            <button
-              type="button"
-              onClick={() => {
-                const target = floatingMenu.entry;
-                setFloatingMenu(null);
-                onZipEntry(target);
-              }}
-              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
-            >
-              <Archive className="w-3.5 h-3.5 text-slate-400" />
-              <span>Compactar em .ZIP</span>
-            </button>
-          )}
-
-          {floatingMenu.entry.kind === 'file' && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  const target = floatingMenu.entry;
-                  setFloatingMenu(null);
-                  onToggleFavorite(target);
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
-              >
-                <Star
-                  className={`w-3.5 h-3.5 ${
-                    favorites.has(floatingMenu.entry.path)
-                      ? 'text-amber-500 fill-amber-500'
-                      : 'text-slate-400'
-                  }`}
-                />
+              <span className="flex items-center gap-2.5">
+                <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
                 <span>
-                  {favorites.has(floatingMenu.entry.path)
-                    ? 'Remover dos favoritos'
-                    : 'Adicionar aos favoritos'}
+                  {entry.kind === 'directory'
+                    ? 'Abrir pasta'
+                    : ext === 'zip'
+                      ? 'Explorar arquivo ZIP'
+                      : 'Abrir / Editar'}
                 </span>
-              </button>
+              </span>
+              <span className="text-[10px] text-slate-400">Enter</span>
+            </button>
 
+            {entry.kind === 'directory' && onAddTab && (
               <button
                 type="button"
                 onClick={() => {
-                  const target = floatingMenu.entry;
                   setFloatingMenu(null);
-                  onDownloadEntry(target);
+                  onAddTab(entry.path);
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
               >
-                <Download className="w-3.5 h-3.5 text-slate-400" />
-                <span>Baixar cópia</span>
+                <Plus className="w-3.5 h-3.5 text-slate-400" />
+                <span>Abrir em nova aba</span>
               </button>
+            )}
 
+            <button
+              type="button"
+              onClick={() => {
+                setFloatingMenu(null);
+                onFocusEntry(entry, true);
+              }}
+              className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+            >
+              <span className="flex items-center gap-2.5">
+                <Eye className="w-3.5 h-3.5 text-slate-400" />
+                <span>Detalhes e prévia</span>
+              </span>
+              <span className="text-[10px] text-slate-400">Espaço</span>
+            </button>
+
+            {canViewHistory && onOpenEntryHistory && (
               <button
                 type="button"
                 onClick={() => {
-                  const target = floatingMenu.entry;
                   setFloatingMenu(null);
-                  onEncryptOrDecryptEntry(target);
+                  onOpenEntryHistory(entry);
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
               >
-                {floatingMenu.entry.extension.toLowerCase() === 'ldenc' ? (
-                  <>
-                    <Unlock className="w-3.5 h-3.5 text-emerald-500" />
-                    <span>Descriptografar (.ldenc)</span>
-                  </>
-                ) : (
-                  <>
-                    <Lock className="w-3.5 h-3.5 text-amber-500" />
-                    <span>Criptografar (AES-256)</span>
-                  </>
+                <History className="w-3.5 h-3.5 text-slate-400" />
+                <span>Histórico de versões</span>
+              </button>
+            )}
+
+            <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+
+            {canMutate && ext === 'zip' && onExtractZipEntry && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onExtractZipEntry(entry);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 text-left"
+              >
+                <FolderOutput className="w-3.5 h-3.5" />
+                <span>Extrair ZIP aqui</span>
+              </button>
+            )}
+
+            {convertOptions.length > 0 && onConvertEntry && (
+              <div
+                className="relative"
+                onMouseEnter={() =>
+                  setFloatingMenu((curr) =>
+                    curr?.kind === 'item'
+                      ? { ...curr, openSubmenu: 'convert' }
+                      : curr
+                  )
+                }
+                onMouseLeave={() =>
+                  setFloatingMenu((curr) =>
+                    curr?.kind === 'item'
+                      ? { ...curr, openSubmenu: null }
+                      : curr
+                  )
+                }
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFloatingMenu((curr) =>
+                      curr?.kind === 'item'
+                        ? {
+                            ...curr,
+                            openSubmenu:
+                              curr.openSubmenu === 'convert' ? null : 'convert',
+                          }
+                        : curr
+                    )
+                  }
+                  className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ArrowRightLeft className="w-3.5 h-3.5 text-blue-500" />
+                    <span>Converter para...</span>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                </button>
+                {floatingMenu.openSubmenu === 'convert' && (
+                  <div
+                    className={`absolute top-0 ${subPositionClass} w-52 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 shadow-xl py-1.5 z-50`}
+                  >
+                    {convertOptions.map((opt) => (
+                      <button
+                        key={opt.ext}
+                        type="button"
+                        onClick={() => {
+                          setFloatingMenu(null);
+                          onConvertEntry(entry, opt.ext);
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                      >
+                        <span>{opt.label}</span>
+                        <span className="text-[10px] font-mono uppercase text-slate-400">
+                          .{opt.ext}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 )}
-              </button>
-            </>
-          )}
+              </div>
+            )}
 
-          {canMutate && (
-            <>
-              <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+            {canOptimize && onOptimizeEntry && (
               <button
                 type="button"
                 onClick={() => {
-                  const target = floatingMenu.entry;
                   setFloatingMenu(null);
-                  onRenameEntry(target);
+                  onOptimizeEntry(entry);
                 }}
-                className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
               >
-                <span className="flex items-center gap-2.5">
-                  <Pencil className="w-3.5 h-3.5 text-slate-400" />
-                  <span>Renomear</span>
-                </span>
-                <span className="text-[10px] text-slate-400">F2</span>
+                <Minimize2 className="w-3.5 h-3.5 text-emerald-500" />
+                <span>Comprimir / Otimizar</span>
               </button>
+            )}
+
+            {canMutate && onDuplicateEntry && (
               <button
                 type="button"
                 onClick={() => {
-                  const target = floatingMenu.entry;
                   setFloatingMenu(null);
-                  onDeleteEntry(target);
+                  onDuplicateEntry(entry);
                 }}
-                className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 text-left"
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
               >
-                <span className="flex items-center gap-2.5">
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Excluir do HD</span>
-                </span>
-                <span className="text-[10px] opacity-70">Del</span>
+                <CopyPlus className="w-3.5 h-3.5 text-slate-400" />
+                <span>Fazer uma cópia</span>
               </button>
-            </>
-          )}
-        </div>
-      )}
+            )}
+
+            {canMutate && onCopyOrCutEntry && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFloatingMenu(null);
+                    onCopyOrCutEntry(entry, 'copy');
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                >
+                  <Copy className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Copiar para colar em outra pasta</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFloatingMenu(null);
+                    onCopyOrCutEntry(entry, 'cut');
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                >
+                  <Scissors className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Recortar</span>
+                </button>
+              </>
+            )}
+
+            {canMutate && onMoveSingleEntry && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onMoveSingleEntry(entry);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+              >
+                <FolderInput className="w-3.5 h-3.5 text-slate-400" />
+                <span>Mover para pasta...</span>
+              </button>
+            )}
+
+            {onZipEntry && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onZipEntry(entry);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+              >
+                <Archive className="w-3.5 h-3.5 text-slate-400" />
+                <span>Compactar em .ZIP</span>
+              </button>
+            )}
+
+            {entry.kind === 'file' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFloatingMenu(null);
+                    onToggleFavorite(entry);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                >
+                  <Star
+                    className={`w-3.5 h-3.5 ${
+                      favorites.has(entry.path)
+                        ? 'text-amber-500 fill-amber-500'
+                        : 'text-slate-400'
+                    }`}
+                  />
+                  <span>
+                    {favorites.has(entry.path)
+                      ? 'Remover dos favoritos'
+                      : 'Adicionar aos favoritos'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFloatingMenu(null);
+                    onDownloadEntry(entry);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                >
+                  <Download className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Baixar cópia</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFloatingMenu(null);
+                    onEncryptOrDecryptEntry(entry);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                >
+                  {ext === 'ldenc' ? (
+                    <>
+                      <Unlock className="w-3.5 h-3.5 text-emerald-500" />
+                      <span>Descriptografar (.ldenc)</span>
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-3.5 h-3.5 text-amber-500" />
+                      <span>Criptografar (AES-256)</span>
+                    </>
+                  )}
+                </button>
+              </>
+            )}
+
+            {canMutate && (
+              <>
+                <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFloatingMenu(null);
+                    onRenameEntry(entry);
+                  }}
+                  className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Pencil className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Renomear</span>
+                  </span>
+                  <span className="text-[10px] text-slate-400">F2</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFloatingMenu(null);
+                    onDeleteEntry(entry);
+                  }}
+                  className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 text-left"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Excluir do HD</span>
+                  </span>
+                  <span className="text-[10px] opacity-70">Del</span>
+                </button>
+              </>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Floating Workspace (Empty-Area) Right-Click Context Menu */}
       {floatingMenu?.kind === 'workspace' && (() => {

@@ -1,5 +1,6 @@
 import { memo, useState } from 'react';
 import {
+  Bookmark,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -30,6 +31,7 @@ import type {
   LocalEntry,
   PermissionMode,
   SidebarSection,
+  SmartFolder,
   WorkspaceRecord,
 } from '../types/files';
 import { StorageUsageChart } from './StorageUsageChart';
@@ -59,6 +61,10 @@ interface SidebarProps {
   onSelectSection: (section: SidebarSection) => void;
   onSelectFilter: (filter: FilterCategory) => void;
   onSelectTag: (tagId: string | null) => void;
+  smartFolders?: SmartFolder[];
+  activeSmartFolderId?: string | null;
+  onSelectSmartFolder?: (folder: SmartFolder) => void;
+  onDeleteSmartFolder?: (folderId: string) => void;
   onOpenStorageAnalyzer: () => void;
   onConnectFolder: () => void;
   onFallbackFolder: () => void;
@@ -90,6 +96,10 @@ export const Sidebar = memo(function Sidebar({
   onSelectSection,
   onSelectFilter,
   onSelectTag,
+  smartFolders = [],
+  activeSmartFolderId = null,
+  onSelectSmartFolder,
+  onDeleteSmartFolder,
   onOpenStorageAnalyzer,
   onConnectFolder,
   onFallbackFolder,
@@ -98,6 +108,7 @@ export const Sidebar = memo(function Sidebar({
   const [openWorkspaces, setOpenWorkspaces] = useState(true);
   const [openFilters, setOpenFilters] = useState(true);
   const [openTags, setOpenTags] = useState(true);
+  const [openSmartFolders, setOpenSmartFolders] = useState(true);
   const [openStorage, setOpenStorage] = useState(true);
 
   const navItems: {
@@ -591,6 +602,71 @@ export const Sidebar = memo(function Sidebar({
                         </span>
                       )}
                     </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Saved Smart Folders (Pastas Inteligentes) */}
+        {rootName && smartFolders.length > 0 && onSelectSmartFolder && (
+          <div>
+            <button
+              type="button"
+              onClick={() => setOpenSmartFolders((o) => !o)}
+              className="w-full flex items-center justify-between px-2.5 pb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+            >
+              <span className="flex items-center gap-1.5">
+                <Bookmark className="w-3 h-3" />
+                <span>Pastas Inteligentes ({smartFolders.length})</span>
+              </span>
+              {openSmartFolders ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+            </button>
+            {openSmartFolders && (
+              <div className="space-y-0.5">
+                {smartFolders.map((sf) => {
+                  const active = activeSmartFolderId === sf.id;
+                  return (
+                    <div
+                      key={sf.id}
+                      className={`group flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
+                        active
+                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectSmartFolder(sf);
+                          onCloseMobile();
+                        }}
+                        className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                        title={`Aplicar pasta inteligente "${sf.name}"`}
+                      >
+                        <Bookmark className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                        <span className="truncate">{sf.name}</span>
+                      </button>
+                      {onDeleteSmartFolder && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteSmartFolder(sf.id);
+                          }}
+                          className="p-0.5 rounded opacity-0 group-hover:opacity-100 text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-opacity"
+                          title="Remover pasta inteligente"
+                          aria-label={`Remover ${sf.name}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>

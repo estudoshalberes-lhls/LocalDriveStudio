@@ -75,6 +75,9 @@ export function classifyFile(
   if (TEXT_EXTENSIONS.has(ext)) {
     return { category: 'text', editorKind: 'text' };
   }
+  if (ext === 'zip') {
+    return { category: 'other', editorKind: 'zip' };
+  }
 
   return { category: 'other', editorKind: 'unsupported' };
 }
@@ -109,6 +112,7 @@ export function getCategoryLabel(category: FileCategory, extension?: string): st
       return 'Imagem';
     default:
       if (extension?.toLowerCase() === 'ldenc') return 'Cofre Criptografado';
+      if (extension?.toLowerCase() === 'zip') return 'Arquivo ZIP';
       return extension ? `Arquivo ${extension.toUpperCase()}` : 'Arquivo';
   }
 }
@@ -273,12 +277,14 @@ export function guessMimeType(fileName: string): string {
     jpg: 'image/jpeg',
     jpeg: 'image/jpeg',
     webp: 'image/webp',
+    avif: 'image/avif',
     gif: 'image/gif',
     svg: 'image/svg+xml',
     mp4: 'video/mp4',
     webm: 'video/webm',
     mp3: 'audio/mpeg',
     wav: 'audio/wav',
+    zip: 'application/zip',
     ldenc: 'application/octet-stream',
   };
   return map[ext] || 'application/octet-stream';

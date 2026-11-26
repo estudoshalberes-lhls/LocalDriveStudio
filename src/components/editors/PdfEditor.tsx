@@ -22,6 +22,7 @@ import {
   Columns2,
   Copy,
   Eraser,
+  FileCheck2,
   FilePlus,
   FilePlus2,
   FileText,
@@ -35,6 +36,7 @@ import {
   ListTree,
   Loader2,
   Maximize2,
+  Minimize2,
   MousePointer2,
   PanelLeft,
   PenTool,
@@ -59,6 +61,8 @@ import {
   downloadBlobAsFile,
   readEntryAsArrayBuffer,
 } from '../../services/fileSystem';
+import { optimizeFileOnServer } from '../../services/serverApi';
+import { formatBytes } from '../../utils/fileHelpers';
 import type { BaseEditorProps, EditorHandle } from './types';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -357,12 +361,16 @@ interface PdfPageSurfaceProps {
   addPageNumbers: boolean;
   isActive: boolean;
   selectedAnnId: string | null;
+  editingAnnId: string | null;
   drawColor: string;
   strokeWidth: number;
   defaultPoints: { width: number; height: number };
   registerNode: (idx: number, el: HTMLDivElement | null) => void;
   onActivatePage: (idx: number) => void;
   onSelectAnnotation: (pageIdx: number, annId: string | null) => void;
+  onStartInlineEdit: (pageIdx: number, annId: string) => void;
+  onFinishInlineEdit: () => void;
+  onUpdateTextAnnotation: (pageIdx: number, annId: string, text: string) => void;
   onAddAnnotationAtClick: (pageIdx: number, xPct: number, yPct: number) => void;
   onStartDragAnnotation: (
     pageIdx: number,
@@ -392,12 +400,16 @@ const PdfPageSurface = memo(function PdfPageSurface({
   addPageNumbers,
   isActive,
   selectedAnnId,
+  editingAnnId,
   drawColor,
   strokeWidth,
   defaultPoints,
   registerNode,
   onActivatePage,
   onSelectAnnotation,
+  onStartInlineEdit,
+  onFinishInlineEdit,
+  onUpdateTextAnnotation,
   onAddAnnotationAtClick,
   onStartDragAnnotation,
   onCommitStroke,
@@ -759,6 +771,8 @@ const PdfPageSurface = memo(function PdfPageSurface({
         {/* Interactive Annotations Layer */}
         {page.annotations.map((ann) => {
           const isSelected = ann.id === selectedAnnId && isActive;
+          const isEditingText =
+            ann.kind === 'text' && ann.id === editingAnnId && isActive;
           return (
             <div
               key={ann.id}
@@ -766,8 +780,14 @@ const PdfPageSurface = memo(function PdfPageSurface({
                 e.stopPropagation();
                 onSelectAnnotation(pageIdx, ann.id);
               }}
+              onDoubleClick={(e) => {
+                if (ann.kind === 'text') {
+                  e.stopPropagation();
+                  onStartInlineEdit(pageIdx, ann.id);
+                }
+              }}
               onPointerDown={(e) => {
-                if (tool !== 'select' || !wrapperRef.current) return;
+                if (isEditingText || tool !== 'select' || !wrapperRef.current) return;
                 e.stopPropagation();
                 onSelectAnnotation(pageIdx, ann.id);
                 onStartDragAnnotation(
@@ -792,23 +812,53 @@ const PdfPageSurface = memo(function PdfPageSurface({
                       : undefined,
                 border: ann.kind === 'rect' ? `2px solid ${ann.color}` : undefined,
               }}
-              className={`absolute cursor-move select-none ${
+              className={`absolute ${
+                isEditingText ? 'cursor-text' : 'cursor-move select-none'
+              } ${
                 isSelected
                   ? 'ring-2 ring-blue-500 ring-offset-1'
                   : 'hover:ring-1 hover:ring-blue-400/70'
               }`}
             >
-              {ann.kind === 'text' && (
-                <div
-                  style={{
-                    color: ann.color,
-                    fontSize: `${Math.max(10, ann.fontSize * zoom)}px`,
-                  }}
-                  className="font-sans whitespace-nowrap px-1 leading-tight"
-                >
-                  {ann.text || 'Texto'}
-                </div>
-              )}
+              {ann.kind === 'text' &&
+                (isEditingText ? (
+                  <textarea
+                    autoFocus
+                    rows={Math.max(1, ann.text.split('\n').length)}
+                    value={ann.text}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) =>
+                      onUpdateTextAnnotation(pageIdx, ann.id, e.target.value)
+                    }
+                    onBlur={onFinishInlineEdit}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Escape' || (e.key === 'Enter' && !e.shiftKey)) {
+                        e.preventDefault();
+                        onFinishInlineEdit();
+                      }
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    style={{
+                      color: ann.color,
+                      fontSize: `${Math.max(10, ann.fontSize * zoom)}px`,
+                    }}
+                    placeholder="Digite sua anotação..."
+                    className="font-sans leading-tight bg-white/90 px-1.5 py-0.5 rounded-xs border border-blue-500 outline-none resize-none min-w-[140px]"
+                  />
+                ) : (
+                  <div
+                    style={{
+                      color: ann.color,
+                      fontSize: `${Math.max(10, ann.fontSize * zoom)}px`,
+                    }}
+                    title="Clique duas vezes para editar o texto"
+                    className="font-sans whitespace-pre px-1 leading-tight"
+                  >
+                    {ann.text || 'Texto'}
+                  </div>
+                ))}
 
               {ann.kind !== 'text' && isSelected && (
                 <div
@@ -838,7 +888,7 @@ const PdfPageSurface = memo(function PdfPageSurface({
 
 export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
   function PdfEditor(
-    { entry, onDirtyChange, onError, onSaveCompanionFile },
+    { entry, onDirtyChange, onError, onSaveCompanionFile, onActivePdfToolChange },
     ref
   ) {
     const [loading, setLoading] = useState(true);
@@ -859,6 +909,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const [strokeWidth, setStrokeWidth] = useState(2.4);
     const [fontSize, setFontSize] = useState(14);
     const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
+    const [editingAnnId, setEditingAnnId] = useState<string | null>(null);
     const [basePagePoints, setBasePagePoints] = useState<{
       width: number;
       height: number;
@@ -925,6 +976,16 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
       null
     );
     const [printing, setPrinting] = useState(false);
+
+    // Stamp & Signature Pad + PDF Optimization
+    const [showSignModal, setShowSignModal] = useState(false);
+    const [signPlacement, setSignPlacement] = useState<'bottom-right' | 'bottom-left' | 'center'>('bottom-right');
+    const [signColor, setSignColor] = useState('#1d4ed8');
+    const [signStrokes, setSignStrokes] = useState<{ x: number; y: number }[][]>([]);
+    const signCanvasRef = useRef<HTMLCanvasElement>(null);
+    const signDrawingRef = useRef(false);
+    const [optimizingPdf, setOptimizingPdf] = useState(false);
+    const [optimizeBanner, setOptimizeBanner] = useState<string | null>(null);
 
     // Drag-to-reorder thumbnail state
     const [draggedThumbIdx, setDraggedThumbIdx] = useState<number | null>(null);
@@ -1433,13 +1494,19 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 borderWidth: 2,
               });
             } else if (ann.kind === 'text' && ann.text.trim()) {
-              const textY = height - ann.yPct * height - ann.fontSize;
-              copiedPage.drawText(toWinAnsiSafe(ann.text), {
-                x,
-                y: Math.max(8, textY),
-                size: ann.fontSize,
-                font,
-                color,
+              const lines = ann.text.split('\n');
+              const lineHeight = ann.fontSize * 1.25;
+              const startY = height - ann.yPct * height - ann.fontSize;
+              lines.forEach((line, lineIdx) => {
+                const safeLine = toWinAnsiSafe(line);
+                if (!safeLine) return;
+                copiedPage.drawText(safeLine, {
+                  x,
+                  y: Math.max(8, startY - lineIdx * lineHeight),
+                  size: ann.fontSize,
+                  font,
+                  color,
+                });
               });
             }
           }
@@ -1455,6 +1522,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 end: { x: p1.xPct * width, y: height - p1.yPct * height },
                 thickness: stroke.width,
                 color: strokeColor,
+                opacity: 1,
               });
             }
           }
@@ -1572,14 +1640,26 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
       }
     };
 
+    useEffect(() => {
+      onActivePdfToolChange?.(readerMode === 'browser' ? 'browser' : tool);
+    }, [onActivePdfToolChange, readerMode, tool]);
+
     useImperativeHandle(
       ref,
       () => ({
         async getPayload() {
           return await buildPdfBytesForPages(pages);
         },
+        setPdfTool(nextTool) {
+          setSelectionPopover(null);
+          setEditingAnnId(null);
+          if (readerMode === 'browser') {
+            setReaderMode('acrobat');
+          }
+          setTool(nextTool);
+        },
       }),
-      [buildPdfBytesForPages, pages]
+      [buildPdfBytesForPages, pages, readerMode]
     );
 
     const renderPageToPngBlob = useCallback(
@@ -1729,6 +1809,144 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
         setExtracting(false);
       }
     };
+
+    const redrawSignCanvas = useCallback(
+      (strokesList: { x: number; y: number }[][], strokeHex: string) => {
+        const canvas = signCanvasRef.current;
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = strokeHex;
+        for (const stroke of strokesList) {
+          if (stroke.length < 2) continue;
+          ctx.beginPath();
+          ctx.moveTo(stroke[0].x, stroke[0].y);
+          for (let i = 1; i < stroke.length; i++) {
+            ctx.lineTo(stroke[i].x, stroke[i].y);
+          }
+          ctx.stroke();
+        }
+      },
+      []
+    );
+
+    useEffect(() => {
+      if (showSignModal) {
+        redrawSignCanvas(signStrokes, signColor);
+      }
+    }, [redrawSignCanvas, showSignModal, signColor, signStrokes]);
+
+    const applyQuickStamp = useCallback(
+      (label: string, colorHex: string) => {
+        const pos =
+          signPlacement === 'bottom-right'
+            ? { xPct: 0.64, yPct: 0.84 }
+            : signPlacement === 'bottom-left'
+              ? { xPct: 0.08, yPct: 0.84 }
+              : { xPct: 0.36, yPct: 0.44 };
+        const stampText = `${label} · ${new Date().toLocaleDateString('pt-BR')}`;
+        const rectId = `stamp-rect-${Date.now()}`;
+        const textId = `stamp-txt-${Date.now() + 1}`;
+        mutateActivePage((p) => ({
+          ...p,
+          annotations: [
+            ...p.annotations,
+            {
+              id: rectId,
+              kind: 'rect',
+              xPct: pos.xPct,
+              yPct: pos.yPct,
+              wPct: 0.28,
+              hPct: 0.065,
+              text: '',
+              color: colorHex,
+              fontSize: 12,
+            },
+            {
+              id: textId,
+              kind: 'text',
+              xPct: pos.xPct + 0.015,
+              yPct: pos.yPct + 0.016,
+              wPct: 0.25,
+              hPct: 0.04,
+              text: stampText,
+              color: colorHex,
+              fontSize: 12,
+            },
+          ],
+        }));
+        setShowSignModal(false);
+      },
+      [mutateActivePage, signPlacement]
+    );
+
+    const applyDrawnSignature = useCallback(() => {
+      const canvas = signCanvasRef.current;
+      if (!canvas || signStrokes.length === 0) return;
+      const box =
+        signPlacement === 'bottom-right'
+          ? { x: 0.62, y: 0.82, w: 0.30, h: 0.11 }
+          : signPlacement === 'bottom-left'
+            ? { x: 0.08, y: 0.82, w: 0.30, h: 0.11 }
+            : { x: 0.35, y: 0.44, w: 0.30, h: 0.11 };
+      const converted: PdfStroke[] = signStrokes
+        .filter((s) => s.length >= 2)
+        .map((pts, idx) => ({
+          id: `sig-${Date.now()}-${idx}`,
+          color: signColor,
+          width: 2.2,
+          points: pts.map((pt) => ({
+            xPct: box.x + (pt.x / canvas.width) * box.w,
+            yPct: box.y + (pt.y / canvas.height) * box.h,
+          })),
+        }));
+      if (converted.length === 0) return;
+      mutateActivePage((p) => ({
+        ...p,
+        strokes: [...p.strokes, ...converted],
+      }));
+      setSignStrokes([]);
+      setShowSignModal(false);
+    }, [mutateActivePage, signColor, signPlacement, signStrokes]);
+
+    const handleOptimizePdf = useCallback(async () => {
+      if (optimizingPdf) return;
+      setOptimizingPdf(true);
+      setOptimizeBanner(null);
+      try {
+        const bytes = isDirtyLocal
+          ? await buildPdfBytesForPages(pages)
+          : sourcesRef.current[0];
+        if (!bytes) throw new Error('PDF não carregado.');
+        const res = await optimizeFileOnServer({
+          file: new Blob([bytes.slice()], { type: 'application/pdf' }),
+          fileName: entry.name,
+        });
+        if (onSaveCompanionFile) {
+          await onSaveCompanionFile(res.fileName, res.blob, res.mimeType);
+        } else {
+          downloadBlobAsFile(res.blob, res.fileName, res.mimeType);
+        }
+        const savedBytes = Math.max(0, res.originalSize - res.optimizedSize);
+        const pct =
+          res.originalSize > 0
+            ? Math.round((savedBytes / res.originalSize) * 100)
+            : 0;
+        setOptimizeBanner(
+          `PDF otimizado salvo como "${res.fileName}" (${formatBytes(res.originalSize)} → ${formatBytes(res.optimizedSize)}${pct > 0 ? `, -${pct}%` : ''}).`
+        );
+      } catch (err) {
+        setOptimizeBanner(
+          err instanceof Error ? err.message : 'Falha ao otimizar PDF.'
+        );
+      } finally {
+        setOptimizingPdf(false);
+      }
+    }, [buildPdfBytesForPages, entry.name, isDirtyLocal, onSaveCompanionFile, optimizingPdf, pages]);
 
     const handleExportActivePagePng = async () => {
       if (!activePage || exportingPng) return;
@@ -2141,9 +2359,35 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
       (pageIdx: number, annId: string | null) => {
         setActivePageIdx(pageIdx);
         setSelectedAnnId(annId);
+        if (!annId) setEditingAnnId(null);
         if (annId) setSelectionPopover(null);
       },
       []
+    );
+
+    const handleStartInlineEdit = useCallback(
+      (pageIdx: number, annId: string) => {
+        setActivePageIdx(pageIdx);
+        setSelectedAnnId(annId);
+        setEditingAnnId(annId);
+      },
+      []
+    );
+
+    const handleFinishInlineEdit = useCallback(() => {
+      setEditingAnnId(null);
+    }, []);
+
+    const handleUpdateTextAnnotation = useCallback(
+      (pageIdx: number, annId: string, text: string) => {
+        mutatePageAt(pageIdx, (p) => ({
+          ...p,
+          annotations: p.annotations.map((a) =>
+            a.id === annId ? { ...a, text } : a
+          ),
+        }));
+      },
+      [mutatePageAt]
     );
 
     const handleAddAnnotationAtClick = useCallback(
@@ -2205,6 +2449,9 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
         }));
         setActivePageIdx(pageIdx);
         setSelectedAnnId(newAnn.id);
+        if (newAnn.kind === 'text') {
+          setEditingAnnId(newAnn.id);
+        }
         setTool('select');
       },
       [fontSize, highlightColor, mutatePageAt, rectColor, textColor, tool]
@@ -2505,19 +2752,58 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 <button
                   type="button"
                   onClick={() => {
-                    setTool('text');
+                    setTool((prev) => (prev === 'text' ? 'select' : 'text'));
                     setSelectionPopover(null);
                   }}
-                  className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     tool === 'text'
                       ? 'bg-blue-600 text-white'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
-                  title="Inserir caixa de texto na página"
+                  title="Inserir anotação de texto clicando sobre a página"
                 >
                   <Type className="w-3.5 h-3.5" />
-                  <span className="hidden xl:inline">Texto</span>
+                  <span>Texto</span>
                 </button>
+
+                {tool === 'text' && (
+                  <div className="inline-flex items-center gap-1.5 ml-0.5 px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 text-xs">
+                    {['#1d4ed8', '#0f172a', '#dc2626', '#059669'].map((sw) => (
+                      <button
+                        key={sw}
+                        type="button"
+                        onClick={() => setTextColor(sw)}
+                        style={{ backgroundColor: sw }}
+                        className={`w-3.5 h-3.5 rounded-full shrink-0 ${
+                          textColor.toLowerCase() === sw
+                            ? 'ring-2 ring-offset-1 ring-blue-600 dark:ring-blue-400'
+                            : ''
+                        }`}
+                        aria-label={`Cor do texto ${sw}`}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      value={textColor}
+                      onChange={(e) => setTextColor(e.target.value)}
+                      className="w-5 h-5 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
+                      title="Cor personalizada do texto"
+                    />
+                    <input
+                      type="number"
+                      min={8}
+                      max={48}
+                      value={fontSize}
+                      onChange={(e) => setFontSize(Number(e.target.value) || 14)}
+                      className="w-12 px-1 py-0.5 text-[11px] rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 tabular-nums"
+                      title="Tamanho da fonte (pt)"
+                      aria-label="Tamanho da fonte"
+                    />
+                    <span className="hidden 2xl:inline text-[11px] text-blue-700 dark:text-blue-300 whitespace-nowrap">
+                      Clique na página
+                    </span>
+                  </div>
+                )}
 
                 <button
                   type="button"
@@ -2555,28 +2841,42 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 <button
                   type="button"
                   onClick={() => {
-                    setTool('draw');
+                    setTool((prev) => (prev === 'draw' ? 'select' : 'draw'));
                     setSelectionPopover(null);
                   }}
-                  className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     tool === 'draw'
                       ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
-                  title="Assinar ou desenhar à mão livre"
+                  title="Desenhar à mão livre diretamente sobre o PDF"
                 >
                   <PenTool className="w-3.5 h-3.5" />
-                  <span className="hidden lg:inline">Assinar</span>
+                  <span>Desenhar</span>
                 </button>
 
                 {tool === 'draw' && (
-                  <div className="inline-flex items-center gap-1.5 ml-0.5 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-xs">
+                  <div className="inline-flex items-center gap-1.5 ml-0.5 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs">
+                    {['#0f172a', '#1d4ed8', '#dc2626', '#059669'].map((sw) => (
+                      <button
+                        key={sw}
+                        type="button"
+                        onClick={() => setDrawColor(sw)}
+                        style={{ backgroundColor: sw }}
+                        className={`w-3.5 h-3.5 rounded-full shrink-0 ${
+                          drawColor.toLowerCase() === sw
+                            ? 'ring-2 ring-offset-1 ring-slate-900 dark:ring-white'
+                            : ''
+                        }`}
+                        aria-label={`Cor da caneta ${sw}`}
+                      />
+                    ))}
                     <input
                       type="color"
                       value={drawColor}
                       onChange={(e) => setDrawColor(e.target.value)}
                       className="w-5 h-5 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
-                      title="Cor da caneta"
+                      title="Cor personalizada da caneta"
                     />
                     <input
                       type="range"
@@ -2692,6 +2992,35 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   title="Marca d'água e numeração de páginas"
                 >
                   <Stamp className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowSignModal(true)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors ${
+                    showSignModal
+                      ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                  title="Assinar ou aplicar carimbo rápido na página atual"
+                >
+                  <FileCheck2 className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">Assinar</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={optimizingPdf}
+                  onClick={() => void handleOptimizePdf()}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
+                  title="Comprimir / otimizar tamanho do PDF no servidor"
+                >
+                  {optimizingPdf ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Minimize2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  )}
+                  <span className="hidden xl:inline">Otimizar</span>
                 </button>
 
                 <button
@@ -2853,6 +3182,20 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
             </div>
           )}
         </div>
+
+        {optimizeBanner && (
+          <div className="flex items-center justify-between gap-2 px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/50 border-b border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-200 shrink-0">
+            <span>{optimizeBanner}</span>
+            <button
+              type="button"
+              onClick={() => setOptimizeBanner(null)}
+              className="p-0.5 text-emerald-700 dark:text-emerald-300 hover:opacity-75"
+              aria-label="Fechar aviso"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Native Browser PDF Reader View */}
         {readerMode === 'browser' ? (
@@ -3262,12 +3605,16 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                         addPageNumbers={addPageNumbers}
                         isActive
                         selectedAnnId={selectedAnnId}
+                        editingAnnId={editingAnnId}
                         drawColor={drawColor}
                         strokeWidth={strokeWidth}
                         defaultPoints={basePagePoints}
                         registerNode={registerPageNode}
                         onActivatePage={setActivePageIdx}
                         onSelectAnnotation={handleSelectAnnotation}
+                        onStartInlineEdit={handleStartInlineEdit}
+                        onFinishInlineEdit={handleFinishInlineEdit}
+                        onUpdateTextAnnotation={handleUpdateTextAnnotation}
                         onAddAnnotationAtClick={handleAddAnnotationAtClick}
                         onStartDragAnnotation={handleStartDragAnnotation}
                         onCommitStroke={handleCommitStroke}
@@ -3297,12 +3644,16 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                           addPageNumbers={addPageNumbers}
                           isActive={idx === activePageIdx}
                           selectedAnnId={selectedAnnId}
+                          editingAnnId={editingAnnId}
                           drawColor={drawColor}
                           strokeWidth={strokeWidth}
                           defaultPoints={basePagePoints}
                           registerNode={registerPageNode}
                           onActivatePage={setActivePageIdx}
                           onSelectAnnotation={handleSelectAnnotation}
+                          onStartInlineEdit={handleStartInlineEdit}
+                          onFinishInlineEdit={handleFinishInlineEdit}
+                          onUpdateTextAnnotation={handleUpdateTextAnnotation}
                           onAddAnnotationAtClick={handleAddAnnotationAtClick}
                           onStartDragAnnotation={handleStartDragAnnotation}
                           onCommitStroke={handleCommitStroke}
@@ -3763,6 +4114,170 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
             >
               <X className="w-3 h-3" />
             </button>
+          </div>
+        )}
+
+        {/* Stamp & Signature Pad Modal */}
+        {showSignModal && (
+          <div
+            className="fixed inset-0 z-60 flex items-center justify-center bg-slate-950/55 p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Assinar ou carimbar página"
+          >
+            <div className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
+              <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Assinar e carimbar página {activePageIdx + 1}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Carimbos e assinaturas são incorporados em vetor ao salvar o PDF
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSignModal(false)}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">
+                    Posição na página:
+                  </span>
+                  <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
+                    {(
+                      [
+                        ['bottom-right', 'Inferior dir.'],
+                        ['bottom-left', 'Inferior esq.'],
+                        ['center', 'Centro'],
+                      ] as const
+                    ).map(([pos, label]) => (
+                      <button
+                        key={pos}
+                        type="button"
+                        onClick={() => setSignPlacement(pos)}
+                        className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                          signPlacement === pos
+                            ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Quick stamps */}
+                <div className="space-y-2">
+                  <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Carimbos rápidos (clique para inserir)
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { label: 'APROVADO', color: '#059669' },
+                      { label: 'CONFIDENCIAL', color: '#dc2626' },
+                      { label: 'REVISADO', color: '#2563eb' },
+                      { label: 'RASCUNHO', color: '#d97706' },
+                      { label: 'PAGO', color: '#0f766e' },
+                    ].map((st) => (
+                      <button
+                        key={st.label}
+                        type="button"
+                        onClick={() => applyQuickStamp(st.label, st.color)}
+                        style={{ borderColor: st.color, color: st.color }}
+                        className="px-3 py-1.5 text-xs font-bold tracking-wide rounded-lg border-2 hover:opacity-80 transition-opacity"
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Drawn Signature Pad */}
+                <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Desenhar assinatura à mão livre
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {['#0f172a', '#1d4ed8', '#b91c1c'].map((hex) => (
+                        <button
+                          key={hex}
+                          type="button"
+                          onClick={() => setSignColor(hex)}
+                          style={{ backgroundColor: hex }}
+                          className={`w-4 h-4 rounded-full border-2 ${
+                            signColor === hex
+                              ? 'border-blue-500 scale-115'
+                              : 'border-white dark:border-slate-700'
+                          }`}
+                          aria-label={`Cor da tinta ${hex}`}
+                        />
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setSignStrokes([])}
+                        className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 underline ml-1"
+                      >
+                        Limpar
+                      </button>
+                    </div>
+                  </div>
+                  <canvas
+                    ref={signCanvasRef}
+                    width={460}
+                    height={140}
+                    onPointerDown={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const x = ((e.clientX - rect.left) / rect.width) * e.currentTarget.width;
+                      const y = ((e.clientY - rect.top) / rect.height) * e.currentTarget.height;
+                      signDrawingRef.current = true;
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      setSignStrokes((prev) => [...prev, [{ x, y }]]);
+                    }}
+                    onPointerMove={(e) => {
+                      if (!signDrawingRef.current) return;
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const x = ((e.clientX - rect.left) / rect.width) * e.currentTarget.width;
+                      const y = ((e.clientY - rect.top) / rect.height) * e.currentTarget.height;
+                      setSignStrokes((prev) => {
+                        if (prev.length === 0) return prev;
+                        const last = prev[prev.length - 1];
+                        return [...prev.slice(0, -1), [...last, { x, y }]];
+                      });
+                    }}
+                    onPointerUp={() => {
+                      signDrawingRef.current = false;
+                    }}
+                    className="w-full h-36 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 cursor-crosshair touch-none"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowSignModal(false)}
+                    className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={signStrokes.length === 0}
+                    onClick={applyDrawnSignature}
+                    className="px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white"
+                  >
+                    Inserir assinatura na página
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         )}
       </div>

@@ -1,0 +1,375 @@
+import type { ConversionOption, ServerCapabilities } from '../types/files';
+
+let cachedCapabilities: ServerCapabilities | null = null;
+let capabilitiesPromise: Promise<ServerCapabilities | null> | null = null;
+
+export async function fetchServerCapabilities(
+  force = false
+): Promise<ServerCapabilities | null> {
+  if (!force && cachedCapabilities) return cachedCapabilities;
+  if (!force && capabilitiesPromise) return capabilitiesPromise;
+
+  capabilitiesPromise = fetch('/api/capabilities')
+    .then(async (res) => {
+      if (!res.ok) return null;
+      const data = (await res.json()) as ServerCapabilities;
+      cachedCapabilities = data;
+      return data;
+    })
+    .catch(() => null)
+    .finally(() => {
+      capabilitiesPromise = null;
+    });
+
+  return capabilitiesPromise;
+}
+
+export function getAvailableConversionsForExt(
+  rawExt: string,
+  caps: ServerCapabilities | null
+): ConversionOption[] {
+  const ext = rawExt.toLowerCase().replace(/^\./, '');
+  const list: ConversionOption[] = [];
+
+  // Native Node.js converters (always available)
+  if (ext === 'md' || ext === 'markdown') {
+    list.push({ ext: 'html', label: 'HTML (.html)' });
+    list.push({ ext: 'txt', label: 'Texto (.txt)' });
+  } else if (ext === 'html' || ext === 'htm') {
+    list.push({ ext: 'md', label: 'Markdown (.md)' });
+    list.push({ ext: 'txt', label: 'Texto (.txt)' });
+  } else if (ext === 'csv') {
+    list.push({ ext: 'xlsx', label: 'Excel (.xlsx)' });
+    list.push({ ext: 'json', label: 'JSON (.json)' });
+  } else if (ext === 'json') {
+    list.push({ ext: 'csv', label: 'CSV (.csv)' });
+    list.push({ ext: 'xlsx', label: 'Excel (.xlsx)' });
+  } else if (ext === 'xlsx' || ext === 'xls' || ext === 'ods') {
+    list.push({ ext: 'csv', label: 'CSV (.csv)' });
+    list.push({ ext: 'json', label: 'JSON (.json)' });
+    list.push({ ext: 'html', label: 'HTML (.html)' });
+  } else if (ext === 'docx') {
+    list.push({ ext: 'html', label: 'HTML (.html)' });
+    list.push({ ext: 'md', label: 'Markdown (.md)' });
+    list.push({ ext: 'txt', label: 'Texto (.txt)' });
+  }
+
+  // Native Sharp image conversions
+  const imageExts = ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'tiff'];
+  if ((caps?.sharp ?? true) && imageExts.includes(ext)) {
+    const targets: { ext: string; label: string }[] = [
+      { ext: 'webp', label: 'WebP (.webp)' },
+      { ext: 'jpg', label: 'JPEG (.jpg)' },
+      { ext: 'png', label: 'PNG (.png)' },
+      { ext: 'avif', label: 'AVIF (.avif)' },
+    ];
+    for (const t of targets) {
+      if (t.ext !== ext && !(ext === 'jpeg' && t.ext === 'jpg')) {
+        list.push(t);
+      }
+    }
+  }
+
+  // Optional LibreOffice / Pandoc host converters
+  if (
+    caps &&
+    (caps.libreoffice || caps.pandoc) &&
+    ['docx', 'doc', 'odt', 'rtf', 'xlsx', 'xls', 'ods', 'txt', 'html'].includes(ext)
+  ) {
+    if (caps.libreoffice && ext !== 'pdf') {
+      list.push({ ext: 'pdf', label: 'PDF (.pdf)' });
+    }
+    if (
+      (caps.libreoffice || caps.pandoc) &&
+      ext !== 'docx' &&
+      ['doc', 'odt', 'rtf', 'html', 'txt'].includes(ext)
+    ) {
+      list.push({ ext: 'docx', label: 'Word (.docx)' });
+    }
+    if ((caps.libreoffice || caps.pandoc) && ext !== 'html') {
+      list.push({ ext: 'html', label: 'HTML (.html)' });
+    }
+    if ((caps.libreoffice || caps.pandoc) && ext !== 'txt') {
+      list.push({ ext: 'txt', label: 'Texto (.txt)' });
+    }
+  }
+
+  // Optional FFmpeg host converters
+  if (
+    caps?.ffmpeg &&
+    ['mp4', 'webm', 'mov', 'avi', 'mkv', 'mp3', 'wav', 'm4a', 'ogg', 'flac'].includes(ext)
+  ) {
+    const mediaTargets = ['mp4', 'webm', 'mov', 'avi', 'mkv'].includes(ext)
+      ? ['mp4', 'webm', 'mp3', 'wav']
+      : ['mp3', 'wav'];
+    for (const t of mediaTargets) {
+      if (t !== ext) {
+        list.push({ ext: t, label: `${t.toUpperCase()} (.${t})` });
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+  return list.filter((item) => {
+    if (seen.has(item.ext)) return false;
+    seen.add(item.ext);
+    return true;
+  });
+}
+
+export function isOptimizableExtension(rawExt: string): boolean {
+  const ext = rawExt.toLowerCase().replace(/^\./, '');
+  return ['png', 'jpg', 'jpeg', 'webp', 'avif', 'pdf'].includes(ext);
+}
+
+function parseFilenameFromDisposition(
+  headerValue: string | null,
+  fallback: string
+): string {
+  if (!headerValue) return fallback;
+  const utf8Match = headerValue.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1]);
+    } catch {
+      // ignore
+    }
+  }
+  const plainMatch = headerValue.match(/filename="?([^";]+)"?/i);
+  return plainMatch?.[1] || fallback;
+}
+
+export interface ServerConvertJobParams {
+  file: Blob;
+  fileName: string;
+  targetFormat: string;
+  quality?: number;
+  maxWidth?: number;
+  maxHeight?: number;
+  signal?: AbortSignal;
+  onProgress?: (progress: number, detail?: string) => void;
+}
+
+export interface ServerConvertResult {
+  blob: Blob;
+  fileName: string;
+  mimeType: string;
+}
+
+/**
+ * Streams file via multipart/form-data to the async job queue, tracks real SSE progress,
+ * supports cancellation, and downloads the binary output stream.
+ */
+export async function runServerConvertJob({
+  file,
+  fileName,
+  targetFormat,
+  quality,
+  maxWidth,
+  maxHeight,
+  signal,
+  onProgress,
+}: ServerConvertJobParams): Promise<ServerConvertResult> {
+  if (file.size > 50 * 1024 * 1024) {
+    throw new Error('Arquivo excede o limite de 50 MB para conversão no servidor.');
+  }
+
+  onProgress?.(10, 'Enviando arquivo...');
+
+  const formData = new FormData();
+  formData.append('file', file, fileName);
+  formData.append('targetFormat', targetFormat);
+  if (typeof quality === 'number') formData.append('quality', String(quality));
+  if (typeof maxWidth === 'number' && maxWidth > 0) {
+    formData.append('maxWidth', String(maxWidth));
+  }
+  if (typeof maxHeight === 'number' && maxHeight > 0) {
+    formData.append('maxHeight', String(maxHeight));
+  }
+
+  const createRes = await fetch('/api/jobs/convert', {
+    method: 'POST',
+    body: formData,
+    signal,
+  });
+
+  if (!createRes.ok) {
+    const errPayload = (await createRes.json().catch(() => ({}))) as {
+      error?: string;
+    };
+    throw new Error(
+      errPayload.error || `Erro HTTP ${createRes.status} ao iniciar conversão.`
+    );
+  }
+
+  const { jobId } = (await createRes.json()) as { jobId: string };
+  if (!jobId) {
+    throw new Error('Servidor não retornou identificador do trabalho.');
+  }
+
+  onProgress?.(20, 'Na fila do servidor...');
+
+  // Wait for completion via Server-Sent Events (SSE)
+  await new Promise<void>((resolve, reject) => {
+    const source = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+    let settled = false;
+
+    const cleanup = () => {
+      source.close();
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      void fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+        method: 'POST',
+      }).catch(() => {});
+      reject(new DOMException('Operação cancelada pelo usuário.', 'AbortError'));
+    };
+
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    source.onmessage = (evt) => {
+      if (settled) return;
+      try {
+        const msg = JSON.parse(evt.data) as {
+          status: 'queued' | 'running' | 'done' | 'error' | 'cancelled';
+          progress?: number;
+          detail?: string;
+          error?: string;
+        };
+        if (typeof msg.progress === 'number') {
+          onProgress?.(msg.progress, msg.detail);
+        }
+        if (msg.status === 'done') {
+          settled = true;
+          cleanup();
+          resolve();
+        } else if (msg.status === 'cancelled') {
+          settled = true;
+          cleanup();
+          reject(new DOMException('Conversão cancelada.', 'AbortError'));
+        } else if (msg.status === 'error') {
+          settled = true;
+          cleanup();
+          reject(new Error(msg.error || 'Falha durante a conversão no servidor.'));
+        }
+      } catch {
+        // Ignore malformed heartbeat
+      }
+    };
+
+    source.onerror = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Conexão de progresso interrompida com o servidor.'));
+    };
+  });
+
+  onProgress?.(92, 'Baixando resultado...');
+
+  const dlRes = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/download`, {
+    signal,
+  });
+  if (!dlRes.ok) {
+    const errPayload = (await dlRes.json().catch(() => ({}))) as {
+      error?: string;
+    };
+    throw new Error(
+      errPayload.error || `Erro HTTP ${dlRes.status} ao baixar arquivo convertido.`
+    );
+  }
+
+  const outBlob = await dlRes.blob();
+  const baseName = fileName.replace(/\.[^.]+$/, '') || 'arquivo';
+  const outName = parseFilenameFromDisposition(
+    dlRes.headers.get('Content-Disposition'),
+    `${baseName}.${targetFormat}`
+  );
+  const outMime =
+    dlRes.headers.get('Content-Type') || outBlob.type || 'application/octet-stream';
+
+  onProgress?.(100, 'Concluído');
+  return { blob: outBlob, fileName: outName, mimeType: outMime };
+}
+
+export interface OptimizeFileParams {
+  file: Blob;
+  fileName: string;
+  quality?: number;
+  maxWidth?: number;
+  maxHeight?: number;
+  targetFormat?: string;
+  signal?: AbortSignal;
+}
+
+export interface OptimizeFileResult {
+  blob: Blob;
+  fileName: string;
+  mimeType: string;
+  originalSize: number;
+  optimizedSize: number;
+}
+
+export async function optimizeFileOnServer({
+  file,
+  fileName,
+  quality = 80,
+  maxWidth,
+  maxHeight,
+  targetFormat,
+  signal,
+}: OptimizeFileParams): Promise<OptimizeFileResult> {
+  const formData = new FormData();
+  formData.append('file', file, fileName);
+  formData.append('quality', String(quality));
+  if (typeof maxWidth === 'number' && maxWidth > 0) {
+    formData.append('maxWidth', String(maxWidth));
+  }
+  if (typeof maxHeight === 'number' && maxHeight > 0) {
+    formData.append('maxHeight', String(maxHeight));
+  }
+  if (targetFormat) {
+    formData.append('targetFormat', targetFormat);
+  }
+
+  const res = await fetch('/api/optimize', {
+    method: 'POST',
+    body: formData,
+    signal,
+  });
+
+  if (!res.ok) {
+    const errPayload = (await res.json().catch(() => ({}))) as {
+      error?: string;
+    };
+    throw new Error(
+      errPayload.error || `Erro HTTP ${res.status} ao otimizar arquivo.`
+    );
+  }
+
+  const blob = await res.blob();
+  const outName = parseFilenameFromDisposition(
+    res.headers.get('Content-Disposition'),
+    fileName
+  );
+  const mimeType =
+    res.headers.get('Content-Type') || blob.type || 'application/octet-stream';
+  const originalSize = Number(res.headers.get('X-Original-Size')) || file.size;
+  const optimizedSize = Number(res.headers.get('X-Optimized-Size')) || blob.size;
+
+  return {
+    blob,
+    fileName: outName,
+    mimeType,
+    originalSize,
+    optimizedSize,
+  };
+}

@@ -40,6 +40,7 @@ export type EditorKind =
   | 'pdf'
   | 'text'
   | 'media'
+  | 'zip'
   | 'unsupported';
 
 export type NewFileType = 'txt' | 'md' | 'csv' | 'xlsx' | 'docx';
@@ -178,6 +179,28 @@ export interface FileAnnotationMeta {
   updatedAt: number;
 }
 
+export type FileActivityType =
+  | 'created'
+  | 'renamed'
+  | 'modified'
+  | 'moved'
+  | 'copied'
+  | 'restored'
+  | 'tagged'
+  | 'note'
+  | 'favorited'
+  | 'converted'
+  | 'optimized'
+  | 'encrypted'
+  | 'decrypted';
+
+export interface FileActivityEvent {
+  id: string;
+  type: FileActivityType;
+  timestamp: number;
+  detail?: string;
+}
+
 export interface DuplicateGroup {
   hash: string;
   size: number;
@@ -227,4 +250,75 @@ export interface CachedFileHashRecord {
   fullHash?: string;
   updatedAt: number;
 }
+
+export interface NavLocation {
+  section: SidebarSection;
+  path: string;
+  filter: FilterCategory;
+  tagId: string | null;
+}
+
+export interface ExplorerTab {
+  id: string;
+  title?: string;
+  section: SidebarSection;
+  path: string;
+  filter: FilterCategory;
+  tagId: string | null;
+  history: NavLocation[];
+  historyIdx: number;
+}
+
+export type SizeFilterRange = 'any' | 'small' | 'medium' | 'large' | 'huge';
+export type DateFilterRange = 'any' | 'today' | 'week' | 'month' | 'year';
+export type TagMatchMode = 'all' | 'any';
+
+export interface AdvancedFilterState {
+  sizeRange: SizeFilterRange;
+  dateRange: DateFilterRange;
+  extension: string;
+  tagIds: string[];
+  tagMatchMode?: TagMatchMode;
+}
+
+export interface SmartFolder {
+  id: string;
+  name: string;
+  query: string;
+  category: FilterCategory;
+  filters: AdvancedFilterState;
+  createdAt: number;
+}
+
+export type BackgroundTaskStatus =
+  | 'queued'
+  | 'running'
+  | 'done'
+  | 'error'
+  | 'cancelled';
+
+export interface BackgroundTask {
+  id: string;
+  title: string;
+  detail?: string;
+  progress: number; // 0 - 100
+  status: BackgroundTaskStatus;
+  cancellable?: boolean;
+  createdAt: number;
+}
+
+export interface ServerCapabilities {
+  nodeConverters: boolean;
+  sharp?: boolean;
+  libreoffice: boolean;
+  pandoc: boolean;
+  ffmpeg: boolean;
+  builtInFormats: { from: string[]; to: string }[];
+}
+
+export interface ConversionOption {
+  ext: string;
+  label: string;
+}
+
 

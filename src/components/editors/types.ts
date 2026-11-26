@@ -1,8 +1,12 @@
 import type { LocalEntry } from '../../types/files';
 
+export type PdfQuickTool = 'select' | 'text' | 'draw';
+
 export interface EditorHandle {
   /** Generates the real binary or text payload to write directly to disk or download */
   getPayload: () => Promise<Blob | Uint8Array | string>;
+  /** Switches active PDF annotation tool (and leaves native browser reader mode if active) */
+  setPdfTool?: (tool: PdfQuickTool) => void;
 }
 
 export interface BaseEditorProps {
@@ -14,4 +18,5 @@ export interface BaseEditorProps {
     data: Blob | Uint8Array,
     mimeType: string
   ) => Promise<void>;
+  onActivePdfToolChange?: (tool: string) => void;
 }

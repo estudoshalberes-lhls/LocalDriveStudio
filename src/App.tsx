@@ -1,5 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Undo2 } from 'lucide-react';
+import {
+  BatchImageModal,
+  type BatchImageOptions,
+} from './components/BatchImageModal';
 import { BatchRenameModal } from './components/BatchRenameModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { DetailsPanel } from './components/DetailsPanel';
@@ -13,6 +17,8 @@ import { EditorModal } from './components/editors/EditorModal';
 import { FileExplorer } from './components/FileExplorer';
 import { OfflineIndicator } from './components/PWAControls';
 import { Sidebar } from './components/Sidebar';
+import { SplitPaneExplorer } from './components/SplitPaneExplorer';
+import { TaskCenter } from './components/TaskCenter';
 import { ToastContainer } from './components/ToastContainer';
 import { TopBar } from './components/TopBar';
 import { VaultCryptoModal } from './components/VaultCryptoModal';
@@ -48,6 +54,11 @@ import {
   type FileTemplateKind,
 } from './services/fileSystem';
 import {
+  fetchServerCapabilities,
+  optimizeFileOnServer,
+  runServerConvertJob,
+} from './services/serverApi';
+import {
   DEFAULT_TAGS,
   loadActiveWorkspaceId,
   loadCustomTags,
@@ -55,6 +66,8 @@ import {
   loadPreferences,
   loadRecents,
   loadRootDirectoryHandle,
+  loadSmartFolders,
+  loadWorkspaceActivity,
   loadWorkspaceAnnotations,
   loadWorkspaces,
   removeWorkspace,
@@ -64,23 +77,33 @@ import {
   savePreferences,
   saveRecents,
   saveRootDirectoryHandle,
+  saveSmartFolders,
+  saveWorkspaceActivity,
   saveWorkspaceAnnotations,
   upsertWorkspace,
 } from './services/storage';
 import type {
+  AdvancedFilterState,
+  BackgroundTask,
   ContentSearchHit,
+  ExplorerTab,
   ExtendedFileSystemDirectoryHandle,
   FallbackTree,
+  FileActivityEvent,
+  FileActivityType,
   FileAnnotationMeta,
   FileTag,
   FilterCategory,
   ListDensity,
   LocalEntry,
+  NavLocation,
   NewFileType,
   PermissionMode,
   RecentFileMeta,
   SearchMode,
+  ServerCapabilities,
   SidebarSection,
+  SmartFolder,
   SortDirection,
   SortField,
   ThemeMode,
@@ -90,7 +113,13 @@ import type {
   ViewMode,
   WorkspaceRecord,
 } from './types/files';
-import { classifyFile, getExtension, guessMimeType } from './utils/fileHelpers';
+import {
+  classifyFile,
+  formatBytes,
+  getExtension,
+  guessMimeType,
+  isImageExtension,
+} from './utils/fileHelpers';
 
 const FileCompareModal = lazy(() =>
   import('./components/FileCompareModal').then((m) => ({
@@ -114,12 +143,20 @@ const NEW_FILE_LABELS: Record<
   txt: { title: 'Novo arquivo de texto', placeholder: 'notas' },
 };
 
-interface NavLocation {
-  section: SidebarSection;
-  path: string;
-  filter: FilterCategory;
-  tagId: string | null;
-}
+const DEFAULT_ADVANCED_FILTERS: AdvancedFilterState = {
+  sizeRange: 'any',
+  dateRange: 'any',
+  extension: '',
+  tagIds: [],
+  tagMatchMode: 'all',
+};
+
+const INITIAL_NAV_LOCATION: NavLocation = {
+  section: 'drive',
+  path: '',
+  filter: 'all',
+  tagId: null,
+};
 
 export default function App() {
   // Preferences & UI state
@@ -171,27 +208,143 @@ export default function App() {
   const contentSearchRef = useRef<ContentSearchController | null>(null);
 
   // Back / Forward navigation history stack
-  const navHistoryRef = useRef<NavLocation[]>([
-    { section: 'drive', path: '', filter: 'all', tagId: null },
-  ]);
+  const navHistoryRef = useRef<NavLocation[]>([{ ...INITIAL_NAV_LOCATION }]);
   const navIdxRef = useRef(0);
   const pendingStepTargetRef = useRef<NavLocation | null>(null);
   const [hasHistoryBack, setHasHistoryBack] = useState(false);
   const [hasHistoryForward, setHasHistoryForward] = useState(false);
+  const [navHistoryState, setNavHistoryState] = useState<NavLocation[]>([
+    { ...INITIAL_NAV_LOCATION },
+  ]);
+  const [navHistoryIdxState, setNavHistoryIdxState] = useState(0);
+
+  // Folder Tabs, Split View, Smart Folders, Server Capabilities & Background Task Center
+  const [tabs, setTabs] = useState<ExplorerTab[]>([
+    {
+      id: 'tab-1',
+      title: 'Raiz',
+      path: '',
+      section: 'drive',
+      filter: 'all',
+      tagId: null,
+      history: [{ ...INITIAL_NAV_LOCATION }],
+      historyIdx: 0,
+    },
+  ]);
+  const [activeTabId, setActiveTabId] = useState('tab-1');
+  const [splitViewOpen, setSplitViewOpen] = useState(false);
+  const [splitPanePath, setSplitPanePath] = useState('');
+  const [splitRefreshSignal, setSplitRefreshSignal] = useState(0);
+  const [advancedFilters, setAdvancedFilters] = useState<AdvancedFilterState>(
+    DEFAULT_ADVANCED_FILTERS
+  );
+  const [smartFolders, setSmartFolders] = useState<SmartFolder[]>([]);
+  const [activeSmartFolderId, setActiveSmartFolderId] = useState<string | null>(
+    null
+  );
+  const [serverCaps, setServerCaps] = useState<ServerCapabilities | null>(null);
+  const [tasks, setTasks] = useState<BackgroundTask[]>([]);
+  const taskAbortMapRef = useRef<Map<string, AbortController>>(new Map());
+  const [openHistoryOnMount, setOpenHistoryOnMount] = useState(false);
+  const [batchImageEntries, setBatchImageEntries] = useState<LocalEntry[]>([]);
+
+  const createTask = useCallback((title: string, cancellable = true) => {
+    const id = `task-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const controller = new AbortController();
+    if (cancellable) {
+      taskAbortMapRef.current.set(id, controller);
+    }
+    setTasks((prev) => [
+      {
+        id,
+        title,
+        status: 'running',
+        progress: 0,
+        cancellable,
+        createdAt: Date.now(),
+      },
+      ...prev.slice(0, 14),
+    ]);
+    return { taskId: id, signal: controller.signal };
+  }, []);
+
+  const updateTask = useCallback(
+    (taskId: string, patch: Partial<BackgroundTask>) => {
+      if (
+        patch.status &&
+        (patch.status === 'done' ||
+          patch.status === 'error' ||
+          patch.status === 'cancelled')
+      ) {
+        taskAbortMapRef.current.delete(taskId);
+      }
+      setTasks((prev) =>
+        prev.map((t) => (t.id === taskId ? { ...t, ...patch } : t))
+      );
+    },
+    []
+  );
+
+  const handleCancelTask = useCallback((taskId: string) => {
+    const controller = taskAbortMapRef.current.get(taskId);
+    if (controller) {
+      controller.abort();
+      taskAbortMapRef.current.delete(taskId);
+    }
+    setTasks((prev) =>
+      prev.map((t) =>
+        t.id === taskId
+          ? {
+              ...t,
+              status: 'cancelled',
+              detail: 'Cancelado pelo usuário',
+            }
+          : t
+      )
+    );
+  }, []);
+
+  const handleDismissTask = useCallback((taskId: string) => {
+    taskAbortMapRef.current.delete(taskId);
+    setTasks((prev) => prev.filter((t) => t.id !== taskId));
+  }, []);
+
+  const handleClearFinishedTasks = useCallback(() => {
+    setTasks((prev) =>
+      prev.filter((t) => t.status === 'running' || t.status === 'queued')
+    );
+  }, []);
 
   const syncNavFlags = useCallback(() => {
     setHasHistoryBack(navIdxRef.current > 0);
     setHasHistoryForward(navIdxRef.current < navHistoryRef.current.length - 1);
+    setNavHistoryState([...navHistoryRef.current]);
+    setNavHistoryIdxState(navIdxRef.current);
   }, []);
 
   const resetNavHistory = useCallback(() => {
-    navHistoryRef.current = [
-      { section: 'drive', path: '', filter: 'all', tagId: null },
-    ];
+    const initial = [{ ...INITIAL_NAV_LOCATION }];
+    navHistoryRef.current = initial;
     navIdxRef.current = 0;
     pendingStepTargetRef.current = null;
     setHasHistoryBack(false);
     setHasHistoryForward(false);
+    setNavHistoryState(initial);
+    setNavHistoryIdxState(0);
+    setTabs([
+      {
+        id: 'tab-1',
+        title: 'Raiz',
+        path: '',
+        section: 'drive',
+        filter: 'all',
+        tagId: null,
+        history: initial,
+        historyIdx: 0,
+      },
+    ]);
+    setActiveTabId('tab-1');
+    setSplitPanePath('');
   }, []);
 
   // Multi-selection & Details Panel
@@ -211,6 +364,65 @@ export default function App() {
   const [annotationsMap, setAnnotationsMap] = useState<
     Record<string, FileAnnotationMeta>
   >({});
+  const [activityMap, setActivityMap] = useState<
+    Record<string, FileActivityEvent[]>
+  >({});
+  const workspaceKeyRef = useRef<string>('default');
+
+  const recordFileActivity = useCallback(
+    (entryPath: string, type: FileActivityType, detail?: string) => {
+      if (!entryPath) return;
+      const event: FileActivityEvent = {
+        id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type,
+        timestamp: Date.now(),
+        detail,
+      };
+      const wsKey = workspaceKeyRef.current;
+      setActivityMap((prev) => {
+        const current = prev[entryPath] ?? [];
+        const nextMap: Record<string, FileActivityEvent[]> = {
+          ...prev,
+          [entryPath]: [event, ...current].slice(0, 60),
+        };
+        void saveWorkspaceActivity(wsKey, nextMap);
+        return nextMap;
+      });
+    },
+    []
+  );
+
+  const remapActivityPaths = useCallback(
+    (remaps: { oldPath: string; newPath: string; isDir: boolean }[]) => {
+      if (remaps.length === 0) return;
+      const wsKey = workspaceKeyRef.current;
+      setActivityMap((prev) => {
+        let changed = false;
+        const next: Record<string, FileActivityEvent[]> = {};
+        for (const [path, events] of Object.entries(prev)) {
+          let mapped = path;
+          for (const m of remaps) {
+            if (mapped === m.oldPath) {
+              mapped = m.newPath;
+              break;
+            }
+            if (m.isDir && mapped.startsWith(`${m.oldPath}/`)) {
+              mapped = `${m.newPath}/${mapped.slice(m.oldPath.length + 1)}`;
+              break;
+            }
+          }
+          if (mapped !== path) changed = true;
+          next[mapped] = next[mapped] ? [...events, ...next[mapped]] : events;
+        }
+        if (changed) {
+          void saveWorkspaceActivity(wsKey, next);
+          return next;
+        }
+        return prev;
+      });
+    },
+    []
+  );
 
   // Active editor & dialogs
   const [openEntry, setOpenEntry] = useState<LocalEntry | null>(null);
@@ -276,6 +488,28 @@ export default function App() {
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
+
+  const handleClearFileActivity = useCallback(
+    (entryPath: string) => {
+      const wsKey = workspaceKeyRef.current;
+      const hadEvents = Boolean(activityMap[entryPath]?.length);
+      setActivityMap((prev) => {
+        if (!prev[entryPath]) return prev;
+        const next = { ...prev };
+        delete next[entryPath];
+        void saveWorkspaceActivity(wsKey, next);
+        return next;
+      });
+      if (hadEvents) {
+        addToast({
+          type: 'info',
+          title: 'Histórico de atividades limpo',
+          description: `Os registros de "${entryPath.split('/').pop() || entryPath}" foram removidos.`,
+        });
+      }
+    },
+    [activityMap, addToast]
+  );
 
   const refreshTrashItems = useCallback(
     async (handle: ExtendedFileSystemDirectoryHandle | null) => {
@@ -485,6 +719,7 @@ export default function App() {
         savedActiveId,
         legacyHandle,
         savedTags,
+        savedSmartFolders,
       ] = await Promise.all([
         loadPreferences(),
         loadFavorites(),
@@ -493,6 +728,7 @@ export default function App() {
         loadActiveWorkspaceId(),
         loadRootDirectoryHandle(),
         loadCustomTags(),
+        loadSmartFolders(),
       ]);
 
       if (cancelled) return;
@@ -505,6 +741,11 @@ export default function App() {
       setFavorites(savedFavs);
       setRecents(savedRecents);
       setCustomTags(savedTags);
+      setSmartFolders(savedSmartFolders);
+
+      void fetchServerCapabilities().then((caps) => {
+        if (!cancelled && caps) setServerCaps(caps);
+      });
 
       let wsList = savedWorkspaces;
       if (wsList.length === 0 && legacyHandle) {
@@ -890,6 +1131,13 @@ export default function App() {
           void refreshRecursiveIndex(rootHandle);
 
           if (imported.length > 0) {
+            for (const imp of imported) {
+              recordFileActivity(
+                imp.path,
+                'created',
+                `Importado (${formatBytes(imp.size)})`
+              );
+            }
             addToast({
               type: 'success',
               title:
@@ -957,6 +1205,11 @@ export default function App() {
         setIndexedEntries(nextAll);
         for (const entry of addedEntries) {
           void contentSearchRef.current?.reindexSingleEntry(entry);
+          recordFileActivity(
+            entry.path,
+            'created',
+            `Adicionado à sessão (${formatBytes(entry.size)})`
+          );
         }
         addToast({
           type: 'info',
@@ -971,6 +1224,7 @@ export default function App() {
       fallbackTree,
       loadDirectoryContents,
       permissionMode,
+      recordFileActivity,
       refreshRecursiveIndex,
       rootHandle,
     ]
@@ -1181,22 +1435,32 @@ export default function App() {
   );
 
   // Toggle favorite
-  const handleToggleFavorite = useCallback((entry: LocalEntry) => {
-    setFavorites((prev) => {
-      const exists = prev.includes(entry.path);
-      const next = exists
-        ? prev.filter((p) => p !== entry.path)
-        : [entry.path, ...prev];
-      void saveFavorites(next);
-      return next;
-    });
-  }, []);
+  const handleToggleFavorite = useCallback(
+    (entry: LocalEntry) => {
+      const existed = favorites.includes(entry.path);
+      setFavorites((prev) => {
+        const exists = prev.includes(entry.path);
+        const next = exists
+          ? prev.filter((p) => p !== entry.path)
+          : [entry.path, ...prev];
+        void saveFavorites(next);
+        return next;
+      });
+      recordFileActivity(
+        entry.path,
+        'favorited',
+        existed ? 'Removido dos favoritos' : 'Adicionado aos favoritos'
+      );
+    },
+    [favorites, recordFileActivity]
+  );
 
   // Create new folder in active directory
   const handleCreateFolder = async (folderName: string) => {
     if (!rootHandle || permissionMode !== 'granted') return;
     const targetDir = await resolveDirectoryByPath(rootHandle, currentPath);
-    await createFolderInDirectory(targetDir, currentPath, folderName);
+    const created = await createFolderInDirectory(targetDir, currentPath, folderName);
+    recordFileActivity(created.path, 'created', 'Pasta criada no HD local');
     setCreatingFolder(false);
     await loadDirectoryContents(currentPath);
     void refreshRecursiveIndex(rootHandle);
@@ -1217,6 +1481,11 @@ export default function App() {
       rawName,
       creatingFileType,
       creatingFileTemplate
+    );
+    recordFileActivity(
+      created.path,
+      'created',
+      `Arquivo .${creatingFileType.toUpperCase()} criado no HD`
     );
     setCreatingFileType(null);
     setCreatingFileTemplate('blank');
@@ -1239,6 +1508,11 @@ export default function App() {
       currentPath,
       projectName
     );
+    recordFileActivity(
+      created.path,
+      'created',
+      'Projeto estruturado criado no HD'
+    );
     setCreatingProject(false);
     await loadDirectoryContents(created.path);
     void refreshRecursiveIndex(rootHandle);
@@ -1254,6 +1528,8 @@ export default function App() {
   const handleRenameEntry = async (newName: string) => {
     if (!rootHandle || !renamingEntry) return;
     const oldName = renamingEntry.name;
+    const oldPath = renamingEntry.path;
+    const isDir = renamingEntry.kind === 'directory';
     const parentDir = await resolveDirectoryByPath(
       rootHandle,
       renamingEntry.parentPath
@@ -1262,6 +1538,12 @@ export default function App() {
       parentDir,
       renamingEntry,
       newName
+    );
+    remapActivityPaths([{ oldPath, newPath: updated.path, isDir }]);
+    recordFileActivity(
+      updated.path,
+      'renamed',
+      `De "${oldName}" para "${updated.name}"`
     );
     setRenamingEntry(null);
     if (focusedEntryPath === renamingEntry.path) {
@@ -1370,6 +1652,16 @@ export default function App() {
         return;
       }
 
+      const trackInTasks = entriesToProcess.length >= 2;
+      const taskCtx = trackInTasks
+        ? createTask(
+            operation === 'copy'
+              ? `Copiando ${entriesToProcess.length} itens`
+              : `Movendo ${entriesToProcess.length} itens`,
+            true
+          )
+        : null;
+
       let succeeded = 0;
       let firstError: string | null = null;
       const movedRemaps: { oldPath: string; newPath: string; isDir: boolean }[] =
@@ -1377,8 +1669,16 @@ export default function App() {
       const movedUndoItems: { entry: LocalEntry; originalParentPath: string }[] =
         [];
 
-      for (const entry of entriesToProcess) {
+      for (let i = 0; i < entriesToProcess.length; i++) {
+        if (taskCtx?.signal.aborted) break;
+        const entry = entriesToProcess[i];
         setTransferringPath(entry.path);
+        if (taskCtx) {
+          updateTask(taskCtx.taskId, {
+            progress: Math.round((i / entriesToProcess.length) * 100),
+            detail: entry.name,
+          });
+        }
         try {
           const resultEntry = await moveOrCopyEntryToDirectory(
             rootHandle,
@@ -1397,6 +1697,12 @@ export default function App() {
               entry: resultEntry,
               originalParentPath: entry.parentPath,
             });
+          } else if (operation === 'copy') {
+            recordFileActivity(
+              resultEntry.path,
+              'copied',
+              `Copiado de "${entry.name}"`
+            );
           }
         } catch (err) {
           if (!firstError) {
@@ -1409,7 +1715,29 @@ export default function App() {
       }
       setTransferringPath(null);
 
+      if (taskCtx && !taskCtx.signal.aborted) {
+        updateTask(taskCtx.taskId, {
+          status: succeeded > 0 ? 'done' : 'error',
+          progress: 100,
+          detail:
+            succeeded > 0
+              ? `${succeeded}/${entriesToProcess.length} concluído(s)`
+              : firstError || 'Falha na transferência',
+        });
+      }
+
+      const destinationLabel = targetDirPath || rootHandle.name;
+
       if (movedRemaps.length > 0) {
+        remapActivityPaths(movedRemaps);
+        for (const m of movedRemaps) {
+          recordFileActivity(
+            m.newPath,
+            'moved',
+            `Movido para "${destinationLabel}"`
+          );
+        }
+
         const remapPath = (p: string): string => {
           for (const m of movedRemaps) {
             if (p === m.oldPath) return m.newPath;
@@ -1450,9 +1778,9 @@ export default function App() {
 
       setSelectedPaths(new Set());
       await loadDirectoryContents(currentPath);
+      setSplitRefreshSignal((n) => n + 1);
       void refreshRecursiveIndex(rootHandle);
 
-      const destinationLabel = targetDirPath || rootHandle.name;
       if (succeeded > 0) {
         addToast({
           type: firstError ? 'warning' : 'success',
@@ -1481,12 +1809,16 @@ export default function App() {
     },
     [
       addToast,
+      createTask,
       currentPath,
       loadDirectoryContents,
       permissionMode,
       pushUndo,
+      recordFileActivity,
       refreshRecursiveIndex,
+      remapActivityPaths,
       rootHandle,
+      updateTask,
     ]
   );
 
@@ -1591,8 +1923,13 @@ export default function App() {
           : prev
       );
       void contentSearchRef.current?.reindexSingleEntry(patched);
+      recordFileActivity(
+        entry.path,
+        'modified',
+        `${formatBytes(meta.size)} salvos no HD`
+      );
     },
-    []
+    [recordFileActivity]
   );
 
   const favoritesSet = useMemo(() => new Set(favorites), [favorites]);
@@ -1639,7 +1976,16 @@ export default function App() {
     };
   }, [currentEntries, indexedEntries]);
 
-  // Compute displayed entries based on section, filter, search (name vs content), and sort
+  const hasAdvancedFilters = useMemo(
+    () =>
+      advancedFilters.sizeRange !== 'any' ||
+      advancedFilters.dateRange !== 'any' ||
+      advancedFilters.extension.trim().length > 0 ||
+      advancedFilters.tagIds.length > 0,
+    [advancedFilters]
+  );
+
+  // Compute displayed entries based on section, filter, advanced filters, search (name vs content), and sort
   const displayedEntries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     let list: LocalEntry[] = [];
@@ -1652,7 +1998,7 @@ export default function App() {
       list = favorites
         .map((path) => indexedByPath.get(path))
         .filter((e): e is LocalEntry => Boolean(e));
-    } else if (q || activeFilter !== 'all') {
+    } else if (q || activeFilter !== 'all' || hasAdvancedFilters) {
       const pool = indexedEntries.length > 0 ? indexedEntries : currentEntries;
       list = pool;
     } else {
@@ -1667,7 +2013,10 @@ export default function App() {
 
     if (activeTagId) {
       const pool =
-        activeSection === 'drive' && !q && activeFilter === 'all'
+        activeSection === 'drive' &&
+        !q &&
+        activeFilter === 'all' &&
+        !hasAdvancedFilters
           ? indexedEntries.length > 0
             ? indexedEntries
             : currentEntries
@@ -1675,6 +2024,66 @@ export default function App() {
       list = pool.filter((e) =>
         annotationsMap[e.path]?.tags?.includes(activeTagId)
       );
+    }
+
+    // Combinable advanced filters
+    if (hasAdvancedFilters) {
+      if (advancedFilters.sizeRange !== 'any') {
+        const MB = 1024 * 1024;
+        list = list.filter((e) => {
+          if (e.kind !== 'file') return false;
+          switch (advancedFilters.sizeRange) {
+            case 'small':
+              return e.size < MB;
+            case 'medium':
+              return e.size >= MB && e.size < 10 * MB;
+            case 'large':
+              return e.size >= 10 * MB && e.size < 100 * MB;
+            case 'huge':
+              return e.size >= 100 * MB;
+            default:
+              return true;
+          }
+        });
+      }
+
+      if (advancedFilters.dateRange !== 'any') {
+        const now = Date.now();
+        const DAY = 24 * 60 * 60 * 1000;
+        const maxAge =
+          advancedFilters.dateRange === 'today'
+            ? DAY
+            : advancedFilters.dateRange === 'week'
+              ? 7 * DAY
+              : advancedFilters.dateRange === 'month'
+                ? 30 * DAY
+                : 365 * DAY;
+        list = list.filter((e) => e.lastModified > 0 && now - e.lastModified <= maxAge);
+      }
+
+      if (advancedFilters.extension.trim()) {
+        const exts = advancedFilters.extension
+          .split(/[\s,;]+/)
+          .map((s) => s.trim().replace(/^\./, '').toLowerCase())
+          .filter(Boolean);
+        if (exts.length > 0) {
+          list = list.filter(
+            (e) =>
+              e.kind === 'file' &&
+              exts.includes(e.extension.toLowerCase())
+          );
+        }
+      }
+
+      if (advancedFilters.tagIds.length > 0) {
+        const matchAllTags = (advancedFilters.tagMatchMode ?? 'all') === 'all';
+        list = list.filter((e) => {
+          const entryTags = annotationsMap[e.path]?.tags ?? [];
+          return matchAllTags
+            ? advancedFilters.tagIds.every((id) => entryTags.includes(id))
+            : advancedFilters.tagIds.some((id) => entryTags.includes(id));
+        });
+      }
     }
 
     if (q) {
@@ -1723,10 +2132,12 @@ export default function App() {
     activeFilter,
     activeSection,
     activeTagId,
+    advancedFilters,
     annotationsMap,
     contentHitMap,
     currentEntries,
     favorites,
+    hasAdvancedFilters,
     indexedByPath,
     indexedEntries,
     recents,
@@ -1803,6 +2214,11 @@ export default function App() {
   const handleBatchDownloadZip = async () => {
     if (selectedEntries.length === 0 || exportingZip) return;
     setExportingZip(true);
+    const { taskId } = createTask(
+      `Compactando ${selectedEntries.length} ${selectedEntries.length === 1 ? 'item' : 'itens'} em .ZIP`,
+      false
+    );
+    updateTask(taskId, { progress: 25, detail: 'Lendo arquivos selecionados...' });
     try {
       const zipBlob = await createZipFromEntries(
         rootHandle,
@@ -1813,6 +2229,11 @@ export default function App() {
         selectedEntries.length === 1
           ? `${selectedEntries[0].name}.zip`
           : `LocalDrive_${selectedEntries.length}_itens.zip`;
+      updateTask(taskId, {
+        status: 'done',
+        progress: 100,
+        detail: `${baseName} (${formatBytes(zipBlob.size)})`,
+      });
       downloadBlobAsFile(zipBlob, baseName, 'application/zip');
       addToast({
         type: 'success',
@@ -1820,10 +2241,12 @@ export default function App() {
         description: `${selectedEntries.length} ${selectedEntries.length === 1 ? 'item compactado' : 'itens compactados'} com sucesso.`,
       });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro de leitura.';
+      updateTask(taskId, { status: 'error', detail: msg });
       addToast({
         type: 'error',
         title: 'Erro ao compactar arquivos em .ZIP',
-        description: err instanceof Error ? err.message : 'Erro de leitura.',
+        description: msg,
       });
     } finally {
       setExportingZip(false);
@@ -1942,6 +2365,7 @@ export default function App() {
       if (!rootHandle) return;
       try {
         const restored = await restoreTrashEntry(rootHandle, item);
+        recordFileActivity(restored.path, 'restored', 'Restaurado da Lixeira');
         await refreshTrashItems(rootHandle);
         await loadDirectoryContents(currentPathRef.current);
         void refreshRecursiveIndex(rootHandle);
@@ -1959,7 +2383,14 @@ export default function App() {
         });
       }
     },
-    [addToast, loadDirectoryContents, refreshRecursiveIndex, refreshTrashItems, rootHandle]
+    [
+      addToast,
+      loadDirectoryContents,
+      recordFileActivity,
+      refreshRecursiveIndex,
+      refreshTrashItems,
+      rootHandle,
+    ]
   );
 
   const handlePermanentDeleteTrashItem = useCallback(
@@ -2064,12 +2495,16 @@ export default function App() {
 
   const rootName = rootHandle?.name ?? fallbackTree?.rootName ?? null;
   const workspaceKey = activeWorkspaceId || fallbackTree?.rootName || 'default';
+  workspaceKeyRef.current = workspaceKey;
 
-  // Hydrate per-workspace tags & local notes whenever workspaceKey changes
+  // Hydrate per-workspace tags, local notes & activity history whenever workspaceKey changes
   useEffect(() => {
     let cancelled = false;
     void loadWorkspaceAnnotations(workspaceKey).then((map) => {
       if (!cancelled) setAnnotationsMap(map);
+    });
+    void loadWorkspaceActivity(workspaceKey).then((map) => {
+      if (!cancelled) setActivityMap(map);
     });
     return () => {
       cancelled = true;
@@ -2078,6 +2513,10 @@ export default function App() {
 
   const handleToggleTagOnEntry = useCallback(
     (entryPath: string, tagId: string) => {
+      const tagLabel =
+        customTags.find((t) => t.id === tagId)?.name ?? 'Etiqueta';
+      const alreadyHas =
+        annotationsMap[entryPath]?.tags?.includes(tagId) ?? false;
       setAnnotationsMap((prev) => {
         const curr = prev[entryPath] ?? {
           tags: [],
@@ -2095,8 +2534,15 @@ export default function App() {
         void saveWorkspaceAnnotations(workspaceKey, nextMap);
         return nextMap;
       });
+      recordFileActivity(
+        entryPath,
+        'tagged',
+        alreadyHas
+          ? `Etiqueta "${tagLabel}" removida`
+          : `Etiqueta "${tagLabel}" adicionada`
+      );
     },
-    [workspaceKey]
+    [annotationsMap, customTags, recordFileActivity, workspaceKey]
   );
 
   const handleCreateCustomTag = useCallback((name: string, color: string) => {
@@ -2127,8 +2573,13 @@ export default function App() {
         void saveWorkspaceAnnotations(workspaceKey, nextMap);
         return nextMap;
       });
+      recordFileActivity(
+        entryPath,
+        'note',
+        note.trim() ? 'Nota local atualizada' : 'Nota local removida'
+      );
     },
-    [workspaceKey]
+    [recordFileActivity, workspaceKey]
   );
 
   // Count how many indexed items have each tag
@@ -2182,7 +2633,13 @@ export default function App() {
           fileName,
           data
         );
+        recordFileActivity(
+          created.path,
+          'created',
+          `Gerado em "${targetParentPath || rootHandle.name}"`
+        );
         await loadDirectoryContents(currentPath);
+        setSplitRefreshSignal((n) => n + 1);
         void refreshRecursiveIndex(rootHandle);
         addToast({
           type: 'success',
@@ -2204,10 +2661,469 @@ export default function App() {
       loadDirectoryContents,
       openEntry?.parentPath,
       permissionMode,
+      recordFileActivity,
       refreshRecursiveIndex,
       rootHandle,
     ]
   );
+
+  // Selected PDFs & Images checks for batch actions
+  const selectedPdfEntries = useMemo(
+    () =>
+      selectedEntries.filter(
+        (e) => e.kind === 'file' && e.extension.toLowerCase() === 'pdf'
+      ),
+    [selectedEntries]
+  );
+
+  const selectedImageEntries = useMemo(
+    () =>
+      selectedEntries.filter(
+        (e) => e.kind === 'file' && isImageExtension(e.extension)
+      ),
+    [selectedEntries]
+  );
+
+  // Extract ZIP files into a new subfolder on connected local HD
+  const handleExtractZipFiles = useCallback(
+    async (
+      archiveName: string,
+      items: { relativePath: string; data: Uint8Array }[],
+      parentPathOverride?: string
+    ) => {
+      if (!rootHandle || permissionMode !== 'granted') {
+        addToast({
+          type: 'warning',
+          title: 'Extração direta requer pasta local conectada',
+          description: 'Conecte uma pasta local com permissão de gravação para extrair direto no HD.',
+        });
+        return;
+      }
+      if (items.length === 0) return;
+
+      const folderBase =
+        archiveName
+          .replace(/\.zip$/i, '')
+          .replace(/[<>:"/\\|?*]+/g, '_')
+          .trim() || 'Extraido_ZIP';
+      const targetParentPath =
+        parentPathOverride !== undefined ? parentPathOverride : currentPath;
+      const { taskId, signal } = createTask(`Extraindo ${archiveName}`, true);
+
+      try {
+        const parentDir = await resolveDirectoryByPath(
+          rootHandle,
+          targetParentPath
+        );
+        const destDir = await parentDir.getDirectoryHandle(folderBase, {
+          create: true,
+        });
+
+        let extracted = 0;
+        for (let i = 0; i < items.length; i++) {
+          if (signal.aborted) break;
+          const item = items[i];
+          const rawSegments = item.relativePath
+            .replace(/\\/g, '/')
+            .split('/')
+            .filter((seg) => seg && seg !== '.' && seg !== '..');
+          if (rawSegments.length === 0) continue;
+
+          const fileName = rawSegments.pop()!;
+          let dirHandle = destDir;
+          for (const seg of rawSegments) {
+            dirHandle = await dirHandle.getDirectoryHandle(seg, {
+              create: true,
+            });
+          }
+
+          const fileHandle = await dirHandle.getFileHandle(fileName, {
+            create: true,
+          });
+          const writable = await fileHandle.createWritable();
+          const copy = new Uint8Array(item.data.byteLength);
+          copy.set(item.data);
+          await writable.write(copy);
+          await writable.close();
+
+          extracted += 1;
+          updateTask(taskId, {
+            progress: Math.round(((i + 1) / items.length) * 100),
+            detail: `${extracted}/${items.length}: ${fileName}`,
+          });
+        }
+
+        await loadDirectoryContents(currentPath);
+        setSplitRefreshSignal((n) => n + 1);
+        void refreshRecursiveIndex(rootHandle);
+
+        if (!signal.aborted) {
+          updateTask(taskId, {
+            status: 'done',
+            progress: 100,
+            detail: `${extracted} arquivo(s) em "${folderBase}"`,
+          });
+          addToast({
+            type: 'success',
+            title: 'Arquivo ZIP extraído no HD',
+            description: `${extracted} arquivo(s) salvo(s) na pasta "${folderBase}".`,
+          });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao extrair ZIP.';
+        updateTask(taskId, { status: 'error', detail: msg });
+        addToast({
+          type: 'error',
+          title: 'Falha ao extrair arquivo ZIP',
+          description: msg,
+        });
+      }
+    },
+    [
+      addToast,
+      createTask,
+      currentPath,
+      loadDirectoryContents,
+      permissionMode,
+      refreshRecursiveIndex,
+      rootHandle,
+      updateTask,
+    ]
+  );
+
+  const handleExtractZipEntry = useCallback(
+    async (entry: LocalEntry) => {
+      try {
+        const file = await readEntryFile(entry);
+        const JSZip = (await import('jszip')).default;
+        const zip = await JSZip.loadAsync(await file.arrayBuffer());
+        const items: { relativePath: string; data: Uint8Array }[] = [];
+        for (const [relPath, zObj] of Object.entries(zip.files)) {
+          if (zObj.dir) continue;
+          const data = await zObj.async('uint8array');
+          items.push({ relativePath: relPath, data });
+        }
+        await handleExtractZipFiles(entry.name, items, entry.parentPath);
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: 'Não foi possível ler o arquivo ZIP',
+          description:
+            err instanceof Error ? err.message : 'Arquivo corrompido ou inválido.',
+        });
+      }
+    },
+    [addToast, handleExtractZipFiles]
+  );
+
+  // Server-side conversion via streaming multipart job + SSE progress
+  const handleConvertEntry = useCallback(
+    async (entry: LocalEntry, targetExt: string) => {
+      const { taskId, signal } = createTask(
+        `Convertendo ${entry.name} → .${targetExt.toUpperCase()}`,
+        true
+      );
+      try {
+        const file = await readEntryFile(entry);
+        const result = await runServerConvertJob({
+          file,
+          fileName: entry.name,
+          targetFormat: targetExt,
+          signal,
+          onProgress: (progress, stage) => {
+            updateTask(taskId, { progress, detail: stage });
+          },
+        });
+        await handleSaveCompanionFile(
+          result.fileName,
+          result.blob,
+          result.mimeType,
+          entry.parentPath
+        );
+        recordFileActivity(
+          entry.path,
+          'converted',
+          `Convertido para .${targetExt.toUpperCase()} (${result.fileName})`
+        );
+        updateTask(taskId, {
+          status: 'done',
+          progress: 100,
+          detail: result.fileName,
+        });
+      } catch (err) {
+        if (signal.aborted) return;
+        const msg =
+          err instanceof Error ? err.message : 'Erro durante a conversão.';
+        updateTask(taskId, { status: 'error', detail: msg });
+        addToast({
+          type: 'error',
+          title: 'Falha ao converter arquivo',
+          description: msg,
+        });
+      }
+    },
+    [addToast, createTask, handleSaveCompanionFile, recordFileActivity, updateTask]
+  );
+
+  // Server-side image / PDF compression & optimization
+  const handleOptimizeEntry = useCallback(
+    async (entry: LocalEntry) => {
+      const { taskId, signal } = createTask(`Otimizando ${entry.name}`, true);
+      updateTask(taskId, { progress: 30, detail: 'Comprimindo no servidor...' });
+      try {
+        const file = await readEntryFile(entry);
+        const result = await optimizeFileOnServer({
+          file,
+          fileName: entry.name,
+          quality: 82,
+          signal,
+        });
+        await handleSaveCompanionFile(
+          result.fileName,
+          result.blob,
+          result.mimeType,
+          entry.parentPath
+        );
+        const savedPct =
+          result.originalSize > 0
+            ? Math.round(
+                ((result.originalSize - result.optimizedSize) /
+                  result.originalSize) *
+                  100
+              )
+            : 0;
+        const summary = `${formatBytes(result.originalSize)} → ${formatBytes(result.optimizedSize)}${savedPct > 0 ? ` (-${savedPct}%)` : ''}`;
+        recordFileActivity(entry.path, 'optimized', `${result.fileName}: ${summary}`);
+        updateTask(taskId, {
+          status: 'done',
+          progress: 100,
+          detail: summary,
+        });
+        addToast({
+          type: 'success',
+          title: 'Arquivo otimizado com sucesso',
+          description: `${result.fileName}: ${summary}`,
+        });
+      } catch (err) {
+        if (signal.aborted) return;
+        const msg =
+          err instanceof Error ? err.message : 'Erro ao otimizar arquivo.';
+        updateTask(taskId, { status: 'error', detail: msg });
+        addToast({
+          type: 'error',
+          title: 'Falha ao otimizar arquivo',
+          description: msg,
+        });
+      }
+    },
+    [addToast, createTask, handleSaveCompanionFile, recordFileActivity, updateTask]
+  );
+
+  // Merge 2+ selected PDFs into a single PDF directly in active folder
+  const handleBatchMergePdfs = useCallback(async () => {
+    if (selectedPdfEntries.length < 2) return;
+    const { taskId, signal } = createTask(
+      `Unindo ${selectedPdfEntries.length} PDFs`,
+      true
+    );
+    try {
+      const { PDFDocument } = await import('pdf-lib');
+      const mergedPdf = await PDFDocument.create();
+      for (let i = 0; i < selectedPdfEntries.length; i++) {
+        if (signal.aborted) return;
+        const pdfEntry = selectedPdfEntries[i];
+        updateTask(taskId, {
+          progress: Math.round((i / selectedPdfEntries.length) * 90),
+          detail: `Mesclando ${pdfEntry.name}...`,
+        });
+        const file = await readEntryFile(pdfEntry);
+        const srcDoc = await PDFDocument.load(await file.arrayBuffer());
+        const copiedPages = await mergedPdf.copyPages(
+          srcDoc,
+          srcDoc.getPageIndices()
+        );
+        for (const page of copiedPages) {
+          mergedPdf.addPage(page);
+        }
+      }
+      if (signal.aborted) return;
+      updateTask(taskId, { progress: 95, detail: 'Gravando PDF final...' });
+      const mergedBytes = await mergedPdf.save({ useObjectStreams: true });
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+      const outName = `PDF_Unido_${stamp}.pdf`;
+      await handleSaveCompanionFile(
+        outName,
+        mergedBytes,
+        'application/pdf',
+        currentPath
+      );
+      updateTask(taskId, {
+        status: 'done',
+        progress: 100,
+        detail: `${outName} (${formatBytes(mergedBytes.byteLength)})`,
+      });
+      setSelectedPaths(new Set());
+    } catch (err) {
+      if (signal.aborted) return;
+      const msg = err instanceof Error ? err.message : 'Erro ao unir PDFs.';
+      updateTask(taskId, { status: 'error', detail: msg });
+      addToast({
+        type: 'error',
+        title: 'Falha ao unir PDFs',
+        description: msg,
+      });
+    }
+  }, [
+    addToast,
+    createTask,
+    currentPath,
+    handleSaveCompanionFile,
+    selectedPdfEntries,
+    updateTask,
+  ]);
+
+  // Batch convert / resize images modal execution
+  const handleBatchImageProcess = useCallback(
+    async (options: BatchImageOptions) => {
+      if (batchImageEntries.length === 0) return;
+      const targets = [...batchImageEntries];
+      const { taskId, signal } = createTask(
+        `Convertendo ${targets.length} ${targets.length === 1 ? 'imagem' : 'imagens'} para ${options.targetFormat.toUpperCase()}`,
+        true
+      );
+      let okCount = 0;
+      let lastErr = '';
+      for (let i = 0; i < targets.length; i++) {
+        if (signal.aborted) break;
+        const imgEntry = targets[i];
+        updateTask(taskId, {
+          progress: Math.round((i / targets.length) * 100),
+          detail: `${i + 1}/${targets.length}: ${imgEntry.name}`,
+        });
+        try {
+          const file = await readEntryFile(imgEntry);
+          const result = await optimizeFileOnServer({
+            file,
+            fileName: imgEntry.name,
+            targetFormat: options.targetFormat,
+            quality: options.quality,
+            maxWidth: options.maxWidth,
+            maxHeight: options.maxHeight,
+            signal,
+          });
+          await handleSaveCompanionFile(
+            result.fileName,
+            result.blob,
+            result.mimeType,
+            imgEntry.parentPath
+          );
+          okCount += 1;
+        } catch (err) {
+          if (signal.aborted) break;
+          lastErr = err instanceof Error ? err.message : 'Erro na conversão.';
+        }
+      }
+      if (!signal.aborted) {
+        updateTask(taskId, {
+          status: okCount > 0 ? 'done' : 'error',
+          progress: 100,
+          detail:
+            okCount > 0
+              ? `${okCount}/${targets.length} imagem(ns) convertida(s)`
+              : lastErr || 'Nenhuma imagem convertida',
+        });
+        if (okCount > 0) {
+          setSelectedPaths(new Set());
+        }
+      }
+    },
+    [batchImageEntries, createTask, handleSaveCompanionFile, updateTask]
+  );
+
+  // Smart Folders handlers
+  const handleSaveSmartFolder = useCallback(
+    (name: string) => {
+      const folder: SmartFolder = {
+        id: `smart-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        query: searchQuery,
+        category: activeFilter,
+        filters: {
+          ...advancedFilters,
+          tagIds: [...advancedFilters.tagIds],
+          tagMatchMode: advancedFilters.tagMatchMode ?? 'all',
+        },
+        createdAt: Date.now(),
+      };
+      setSmartFolders((prev) => {
+        const next = [folder, ...prev];
+        void saveSmartFolders(next);
+        return next;
+      });
+      setActiveSmartFolderId(folder.id);
+      addToast({
+        type: 'success',
+        title: 'Pasta Inteligente salva',
+        description: `"${name}" foi fixada na barra lateral.`,
+      });
+    },
+    [activeFilter, addToast, advancedFilters, searchQuery]
+  );
+
+  const handleSelectSmartFolder = useCallback((folder: SmartFolder) => {
+    setActiveSection('drive');
+    setActiveTagId(null);
+    setSearchQuery(folder.query || '');
+    setActiveFilter(folder.category);
+    setAdvancedFilters({
+      ...folder.filters,
+      tagIds: [...folder.filters.tagIds],
+      tagMatchMode: folder.filters.tagMatchMode ?? 'all',
+    });
+    setActiveSmartFolderId(folder.id);
+    setSelectedPaths(new Set());
+  }, []);
+
+  const handleDeleteSmartFolder = useCallback(
+    (folderId: string) => {
+      setSmartFolders((prev) => {
+        const next = prev.filter((f) => f.id !== folderId);
+        void saveSmartFolders(next);
+        return next;
+      });
+      if (activeSmartFolderId === folderId) {
+        setActiveSmartFolderId(null);
+      }
+    },
+    [activeSmartFolderId]
+  );
+
+  // Listen for drag-and-drop events from SplitPaneExplorer
+  useEffect(() => {
+    const onPaneDrop = (ev: Event) => {
+      const custom = ev as CustomEvent<{
+        paths: string[];
+        targetDirPath: string;
+        operation: 'copy' | 'move';
+      }>;
+      const detail = custom.detail;
+      if (!detail || !Array.isArray(detail.paths) || detail.paths.length === 0) {
+        return;
+      }
+      const matchedEntries = detail.paths
+        .map((p) => indexedByPath.get(p))
+        .filter((e): e is LocalEntry => Boolean(e));
+      if (matchedEntries.length > 0) {
+        void handleMoveOrCopyEntries(
+          matchedEntries,
+          detail.targetDirPath,
+          detail.operation
+        );
+      }
+    };
+    window.addEventListener('localdrive:pane-drop', onPaneDrop);
+    return () => window.removeEventListener('localdrive:pane-drop', onPaneDrop);
+  }, [handleMoveOrCopyEntries, indexedByPath]);
 
   // Batch Rename handler
   const handleBatchRename = useCallback(
@@ -2222,7 +3138,23 @@ export default function App() {
             rootHandle,
             plan.entry.parentPath
           );
-          await renameEntryInDirectory(parentDir, plan.entry, plan.newName);
+          const updated = await renameEntryInDirectory(
+            parentDir,
+            plan.entry,
+            plan.newName
+          );
+          remapActivityPaths([
+            {
+              oldPath: plan.entry.path,
+              newPath: updated.path,
+              isDir: plan.entry.kind === 'directory',
+            },
+          ]);
+          recordFileActivity(
+            updated.path,
+            'renamed',
+            `De "${plan.entry.name}" para "${updated.name}"`
+          );
           renamed += 1;
         } catch (err) {
           if (!firstError) {
@@ -2258,7 +3190,9 @@ export default function App() {
       currentPath,
       loadDirectoryContents,
       permissionMode,
+      recordFileActivity,
       refreshRecursiveIndex,
+      remapActivityPaths,
       rootHandle,
     ]
   );
@@ -2431,6 +3365,183 @@ export default function App() {
     }
   }, [applyNavLocation]);
 
+  const handleJumpToHistory = useCallback(
+    async (idx: number) => {
+      if (idx < 0 || idx >= navHistoryRef.current.length) return;
+      navIdxRef.current = idx;
+      const target = navHistoryRef.current[idx];
+      if (target) {
+        await applyNavLocation(target);
+      }
+    },
+    [applyNavLocation]
+  );
+
+  // Keep active tab synced with current location & history
+  const computeTabTitle = useCallback(
+    (loc: NavLocation) => {
+      if (loc.section === 'recent') return 'Recentes';
+      if (loc.section === 'favorites') return 'Favoritos';
+      if (loc.section === 'trash') return 'Lixeira';
+      if (loc.tagId) {
+        return customTags.find((t) => t.id === loc.tagId)?.name ?? 'Etiqueta';
+      }
+      if (loc.filter !== 'all') {
+        const labels: Record<FilterCategory, string> = {
+          all: 'Arquivos',
+          document: 'Word',
+          spreadsheet: 'Planilhas',
+          pdf: 'PDFs',
+          text: 'Texto',
+          media: 'Mídia',
+        };
+        return labels[loc.filter];
+      }
+      if (!loc.path) return rootName || 'Raiz';
+      const parts = loc.path.split('/').filter(Boolean);
+      return parts[parts.length - 1] || loc.path;
+    },
+    [customTags, rootName]
+  );
+
+  useEffect(() => {
+    const loc: NavLocation = {
+      section: activeSection,
+      path: currentPath,
+      filter: activeFilter,
+      tagId: activeTagId,
+    };
+    const title = computeTabTitle(loc);
+    setTabs((prev) =>
+      prev.map((tab) =>
+        tab.id === activeTabId
+          ? {
+              ...tab,
+              title,
+              path: currentPath,
+              section: activeSection,
+              filter: activeFilter,
+              tagId: activeTagId,
+              history: [...navHistoryRef.current],
+              historyIdx: navIdxRef.current,
+            }
+          : tab
+      )
+    );
+  }, [
+    activeFilter,
+    activeSection,
+    activeTabId,
+    activeTagId,
+    computeTabTitle,
+    currentPath,
+    navHistoryIdxState,
+    navHistoryState,
+  ]);
+
+  const handleSelectTab = useCallback(
+    (tabId: string) => {
+      if (tabId === activeTabId) return;
+      const target = tabs.find((t) => t.id === tabId);
+      if (!target) return;
+      setActiveTabId(tabId);
+      const tabHistory =
+        target.history.length > 0
+          ? target.history.map((h) => ({ ...h }))
+          : [
+              {
+                section: target.section,
+                path: target.path,
+                filter: target.filter,
+                tagId: target.tagId,
+              },
+            ];
+      const tabIdx = Math.min(
+        Math.max(0, target.historyIdx),
+        tabHistory.length - 1
+      );
+      navHistoryRef.current = tabHistory;
+      navIdxRef.current = tabIdx;
+      void applyNavLocation({
+        section: target.section,
+        path: target.path,
+        filter: target.filter,
+        tagId: target.tagId,
+      });
+    },
+    [activeTabId, applyNavLocation, tabs]
+  );
+
+  const handleAddTab = useCallback(
+    (initialPath?: string) => {
+      const targetPath = initialPath !== undefined ? initialPath : currentPath;
+      const newLoc: NavLocation = {
+        section: 'drive',
+        path: targetPath,
+        filter: 'all',
+        tagId: null,
+      };
+      const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const newTab: ExplorerTab = {
+        id: newId,
+        title: computeTabTitle(newLoc),
+        path: targetPath,
+        section: 'drive',
+        filter: 'all',
+        tagId: null,
+        history: [newLoc],
+        historyIdx: 0,
+      };
+      setTabs((prev) => [...prev, newTab]);
+      setActiveTabId(newId);
+      navHistoryRef.current = [newLoc];
+      navIdxRef.current = 0;
+      void applyNavLocation(newLoc);
+    },
+    [applyNavLocation, computeTabTitle, currentPath]
+  );
+
+  const handleCloseTab = useCallback(
+    (tabId: string) => {
+      setTabs((prev) => {
+        if (prev.length <= 1) return prev;
+        const idx = prev.findIndex((t) => t.id === tabId);
+        if (idx === -1) return prev;
+        const nextTabs = prev.filter((t) => t.id !== tabId);
+        if (tabId === activeTabId) {
+          const fallback = nextTabs[Math.max(0, idx - 1)] ?? nextTabs[0];
+          if (fallback) {
+            setActiveTabId(fallback.id);
+            const h =
+              fallback.history.length > 0
+                ? fallback.history.map((x) => ({ ...x }))
+                : [
+                    {
+                      section: fallback.section,
+                      path: fallback.path,
+                      filter: fallback.filter,
+                      tagId: fallback.tagId,
+                    },
+                  ];
+            navHistoryRef.current = h;
+            navIdxRef.current = Math.min(
+              Math.max(0, fallback.historyIdx),
+              h.length - 1
+            );
+            void applyNavLocation({
+              section: fallback.section,
+              path: fallback.path,
+              filter: fallback.filter,
+              tagId: fallback.tagId,
+            });
+          }
+        }
+        return nextTabs;
+      });
+    },
+    [activeTabId, applyNavLocation]
+  );
+
   const handleGoUp = useCallback(() => {
     if (searchQueryRef.current.trim().length > 0) {
       setSearchQuery('');
@@ -2439,11 +3550,14 @@ export default function App() {
     if (
       activeSectionRef.current !== 'drive' ||
       activeFilterRef.current !== 'all' ||
-      activeTagIdRef.current !== null
+      activeTagIdRef.current !== null ||
+      hasAdvancedFilters
     ) {
       setActiveSection('drive');
       setActiveFilter('all');
       setActiveTagId(null);
+      setAdvancedFilters(DEFAULT_ADVANCED_FILTERS);
+      setActiveSmartFolderId(null);
       setSelectedPaths(new Set());
       return;
     }
@@ -2452,7 +3566,7 @@ export default function App() {
     const parts = curr.split('/').filter(Boolean);
     parts.pop();
     void loadDirectoryContents(parts.join('/'));
-  }, [loadDirectoryContents]);
+  }, [hasAdvancedFilters, loadDirectoryContents]);
 
   const canGoBack = hasHistoryBack || searchQuery.trim().length > 0;
   const canGoForward = hasHistoryForward;
@@ -2461,6 +3575,7 @@ export default function App() {
     activeSection !== 'drive' ||
     activeFilter !== 'all' ||
     activeTagId !== null ||
+    hasAdvancedFilters ||
     currentPath !== '';
 
   // Global keyboard shortcuts: Ctrl+K Command Palette, Alt+C chords, Alt+Left/Right/Up, Backspace, F2 Rename, Ctrl+V Paste, Space Details, Arrows/Enter/Delete
@@ -2903,8 +4018,21 @@ export default function App() {
     setSearchQuery('');
     setActiveFilter('all');
     setActiveTagId(null);
+    setAdvancedFilters(DEFAULT_ADVANCED_FILTERS);
+    setActiveSmartFolderId(null);
     setActiveSection('drive');
   }, []);
+
+  const handleOpenEntryHistoryStable = useCallback((entry: LocalEntry) => {
+    setOpenHistoryOnMount(true);
+    setOpenEntry(entry);
+  }, []);
+
+  const handleOpenBatchImageModalStable = useCallback(() => {
+    if (selectedImageEntries.length > 0) {
+      setBatchImageEntries(selectedImageEntries);
+    }
+  }, [selectedImageEntries]);
 
   const clipboardInfo = useMemo(
     () =>
@@ -3039,13 +4167,16 @@ export default function App() {
         onRemoveWorkspace={(id) => void handleRemoveWorkspace(id)}
         onSelectSection={(sec) => {
           setActiveSection(sec);
+          setActiveSmartFolderId(null);
           setSelectedPaths(new Set());
           if (sec === 'drive') {
             setActiveFilter('all');
+            setAdvancedFilters(DEFAULT_ADVANCED_FILTERS);
           }
         }}
         onSelectFilter={(filter) => {
           setActiveFilter(filter);
+          setActiveSmartFolderId(null);
           setSelectedPaths(new Set());
           if (activeSection !== 'drive') {
             setActiveSection('drive');
@@ -3053,11 +4184,16 @@ export default function App() {
         }}
         onSelectTag={(tagId) => {
           setActiveTagId(tagId);
+          setActiveSmartFolderId(null);
           setSelectedPaths(new Set());
           if (tagId && activeSection !== 'drive') {
             setActiveSection('drive');
           }
         }}
+        smartFolders={smartFolders}
+        activeSmartFolderId={activeSmartFolderId}
+        onSelectSmartFolder={handleSelectSmartFolder}
+        onDeleteSmartFolder={handleDeleteSmartFolder}
         onOpenStorageAnalyzer={() => setStorageAnalyzerOpen(true)}
         onConnectFolder={() => void handleConnectLocalFolder()}
         onFallbackFolder={() => fallbackDirInputRef.current?.click()}
@@ -3177,7 +4313,61 @@ export default function App() {
             onRestoreTrashItem={(item) => void handleRestoreTrashItem(item)}
             onPermanentDeleteTrashItem={(item) => void handlePermanentDeleteTrashItem(item)}
             onEmptyTrash={() => void handleEmptyTrash()}
+            tabs={rootName ? tabs : []}
+            activeTabId={activeTabId}
+            onSelectTab={handleSelectTab}
+            onAddTab={handleAddTab}
+            onCloseTab={handleCloseTab}
+            splitViewOpen={splitViewOpen}
+            onToggleSplitView={() => {
+              setSplitViewOpen((prev) => {
+                const next = !prev;
+                if (next) {
+                  setSplitPanePath(currentPath);
+                  setDetailsOpen(false);
+                }
+                return next;
+              });
+            }}
+            navHistory={navHistoryState}
+            navHistoryIdx={navHistoryIdxState}
+            onJumpToHistory={(idx) => void handleJumpToHistory(idx)}
+            availableDirectoryPaths={allFolderPaths}
+            advancedFilters={advancedFilters}
+            onChangeAdvancedFilters={(next) => {
+              setAdvancedFilters(next);
+              setActiveSmartFolderId(null);
+            }}
+            onSaveSmartFolder={handleSaveSmartFolder}
+            serverCaps={serverCaps}
+            canMergePdfs={selectedPdfEntries.length >= 2}
+            canBatchProcessImages={selectedImageEntries.length >= 1}
+            onBatchMergePdfs={() => void handleBatchMergePdfs()}
+            onOpenBatchImageModal={handleOpenBatchImageModalStable}
+            onConvertEntry={(entry, targetExt) =>
+              void handleConvertEntry(entry, targetExt)
+            }
+            onOptimizeEntry={(entry) => void handleOptimizeEntry(entry)}
+            onExtractZipEntry={(entry) => void handleExtractZipEntry(entry)}
+            onOpenEntryHistory={handleOpenEntryHistoryStable}
           />
+
+          {/* Secondary Split View Folder Pane */}
+          {splitViewOpen && rootName && (
+            <SplitPaneExplorer
+              rootName={rootName}
+              rootHandle={rootHandle}
+              fallbackTree={fallbackTree}
+              permissionMode={permissionMode}
+              panePath={splitPanePath}
+              mainPath={currentPath}
+              refreshSignal={splitRefreshSignal}
+              onChangePanePath={setSplitPanePath}
+              onOpenEntry={(entry) => void handleOpenEntry(entry)}
+              onTransferEntries={handleMoveOrCopyEntries}
+              onClose={() => setSplitViewOpen(false)}
+            />
+          )}
 
           {/* Right Quick Preview, Tags, Notes & Metadata Details Panel */}
           {detailsOpen && focusedEntry && (
@@ -3188,6 +4378,12 @@ export default function App() {
               canMutate={permissionMode === 'granted'}
               availableTags={customTags}
               entryMeta={annotationsMap[focusedEntry.path]}
+              activityEvents={activityMap[focusedEntry.path] ?? []}
+              onClearActivity={handleClearFileActivity}
+              onOpenVersionHistory={(entry) => {
+                setOpenHistoryOnMount(true);
+                void handleOpenEntry(entry);
+              }}
               onClose={() => setDetailsOpen(false)}
               onOpenEditor={(entry) => void handleOpenEntry(entry)}
               onToggleFavorite={handleToggleFavorite}
@@ -3216,15 +4412,34 @@ export default function App() {
         <EditorModal
           entry={openEntry}
           siblings={displayedEntries.filter((e) => e.kind === 'file')}
-          onNavigateEntry={(next) => void handleOpenEntry(next)}
+          initialShowHistory={openHistoryOnMount}
+          onNavigateEntry={(next) => {
+            setOpenHistoryOnMount(false);
+            void handleOpenEntry(next);
+          }}
           workspaceKey={workspaceKey}
           permissionMode={permissionMode}
-          onClose={() => setOpenEntry(null)}
+          onClose={() => {
+            setOpenHistoryOnMount(false);
+            setOpenEntry(null);
+          }}
           onSaved={handleFileSaved}
           onSaveCompanionFile={(name, data, mime) =>
             handleSaveCompanionFile(name, data, mime, openEntry.parentPath)
           }
+          onExtractZipFiles={(archiveName, items) =>
+            handleExtractZipFiles(archiveName, items, openEntry.parentPath)
+          }
           onNotify={addToast}
+        />
+      )}
+
+      {/* Batch Image Convert / Resize Modal */}
+      {batchImageEntries.length > 0 && (
+        <BatchImageModal
+          entries={batchImageEntries}
+          onClose={() => setBatchImageEntries([])}
+          onRun={handleBatchImageProcess}
         />
       )}
 
@@ -3314,6 +4529,11 @@ export default function App() {
           canWriteDirect={permissionMode === 'granted'}
           onSaveOutput={async (fileName, data, mimeType, parentPath) => {
             await handleSaveCompanionFile(fileName, data, mimeType, parentPath);
+            recordFileActivity(
+              vaultModalState.entry.path,
+              vaultModalState.mode === 'encrypt' ? 'encrypted' : 'decrypted',
+              `Saída: ${fileName}`
+            );
             setVaultModalState(null);
           }}
           onCancel={() => setVaultModalState(null)}
@@ -3475,6 +4695,14 @@ export default function App() {
           </button>
         </div>
       )}
+
+      {/* Floating Background Task Center */}
+      <TaskCenter
+        tasks={tasks}
+        onCancelTask={handleCancelTask}
+        onDismissTask={handleDismissTask}
+        onClearFinished={handleClearFinishedTasks}
+      />
 
       {/* Offline PWA Status Indicator */}
       <OfflineIndicator />

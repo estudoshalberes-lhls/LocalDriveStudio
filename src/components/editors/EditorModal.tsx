@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   ArrowRightLeft,
   Check,
   ChevronDown,
@@ -10,13 +11,16 @@ import {
   FileCode2,
   FileSpreadsheet,
   FileText,
+  GitCompareArrows,
   History,
   Image as ImageIcon,
   Loader2,
+  PenTool,
   RefreshCw,
   RotateCcw,
   Save,
   Trash2,
+  Type,
   X,
 } from 'lucide-react';
 import {
@@ -32,7 +36,17 @@ import {
   loadFileSnapshots,
   saveFileSnapshot,
 } from '../../services/storage';
-import type { FileSnapshot, LocalEntry, PermissionMode } from '../../types/files';
+import {
+  fetchServerCapabilities,
+  getAvailableConversionsForExt,
+  runServerConvertJob,
+} from '../../services/serverApi';
+import type {
+  FileSnapshot,
+  LocalEntry,
+  PermissionMode,
+  ServerCapabilities,
+} from '../../types/files';
 import { formatBytes, formatDate } from '../../utils/fileHelpers';
 import type { EditorHandle } from './types';
 
@@ -51,10 +65,14 @@ const SheetEditor = lazy(() =>
 const TextCodeEditor = lazy(() =>
   import('./TextCodeEditor').then((m) => ({ default: m.TextCodeEditor }))
 );
+const ZipViewer = lazy(() =>
+  import('./ZipViewer').then((m) => ({ default: m.ZipViewer }))
+);
 
 interface EditorModalProps {
   entry: LocalEntry;
   siblings?: LocalEntry[];
+  initialShowHistory?: boolean;
   onNavigateEntry?: (entry: LocalEntry) => void;
   workspaceKey: string;
   permissionMode: PermissionMode;
@@ -68,6 +86,10 @@ interface EditorModalProps {
     data: Blob | Uint8Array,
     mimeType: string
   ) => Promise<void>;
+  onExtractZipFiles?: (
+    archiveName: string,
+    items: { relativePath: string; data: Uint8Array }[]
+  ) => Promise<void>;
   onNotify: (toast: {
     type: 'success' | 'error' | 'warning' | 'info';
     title: string;
@@ -76,43 +98,19 @@ interface EditorModalProps {
   }) => void;
 }
 
-interface ServerCapabilities {
-  nodeConverters: boolean;
-  libreoffice: boolean;
-  pandoc: boolean;
-  ffmpeg: boolean;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  return btoa(binary);
-}
-
-function base64ToUint8Array(base64: string): Uint8Array {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
 const EDITABLE_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
 
 export function EditorModal({
   entry,
   siblings,
+  initialShowHistory = false,
   onNavigateEntry,
   workspaceKey,
   permissionMode,
   onClose,
   onSaved,
   onSaveCompanionFile,
+  onExtractZipFiles,
   onNotify,
 }: EditorModalProps) {
   const editorRef = useRef<EditorHandle>(null);
@@ -122,16 +120,22 @@ export function EditorModal({
 
   const [editorMountKey, setEditorMountKey] = useState(0);
   const [isDirty, setIsDirty] = useState(false);
+  const [activePdfTool, setActivePdfTool] = useState<string>('select');
+
+  useEffect(() => {
+    setActivePdfTool('select');
+  }, [entry.path]);
   const [isSaving, setIsSaving] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const [editorError, setEditorError] = useState<string | null>(null);
   const [writeErrorBanner, setWriteErrorBanner] = useState<string | null>(null);
   const [showUnsavedConfirm, setShowUnsavedConfirm] = useState(false);
 
-  // Server converter state
+  // Server converter state (streaming multipart + SSE progress)
   const [serverCaps, setServerCaps] = useState<ServerCapabilities | null>(null);
   const [showConvertMenu, setShowConvertMenu] = useState(false);
   const [convertingFormat, setConvertingFormat] = useState<string | null>(null);
+  const [convertProgress, setConvertProgress] = useState(0);
 
   // External conflict protection + optional auto-save
   const [autoSaveEnabled, setAutoSaveEnabled] = useState(false);
@@ -140,10 +144,16 @@ export function EditorModal({
     pendingPayload: Blob | Uint8Array | string;
   } | null>(null);
 
-  // Local version snapshots
+  // Local version snapshots & inline comparison
   const [snapshots, setSnapshots] = useState<FileSnapshot[]>([]);
-  const [showHistory, setShowHistory] = useState(false);
+  const [showHistory, setShowHistory] = useState(initialShowHistory);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [comparingSnap, setComparingSnap] = useState<{
+    snap: FileSnapshot;
+    oldText: string | null;
+    currentText: string | null;
+    currentSize: number;
+  } | null>(null);
 
   // Reset per-file transient UI states when switching entries via carousel
   useEffect(() => {
@@ -153,18 +163,16 @@ export function EditorModal({
     setExternalConflict(null);
     setShowUnsavedConfirm(false);
     setShowConvertMenu(false);
+    setComparingSnap(null);
     pendingNavEntryRef.current = null;
   }, [entry.path]);
 
   // Query backend converter capabilities once
   useEffect(() => {
     let cancelled = false;
-    void fetch('/api/capabilities')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: ServerCapabilities | null) => {
-        if (!cancelled && data) setServerCaps(data);
-      })
-      .catch(() => {});
+    void fetchServerCapabilities().then((data) => {
+      if (!cancelled && data) setServerCaps(data);
+    });
     return () => {
       cancelled = true;
     };
@@ -193,60 +201,10 @@ export function EditorModal({
     siblings && siblings.length > 1 && currentSiblingIndex >= 0 && onNavigateEntry
   );
 
-  const availableConversions = useMemo(() => {
-    const ext = entry.extension.toLowerCase();
-    const list: { ext: string; label: string }[] = [];
-
-    if (ext === 'md' || ext === 'markdown') {
-      list.push({ ext: 'html', label: 'HTML (.html)' });
-    } else if (ext === 'html' || ext === 'htm') {
-      list.push({ ext: 'md', label: 'Markdown (.md)' });
-    } else if (ext === 'csv') {
-      list.push({ ext: 'json', label: 'JSON (.json)' });
-    } else if (ext === 'json') {
-      list.push({ ext: 'csv', label: 'CSV (.csv)' });
-    }
-
-    if (
-      serverCaps &&
-      (serverCaps.libreoffice || serverCaps.pandoc) &&
-      ['docx', 'doc', 'odt', 'rtf', 'xlsx', 'xls', 'ods', 'pptx', 'ppt', 'odp', 'txt', 'html'].includes(ext)
-    ) {
-      if (serverCaps.libreoffice && ext !== 'pdf') {
-        list.push({ ext: 'pdf', label: 'PDF (.pdf)' });
-      }
-      if ((serverCaps.libreoffice || serverCaps.pandoc) && ext !== 'docx' && ['doc', 'odt', 'rtf', 'html', 'txt'].includes(ext)) {
-        list.push({ ext: 'docx', label: 'Word (.docx)' });
-      }
-      if ((serverCaps.libreoffice || serverCaps.pandoc) && ext !== 'html') {
-        list.push({ ext: 'html', label: 'HTML (.html)' });
-      }
-      if ((serverCaps.libreoffice || serverCaps.pandoc) && ext !== 'txt') {
-        list.push({ ext: 'txt', label: 'Texto (.txt)' });
-      }
-    }
-
-    if (
-      serverCaps?.ffmpeg &&
-      ['mp4', 'webm', 'mov', 'avi', 'mkv', 'mp3', 'wav', 'm4a', 'ogg', 'flac'].includes(ext)
-    ) {
-      const mediaTargets = ['mp4', 'webm', 'mov', 'avi', 'mkv'].includes(ext)
-        ? ['mp4', 'webm', 'mp3', 'wav']
-        : ['mp3', 'wav'];
-      for (const t of mediaTargets) {
-        if (t !== ext) {
-          list.push({ ext: t, label: `${t.toUpperCase()} (.${t})` });
-        }
-      }
-    }
-
-    const seen = new Set<string>();
-    return list.filter((item) => {
-      if (seen.has(item.ext)) return false;
-      seen.add(item.ext);
-      return true;
-    });
-  }, [entry.extension, serverCaps]);
+  const availableConversions = useMemo(
+    () => getAvailableConversionsForExt(entry.extension, serverCaps),
+    [entry.extension, serverCaps]
+  );
 
   const isRasterImageEditable =
     entry.editorKind === 'media' &&
@@ -492,65 +450,81 @@ export function EditorModal({
     await refreshSnapshots();
   };
 
+  const handleCompareSnapshot = async (snap: FileSnapshot) => {
+    const ext = entry.extension.toLowerCase();
+    const isTextLike =
+      entry.editorKind === 'text' ||
+      ext === 'csv' ||
+      ext === 'md' ||
+      ext === 'txt' ||
+      ext === 'json' ||
+      ext === 'html';
+    try {
+      const currentAb = await readEntryAsArrayBuffer(entry);
+      if (isTextLike) {
+        const decoder = new TextDecoder('utf-8');
+        setComparingSnap({
+          snap,
+          oldText: decoder.decode(snap.data),
+          currentText: decoder.decode(currentAb),
+          currentSize: currentAb.byteLength,
+        });
+      } else {
+        setComparingSnap({
+          snap,
+          oldText: null,
+          currentText: null,
+          currentSize: currentAb.byteLength,
+        });
+      }
+    } catch {
+      onNotify({
+        type: 'error',
+        title: 'Não foi possível ler a versão atual para comparação',
+      });
+    }
+  };
+
   const handleServerConvert = useCallback(
     async (targetFormat: string) => {
       setShowConvertMenu(false);
       setConvertingFormat(targetFormat);
+      setConvertProgress(8);
       try {
-        let rawBytes: Uint8Array;
+        let sourceBlob: Blob;
         if (isEditable && isDirty && editorRef.current) {
           const payload = await editorRef.current.getPayload();
           if (typeof payload === 'string') {
-            rawBytes = new TextEncoder().encode(payload);
+            sourceBlob = new Blob([payload], { type: entry.mimeType });
           } else if (payload instanceof Blob) {
-            rawBytes = new Uint8Array(await payload.arrayBuffer());
+            sourceBlob = payload;
           } else {
-            rawBytes = payload;
+            sourceBlob = new Blob([payload.slice()], { type: entry.mimeType });
           }
         } else {
-          const ab = await readEntryAsArrayBuffer(entry);
-          rawBytes = new Uint8Array(ab);
+          sourceBlob = await readEntryFile(entry);
         }
 
-        if (rawBytes.byteLength > 50 * 1024 * 1024) {
-          throw new Error('Arquivo excede o limite de 50 MB para conversão no servidor.');
-        }
-
-        const response = await fetch('/api/convert', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fileName: entry.name,
-            contentBase64: bytesToBase64(rawBytes),
-            targetFormat,
-          }),
+        const result = await runServerConvertJob({
+          file: sourceBlob,
+          fileName: entry.name,
+          targetFormat,
+          onProgress: (p) => setConvertProgress(p),
         });
-        const data = (await response.json()) as {
-          fileName?: string;
-          mimeType?: string;
-          contentBase64?: string;
-          error?: string;
-        };
-        if (!response.ok || !data.contentBase64 || !data.fileName) {
-          throw new Error(data.error || `Erro HTTP ${response.status} na conversão.`);
-        }
-
-        const outBytes = base64ToUint8Array(data.contentBase64);
-        const outMime = data.mimeType || 'application/octet-stream';
 
         if (onSaveCompanionFile) {
-          await onSaveCompanionFile(data.fileName, outBytes, outMime);
+          await onSaveCompanionFile(result.fileName, result.blob, result.mimeType);
           onNotify({
             type: 'success',
             title: 'Conversão concluída',
-            description: `Arquivo "${data.fileName}" salvo na pasta atual.`,
+            description: `Arquivo "${result.fileName}" salvo na pasta atual.`,
           });
         } else {
-          downloadBlobAsFile(outBytes, data.fileName, outMime);
+          downloadBlobAsFile(result.blob, result.fileName, result.mimeType);
           onNotify({
             type: 'info',
             title: 'Conversão concluída',
-            description: `Arquivo "${data.fileName}" baixado no navegador.`,
+            description: `Arquivo "${result.fileName}" baixado no navegador.`,
           });
         }
       } catch (err) {
@@ -561,6 +535,7 @@ export function EditorModal({
         });
       } finally {
         setConvertingFormat(null);
+        setConvertProgress(0);
       }
     },
     [entry, isDirty, isEditable, onNotify, onSaveCompanionFile]
@@ -653,6 +628,10 @@ export function EditorModal({
         return (
           <ImageIcon className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
         );
+      case 'zip':
+        return (
+          <Archive className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
+        );
       default:
         return (
           <FileCode2 className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
@@ -741,9 +720,9 @@ export function EditorModal({
                 ) : (
                   <ArrowRightLeft className="w-3.5 h-3.5" />
                 )}
-                <span className="hidden md:inline">
+                <span className="hidden md:inline tabular-nums">
                   {convertingFormat
-                    ? `Convertendo .${convertingFormat}...`
+                    ? `Convertendo .${convertingFormat} (${convertProgress}%)`
                     : 'Converter'}
                 </span>
                 <ChevronDown className="w-3 h-3 opacity-70" />
@@ -784,6 +763,49 @@ export function EditorModal({
               />
               <span>Auto-salvar</span>
             </label>
+          )}
+
+          {entry.editorKind === 'pdf' && (
+            <div
+              className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 p-0.5 shrink-0"
+              role="group"
+              aria-label="Anotar PDF"
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  editorRef.current?.setPdfTool?.(
+                    activePdfTool === 'text' ? 'select' : 'text'
+                  )
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  activePdfTool === 'text'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700'
+                }`}
+                title="Adicionar texto diretamente sobre o PDF (salvo com pdf-lib)"
+              >
+                <Type className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Texto PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  editorRef.current?.setPdfTool?.(
+                    activePdfTool === 'draw' ? 'select' : 'draw'
+                  )
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  activePdfTool === 'draw'
+                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                    : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700'
+                }`}
+                title="Desenhar à mão livre sobre o PDF (salvo com pdf-lib)"
+              >
+                <PenTool className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Desenhar</span>
+              </button>
+            </div>
           )}
 
           {isEditable && (
@@ -931,6 +953,7 @@ export function EditorModal({
                   onDirtyChange={setIsDirty}
                   onError={setEditorError}
                   onSaveCompanionFile={onSaveCompanionFile}
+                  onActivePdfToolChange={setActivePdfTool}
                 />
               ) : entry.editorKind === 'text' ? (
                 <TextCodeEditor
@@ -948,6 +971,14 @@ export function EditorModal({
                   onDirtyChange={setIsDirty}
                   onError={setEditorError}
                   onSaveCompanionFile={onSaveCompanionFile}
+                />
+              ) : entry.editorKind === 'zip' ? (
+                <ZipViewer
+                  key={`zip-${entry.path}-${editorMountKey}`}
+                  entry={entry}
+                  canExtractToDisk={permissionMode === 'granted'}
+                  onError={setEditorError}
+                  onExtractFiles={onExtractZipFiles}
                 />
               ) : (
                 <div className="flex flex-col items-center justify-center h-full p-8 text-center">
@@ -1049,6 +1080,15 @@ export function EditorModal({
                         <span>
                           {canWriteDirect ? 'Restaurar no HD' : 'Baixar'}
                         </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCompareSnapshot(snap)}
+                        className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        title="Comparar esta versão com o arquivo atual"
+                        aria-label="Comparar versão"
+                      >
+                        <GitCompareArrows className="w-3.5 h-3.5" />
                       </button>
                       {canWriteDirect && (
                         <button
@@ -1204,6 +1244,83 @@ export function EditorModal({
                 {pendingNavEntryRef.current ? 'Salvar e avançar' : 'Salvar e fechar'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* Snapshot Comparison Modal */}
+      {comparingSnap && (
+        <div
+          className="fixed inset-0 z-60 flex items-center justify-center bg-slate-950/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Comparar versão anterior com atual"
+        >
+          <div className="w-full max-w-4xl max-h-[85vh] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Comparação de versão — {entry.name}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  Snapshot de {formatDate(comparingSnap.snap.savedAt)} ({formatBytes(comparingSnap.snap.size)}) vs. Atual no HD ({formatBytes(comparingSnap.currentSize)})
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetSnap = comparingSnap.snap;
+                    setComparingSnap(null);
+                    void handleRestoreSnapshot(targetSnap);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Restaurar esta versão</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setComparingSnap(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  aria-label="Fechar comparação"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {comparingSnap.oldText !== null && comparingSnap.currentText !== null ? (
+              <div className="flex-1 grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200 dark:divide-slate-800 min-h-0 overflow-hidden">
+                <div className="flex flex-col min-h-0">
+                  <div className="px-4 py-2 text-xs font-medium bg-amber-50/70 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-b border-slate-200 dark:border-slate-800">
+                    Versão salva ({formatDate(comparingSnap.snap.savedAt)})
+                  </div>
+                  <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words leading-relaxed">
+                    {comparingSnap.oldText}
+                  </pre>
+                </div>
+                <div className="flex flex-col min-h-0">
+                  <div className="px-4 py-2 text-xs font-medium bg-blue-50/70 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 border-b border-slate-200 dark:border-slate-800">
+                    Versão atual no HD
+                  </div>
+                  <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words leading-relaxed">
+                    {comparingSnap.currentText}
+                  </pre>
+                </div>
+              </div>
+            ) : (
+              <div className="p-8 text-center space-y-2">
+                <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                  Arquivo binário ({entry.extension.toUpperCase()})
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  Diferença de tamanho:{' '}
+                  {comparingSnap.currentSize - comparingSnap.snap.size >= 0 ? '+' : ''}
+                  {formatBytes(Math.abs(comparingSnap.currentSize - comparingSnap.snap.size))}.
+                  Você pode restaurar diretamente ou baixar a cópia do snapshot.
+                </p>
+              </div>
+            )}
           </div>
         </div>
       )}

@@ -1,19 +1,29 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import mammoth from 'mammoth';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import * as XLSX from 'xlsx';
 import {
+  Activity,
+  ArrowRightLeft,
   Check,
+  Clock,
   Copy,
   Download,
   ExternalLink,
+  FileCheck2,
+  FilePlus2,
   Fingerprint,
+  FolderInput,
   History,
+  Info,
   Loader2,
   Lock,
+  Minimize2,
   Pencil,
   Plus,
+  RotateCcw,
+  Save,
   Star,
   StickyNote,
   Tag,
@@ -28,7 +38,10 @@ import {
 } from '../services/fileSystem';
 import { loadFileSnapshots } from '../services/storage';
 import type {
+  FileActivityEvent,
+  FileActivityType,
   FileAnnotationMeta,
+  FileSnapshot,
   FileTag,
   LocalEntry,
 } from '../types/files';
@@ -77,6 +90,9 @@ interface DetailsPanelProps {
   canMutate: boolean;
   availableTags: FileTag[];
   entryMeta?: FileAnnotationMeta;
+  activityEvents?: FileActivityEvent[];
+  onClearActivity?: (entryPath: string) => void;
+  onOpenVersionHistory?: (entry: LocalEntry) => void;
   onClose: () => void;
   onOpenEditor: (entry: LocalEntry) => void;
   onToggleFavorite: (entry: LocalEntry) => void;
@@ -89,6 +105,73 @@ interface DetailsPanelProps {
   onEncryptOrDecrypt: (entry: LocalEntry) => void;
 }
 
+type DetailsTab = 'details' | 'activity';
+type ActivityFilter = 'all' | 'edits' | 'organize';
+
+interface ActivityTimelineEntry {
+  id: string;
+  kind: FileActivityType | 'snapshot' | 'disk-modified';
+  title: string;
+  detail?: string;
+  timestamp: number;
+  group: 'edits' | 'organize';
+}
+
+const ACTIVITY_META: Record<
+  FileActivityType,
+  { label: string; group: 'edits' | 'organize' }
+> = {
+  created: { label: 'Criado', group: 'edits' },
+  renamed: { label: 'Renomeado', group: 'organize' },
+  modified: { label: 'Modificado', group: 'edits' },
+  moved: { label: 'Movido', group: 'organize' },
+  copied: { label: 'Copiado', group: 'organize' },
+  restored: { label: 'Restaurado', group: 'organize' },
+  tagged: { label: 'Etiqueta atualizada', group: 'organize' },
+  note: { label: 'Nota atualizada', group: 'organize' },
+  favorited: { label: 'Favoritos', group: 'organize' },
+  converted: { label: 'Convertido', group: 'edits' },
+  optimized: { label: 'Otimizado', group: 'edits' },
+  encrypted: { label: 'Criptografado', group: 'edits' },
+  decrypted: { label: 'Descriptografado', group: 'edits' },
+};
+
+function renderActivityIcon(kind: ActivityTimelineEntry['kind']) {
+  const cls = 'w-3.5 h-3.5 shrink-0';
+  switch (kind) {
+    case 'created':
+      return <FilePlus2 className={`${cls} text-emerald-600 dark:text-emerald-400`} />;
+    case 'renamed':
+      return <Pencil className={`${cls} text-amber-600 dark:text-amber-400`} />;
+    case 'modified':
+      return <Save className={`${cls} text-blue-600 dark:text-blue-400`} />;
+    case 'moved':
+      return <FolderInput className={`${cls} text-indigo-600 dark:text-indigo-400`} />;
+    case 'copied':
+      return <Copy className={`${cls} text-sky-600 dark:text-sky-400`} />;
+    case 'restored':
+      return <RotateCcw className={`${cls} text-teal-600 dark:text-teal-400`} />;
+    case 'tagged':
+      return <Tag className={`${cls} text-violet-600 dark:text-violet-400`} />;
+    case 'note':
+      return <StickyNote className={`${cls} text-amber-600 dark:text-amber-400`} />;
+    case 'favorited':
+      return <Star className={`${cls} text-amber-500`} />;
+    case 'converted':
+      return <ArrowRightLeft className={`${cls} text-blue-600 dark:text-blue-400`} />;
+    case 'optimized':
+      return <Minimize2 className={`${cls} text-emerald-600 dark:text-emerald-400`} />;
+    case 'encrypted':
+      return <Lock className={`${cls} text-emerald-600 dark:text-emerald-400`} />;
+    case 'decrypted':
+      return <Unlock className={`${cls} text-blue-600 dark:text-blue-400`} />;
+    case 'snapshot':
+      return <History className={`${cls} text-blue-600 dark:text-blue-400`} />;
+    case 'disk-modified':
+      return <FileCheck2 className={`${cls} text-slate-500 dark:text-slate-400`} />;
+  }
+}
+
 export function DetailsPanel({
   entry,
   workspaceKey,
@@ -96,6 +179,9 @@ export function DetailsPanel({
   canMutate,
   availableTags,
   entryMeta,
+  activityEvents = [],
+  onClearActivity,
+  onOpenVersionHistory,
   onClose,
   onOpenEditor,
   onToggleFavorite,
@@ -107,6 +193,8 @@ export function DetailsPanel({
   onUpdateNote,
   onEncryptOrDecrypt,
 }: DetailsPanelProps) {
+  const [activeTab, setActiveTab] = useState<DetailsTab>('details');
+  const [activityFilter, setActivityFilter] = useState<ActivityFilter>('all');
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [textPreview, setTextPreview] = useState<string | null>(null);
   const [pdfPreview, setPdfPreview] = useState<PdfQuickPreview | null>(null);
@@ -114,7 +202,7 @@ export function DetailsPanel({
   const [sheetPreview, setSheetPreview] = useState<SheetQuickPreview | null>(
     null
   );
-  const [snapshotCount, setSnapshotCount] = useState(0);
+  const [snapshots, setSnapshots] = useState<FileSnapshot[]>([]);
   const [loadingPreview, setLoadingPreview] = useState(false);
 
   // On-demand SHA-256 fingerprint
@@ -157,14 +245,14 @@ export function DetailsPanel({
       setPdfPreview(null);
       setDocxPreview(null);
       setSheetPreview(null);
-      setSnapshotCount(0);
+      setSnapshots([]);
       setSha256(null);
       setCopiedHash(false);
 
       if (entry.kind !== 'file') return;
 
       void loadFileSnapshots(workspaceKey, entry.path).then((snaps) => {
-        if (!cancelled) setSnapshotCount(snaps.length);
+        if (!cancelled) setSnapshots(snaps);
       });
 
       const hasRichPreview =
@@ -313,10 +401,65 @@ export function DetailsPanel({
     setAddingTag(false);
   };
 
+  const snapshotCount = snapshots.length;
+
+  const timelineItems = useMemo<ActivityTimelineEntry[]>(() => {
+    const items: ActivityTimelineEntry[] = activityEvents.map((ev) => {
+      const meta = ACTIVITY_META[ev.type] ?? {
+        label: 'Operação',
+        group: 'organize' as const,
+      };
+      return {
+        id: ev.id,
+        kind: ev.type,
+        title: meta.label,
+        detail: ev.detail,
+        timestamp: ev.timestamp,
+        group: meta.group,
+      };
+    });
+
+    for (const snap of snapshots) {
+      items.push({
+        id: `snap-${snap.id}`,
+        kind: 'snapshot',
+        title: 'Versão salva',
+        detail: `Snapshot local · ${formatBytes(snap.size)}`,
+        timestamp: snap.savedAt,
+        group: 'edits',
+      });
+    }
+
+    if (entry.kind === 'file' && entry.lastModified > 0) {
+      const hasCloseMod = items.some(
+        (it) =>
+          (it.kind === 'modified' || it.kind === 'created') &&
+          Math.abs(it.timestamp - entry.lastModified) < 5_000
+      );
+      if (!hasCloseMod) {
+        items.push({
+          id: `disk-mod-${entry.path}-${entry.lastModified}`,
+          kind: 'disk-modified',
+          title: 'Modificado no disco',
+          detail: `${formatBytes(entry.size)} no HD local`,
+          timestamp: entry.lastModified,
+          group: 'edits',
+        });
+      }
+    }
+
+    return items.sort((a, b) => b.timestamp - a.timestamp);
+  }, [activityEvents, entry.kind, entry.lastModified, entry.path, entry.size, snapshots]);
+
+  const filteredTimeline = useMemo(() => {
+    if (activityFilter === 'all') return timelineItems;
+    return timelineItems.filter((item) => item.group === activityFilter);
+  }, [activityFilter, timelineItems]);
+
   return (
     <aside
       className="w-80 shrink-0 border-l border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 flex flex-col min-h-0"
-      aria-label="Detalhes e pré-visualização rápida"
+      aria-label="Detalhes, pré-visualização e atividade"
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
@@ -340,8 +483,163 @@ export function DetailsPanel({
         </button>
       </div>
 
+      {/* Tab Switcher: Detalhes | Atividade */}
+      <div
+        role="tablist"
+        aria-label="Seções do painel lateral"
+        className="flex items-center border-b border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-900/50 px-2 shrink-0"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'details'}
+          onClick={() => setActiveTab('details')}
+          className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            activeTab === 'details'
+              ? 'border-blue-600 text-slate-900 dark:text-white'
+              : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+          }`}
+        >
+          <Info className="w-3.5 h-3.5" />
+          <span>Detalhes</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'activity'}
+          onClick={() => setActiveTab('activity')}
+          className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            activeTab === 'activity'
+              ? 'border-blue-600 text-slate-900 dark:text-white'
+              : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+          }`}
+        >
+          <Activity className="w-3.5 h-3.5" />
+          <span>Atividade</span>
+          {timelineItems.length > 0 && (
+            <span className="font-mono tabular-nums text-[11px] text-slate-400 dark:text-slate-500">
+              {timelineItems.length}
+            </span>
+          )}
+        </button>
+      </div>
+
       {/* Scrollable body */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-5">
+      {activeTab === 'activity' ? (
+        <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+          {/* Header summary + Clear History button */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+              {activityEvents.length}{' '}
+              {activityEvents.length === 1
+                ? 'registro salvo'
+                : 'registros salvos'}
+            </span>
+
+            {onClearActivity && (
+              <button
+                type="button"
+                disabled={activityEvents.length === 0}
+                onClick={() => onClearActivity(entry.path)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-red-300 dark:hover:border-red-800 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-45 disabled:pointer-events-none transition-colors whitespace-nowrap shrink-0"
+                title={
+                  activityEvents.length > 0
+                    ? 'Limpar histórico de atividades deste item'
+                    : 'Nenhuma atividade registrada para limpar'
+                }
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Limpar histórico</span>
+              </button>
+            )}
+          </div>
+
+          {/* Filter controls */}
+          <div className="flex items-center">
+            <div className="w-full inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-0.5 text-[11px]">
+              {(
+                [
+                  { id: 'all', label: 'Todas' },
+                  { id: 'edits', label: 'Edições' },
+                  { id: 'organize', label: 'Ações' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActivityFilter(tab.id)}
+                  className={`flex-1 px-2 py-1 rounded-md font-medium transition-colors whitespace-nowrap ${
+                    activityFilter === tab.id
+                      ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Snapshot quick shortcut when versions exist */}
+          {entry.kind === 'file' && snapshotCount > 0 && onOpenVersionHistory && (
+            <button
+              type="button"
+              onClick={() => onOpenVersionHistory(entry)}
+              className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <History className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>Histórico de versões</span>
+              </span>
+              <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                {snapshotCount}
+              </span>
+            </button>
+          )}
+
+          {/* Chronological Timeline */}
+          {filteredTimeline.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40 px-4 py-8 text-center space-y-1.5">
+              <Clock className="w-6 h-6 text-slate-300 dark:text-slate-600 mx-auto" />
+              <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Nenhuma atividade registrada
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                Criações, renomeações, salvamentos, movimentações e etiquetas neste item aparecerão aqui automaticamente.
+              </p>
+            </div>
+          ) : (
+            <ol className="relative border-l border-slate-200 dark:border-slate-800 ml-2.5 pl-4 space-y-4">
+              {filteredTimeline.map((item) => (
+                <li key={item.id} className="relative">
+                  <span className="absolute -left-[25px] top-0.5 flex items-center justify-center w-5 h-5 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                    {renderActivityIcon(item.kind)}
+                  </span>
+                  <div className="space-y-0.5">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {item.title}
+                      </span>
+                      <time
+                        dateTime={new Date(item.timestamp).toISOString()}
+                        className="text-[10px] text-slate-400 dark:text-slate-500 tabular-nums whitespace-nowrap shrink-0"
+                      >
+                        {formatDate(item.timestamp)}
+                      </time>
+                    </div>
+                    {item.detail && (
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug break-words">
+                        {item.detail}
+                      </p>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto p-4 space-y-5">
         {/* Universal Quick Preview Box */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
           {loadingPreview ? (
@@ -742,7 +1040,11 @@ export function DetailsPanel({
             )}
             {entry.kind === 'file' && snapshotCount > 0 && (
               <div className="pt-1">
-                <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('activity')}
+                  className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                >
                   <History className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                   <span className="tabular-nums">
                     {snapshotCount}{' '}
@@ -750,12 +1052,13 @@ export function DetailsPanel({
                       ? 'versão anterior salva'
                       : 'versões anteriores salvas'}
                   </span>
-                </div>
+                </button>
               </div>
             )}
           </dl>
         </div>
       </div>
+      )}
     </aside>
   );
 }
