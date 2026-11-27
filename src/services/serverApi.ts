@@ -531,7 +531,11 @@ export async function fetchYouTubeVideoInfo(
   try {
     res = await fetch('/api/media/youtube-info', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
       body: JSON.stringify({ url, ...(cookie ? { cookie } : {}) }),
       signal,
     });
@@ -544,18 +548,20 @@ export async function fetchYouTubeVideoInfo(
   }
 
   if (!res.ok) {
-    const payload = (await res.json().catch(() => ({}))) as {
-      error?: string;
-      errorCode?: string;
-      diagnostics?: string[];
-    };
+    const rawText = await res.text().catch(() => '');
+    let payload: { error?: string; errorCode?: string; diagnostics?: string[] } = {};
+    try {
+      if (rawText) payload = JSON.parse(rawText) as typeof payload;
+    } catch {
+      // Non-JSON response (e.g., intermediary proxy or stale cache 404)
+    }
     const fallbackMessage =
       res.status === 404
-        ? 'Vídeo não encontrado ou rota indisponível (HTTP 404). Verifique o link do YouTube.'
+        ? 'Rota do servidor indisponível (HTTP 404). Recarregue a página e tente novamente.'
         : `Erro HTTP ${res.status} ao consultar vídeo do YouTube.`;
     throw new YouTubeApiError(payload.error || fallbackMessage, {
       status: res.status,
-      errorCode: payload.errorCode,
+      errorCode: payload.errorCode || (res.status === 404 ? 'ROUTE_NOT_FOUND' : undefined),
       diagnostics: payload.diagnostics,
     });
   }
@@ -599,7 +605,10 @@ export async function downloadYouTubeMediaOnServer({
   try {
     res = await fetch('/api/media/youtube-download', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'application/json',
+      },
       body: JSON.stringify({
         url,
         format,
@@ -621,18 +630,20 @@ export async function downloadYouTubeMediaOnServer({
   }
 
   if (!res.ok) {
-    const payload = (await res.json().catch(() => ({}))) as {
-      error?: string;
-      errorCode?: string;
-      diagnostics?: string[];
-    };
+    const rawText = await res.text().catch(() => '');
+    let payload: { error?: string; errorCode?: string; diagnostics?: string[] } = {};
+    try {
+      if (rawText) payload = JSON.parse(rawText) as typeof payload;
+    } catch {
+      // Non-JSON error response from proxy/host
+    }
     const fallbackMessage =
       res.status === 404
-        ? 'Vídeo não encontrado no YouTube (HTTP 404). Verifique se o link está correto.'
+        ? 'O endpoint de download não respondeu (HTTP 404). Atualize a página (Ctrl+F5) para sincronizar com o servidor.'
         : `Erro HTTP ${res.status} ao baixar e converter vídeo do YouTube.`;
     throw new YouTubeApiError(payload.error || fallbackMessage, {
       status: res.status,
-      errorCode: payload.errorCode,
+      errorCode: payload.errorCode || (res.status === 404 ? 'ROUTE_NOT_FOUND' : undefined),
       diagnostics: payload.diagnostics,
     });
   }
