@@ -2091,6 +2091,32 @@ async function createApp() {
   // ============================================================================
   const YT_DLP_CACHE_PATH = path.join(os.tmpdir(), 'localdrive-yt-dlp-bin');
   let ytDlpDownloadPromise: Promise<string | null> | null = null;
+  let sharedYtdlInstancePromise: Promise<{
+    ytdl: import('@distube/ytdl-core').Ytdl;
+    Quality: typeof import('@distube/ytdl-core').Quality;
+    Client: typeof import('@distube/ytdl-core').Client;
+    poProvider?: import('@distube/ytdl-core').PoTokenProvider;
+  }> | null = null;
+
+  function getSharedYtdl() {
+    if (!sharedYtdlInstancePromise) {
+      sharedYtdlInstancePromise = (async () => {
+        const mod = await import('@distube/ytdl-core');
+        let poProvider: import('@distube/ytdl-core').PoTokenProvider | undefined;
+        try {
+          poProvider = await mod.createPoTokenProvider({ timeoutMs: 20000 });
+        } catch {
+          poProvider = undefined;
+        }
+        const ytdl = new mod.Ytdl({
+          playerId: '2f238d39',
+          ...(poProvider ? { getPoToken: poProvider } : {}),
+        });
+        return { ytdl, Quality: mod.Quality, Client: mod.Client, poProvider };
+      })();
+    }
+    return sharedYtdlInstancePromise;
+  }
 
   function extractYouTubeVideoId(rawUrl: string): string | null {
     const trimmed = rawUrl.trim();
@@ -2213,78 +2239,25 @@ async function createApp() {
         if (data.thumbnail_url) thumbnailUrl = data.thumbnail_url;
       }
     } catch {
-      // continue to ytdl-core / yt-dlp
+      // continue to ytdl-core
     }
 
-    // 2. Try @distube/ytdl-core for duration and detailed metadata
+    // 2. Use @distube/ytdl-core v5 Ytdl instance for duration and detailed metadata
     try {
-      const ytdlMod = (await import('@distube/ytdl-core')) as unknown as {
-        getBasicInfo?: (url: string) => Promise<{
-          videoDetails?: {
-            title?: string;
-            author?: { name?: string };
-            lengthSeconds?: string | number;
-            thumbnails?: Array<{ url?: string }>;
-          };
-        }>;
-        default?: {
-          getBasicInfo?: (url: string) => Promise<{
-            videoDetails?: {
-              title?: string;
-              author?: { name?: string };
-              lengthSeconds?: string | number;
-              thumbnails?: Array<{ url?: string }>;
-            };
-          }>;
-        };
-      };
-      const getBasicInfoFn =
-        ytdlMod.getBasicInfo ?? ytdlMod.default?.getBasicInfo;
-      const info = getBasicInfoFn ? await getBasicInfoFn(canonicalUrl) : null;
+      const { ytdl } = await getSharedYtdl();
+      const info = await ytdl.getInfo(canonicalUrl);
       if (info?.videoDetails) {
         if (info.videoDetails.title) title = info.videoDetails.title;
         if (info.videoDetails.author?.name) author = info.videoDetails.author.name;
-        const len = Number.parseInt(String(info.videoDetails.lengthSeconds || '0'), 10);
-        if (Number.isFinite(len) && len > 0) durationSeconds = len;
+        const len = Number(info.videoDetails.lengthSeconds || 0);
+        if (Number.isFinite(len) && len > 0) durationSeconds = Math.round(len);
         const thumbs = info.videoDetails.thumbnails;
         if (Array.isArray(thumbs) && thumbs.length > 0) {
           thumbnailUrl = thumbs[thumbs.length - 1]?.url || thumbnailUrl;
         }
       }
     } catch {
-      // Fallback: if yt-dlp is already cached, query duration
-      try {
-        const ytDlpBin = await ensureYtDlpBinary();
-        if (ytDlpBin) {
-          const { stdout } = await execFileAsync(
-            ytDlpBin,
-            [
-              '--no-playlist',
-              '--dump-single-json',
-              '--no-warnings',
-              canonicalUrl,
-            ],
-            { timeout: 15000, maxBuffer: 15 * 1024 * 1024 }
-          );
-          const parsed = JSON.parse(stdout) as {
-            title?: string;
-            uploader?: string;
-            channel?: string;
-            duration?: number;
-            thumbnail?: string;
-          };
-          if (parsed.title) title = parsed.title;
-          if (parsed.uploader || parsed.channel) {
-            author = parsed.uploader || parsed.channel || author;
-          }
-          if (typeof parsed.duration === 'number' && parsed.duration > 0) {
-            durationSeconds = Math.round(parsed.duration);
-          }
-          if (parsed.thumbnail) thumbnailUrl = parsed.thumbnail;
-        }
-      } catch {
-        // Return oEmbed metadata
-      }
+      // Return oEmbed metadata if detailed lookup fails
     }
 
     const suggestedFileName = title
@@ -2343,6 +2316,7 @@ async function createApp() {
       let resolvedTitle = customTitle || `YouTube_${videoId}`;
       let resolvedAuthor = 'YouTube';
       let downloadedRawPath: string | null = null;
+      let lastErrorDetail = '';
 
       try {
         // Fetch basic oEmbed title if user didn't provide customFileName
@@ -2362,73 +2336,122 @@ async function createApp() {
           // ignore oembed failure
         }
 
-        // Strategy 1: yt-dlp standalone binary
-        const ytDlpBin = await ensureYtDlpBinary();
-        if (ytDlpBin) {
-          try {
-            const outTemplate = `${rawMediaPath}.%(ext)s`;
-            const ytArgs =
-              format === 'mp3'
-                ? [
-                    '--no-playlist',
-                    '--no-warnings',
-                    '-f',
-                    'bestaudio/best',
-                    '-o',
-                    outTemplate,
-                    canonicalUrl,
-                  ]
-                : [
-                    '--no-playlist',
-                    '--no-warnings',
-                    '-f',
-                    'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best',
-                    '--merge-output-format',
-                    'mp4',
-                    '-o',
-                    outTemplate,
-                    canonicalUrl,
-                  ];
-
-            await execFileAsync(ytDlpBin, ytArgs, {
-              timeout: 180000,
-              maxBuffer: 10 * 1024 * 1024,
-            });
-
-            const dirFiles = await fs.readdir(UPLOAD_TMP_ROOT);
-            const match = dirFiles.find((f) => f.startsWith(`yt_raw_${jobId}.`));
-            if (match) {
-              downloadedRawPath = path.join(UPLOAD_TMP_ROOT, match);
-            }
-          } catch {
-            downloadedRawPath = null;
+        // Strategy 1 (Primary): @distube/ytdl-core v5 Ytdl with pinned playerId & built-in BotGuard PO Token
+        try {
+          const { ytdl, Quality } = await getSharedYtdl();
+          const info = await ytdl.getInfo(canonicalUrl);
+          if (!customTitle && info.videoDetails?.title) {
+            resolvedTitle = info.videoDetails.title;
           }
-        }
-
-        // Strategy 2: Fallback to @distube/ytdl-core stream if yt-dlp didn't produce a file
-        if (!downloadedRawPath) {
-          const ytdlMod = await import('@distube/ytdl-core');
-          const ytdlFn = (
-            typeof ytdlMod === 'function'
-              ? ytdlMod
-              : (ytdlMod as unknown as { default: typeof ytdlMod }).default
-          ) as unknown as (
-            link: string,
-            options?: { quality?: string; filter?: string }
-          ) => NodeJS.ReadableStream;
-          const fallbackPath = `${rawMediaPath}.webm`;
+          if (info.videoDetails?.author?.name) {
+            resolvedAuthor = info.videoDetails.author.name;
+          }
+          const ytdlPath = `${rawMediaPath}.media`;
           await new Promise<void>((resolve, reject) => {
-            const stream = ytdlFn(canonicalUrl, {
-              quality: format === 'mp3' ? 'highestaudio' : 'highest',
-              filter: format === 'mp3' ? 'audioonly' : 'audioandvideo',
-            });
-            const fileOut = fsSync.createWriteStream(fallbackPath);
+            const stream = ytdl.download(
+              info,
+              format === 'mp3'
+                ? {
+                    quality: Quality.HighestAudio,
+                    filter: [
+                      { hasAudio: true, hasVideo: false },
+                      { hasAudio: true },
+                    ],
+                  }
+                : {
+                    quality: Quality.Highest,
+                    filter: [
+                      { hasAudio: true, hasVideo: true },
+                      { hasVideo: true },
+                    ],
+                  }
+            );
+            const fileOut = fsSync.createWriteStream(ytdlPath);
             stream.on('error', reject);
             fileOut.on('error', reject);
             fileOut.on('finish', () => resolve());
             stream.pipe(fileOut);
           });
-          downloadedRawPath = fallbackPath;
+          const st = await fs.stat(ytdlPath);
+          if (st.size > 1024) {
+            downloadedRawPath = ytdlPath;
+          }
+        } catch (ytdlErr) {
+          lastErrorDetail =
+            ytdlErr instanceof Error ? ytdlErr.message : String(ytdlErr);
+          downloadedRawPath = null;
+        }
+
+        // Strategy 2 (Fallback): yt-dlp standalone binary with Node JS runtime & minted PO token
+        if (!downloadedRawPath) {
+          const ytDlpBin = await ensureYtDlpBinary();
+          if (ytDlpBin) {
+            try {
+              const { poProvider, Client } = await getSharedYtdl();
+              let poTokenArg = '';
+              if (poProvider) {
+                try {
+                  const poToken = await poProvider({
+                    contentBinding: videoId,
+                    client: Client.Mweb,
+                    signal: undefined,
+                  });
+                  if (poToken) {
+                    poTokenArg = `;po_token=mweb.gvs+${poToken},web.gvs+${poToken}`;
+                  }
+                } catch {
+                  // proceed without poTokenArg
+                }
+              }
+
+              const outTemplate = `${rawMediaPath}.%(ext)s`;
+              const baseArgs = [
+                '--js-runtimes',
+                'node',
+                '--extractor-args',
+                `youtube:player_client=web_music,mweb,tv,web_embedded${poTokenArg}`,
+                '--no-playlist',
+                '--no-warnings',
+              ];
+              const ytArgs =
+                format === 'mp3'
+                  ? [...baseArgs, '-f', 'bestaudio/best', '-o', outTemplate, canonicalUrl]
+                  : [
+                      ...baseArgs,
+                      '-f',
+                      'bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best',
+                      '--merge-output-format',
+                      'mp4',
+                      '-o',
+                      outTemplate,
+                      canonicalUrl,
+                    ];
+
+              await execFileAsync(ytDlpBin, ytArgs, {
+                timeout: 180000,
+                maxBuffer: 10 * 1024 * 1024,
+              });
+
+              const dirFiles = await fs.readdir(UPLOAD_TMP_ROOT);
+              const match = dirFiles.find(
+                (f) => f.startsWith(`yt_raw_${jobId}.`) && !f.endsWith('.media')
+              );
+              if (match) {
+                downloadedRawPath = path.join(UPLOAD_TMP_ROOT, match);
+              }
+            } catch (ytDlpErr) {
+              if (!lastErrorDetail && ytDlpErr instanceof Error) {
+                lastErrorDetail = ytDlpErr.message;
+              }
+            }
+          }
+        }
+
+        if (!downloadedRawPath) {
+          throw new Error(
+            lastErrorDetail ||
+              'O YouTube bloqueou temporariamente o download direto deste vídeo no servidor.'
+          );
         }
 
         // Convert / Master with FFmpeg into final MP3 or MP4
