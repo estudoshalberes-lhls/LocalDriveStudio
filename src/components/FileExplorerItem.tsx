@@ -31,11 +31,42 @@ import {
   isTranscodeRecommendedVideoExtension,
   isVideoExtension,
 } from '../utils/fileHelpers';
+import {
+  enqueueThumbnailTask,
+  generateImageThumbnailInWorker,
+} from '../services/thumbnailQueue';
 import { FileTypeIcon } from './FileTypeIcon';
 
 const THUMB_MAX_DIM = 240;
 
-async function buildDownscaledThumbnailDataUrl(file: File): Promise<string | null> {
+async function blobToDataUrl(blob: Blob): Promise<string | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onloadend = () =>
+      resolve(typeof reader.result === 'string' ? reader.result : null);
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function buildDownscaledThumbnailDataUrl(
+  file: File,
+  signal?: AbortSignal
+): Promise<string | null> {
+  if (signal?.aborted) return null;
+
+  // Prefer off-main-thread OffscreenCanvas + createImageBitmap worker
+  const workerBlob = await generateImageThumbnailInWorker(
+    file,
+    THUMB_MAX_DIM,
+    0.78,
+    signal
+  );
+  if (signal?.aborted) return null;
+  if (workerBlob) {
+    return await blobToDataUrl(workerBlob);
+  }
+
   if (typeof document === 'undefined') return null;
   const tempUrl = URL.createObjectURL(file);
   try {
@@ -45,6 +76,7 @@ async function buildDownscaledThumbnailDataUrl(file: File): Promise<string | nul
       el.onerror = () => reject(new Error('Falha ao decodificar imagem'));
       el.src = tempUrl;
     });
+    if (signal?.aborted) return null;
     const natW = img.naturalWidth || 0;
     const natH = img.naturalHeight || 0;
     if (natW <= 0 || natH <= 0) return null;
@@ -89,6 +121,7 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    const ac = new AbortController();
     let cancelled = false;
     let objectUrl: string | null = null;
     let loaded = false;
@@ -96,7 +129,7 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
     setThumbUrl(null);
 
     const loadThumb = async () => {
-      if (loaded) return;
+      if (loaded || cancelled) return;
       loaded = true;
       const current = entryRef.current;
       try {
@@ -114,28 +147,34 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
           }
         }
 
-        const file = await readEntryFile(current);
-        if (cancelled) return;
+        await enqueueThumbnailTask(async () => {
+          if (cancelled || ac.signal.aborted) return;
+          const file = await readEntryFile(current);
+          if (cancelled || ac.signal.aborted) return;
 
-        if (workspaceKey && current.extension.toLowerCase() !== 'svg') {
-          const compactDataUrl = await buildDownscaledThumbnailDataUrl(file);
-          if (cancelled) return;
-          if (compactDataUrl) {
-            setThumbUrl(compactDataUrl);
-            void saveCachedThumbnail(
-              workspaceKey,
-              current.path,
-              current.size,
-              current.lastModified,
-              compactDataUrl
-            );
-            return;
+          if (current.extension.toLowerCase() !== 'svg') {
+            const compactDataUrl = await buildDownscaledThumbnailDataUrl(file, ac.signal);
+            if (cancelled || ac.signal.aborted) return;
+            if (compactDataUrl) {
+              setThumbUrl(compactDataUrl);
+              if (workspaceKey) {
+                void saveCachedThumbnail(
+                  workspaceKey,
+                  current.path,
+                  current.size,
+                  current.lastModified,
+                  compactDataUrl
+                );
+              }
+              return;
+            }
           }
-        }
 
-        objectUrl = URL.createObjectURL(file);
-        setThumbUrl(objectUrl);
-      } catch {
+          objectUrl = URL.createObjectURL(file);
+          if (!cancelled) setThumbUrl(objectUrl);
+        }, ac.signal);
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
         if (!cancelled) setFailed(true);
       }
     };
@@ -144,6 +183,7 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
       void loadThumb();
       return () => {
         cancelled = true;
+        ac.abort();
         if (objectUrl) URL.revokeObjectURL(objectUrl);
       };
     }
@@ -161,6 +201,7 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
 
     return () => {
       cancelled = true;
+      ac.abort();
       observer.disconnect();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
@@ -208,11 +249,12 @@ const GridVideoThumbnail = memo(function GridVideoThumbnail({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    const ac = new AbortController();
     let cancelled = false;
     let loaded = false;
 
     const loadVideoThumb = async () => {
-      if (loaded) return;
+      if (loaded || cancelled) return;
       loaded = true;
       const current = entryRef.current;
       try {
@@ -229,15 +271,17 @@ const GridVideoThumbnail = memo(function GridVideoThumbnail({
             return;
           }
         }
-        const file = await readEntryFile(current);
-        if (cancelled) return;
-        const tempUrl = URL.createObjectURL(file);
-        try {
-          const vid = document.createElement('video');
-          vid.muted = true;
-          vid.playsInline = true;
-          vid.preload = 'metadata';
-          vid.src = tempUrl;
+        await enqueueThumbnailTask(async () => {
+          if (cancelled || ac.signal.aborted) return;
+          const file = await readEntryFile(current);
+          if (cancelled || ac.signal.aborted) return;
+          const tempUrl = URL.createObjectURL(file);
+          try {
+            const vid = document.createElement('video');
+            vid.muted = true;
+            vid.playsInline = true;
+            vid.preload = 'metadata';
+            vid.src = tempUrl;
           await new Promise<void>((resolve, reject) => {
             const timeout = window.setTimeout(() => reject(new Error('timeout')), 3500);
             vid.onloadedmetadata = () => {
@@ -277,9 +321,10 @@ const GridVideoThumbnail = memo(function GridVideoThumbnail({
               }
             }
           }
-        } finally {
-          URL.revokeObjectURL(tempUrl);
-        }
+          } finally {
+            URL.revokeObjectURL(tempUrl);
+          }
+        }, ac.signal);
       } catch {
         // Fallback to icon
       }
@@ -297,6 +342,7 @@ const GridVideoThumbnail = memo(function GridVideoThumbnail({
     observer.observe(el);
     return () => {
       cancelled = true;
+      ac.abort();
       observer.disconnect();
     };
   }, [entry.path, entry.size, entry.lastModified, workspaceKey]);

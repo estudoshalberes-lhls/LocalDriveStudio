@@ -32,6 +32,7 @@ import {
   readEntryFile,
   writeEntryToDisk,
 } from '../../services/fileSystem';
+import { startOpenFileExternalWatcher } from '../../services/osFileWatcher';
 import {
   deleteFileSnapshot,
   loadFileSnapshots,
@@ -167,6 +168,8 @@ export function EditorModal({
 }: EditorModalProps) {
   const editorRef = useRef<EditorHandle>(null);
   const lastKnownDiskModifiedRef = useRef<number>(entry.lastModified);
+  const lastKnownDiskSizeRef = useRef<number>(entry.size);
+  const isSavingRef = useRef<boolean>(false);
   const pendingNavEntryRef = useRef<LocalEntry | null>(null);
   const convertMenuRef = useRef<HTMLDivElement>(null);
 
@@ -178,6 +181,12 @@ export function EditorModal({
     setActivePdfTool('select');
   }, [entry.path]);
   const [isSaving, setIsSaving] = useState(false);
+  isSavingRef.current = isSaving;
+  const [externalOsAlert, setExternalOsAlert] = useState<
+    | null
+    | { type: 'modified'; lastModified: number; size: number }
+    | { type: 'deleted' }
+  >(null);
   const [saveProgress, setSaveProgress] = useState<{
     bytesWritten: number;
     totalBytes: number;
@@ -221,6 +230,7 @@ export function EditorModal({
     setEditorError(null);
     setWriteErrorBanner(null);
     setExternalConflict(null);
+    setExternalOsAlert(null);
     setShowUnsavedConfirm(false);
     setShowConvertMenu(false);
     setComparingSnap(null);
@@ -290,18 +300,62 @@ export function EditorModal({
     permissionMode !== 'fallback' &&
     Boolean(entry.handle && entry.handle.kind === 'file');
 
-  // Capture live disk timestamp when opening or reloading
+  // Capture live disk timestamp + size when opening or reloading, and watch for external OS edits
   useEffect(() => {
     let cancelled = false;
+    lastKnownDiskModifiedRef.current = entry.lastModified;
+    lastKnownDiskSizeRef.current = entry.size;
+    setExternalOsAlert(null);
+
     void getLiveFileLastModified(entry).then((ts) => {
       if (!cancelled && ts !== null) {
         lastKnownDiskModifiedRef.current = ts;
       }
     });
+
+    if (
+      permissionMode === 'fallback' ||
+      !entry.handle ||
+      entry.handle.kind !== 'file'
+    ) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const fileHandle = entry.handle as FileSystemFileHandle;
+    void fileHandle
+      .getFile()
+      .then((f) => {
+        if (!cancelled) {
+          lastKnownDiskModifiedRef.current = f.lastModified;
+          lastKnownDiskSizeRef.current = f.size;
+        }
+      })
+      .catch(() => {});
+
+    const watcher = startOpenFileExternalWatcher({
+      fileHandle,
+      getLastKnownModified: () => lastKnownDiskModifiedRef.current,
+      getLastKnownSize: () => lastKnownDiskSizeRef.current,
+      isSaving: () => isSavingRef.current,
+      onExternalModify: ({ lastModified, size }) => {
+        if (!cancelled) {
+          setExternalOsAlert({ type: 'modified', lastModified, size });
+        }
+      },
+      onExternalDelete: () => {
+        if (!cancelled) {
+          setExternalOsAlert({ type: 'deleted' });
+        }
+      },
+    });
+
     return () => {
       cancelled = true;
+      watcher.stop();
     };
-  }, [entry, editorMountKey]);
+  }, [entry, editorMountKey, permissionMode]);
 
   const refreshSnapshots = useCallback(async () => {
     const list = await loadFileSnapshots(workspaceKey, entry.path);
@@ -357,7 +411,9 @@ export function EditorModal({
           },
         });
         lastKnownDiskModifiedRef.current = updatedMeta.lastModified;
+        lastKnownDiskSizeRef.current = updatedMeta.size;
         setExternalConflict(null);
+        setExternalOsAlert(null);
         setIsDirty(false);
         setJustSaved(true);
         setTimeout(() => setJustSaved(false), 2000);
@@ -1083,6 +1139,89 @@ export function EditorModal({
             <Download className="w-3.5 h-3.5" />
             Baixar cópia de segurança
           </button>
+        </div>
+      )}
+
+      {/* Live OS external modification / deletion banner */}
+      {externalOsAlert && (
+        <div
+          className={`px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 ${
+            externalOsAlert.type === 'deleted'
+              ? 'bg-red-50 dark:bg-red-950/60 border-red-200 dark:border-red-900/70 text-red-800 dark:text-red-200'
+              : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-900/70 text-amber-900 dark:text-amber-100'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span className="truncate">
+              {externalOsAlert.type === 'deleted' ? (
+                <>
+                  <strong>Arquivo removido ou movido externamente</strong> no sistema operacional.
+                </>
+              ) : (
+                <>
+                  <strong>Alterado externamente no sistema operacional</strong> (
+                  {formatDate(externalOsAlert.lastModified)} · {formatBytes(externalOsAlert.size)})
+                  {isDirty
+                    ? ' — você possui edições não salvas neste editor.'
+                    : ' — recarregue para ver a versão mais recente do disco.'}
+                </>
+              )}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {externalOsAlert.type === 'modified' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    lastKnownDiskModifiedRef.current = externalOsAlert.lastModified;
+                    lastKnownDiskSizeRef.current = externalOsAlert.size;
+                    onSaved(entry, {
+                      lastModified: externalOsAlert.lastModified,
+                      size: externalOsAlert.size,
+                    });
+                    setIsDirty(false);
+                    setExternalOsAlert(null);
+                    setEditorMountKey((k) => k + 1);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-semibold transition-colors whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  {isDirty ? 'Recarregar (descartar edições)' : 'Recarregar do HD'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    lastKnownDiskModifiedRef.current = externalOsAlert.lastModified;
+                    lastKnownDiskSizeRef.current = externalOsAlert.size;
+                    setExternalOsAlert(null);
+                  }}
+                  className="px-2 py-1 rounded-md border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-100 hover:bg-amber-100 dark:hover:bg-amber-900/60 font-medium transition-colors"
+                >
+                  Ignorar
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={handleDownloadCopy}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-red-600 hover:bg-red-700 text-white font-semibold transition-colors whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Baixar cópia
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExternalOsAlert(null)}
+                  className="px-2 py-1 rounded-md border border-red-300 dark:border-red-800 text-red-800 dark:text-red-200 hover:bg-red-100 dark:hover:bg-red-900/50 font-medium transition-colors"
+                >
+                  Dispensar
+                </button>
+              </>
+            )}
+          </div>
         </div>
       )}
 

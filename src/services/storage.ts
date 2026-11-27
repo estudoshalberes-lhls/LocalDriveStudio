@@ -13,11 +13,13 @@ import type {
   MusicPlaylist,
   PinnedFolderShortcut,
   RecentFileMeta,
+  SavedSessionProfile,
   SavedSignature,
   SmartFolder,
   SpatialBoardState,
   WorkspacePreferences,
   WorkspaceRecord,
+  WorkspaceSessionState,
 } from '../types/files';
 
 const DB_NAME = 'localdrive-studio-db';
@@ -758,3 +760,83 @@ export async function saveSpatialBoard(
     updatedAt: Date.now(),
   });
 }
+
+// --- Persistent Tabs & Saved Workspace Session Profiles ---
+
+export async function loadActiveSessionState(): Promise<WorkspaceSessionState | null> {
+  const stored = await idbGet<WorkspaceSessionState>(
+    STORE_META,
+    'active_session_v1'
+  );
+  if (!stored || !Array.isArray(stored.tabs) || stored.tabs.length === 0) {
+    return null;
+  }
+  return stored;
+}
+
+export async function saveActiveSessionState(
+  session: WorkspaceSessionState
+): Promise<void> {
+  await idbSet(STORE_META, 'active_session_v1', {
+    ...session,
+    tabs: session.tabs.slice(0, 24),
+    updatedAt: Date.now(),
+  });
+}
+
+export async function loadSavedSessionProfiles(): Promise<
+  SavedSessionProfile[]
+> {
+  const stored = await idbGet<SavedSessionProfile[]>(
+    STORE_META,
+    'session_profiles_v1'
+  );
+  return Array.isArray(stored) ? stored : [];
+}
+
+export async function saveSavedSessionProfiles(
+  profiles: SavedSessionProfile[]
+): Promise<void> {
+  await idbSet(STORE_META, 'session_profiles_v1', profiles.slice(0, 25));
+}
+
+// --- Incremental Persistent Content Search Index Cache ---
+
+export interface CachedSearchTextRecord {
+  path: string;
+  size: number;
+  lastModified: number;
+  text: string;
+}
+
+const MAX_CACHED_SEARCH_FILES = 400;
+const MAX_CACHED_CHARS_PER_FILE = 48_000;
+
+export async function loadCachedSearchIndexMap(
+  workspaceKey: string
+): Promise<Record<string, CachedSearchTextRecord>> {
+  if (!workspaceKey) return {};
+  const stored = await idbGet<Record<string, CachedSearchTextRecord>>(
+    STORE_META,
+    `searchIndex:${workspaceKey}`
+  );
+  if (!stored || typeof stored !== 'object') return {};
+  return stored;
+}
+
+export async function saveCachedSearchIndexMap(
+  workspaceKey: string,
+  map: Record<string, CachedSearchTextRecord>
+): Promise<void> {
+  if (!workspaceKey) return;
+  const entries = Object.entries(map).slice(0, MAX_CACHED_SEARCH_FILES);
+  const trimmed: Record<string, CachedSearchTextRecord> = {};
+  for (const [k, rec] of entries) {
+    trimmed[k] = {
+      ...rec,
+      text: rec.text.slice(0, MAX_CACHED_CHARS_PER_FILE),
+    };
+  }
+  await idbSet(STORE_META, `searchIndex:${workspaceKey}`, trimmed);
+}
+

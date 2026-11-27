@@ -263,12 +263,48 @@ export interface NavLocation {
 export interface ExplorerTab {
   id: string;
   title?: string;
+  workspaceId?: string | null;
+  workspaceName?: string | null;
+  fallbackTree?: FallbackTree | null;
   section: SidebarSection;
   path: string;
   filter: FilterCategory;
   tagId: string | null;
   history: NavLocation[];
   historyIdx: number;
+}
+
+export interface PersistedTabRecord {
+  id: string;
+  title?: string;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  section: SidebarSection;
+  path: string;
+  filter: FilterCategory;
+  tagId: string | null;
+  history: NavLocation[];
+  historyIdx: number;
+}
+
+export interface WorkspaceSessionState {
+  tabs: PersistedTabRecord[];
+  activeTabId: string;
+  splitViewOpen: boolean;
+  splitPaneWorkspaceId: string | null;
+  splitPanePath: string;
+  updatedAt: number;
+}
+
+export interface SavedSessionProfile {
+  id: string;
+  name: string;
+  tabs: PersistedTabRecord[];
+  activeTabId: string;
+  splitViewOpen: boolean;
+  splitPaneWorkspaceId: string | null;
+  splitPanePath: string;
+  createdAt: number;
 }
 
 export type SizeFilterRange = 'any' | 'small' | 'medium' | 'large' | 'huge';

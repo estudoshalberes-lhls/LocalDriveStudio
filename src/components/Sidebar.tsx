@@ -59,6 +59,7 @@ interface SidebarProps {
   isOpenMobile: boolean;
   onCloseMobile: () => void;
   onSelectWorkspace: (workspace: WorkspaceRecord) => void;
+  onOpenWorkspaceInNewTab?: (workspace: WorkspaceRecord) => void;
   onRemoveWorkspace: (workspaceId: string) => void;
   onSelectSection: (section: SidebarSection) => void;
   onSelectFilter: (filter: FilterCategory) => void;
@@ -98,6 +99,7 @@ export const Sidebar = memo(function Sidebar({
   isOpenMobile,
   onCloseMobile,
   onSelectWorkspace,
+  onOpenWorkspaceInNewTab,
   onRemoveWorkspace,
   onSelectSection,
   onSelectFilter,
@@ -483,6 +485,21 @@ export const Sidebar = memo(function Sidebar({
                         <Folder className="w-3.5 h-3.5 shrink-0" />
                         <span className="truncate">{ws.name}</span>
                       </button>
+                      {onOpenWorkspaceInNewTab && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenWorkspaceInNewTab(ws);
+                            onCloseMobile();
+                          }}
+                          className="p-0.5 rounded opacity-0 group-hover:opacity-100 text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition-opacity"
+                          title={`Abrir "${ws.name}" em uma nova aba`}
+                          aria-label={`Abrir ${ws.name} em nova aba`}
+                        >
+                          <FolderPlus className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={(e) => {

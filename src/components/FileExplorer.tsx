@@ -36,6 +36,7 @@ import {
   FileStack,
   FileText,
   FileUp,
+  Film,
   FolderInput,
   FolderOpen,
   FolderOutput,
@@ -101,6 +102,7 @@ import type {
   NavLocation,
   NewFileType,
   PermissionMode,
+  SavedSessionProfile,
   SearchMode,
   ServerCapabilities,
   SidebarSection,
@@ -112,6 +114,10 @@ import type {
   WorkspaceRecord,
 } from '../types/files';
 import type { FileTemplateKind } from '../services/fileSystem';
+import type {
+  OsExternalChangeItem,
+  OsWatcherMode,
+} from '../services/osFileWatcher';
 import {
   getAvailableConversionsForExt,
   isOptimizableExtension,
@@ -227,7 +233,27 @@ export interface FileExplorerProps {
   activeTabId?: string;
   onSelectTab?: (tabId: string) => void;
   onAddTab?: (initialPath?: string) => void;
+  onOpenFolderInNewTab?: () => void;
+  onOpenWorkspaceInNewTab?: (workspace: WorkspaceRecord) => void;
   onCloseTab?: (tabId: string) => void;
+  onDropEntriesOnTab?: (
+    entries: LocalEntry[],
+    targetTab: ExplorerTab,
+    operation: 'move' | 'copy'
+  ) => Promise<void>;
+  sessionProfiles?: SavedSessionProfile[];
+  onSaveSessionProfile?: (name: string) => void;
+  onLoadSessionProfile?: (profile: SavedSessionProfile) => void;
+  onDeleteSessionProfile?: (profileId: string) => void;
+  // Real OS Sync (Bloco 2)
+  osLiveSyncEnabled?: boolean;
+  osWatcherMode?: OsWatcherMode;
+  osNotifyExternal?: boolean;
+  osRecentExternalChanges?: OsExternalChangeItem[];
+  onToggleOsLiveSync?: () => void;
+  onToggleOsNotifyExternal?: () => void;
+  onTriggerOsSyncNow?: () => void;
+  onClearOsExternalChanges?: () => void;
   splitViewOpen?: boolean;
   onToggleSplitView?: () => void;
   // History dropdown & Editable Path Bar
@@ -243,8 +269,11 @@ export interface FileExplorerProps {
   serverCaps?: ServerCapabilities | null;
   canMergePdfs?: boolean;
   canBatchProcessImages?: boolean;
+  canBatchProcessVideos?: boolean;
   onBatchMergePdfs?: () => void;
   onOpenBatchImageModal?: () => void;
+  onOpenBatchVideoModal?: () => void;
+  onQuickLookEntry?: (entry: LocalEntry) => void;
   onConvertEntry?: (entry: LocalEntry, targetExt: string) => void;
   onOptimizeEntry?: (entry: LocalEntry) => void;
   onExtractZipEntry?: (entry: LocalEntry) => void;
@@ -710,7 +739,22 @@ export const FileExplorer = memo(function FileExplorer({
   activeTabId,
   onSelectTab,
   onAddTab,
+  onOpenFolderInNewTab,
+  onOpenWorkspaceInNewTab,
   onCloseTab,
+  onDropEntriesOnTab,
+  sessionProfiles = [],
+  onSaveSessionProfile,
+  onLoadSessionProfile,
+  onDeleteSessionProfile,
+  osLiveSyncEnabled = true,
+  osWatcherMode = 'poll-focus',
+  osNotifyExternal = true,
+  osRecentExternalChanges = [],
+  onToggleOsLiveSync,
+  onToggleOsNotifyExternal,
+  onTriggerOsSyncNow,
+  onClearOsExternalChanges,
   splitViewOpen = false,
   onToggleSplitView,
   navHistory = [],
@@ -723,8 +767,11 @@ export const FileExplorer = memo(function FileExplorer({
   serverCaps = null,
   canMergePdfs = false,
   canBatchProcessImages = false,
+  canBatchProcessVideos = false,
   onBatchMergePdfs,
   onOpenBatchImageModal,
+  onOpenBatchVideoModal,
+  onQuickLookEntry,
   onConvertEntry,
   onOptimizeEntry,
   onExtractZipEntry,
@@ -755,6 +802,13 @@ export const FileExplorer = memo(function FileExplorer({
   const historyDropdownRef = useRef<HTMLDivElement>(null);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const toolsDropdownRef = useRef<HTMLDivElement>(null);
+  const [sessionsMenuOpen, setSessionsMenuOpen] = useState(false);
+  const [sessionProfileName, setSessionProfileName] = useState('');
+  const sessionsDropdownRef = useRef<HTMLDivElement>(null);
+  const [osSyncMenuOpen, setOsSyncMenuOpen] = useState(false);
+  const osSyncDropdownRef = useRef<HTMLDivElement>(null);
+  const [dropTargetTabId, setDropTargetTabId] = useState<string | null>(null);
+  const [dropTabIsCopy, setDropTabIsCopy] = useState(false);
   const [pinnedToolIds, setPinnedToolIds] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem('localdrive_pinned_tools');
@@ -810,7 +864,7 @@ export const FileExplorer = memo(function FileExplorer({
   const hasAdvancedFilters = activeAdvancedFilterCount > 0;
 
   useEffect(() => {
-    if (!historyMenuOpen && !toolsMenuOpen) return;
+    if (!historyMenuOpen && !toolsMenuOpen && !sessionsMenuOpen && !osSyncMenuOpen) return;
     const handleOutside = (e: MouseEvent) => {
       if (
         historyMenuOpen &&
@@ -826,11 +880,27 @@ export const FileExplorer = memo(function FileExplorer({
       ) {
         setToolsMenuOpen(false);
       }
+      if (
+        sessionsMenuOpen &&
+        sessionsDropdownRef.current &&
+        !sessionsDropdownRef.current.contains(e.target as Node)
+      ) {
+        setSessionsMenuOpen(false);
+      }
+      if (
+        osSyncMenuOpen &&
+        osSyncDropdownRef.current &&
+        !osSyncDropdownRef.current.contains(e.target as Node)
+      ) {
+        setOsSyncMenuOpen(false);
+      }
     };
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setHistoryMenuOpen(false);
         setToolsMenuOpen(false);
+        setSessionsMenuOpen(false);
+        setOsSyncMenuOpen(false);
       }
     };
     window.addEventListener('mousedown', handleOutside);
@@ -839,7 +909,7 @@ export const FileExplorer = memo(function FileExplorer({
       window.removeEventListener('mousedown', handleOutside);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [historyMenuOpen, toolsMenuOpen]);
+  }, [historyMenuOpen, osSyncMenuOpen, sessionsMenuOpen, toolsMenuOpen]);
   void availableDirectoryPaths;
 
   useEffect(() => {
@@ -1826,85 +1896,478 @@ export const FileExplorer = memo(function FileExplorer({
         </div>
       )}
 
-      {/* Folder Tabs Bar + Split View Toggle */}
-      {tabs.length > 0 && (
-        <div className="flex items-center justify-between gap-2 px-3 sm:px-5 pt-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 shrink-0">
-          <div
-            className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
-            role="tablist"
-            aria-label="Abas de pastas"
-          >
-            {tabs.map((tab) => {
-              const isActive = tab.id === activeTabId;
-              return (
-                <div
-                  key={tab.id}
-                  role="tab"
-                  aria-selected={isActive}
-                  onClick={() => onSelectTab?.(tab.id)}
-                  className={`group flex items-center gap-1.5 pl-3 pr-2 py-1.5 text-xs font-medium rounded-t-lg border-t border-x cursor-pointer max-w-[200px] shrink-0 transition-colors ${
-                    isActive
-                      ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 -mb-px pb-[7px]'
-                      : 'bg-transparent border-transparent text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 hover:text-slate-800 dark:hover:text-slate-200'
-                  }`}
-                  title={tab.path || rootName || 'Raiz'}
-                >
-                  <FolderOpen
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      isActive
-                        ? 'text-blue-600 dark:text-blue-400'
-                        : 'text-slate-400'
+      {/* Folder Tabs Bar + Multi-Folder New Tab + Split View Toggle */}
+      {tabs.length > 0 && (() => {
+        const distinctRoots = new Set(
+          tabs.map((t) => t.workspaceId || t.workspaceName || rootName || 'root')
+        );
+        const hasMultipleRootFolders = distinctRoots.size > 1;
+
+        return (
+          <div className="flex items-center justify-between gap-2 px-3 sm:px-5 pt-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 shrink-0 relative">
+            <div
+              className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
+              role="tablist"
+              aria-label="Abas de pastas"
+            >
+              {tabs.map((tab) => {
+                const isActive = tab.id === activeTabId;
+                const isTabDropHovered = dropTargetTabId === tab.id;
+                const tabRootLabel = tab.workspaceName || rootName || 'Raiz';
+                const tooltipPath = tab.path
+                  ? `${tabRootLabel} / ${tab.path}`
+                  : tabRootLabel;
+                const showRootTag =
+                  hasMultipleRootFolders &&
+                  Boolean(tab.path) &&
+                  Boolean(tab.workspaceName);
+                const canAcceptDropOnTab =
+                  canMutate &&
+                  Boolean(onDropEntriesOnTab) &&
+                  !isActive &&
+                  !tab.fallbackTree &&
+                  tab.section === 'drive';
+
+                return (
+                  <div
+                    key={tab.id}
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => onSelectTab?.(tab.id)}
+                    onDragOver={(e) => {
+                      if (!canAcceptDropOnTab) return;
+                      const hasLocalDrag =
+                        draggedEntriesRef.current.length > 0 ||
+                        e.dataTransfer.types.includes(
+                          'application/x-localdrive-paths'
+                        );
+                      if (!hasLocalDrag) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const copyMode = e.ctrlKey || e.altKey;
+                      e.dataTransfer.dropEffect = copyMode ? 'copy' : 'move';
+                      if (dropTargetTabId !== tab.id) setDropTargetTabId(tab.id);
+                      if (dropTabIsCopy !== copyMode) setDropTabIsCopy(copyMode);
+                    }}
+                    onDragLeave={(e) => {
+                      if (
+                        dropTargetTabId === tab.id &&
+                        !e.currentTarget.contains(e.relatedTarget as Node)
+                      ) {
+                        setDropTargetTabId(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      if (!canAcceptDropOnTab) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const copyMode = e.ctrlKey || e.altKey;
+                      setDropTargetTabId(null);
+                      setDropTabIsCopy(false);
+                      let itemsToDrop = draggedEntriesRef.current;
+                      if (itemsToDrop.length === 0) {
+                        const raw = e.dataTransfer.getData(
+                          'application/x-localdrive-paths'
+                        );
+                        if (raw) {
+                          try {
+                            const paths = JSON.parse(raw) as string[];
+                            const pathSet = new Set(paths);
+                            itemsToDrop = entriesRef.current.filter((item) =>
+                              pathSet.has(item.path)
+                            );
+                          } catch {
+                            // ignore
+                          }
+                        }
+                      }
+                      setDraggedEntries([]);
+                      setDropTarget(null);
+                      if (itemsToDrop.length > 0 && onDropEntriesOnTab) {
+                        void onDropEntriesOnTab(
+                          itemsToDrop,
+                          tab,
+                          copyMode ? 'copy' : 'move'
+                        );
+                      }
+                    }}
+                    className={`group flex items-center gap-1.5 pl-3 pr-2 py-1.5 text-xs font-medium rounded-t-lg border-t border-x cursor-pointer max-w-[230px] shrink-0 transition-colors ${
+                      isTabDropHovered
+                        ? 'bg-blue-100 dark:bg-blue-950/90 border-blue-500 text-blue-800 dark:text-blue-200 ring-2 ring-blue-500/40'
+                        : isActive
+                          ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 -mb-px pb-[7px]'
+                          : 'bg-transparent border-transparent text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
-                  />
-                  <span className="truncate">{tab.title}</span>
-                  {tabs.length > 1 && onCloseTab && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onCloseTab(tab.id);
-                      }}
-                      className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 opacity-70 group-hover:opacity-100"
-                      title="Fechar aba"
-                      aria-label={`Fechar aba ${tab.title}`}
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
+                    title={
+                      canAcceptDropOnTab
+                        ? `${tooltipPath} — Arraste arquivos aqui para mover (Ctrl para copiar)`
+                        : tooltipPath
+                    }
+                  >
+                    <FolderOpen
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        isTabDropHovered || isActive
+                          ? 'text-blue-600 dark:text-blue-400'
+                          : 'text-slate-400'
+                      }`}
+                    />
+                    {showRootTag && (
+                      <span className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-500 dark:text-slate-400 max-w-[72px] truncate shrink-0">
+                        {tab.workspaceName}
+                      </span>
+                    )}
+                    <span className="truncate">{tab.title}</span>
+                    {isTabDropHovered && (
+                      <span className="px-1 py-0.5 rounded bg-blue-600 text-[9px] font-semibold text-white shrink-0">
+                        {dropTabIsCopy ? 'Copiar' : 'Mover'}
+                      </span>
+                    )}
+                    {tabs.length > 1 && onCloseTab && !isTabDropHovered && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onCloseTab(tab.id);
+                        }}
+                        className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 opacity-70 group-hover:opacity-100"
+                        title="Fechar aba"
+                        aria-label={`Fechar aba ${tab.title}`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+              {onAddTab && (
+                <button
+                  type="button"
+                  onClick={() => onAddTab()}
+                  className="p-1.5 mb-1 rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-100 transition-colors shrink-0"
+                  title="Duplicar aba na pasta atual"
+                  aria-label="Nova aba na pasta atual"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              )}
+
+              {onOpenFolderInNewTab && (
+                <button
+                  type="button"
+                  onClick={() => onOpenFolderInNewTab()}
+                  className="mb-1 ml-0.5 px-2.5 py-1 rounded-md text-[11px] font-medium text-blue-700 dark:text-blue-300 bg-blue-50/90 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200/80 dark:border-blue-800/70 inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap"
+                  title="Conectar uma nova pasta local em uma aba separada, mantendo seus workspaces existentes"
+                >
+                  <FolderPlus className="w-3.5 h-3.5 shrink-0" />
+                  <span>Conectar Nova Pasta</span>
+                </button>
+              )}
+
+              {onOpenWorkspaceInNewTab && workspaces.length > 1 && (
+                <select
+                  value=""
+                  onChange={(e) => {
+                    const selectedId = e.target.value;
+                    if (!selectedId) return;
+                    const ws = workspaces.find((w) => w.id === selectedId);
+                    if (ws) onOpenWorkspaceInNewTab(ws);
+                  }}
+                  className="mb-1 h-[26px] max-w-[140px] px-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-600 dark:text-slate-300 focus:outline-none focus:ring-1 focus:ring-blue-500 shrink-0"
+                  title="Abrir outra pasta já conectada em uma nova aba"
+                  aria-label="Abrir pasta conectada em nova aba"
+                >
+                  <option value="">+ Pasta salva...</option>
+                  {workspaces.map((ws) => (
+                    <option key={ws.id} value={ws.id}>
+                      {ws.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onSaveSessionProfile && (
+                <div ref={sessionsDropdownRef} className="relative mb-1">
+                  <button
+                    type="button"
+                    onClick={() => setSessionsMenuOpen((v) => !v)}
+                    className={`px-2 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 whitespace-nowrap ${
+                      sessionsMenuOpen
+                        ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                    }`}
+                    title="Salvar ou restaurar perfis de sessão (abas e painel duplo)"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span className="hidden md:inline">Sessões</span>
+                    {sessionProfiles.length > 0 && (
+                      <span className="px-1 py-0 rounded bg-slate-100 dark:bg-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                        {sessionProfiles.length}
+                      </span>
+                    )}
+                  </button>
+
+                  {sessionsMenuOpen && (
+                    <div className="absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-3 z-50 space-y-2.5">
+                      <div>
+                        <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          Perfis de Sessão
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          Suas abas ativas são salvas automaticamente. Salve também perfis nomeados para alternar rapidamente.
+                        </p>
+                      </div>
+
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const trimmed = sessionProfileName.trim();
+                          if (!trimmed) return;
+                          onSaveSessionProfile(trimmed);
+                          setSessionProfileName('');
+                        }}
+                        className="flex items-center gap-1.5"
+                      >
+                        <input
+                          type="text"
+                          value={sessionProfileName}
+                          onChange={(e) => setSessionProfileName(e.target.value)}
+                          placeholder="Ex.: Trabalho, Vídeos, Música..."
+                          className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!sessionProfileName.trim()}
+                          className="h-8 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-xs font-medium text-white shrink-0"
+                        >
+                          Salvar
+                        </button>
+                      </form>
+
+                      {sessionProfiles.length > 0 ? (
+                        <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800 pt-1">
+                          {sessionProfiles.map((profile) => (
+                            <div
+                              key={profile.id}
+                              className="flex items-center justify-between gap-2 py-1.5"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onLoadSessionProfile?.(profile);
+                                  setSessionsMenuOpen(false);
+                                }}
+                                className="flex-1 min-w-0 text-left hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                              >
+                                <p className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
+                                  {profile.name}
+                                </p>
+                                <p className="text-[10px] text-slate-400 dark:text-slate-500">
+                                  {profile.tabs.length}{' '}
+                                  {profile.tabs.length === 1 ? 'aba' : 'abas'}
+                                  {profile.splitViewOpen ? ' · Painel duplo' : ''}
+                                </p>
+                              </button>
+                              {onDeleteSessionProfile && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteSessionProfile(profile.id)}
+                                  className="p-1 rounded hover:bg-red-50 dark:hover:bg-red-950/50 text-slate-400 hover:text-red-600 dark:hover:text-red-400 shrink-0"
+                                  title={`Excluir perfil "${profile.name}"`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-400 dark:text-slate-500 text-center py-2 border-t border-slate-100 dark:border-slate-800">
+                          Nenhum perfil salvo ainda.
+                        </p>
+                      )}
+                    </div>
                   )}
                 </div>
-              );
-            })}
+              )}
 
-            {onAddTab && (
-              <button
-                type="button"
-                onClick={() => onAddTab()}
-                className="p-1.5 mb-1 rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-100 transition-colors shrink-0"
-                title="Abrir nova aba na pasta atual"
-                aria-label="Nova aba"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            )}
+              {permissionMode === 'granted' && onToggleOsLiveSync && (
+                <div ref={osSyncDropdownRef} className="relative mb-1">
+                  <button
+                    type="button"
+                    onClick={() => setOsSyncMenuOpen((v) => !v)}
+                    className={`px-2 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 whitespace-nowrap ${
+                      osSyncMenuOpen
+                        ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                        : osLiveSyncEnabled
+                          ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                          : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/60 text-slate-400 dark:text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                    }`}
+                    title="Sincronização real com alterações feitas no Windows Explorer / Finder"
+                  >
+                    <FolderSync
+                      className={`w-3.5 h-3.5 ${
+                        osLiveSyncEnabled
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-slate-400'
+                      }`}
+                    />
+                    <span className="hidden lg:inline">Sync SO</span>
+                    {osRecentExternalChanges.length > 0 && (
+                      <span className="px-1 py-0 rounded bg-emerald-100 dark:bg-emerald-900/60 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                        {osRecentExternalChanges.length}
+                      </span>
+                    )}
+                  </button>
+
+                  {osSyncMenuOpen && (
+                    <div className="absolute right-0 top-full mt-1.5 w-80 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-3 z-50 space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            Sincronização Real com o SO
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            {osWatcherMode === 'observer-recursive'
+                              ? 'Motor ativo: FileSystemObserver nativo (recursivo)'
+                              : osWatcherMode === 'observer-dir'
+                                ? 'Motor ativo: FileSystemObserver nativo + varredura leve'
+                                : 'Motor ativo: Varredura inteligente + foco de janela'}
+                          </p>
+                        </div>
+                        {onTriggerOsSyncNow && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onTriggerOsSyncNow();
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 shrink-0"
+                            title="Verificar alterações no disco agora"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            Agora
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="space-y-2 border-t border-slate-100 dark:border-slate-800 pt-2.5">
+                        <label className="flex items-center justify-between gap-3 cursor-pointer">
+                          <span className="text-xs text-slate-700 dark:text-slate-200">
+                            Monitoramento automático em tempo real
+                          </span>
+                          <input
+                            type="checkbox"
+                            checked={osLiveSyncEnabled}
+                            onChange={onToggleOsLiveSync}
+                            className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                          />
+                        </label>
+                        {onToggleOsNotifyExternal && (
+                          <label className="flex items-center justify-between gap-3 cursor-pointer">
+                            <span className="text-xs text-slate-700 dark:text-slate-200">
+                              Notificar alterações feitas fora do app
+                            </span>
+                            <input
+                              type="checkbox"
+                              checked={osNotifyExternal}
+                              onChange={onToggleOsNotifyExternal}
+                              className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                            />
+                          </label>
+                        )}
+                      </div>
+
+                      <div className="border-t border-slate-100 dark:border-slate-800 pt-2">
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                            Alterações externas detectadas
+                          </span>
+                          {osRecentExternalChanges.length > 0 &&
+                            onClearOsExternalChanges && (
+                              <button
+                                type="button"
+                                onClick={onClearOsExternalChanges}
+                                className="text-[11px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                              >
+                                Limpar
+                              </button>
+                            )}
+                        </div>
+                        {osRecentExternalChanges.length > 0 ? (
+                          <div className="max-h-44 overflow-y-auto space-y-1">
+                            {osRecentExternalChanges.map((item) => (
+                              <div
+                                key={item.id}
+                                className="flex items-center justify-between gap-2 px-2 py-1 rounded-md bg-slate-50 dark:bg-slate-800/70 text-[11px]"
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span
+                                    className={`inline-flex items-center justify-center w-4 h-4 rounded text-[10px] font-bold shrink-0 ${
+                                      item.changeType === 'added'
+                                        ? 'bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300'
+                                        : item.changeType === 'removed'
+                                          ? 'bg-red-100 dark:bg-red-900/60 text-red-700 dark:text-red-300'
+                                          : 'bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300'
+                                    }`}
+                                  >
+                                    {item.changeType === 'added'
+                                      ? '+'
+                                      : item.changeType === 'removed'
+                                        ? '−'
+                                        : '~'}
+                                  </span>
+                                  <span
+                                    className="truncate text-slate-700 dark:text-slate-200 font-medium"
+                                    title={item.path}
+                                  >
+                                    {item.name}
+                                  </span>
+                                </div>
+                                <span className="text-[10px] text-slate-400 shrink-0 tabular-nums">
+                                  {new Date(item.timestamp).toLocaleTimeString(
+                                    'pt-BR',
+                                    {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                      second: '2-digit',
+                                    }
+                                  )}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-slate-400 dark:text-slate-500 text-center py-2">
+                            Crie, edite ou exclua arquivos no Windows Explorer/Finder para ver a atualização automática aqui.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {onToggleSplitView && (
+                <button
+                  type="button"
+                  onClick={onToggleSplitView}
+                  className={`mb-1 px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 whitespace-nowrap ${
+                    splitViewOpen
+                      ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                  title="Alternar Modo Painel Duplo para mover/copiar entre pastas lado a lado"
+                >
+                  <Columns2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Painel duplo</span>
+                </button>
+              )}
+            </div>
           </div>
-
-          {onToggleSplitView && (
-            <button
-              type="button"
-              onClick={onToggleSplitView}
-              className={`mb-1 px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 whitespace-nowrap ${
-                splitViewOpen
-                  ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-              }`}
-              title="Alternar Modo Painel Duplo para mover/copiar entre pastas lado a lado"
-            >
-              <Columns2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Painel duplo</span>
-            </button>
-          )}
-        </div>
-      )}
+        );
+      })()}
 
       {/* Contextual sub-header: Strictly single-line Back/Forward/Up + Active Folder + Tools Dropdown + Sort + View switcher */}
       <div className="flex items-center justify-between gap-2 px-4 sm:px-6 py-2 border-b border-slate-200 dark:border-slate-800 shrink-0">
@@ -2879,6 +3342,34 @@ export const FileExplorer = memo(function FileExplorer({
               </button>
             )}
 
+            {canBatchProcessVideos && canMutate && onOpenBatchVideoModal && (
+              <button
+                type="button"
+                onClick={onOpenBatchVideoModal}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-violet-200 dark:border-violet-800 bg-white dark:bg-slate-900 text-violet-700 dark:text-violet-300 hover:bg-violet-50 dark:hover:bg-violet-950/60 whitespace-nowrap"
+                title="Converter vídeos (.flv, .avi, .mkv, .wmv...) em lote para MP4 ou MP3"
+              >
+                <Film className="w-3.5 h-3.5" />
+                <span>Converter vídeos</span>
+              </button>
+            )}
+
+            {selectedPaths.size === 1 && onQuickLookEntry && (() => {
+              const singleEntry = entries.find((e) => e.kind === 'file' && selectedPaths.has(e.path));
+              if (!singleEntry) return null;
+              return (
+                <button
+                  type="button"
+                  onClick={() => onQuickLookEntry(singleEntry)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  title="Quick Look instantâneo (Espaço)"
+                >
+                  <Eye className="w-3.5 h-3.5 text-blue-500" />
+                  <span>Quick Look</span>
+                </button>
+              );
+            })()}
+
             {canCompareSelected && (
               <button
                 type="button"
@@ -3849,6 +4340,27 @@ export const FileExplorer = memo(function FileExplorer({
                 Alt+C, F
               </span>
             </button>
+
+            {/* Conectar Nova Pasta (em nova aba, mantendo workspaces existentes) */}
+            {onOpenFolderInNewTab && (
+              <button
+                type="button"
+                onMouseEnter={() => setSub(null)}
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onOpenFolderInNewTab();
+                }}
+                className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-[13px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-left"
+              >
+                <span className="flex items-center gap-3">
+                  <HardDrive className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  <span>Conectar Nova Pasta</span>
+                </span>
+                <span className="text-[10px] font-semibold text-blue-600/80 dark:text-blue-400/90">
+                  Nova aba
+                </span>
+              </button>
+            )}
 
             <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
 

@@ -922,7 +922,7 @@ export async function deleteEntryFromDirectory(
   });
 }
 
-async function entryExistsInDirectory(
+export async function entryExistsInDirectory(
   dirHandle: ExtendedFileSystemDirectoryHandle,
   name: string
 ): Promise<boolean> {
@@ -1104,6 +1104,7 @@ export async function moveOrCopyEntryToDirectory(
   options?: {
     signal?: AbortSignal;
     onBytesDelta?: (delta: number, fileName: string) => void;
+    conflictResolution?: 'replace' | 'keep-both';
   }
 ): Promise<LocalEntry> {
   const normalizedTarget = targetDirPath.replace(/^\/+|\/+$/g, '');
@@ -1140,11 +1141,16 @@ export async function moveOrCopyEntryToDirectory(
   const sourceHandle = await resolveLiveEntryHandle(sourceParentDir, entry);
 
   if (operation === 'copy') {
-    const finalName = await resolveUniqueCopyName(
-      targetDir,
-      entry.name,
-      entry.kind
-    );
+    let finalName = entry.name;
+    const exists = await entryExistsInDirectory(targetDir, entry.name);
+    if (exists) {
+      if (options?.conflictResolution === 'replace' && entry.parentPath !== normalizedTarget) {
+        await targetDir.removeEntry(entry.name, { recursive: true });
+        finalName = entry.name;
+      } else {
+        finalName = await resolveUniqueCopyName(targetDir, entry.name, entry.kind);
+      }
+    }
     const copiedHandle =
       entry.kind === 'file'
         ? await copyFileHandleToDirectory(
@@ -1163,18 +1169,25 @@ export async function moveOrCopyEntryToDirectory(
   }
 
   // Operation === 'move'
+  let targetName = entry.name;
   if (await entryExistsInDirectory(targetDir, entry.name)) {
-    throw new Error(
-      `Já existe um item chamado "${entry.name}" na pasta de destino.`
-    );
+    if (options?.conflictResolution === 'replace') {
+      await targetDir.removeEntry(entry.name, { recursive: true });
+    } else if (options?.conflictResolution === 'keep-both') {
+      targetName = await resolveUniqueCopyName(targetDir, entry.name, entry.kind);
+    } else {
+      throw new Error(
+        `Já existe um item chamado "${entry.name}" na pasta de destino.`
+      );
+    }
   }
 
   // Try native FileSystemHandle.move(destinationDir, newName) first
   if (typeof sourceHandle.move === 'function') {
     try {
-      await sourceHandle.move(targetDir, entry.name);
+      await sourceHandle.move(targetDir, targetName);
       if (entry.kind === 'file') {
-        options?.onBytesDelta?.(entry.size, entry.name);
+        options?.onBytesDelta?.(entry.size, targetName);
       }
       return await buildEntryFromHandle(sourceHandle, normalizedTarget);
     } catch (nativeErr) {
@@ -1197,13 +1210,172 @@ export async function moveOrCopyEntryToDirectory(
       ? await copyFileHandleToDirectory(
           sourceHandle as ExtendedFileSystemFileHandle,
           targetDir,
-          entry.name,
+          targetName,
           options
         )
       : await copyDirectoryHandleRecursive(
           sourceHandle as ExtendedFileSystemDirectoryHandle,
           targetDir,
-          entry.name,
+          targetName,
+          options
+        );
+
+  await sourceParentDir.removeEntry(entry.name, {
+    recursive: entry.kind === 'directory',
+  });
+
+  return await buildEntryFromHandle(copiedHandle, normalizedTarget);
+}
+
+/**
+ * Real cross-workspace move/copy between two independent FileSystemDirectoryHandles
+ * (e.g., dragging from Downloads to an external USB folder or dropping onto a different tab).
+ */
+export async function moveOrCopyEntryBetweenRoots(
+  sourceRootHandle: ExtendedFileSystemDirectoryHandle,
+  entry: LocalEntry,
+  destRootHandle: ExtendedFileSystemDirectoryHandle,
+  targetDirPath: string,
+  operation: 'move' | 'copy',
+  options?: {
+    signal?: AbortSignal;
+    onBytesDelta?: (delta: number, fileName: string) => void;
+    conflictResolution?: 'replace' | 'keep-both';
+  }
+): Promise<LocalEntry> {
+  let isSameRoot = false;
+  try {
+    isSameRoot = await sourceRootHandle.isSameEntry(destRootHandle);
+  } catch {
+    isSameRoot = sourceRootHandle === destRootHandle;
+  }
+
+  if (isSameRoot) {
+    return await moveOrCopyEntryToDirectory(
+      sourceRootHandle,
+      entry,
+      targetDirPath,
+      operation,
+      options
+    );
+  }
+
+  const normalizedTarget = targetDirPath.replace(/^\/+|\/+$/g, '');
+
+  const destPerm = await requestHandlePermission(destRootHandle, 'readwrite');
+  if (destPerm !== 'granted') {
+    throw new FileSystemWriteError(
+      `Permissão de escrita necessária na pasta de destino "${destRootHandle.name}".`,
+      'permission-denied'
+    );
+  }
+
+  const srcPerm = await requestHandlePermission(
+    sourceRootHandle,
+    operation === 'move' ? 'readwrite' : 'read'
+  );
+  if (srcPerm !== 'granted') {
+    throw new FileSystemWriteError(
+      `Permissão necessária na pasta de origem "${sourceRootHandle.name}".`,
+      'permission-denied'
+    );
+  }
+
+  const sourceParentDir = await resolveDirectoryByPath(
+    sourceRootHandle,
+    entry.parentPath
+  );
+  const targetDir = await resolveDirectoryByPath(
+    destRootHandle,
+    normalizedTarget
+  );
+  const sourceHandle = await resolveLiveEntryHandle(sourceParentDir, entry);
+
+  // Guard against copying/moving a directory into itself if one workspace is nested inside the other
+  if (entry.kind === 'directory') {
+    try {
+      if (await sourceHandle.isSameEntry(targetDir)) {
+        throw new Error(
+          'Não é possível mover ou copiar uma pasta para dentro dela mesma.'
+        );
+      }
+      const resolvedInside = await (
+        sourceHandle as ExtendedFileSystemDirectoryHandle
+      ).resolve(targetDir);
+      if (resolvedInside !== null) {
+        throw new Error(
+          'Não é possível mover ou copiar uma pasta para dentro de uma subpasta dela mesma.'
+        );
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('Não é possível')) {
+        throw err;
+      }
+    }
+  }
+
+  if (operation === 'copy') {
+    let finalName = entry.name;
+    const exists = await entryExistsInDirectory(targetDir, entry.name);
+    if (exists) {
+      if (options?.conflictResolution === 'replace') {
+        await targetDir.removeEntry(entry.name, { recursive: true });
+        finalName = entry.name;
+      } else {
+        finalName = await resolveUniqueCopyName(targetDir, entry.name, entry.kind);
+      }
+    }
+    const copiedHandle =
+      entry.kind === 'file'
+        ? await copyFileHandleToDirectory(
+            sourceHandle as ExtendedFileSystemFileHandle,
+            targetDir,
+            finalName,
+            options
+          )
+        : await copyDirectoryHandleRecursive(
+            sourceHandle as ExtendedFileSystemDirectoryHandle,
+            targetDir,
+            finalName,
+            options
+          );
+    return await buildEntryFromHandle(copiedHandle, normalizedTarget);
+  }
+
+  // Operation === 'move' across two different root handles
+  try {
+    if (await sourceParentDir.isSameEntry(targetDir)) {
+      return entry;
+    }
+  } catch {
+    // proceed
+  }
+
+  let targetName = entry.name;
+  if (await entryExistsInDirectory(targetDir, entry.name)) {
+    if (options?.conflictResolution === 'replace') {
+      await targetDir.removeEntry(entry.name, { recursive: true });
+    } else if (options?.conflictResolution === 'keep-both') {
+      targetName = await resolveUniqueCopyName(targetDir, entry.name, entry.kind);
+    } else {
+      throw new Error(
+        `Já existe um item chamado "${entry.name}" na pasta de destino "${destRootHandle.name}".`
+      );
+    }
+  }
+
+  const copiedHandle =
+    entry.kind === 'file'
+      ? await copyFileHandleToDirectory(
+          sourceHandle as ExtendedFileSystemFileHandle,
+          targetDir,
+          targetName,
+          options
+        )
+      : await copyDirectoryHandleRecursive(
+          sourceHandle as ExtendedFileSystemDirectoryHandle,
+          targetDir,
+          targetName,
           options
         );
 

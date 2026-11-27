@@ -5,8 +5,15 @@ import {
   type BatchImageOptions,
 } from './components/BatchImageModal';
 import { BatchRenameModal } from './components/BatchRenameModal';
+import { BatchVideoModal } from './components/BatchVideoModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { DetailsPanel } from './components/DetailsPanel';
+import {
+  FileConflictModal,
+  type ConflictResolutionAction,
+  type FileConflictPrompt,
+} from './components/FileConflictModal';
+import { QuickLookModal } from './components/QuickLookModal';
 import {
   ConfirmBatchDeleteDialog,
   ConfirmDeleteDialog,
@@ -39,6 +46,7 @@ import {
   deleteEntryFromDirectory,
   downloadBlobAsFile,
   emptyTrashDirectory,
+  entryExistsInDirectory,
   estimateEntryBytes,
   importExternalFilesToDirectory,
   importExternalFolderToDirectory,
@@ -47,6 +55,7 @@ import {
   listDirectoryEntries,
   listTrashEntries,
   moveEntryToTrash,
+  moveOrCopyEntryBetweenRoots,
   moveOrCopyEntryToDirectory,
   permanentlyDeleteTrashEntry,
   pickLocalDirectory,
@@ -64,12 +73,30 @@ import {
   type FileTransferProgress,
 } from './services/fileSystem';
 import {
+  doesEventTouchDirectory,
+  isMatchingWorkspace,
+  isPathAffectedByDeletes,
+  publishFsSyncEvent,
+  remapPathForMoves,
+  remapPathForRenames,
+  subscribeFsSync,
+  type DeletedSyncItem,
+  type RenamedSyncItem,
+} from './services/fsSyncBus';
+import {
+  startOsDirectoryWatcher,
+  type OsDirectoryWatcherController,
+  type OsExternalChangeItem,
+  type OsWatcherMode,
+} from './services/osFileWatcher';
+import {
   fetchServerCapabilities,
   optimizeFileOnServer,
   runServerConvertJob,
 } from './services/serverApi';
 import {
   DEFAULT_TAGS,
+  loadActiveSessionState,
   loadActiveWorkspaceId,
   loadCustomTags,
   loadFavorites,
@@ -78,11 +105,13 @@ import {
   loadPreferences,
   loadRecents,
   loadRootDirectoryHandle,
+  loadSavedSessionProfiles,
   loadSmartFolders,
   loadWorkspaceActivity,
   loadWorkspaceAnnotations,
   loadWorkspaces,
   removeWorkspace,
+  saveActiveSessionState,
   saveActiveWorkspaceId,
   saveCustomTags,
   saveFavorites,
@@ -92,6 +121,7 @@ import {
   savePreferences,
   saveRecents,
   saveRootDirectoryHandle,
+  saveSavedSessionProfiles,
   saveSmartFolders,
   saveWorkspaceActivity,
   saveWorkspaceAnnotations,
@@ -115,8 +145,10 @@ import type {
   NavLocation,
   NewFileType,
   PermissionMode,
+  PersistedTabRecord,
   PinnedFolderShortcut,
   RecentFileMeta,
+  SavedSessionProfile,
   SearchMode,
   ServerCapabilities,
   SidebarSection,
@@ -129,6 +161,7 @@ import type {
   UndoOperation,
   ViewMode,
   WorkspaceRecord,
+  WorkspaceSessionState,
 } from './types/files';
 import type { BatchMacroConfig } from './components/BatchMacroModal';
 import type {
@@ -276,6 +309,8 @@ export default function App() {
   const rootHandleRef = useRef<ExtendedFileSystemDirectoryHandle | null>(null);
   const fallbackTreeRef = useRef<FallbackTree | null>(null);
   const currentPathRef = useRef('');
+  const activeWorkspaceIdRef = useRef<string | null>(null);
+  const activeTabIdRef = useRef('tab-1');
   const dirLoadSeqRef = useRef(0);
   const indexSeqRef = useRef(0);
   const loadingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -284,6 +319,7 @@ export default function App() {
   rootHandleRef.current = rootHandle;
   fallbackTreeRef.current = fallbackTree;
   currentPathRef.current = currentPath;
+  activeWorkspaceIdRef.current = activeWorkspaceId;
 
   // Navigation, search & full-text content indexing
   const [activeSection, setActiveSection] = useState<SidebarSection>('drive');
@@ -320,9 +356,43 @@ export default function App() {
     },
   ]);
   const [activeTabId, setActiveTabId] = useState('tab-1');
+  activeTabIdRef.current = activeTabId;
   const [splitViewOpen, setSplitViewOpen] = useState(false);
+  const [splitPaneWorkspaceId, setSplitPaneWorkspaceId] = useState<string | null>(
+    null
+  );
   const [splitPanePath, setSplitPanePath] = useState('');
   const [splitRefreshSignal, setSplitRefreshSignal] = useState(0);
+  const [sessionProfiles, setSessionProfiles] = useState<SavedSessionProfile[]>(
+    []
+  );
+  const sessionRestoredRef = useRef(false);
+
+  // Real OS File Sync state (Bloco 2)
+  const [osLiveSyncEnabled, setOsLiveSyncEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('localdrive_os_sync_enabled') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [osNotifyExternal, setOsNotifyExternal] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('localdrive_os_sync_notify') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [osWatcherMode, setOsWatcherMode] =
+    useState<OsWatcherMode>('poll-focus');
+  const [osRecentExternalChanges, setOsRecentExternalChanges] = useState<
+    OsExternalChangeItem[]
+  >([]);
+  const osWatcherRef = useRef<OsDirectoryWatcherController | null>(null);
+  const lastInternalMutationAtRef = useRef<number>(0);
+  const osNotifyExternalRef = useRef<boolean>(osNotifyExternal);
+  osNotifyExternalRef.current = osNotifyExternal;
+
   const [advancedFilters, setAdvancedFilters] = useState<AdvancedFilterState>(
     DEFAULT_ADVANCED_FILTERS
   );
@@ -583,11 +653,19 @@ export default function App() {
     Record<string, MediaResumeRecord>
   >({});
 
-  // Local Trash & Undo stack
+  // Local Trash & Multi-step Undo stack (Ctrl+Z)
   const [trashItems, setTrashItems] = useState<TrashItemMeta[]>([]);
+  const [undoStack, setUndoStack] = useState<UndoOperation[]>([]);
   const [undoOp, setUndoOp] = useState<UndoOperation | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [batchVideoEntries, setBatchVideoEntries] = useState<LocalEntry[]>([]);
+  const [quickLookEntry, setQuickLookEntry] = useState<LocalEntry | null>(null);
+  const [activeConflict, setActiveConflict] =
+    useState<FileConflictPrompt | null>(null);
+  const conflictResolverRef = useRef<
+    ((res: { action: ConflictResolutionAction; applyToAll: boolean }) => void) | null
+  >(null);
   const currentEntriesRef = useRef<LocalEntry[]>([]);
   currentEntriesRef.current = currentEntries;
 
@@ -596,6 +674,7 @@ export default function App() {
 
   // Hidden fallback & direct upload inputs
   const fallbackDirInputRef = useRef<HTMLInputElement>(null);
+  const fallbackOpenInNewTabRef = useRef(false);
   const fallbackFilesInputRef = useRef<HTMLInputElement>(null);
   const uploadFilesInputRef = useRef<HTMLInputElement>(null);
   const uploadFolderInputRef = useRef<HTMLInputElement>(null);
@@ -748,12 +827,32 @@ export default function App() {
     if (undoTimerRef.current) {
       clearTimeout(undoTimerRef.current);
     }
+    setUndoStack((prev) => [...prev.slice(-24), op]);
     setUndoOp(op);
     undoTimerRef.current = setTimeout(() => {
       setUndoOp(null);
       undoTimerRef.current = null;
     }, 10000);
   }, []);
+
+  const promptFileConflict = useCallback(
+    (prompt: Omit<FileConflictPrompt, 'resolve'>) =>
+      new Promise<{ action: ConflictResolutionAction; applyToAll: boolean }>(
+        (resolve) => {
+          const finish = (choice: {
+            action: ConflictResolutionAction;
+            applyToAll: boolean;
+          }) => {
+            conflictResolverRef.current = null;
+            setActiveConflict(null);
+            resolve(choice);
+          };
+          conflictResolverRef.current = finish;
+          setActiveConflict({ ...prompt, resolve: finish });
+        }
+      ),
+    []
+  );
 
   // Initialize Web Worker full-text search controller
   useEffect(() => {
@@ -893,7 +992,7 @@ export default function App() {
         setIndexedEntries(all);
         if (all.length <= 150) {
           contentIndexDirtyRef.current = false;
-          void contentSearchRef.current?.indexEntries(all);
+          void contentSearchRef.current?.indexEntries(all, workspaceKeyRef.current);
         } else {
           // Defer heavy PDF/DOCX text extraction on large drives until user enables Content search
           contentIndexDirtyRef.current = true;
@@ -917,11 +1016,14 @@ export default function App() {
       !contentIndexing
     ) {
       contentIndexDirtyRef.current = false;
-      void contentSearchRef.current?.indexEntries(indexedEntries);
+      void contentSearchRef.current?.indexEntries(
+        indexedEntries,
+        workspaceKeyRef.current
+      );
     }
   }, [contentIndexing, indexedEntries, searchMode]);
 
-  // Hydrate preferences, favorites, recents, and saved workspaces ONCE on startup
+  // Hydrate preferences, favorites, recents, saved workspaces, and persisted session ONCE on startup
   useEffect(() => {
     if (hasHydratedRef.current) return;
     hasHydratedRef.current = true;
@@ -937,6 +1039,8 @@ export default function App() {
         legacyHandle,
         savedTags,
         savedSmartFolders,
+        savedSession,
+        savedProfiles,
       ] = await Promise.all([
         loadPreferences(),
         loadFavorites(),
@@ -946,6 +1050,8 @@ export default function App() {
         loadRootDirectoryHandle(),
         loadCustomTags(),
         loadSmartFolders(),
+        loadActiveSessionState(),
+        loadSavedSessionProfiles(),
       ]);
 
       if (cancelled) return;
@@ -959,6 +1065,7 @@ export default function App() {
       setRecents(savedRecents);
       setCustomTags(savedTags);
       setSmartFolders(savedSmartFolders);
+      setSessionProfiles(savedProfiles);
 
       void fetchServerCapabilities().then((caps) => {
         if (!cancelled && caps) setServerCaps(caps);
@@ -972,23 +1079,89 @@ export default function App() {
       }
       setWorkspaces(wsList);
 
+      // Reconstruct persisted tabs & split view layout if matching workspaces exist
+      const wsById = new Map(wsList.map((w) => [w.id, w]));
+      let restoredActiveTab: ExplorerTab | null = null;
+      if (savedSession && Array.isArray(savedSession.tabs) && wsList.length > 0) {
+        const validTabs: ExplorerTab[] = [];
+        for (const rec of savedSession.tabs) {
+          const matchedWs = rec.workspaceId
+            ? wsById.get(rec.workspaceId)
+            : wsList[0];
+          if (!matchedWs) continue;
+          const loc: NavLocation = {
+            section: rec.section || 'drive',
+            path: rec.path || '',
+            filter: rec.filter || 'all',
+            tagId: rec.tagId ?? null,
+          };
+          validTabs.push({
+            id: rec.id,
+            title: rec.title || matchedWs.name,
+            workspaceId: matchedWs.id,
+            workspaceName: matchedWs.name,
+            fallbackTree: null,
+            path: loc.path,
+            section: loc.section,
+            filter: loc.filter,
+            tagId: loc.tagId,
+            history: [loc],
+            historyIdx: 0,
+          });
+        }
+        if (validTabs.length > 0) {
+          restoredActiveTab =
+            validTabs.find((t) => t.id === savedSession.activeTabId) ??
+            validTabs[0];
+          setTabs(validTabs);
+          setActiveTabId(restoredActiveTab.id);
+          navHistoryRef.current = [...restoredActiveTab.history];
+          navIdxRef.current = 0;
+          setNavHistoryState([...restoredActiveTab.history]);
+          setNavHistoryIdxState(0);
+          setActiveSection(restoredActiveTab.section);
+          setActiveFilter(restoredActiveTab.filter);
+          setActiveTagId(restoredActiveTab.tagId);
+          setCurrentPath(restoredActiveTab.path);
+
+          if (savedSession.splitViewOpen) {
+            setSplitViewOpen(true);
+            const splitWs =
+              savedSession.splitPaneWorkspaceId &&
+              wsById.has(savedSession.splitPaneWorkspaceId)
+                ? savedSession.splitPaneWorkspaceId
+                : restoredActiveTab.workspaceId ?? null;
+            setSplitPaneWorkspaceId(splitWs);
+            setSplitPanePath(savedSession.splitPanePath || '');
+          }
+        }
+      }
+
       const chosen =
-        wsList.find((w) => w.id === savedActiveId) ?? wsList[0] ?? null;
+        (restoredActiveTab?.workspaceId
+          ? wsById.get(restoredActiveTab.workspaceId)
+          : undefined) ??
+        wsList.find((w) => w.id === savedActiveId) ??
+        wsList[0] ??
+        null;
 
       if (chosen) {
+        const initialPath = restoredActiveTab?.path ?? '';
         setActiveWorkspaceId(chosen.id);
         setRootHandle(chosen.handle);
         const perm = await checkHandlePermission(chosen.handle, 'readwrite');
         if (cancelled) return;
         if (perm === 'granted') {
           setPermissionMode('granted');
-          await loadDirectoryContents('', chosen.handle, null);
+          await loadDirectoryContents(initialPath, chosen.handle, null);
           void refreshRecursiveIndex(chosen.handle);
           void refreshTrashItems(chosen.handle);
         } else {
           setPermissionMode(perm === 'denied' ? 'denied' : 'prompt');
         }
       }
+
+      sessionRestoredRef.current = true;
     }
 
     void hydrate();
@@ -997,98 +1170,160 @@ export default function App() {
     };
   }, [loadDirectoryContents, refreshRecursiveIndex, refreshTrashItems]);
 
-  // Client-side external file change detection (window focus / visibility + FileSystemObserver)
+  // Auto-persist open tabs & split pane session to IndexedDB (Bloco 1)
   useEffect(() => {
-    if (!rootHandle || permissionMode !== 'granted' || fallbackTree) return;
+    if (!sessionRestoredRef.current) return;
+    const persistableTabs: PersistedTabRecord[] = tabs
+      .filter((t) => !t.fallbackTree)
+      .map((t) => {
+        const slicedHistory =
+          t.history && t.history.length > 0
+            ? t.history.slice(-15)
+            : [
+                {
+                  section: t.section,
+                  path: t.path,
+                  filter: t.filter,
+                  tagId: t.tagId,
+                },
+              ];
+        return {
+          id: t.id,
+          title: t.title || t.workspaceName || 'Raiz',
+          workspaceId: t.workspaceId ?? activeWorkspaceIdRef.current ?? null,
+          workspaceName: t.workspaceName ?? rootHandleRef.current?.name ?? null,
+          path: t.path,
+          section: t.section,
+          filter: t.filter,
+          tagId: t.tagId,
+          history: slicedHistory,
+          historyIdx: Math.min(
+            Math.max(0, t.historyIdx),
+            slicedHistory.length - 1
+          ),
+        };
+      });
+    if (persistableTabs.length === 0) return;
 
-    const buildSignature = (entries: LocalEntry[]) =>
-      entries
-        .filter((e) => e.name !== TRASH_DIR_NAME)
-        .map((e) => `${e.name}|${e.kind}|${e.size}|${e.lastModified}`)
-        .sort()
-        .join(';');
+    const timer = setTimeout(() => {
+      const state: WorkspaceSessionState = {
+        tabs: persistableTabs,
+        activeTabId,
+        splitViewOpen,
+        splitPaneWorkspaceId,
+        splitPanePath,
+        updatedAt: Date.now(),
+      };
+      void saveActiveSessionState(state);
+    }, 260);
 
-    let checking = false;
-    let lastCheckedAt = 0;
+    return () => clearTimeout(timer);
+  }, [tabs, activeTabId, splitViewOpen, splitPaneWorkspaceId, splitPanePath]);
 
-    const syncIfChangedExternally = async () => {
-      const now = Date.now();
-      if (checking || now - lastCheckedAt < 1200) return;
-      checking = true;
-      lastCheckedAt = now;
-      try {
-        const activePath = currentPathRef.current;
-        const dirHandle = await resolveDirectoryByPath(rootHandle, activePath);
-        const liveList = await listDirectoryEntries(dirHandle, activePath);
-        if (
-          buildSignature(liveList) !== buildSignature(currentEntriesRef.current)
-        ) {
-          await loadDirectoryContents(activePath, rootHandle, null);
-          void refreshRecursiveIndex(rootHandle);
-          void refreshTrashItems(rootHandle);
-        }
-      } catch {
-        // Ignore transient permission or directory-deleted errors
-      } finally {
-        checking = false;
-      }
-    };
-
-    const onWindowFocus = () => {
-      void syncIfChangedExternally();
-    };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        void syncIfChangedExternally();
-      }
-    };
-
-    window.addEventListener('focus', onWindowFocus);
-    document.addEventListener('visibilitychange', onVisibilityChange);
-
-    let observer: { disconnect: () => void } | null = null;
-    let observerDebounce: ReturnType<typeof setTimeout> | null = null;
-    try {
-      const ObserverCtor = (
-        window as unknown as {
-          FileSystemObserver?: new (
-            cb: (records: unknown[]) => void
-          ) => {
-            observe: (
-              handle: FileSystemHandle,
-              opts?: { recursive?: boolean }
-            ) => Promise<void>;
-            disconnect: () => void;
-          };
-        }
-      ).FileSystemObserver;
-      if (typeof ObserverCtor === 'function') {
-        const inst = new ObserverCtor(() => {
-          if (observerDebounce) clearTimeout(observerDebounce);
-          observerDebounce = setTimeout(() => {
-            void syncIfChangedExternally();
-          }, 450);
-        });
-        observer = inst;
-        void inst.observe(rootHandle, { recursive: false }).catch(() => {});
-      }
-    } catch {
-      // FileSystemObserver unavailable or disallowed
+  // Real OS File Sync: FileSystemObserver (recursive/dir) + adaptive polling + focus/visibility (Bloco 2)
+  useEffect(() => {
+    osWatcherRef.current = null;
+    if (
+      !osLiveSyncEnabled ||
+      !rootHandle ||
+      permissionMode !== 'granted' ||
+      fallbackTree
+    ) {
+      return;
     }
 
+    const controller = startOsDirectoryWatcher({
+      rootHandle,
+      getCurrentPath: () => currentPathRef.current,
+      getCurrentEntries: () => currentEntriesRef.current,
+      isInternalMutationSuppressed: () =>
+        Date.now() - lastInternalMutationAtRef.current < 1600,
+      pollIntervalMs: 3000,
+      onModeChange: (mode) => {
+        setOsWatcherMode(mode);
+      },
+      onExternalChanges: async (diff, dirPath) => {
+        setOsRecentExternalChanges((prev) =>
+          [...diff.items, ...prev].slice(0, 20)
+        );
+        await loadDirectoryContents(dirPath, rootHandle, null);
+        setSplitRefreshSignal((n) => n + 1);
+        void refreshRecursiveIndex(rootHandle);
+        void refreshTrashItems(rootHandle);
+
+        publishFsSyncEvent({
+          type: 'mutated',
+          sourceTabId: activeTabIdRef.current,
+          workspaceId: activeWorkspaceIdRef.current,
+          workspaceName: rootHandle.name,
+          action: 'modified',
+          affectedParentPaths: [dirPath],
+        });
+
+        if (osNotifyExternalRef.current && diff.items.length > 0) {
+          const parts: string[] = [];
+          if (diff.added.length > 0) {
+            parts.push(
+              `+${diff.added.length} adicionado${diff.added.length > 1 ? 's' : ''}`
+            );
+          }
+          if (diff.modified.length > 0) {
+            parts.push(
+              `~${diff.modified.length} alterado${diff.modified.length > 1 ? 's' : ''}`
+            );
+          }
+          if (diff.removed.length > 0) {
+            parts.push(
+              `−${diff.removed.length} removido${diff.removed.length > 1 ? 's' : ''}`
+            );
+          }
+          const previewNames = diff.items
+            .slice(0, 2)
+            .map((i) => i.name)
+            .join(', ');
+          addToast({
+            type: 'info',
+            title: 'Sincronizado com o sistema operacional',
+            description: `${parts.join(' · ')}${previewNames ? ` (${previewNames}${diff.items.length > 2 ? '…' : ''})` : ''}`,
+          });
+        }
+      },
+      onExternalSubtreeActivity: async (relativePaths) => {
+        setSplitRefreshSignal((n) => n + 1);
+        void refreshRecursiveIndex(rootHandle);
+        void refreshTrashItems(rootHandle);
+        const affectedParents = Array.from(
+          new Set(
+            relativePaths.map((p) => {
+              const idx = p.lastIndexOf('/');
+              return idx === -1 ? '' : p.slice(0, idx);
+            })
+          )
+        );
+        publishFsSyncEvent({
+          type: 'mutated',
+          sourceTabId: activeTabIdRef.current,
+          workspaceId: activeWorkspaceIdRef.current,
+          workspaceName: rootHandle.name,
+          action: 'modified',
+          affectedParentPaths:
+            affectedParents.length > 0 ? affectedParents : ['*'],
+        });
+      },
+    });
+
+    osWatcherRef.current = controller;
     return () => {
-      window.removeEventListener('focus', onWindowFocus);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      if (observerDebounce) clearTimeout(observerDebounce);
-      try {
-        observer?.disconnect();
-      } catch {
-        // ignore
+      controller.stop();
+      if (osWatcherRef.current === controller) {
+        osWatcherRef.current = null;
       }
     };
   }, [
+    addToast,
     fallbackTree,
     loadDirectoryContents,
+    osLiveSyncEnabled,
     permissionMode,
     refreshRecursiveIndex,
     refreshTrashItems,
@@ -1135,6 +1370,12 @@ export default function App() {
       await saveRootDirectoryHandle(handle);
 
       setWorkspaces(updatedWorkspaces);
+      publishFsSyncEvent({
+        type: 'workspace-connected',
+        sourceTabId: activeTabIdRef.current,
+        workspaceId: wsRecord.id,
+        workspaceName: handle.name,
+      });
       setActiveWorkspaceId(wsRecord.id);
       setFallbackTree(null);
       setRootHandle(handle);
@@ -1250,6 +1491,7 @@ export default function App() {
         setCurrentEntries([]);
         setIndexedEntries([]);
         setTrashItems([]);
+        setUndoStack([]);
         setUndoOp(null);
         setCurrentPath('');
         setActiveSection('drive');
@@ -1302,14 +1544,22 @@ export default function App() {
   // Fallback <input type="file" webkitdirectory> handler
   const handleFallbackInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
-    if (!fileList || fileList.length === 0) return;
+    if (!fileList || fileList.length === 0) {
+      fallbackOpenInNewTabRef.current = false;
+      return;
+    }
+
+    const openInNewTab = fallbackOpenInNewTabRef.current && Boolean(rootName);
+    fallbackOpenInNewTabRef.current = false;
 
     const tree = buildFallbackTreeFromFiles(fileList);
     e.target.value = '';
 
     setRootHandle(null);
+    setActiveWorkspaceId(null);
     setFallbackTree(tree);
     setTrashItems([]);
+    setUndoStack([]);
     setUndoOp(null);
     setPermissionMode('fallback');
     setCurrentPath('');
@@ -1322,11 +1572,38 @@ export default function App() {
     resetNavHistory();
     setIndexedEntries(tree.allEntries);
     setCurrentEntries(tree.directories.get('') ?? []);
-    void contentSearchRef.current?.indexEntries(tree.allEntries);
+    void contentSearchRef.current?.indexEntries(tree.allEntries, tree.rootName);
+
+    if (openInNewTab) {
+      const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const newLoc: NavLocation = {
+        section: 'drive',
+        path: '',
+        filter: 'all',
+        tagId: null,
+      };
+      const newTab: ExplorerTab = {
+        id: newId,
+        title: tree.rootName,
+        workspaceId: null,
+        workspaceName: tree.rootName,
+        fallbackTree: tree,
+        section: 'drive',
+        path: '',
+        filter: 'all',
+        tagId: null,
+        history: [newLoc],
+        historyIdx: 0,
+      };
+      setTabs((prev) => [...prev, newTab]);
+      setActiveTabId(newId);
+    }
 
     addToast({
       type: 'info',
-      title: 'Pasta carregada em modo fallback',
+      title: openInNewTab
+        ? `Nova aba aberta: "${tree.rootName}"`
+        : 'Pasta carregada em modo fallback',
       description: `${tree.allEntries.filter((x) => x.kind === 'file').length} arquivos prontos para leitura e edição (salvamento via download).`,
     });
   };
@@ -1984,6 +2261,14 @@ export default function App() {
       setCreatingFolder(false);
       await loadDirectoryContents(currentPath);
       void refreshRecursiveIndex(rootHandle);
+      publishFsSyncEvent({
+        type: 'mutated',
+        sourceTabId: activeTabIdRef.current,
+        workspaceId: activeWorkspaceIdRef.current,
+        workspaceName: rootHandle.name,
+        action: 'created',
+        affectedParentPaths: [currentPath],
+      });
       updateTask(taskId, {
         status: 'done',
         progress: 100,
@@ -2029,6 +2314,14 @@ export default function App() {
       setCreatingFileTemplate('blank');
       await loadDirectoryContents(currentPath);
       void refreshRecursiveIndex(rootHandle);
+      publishFsSyncEvent({
+        type: 'mutated',
+        sourceTabId: activeTabIdRef.current,
+        workspaceId: activeWorkspaceIdRef.current,
+        workspaceName: rootHandle.name,
+        action: 'created',
+        affectedParentPaths: [currentPath],
+      });
       updateTask(taskId, {
         status: 'done',
         progress: 100,
@@ -2073,6 +2366,14 @@ export default function App() {
       setCreatingProject(false);
       await loadDirectoryContents(created.path);
       void refreshRecursiveIndex(rootHandle);
+      publishFsSyncEvent({
+        type: 'mutated',
+        sourceTabId: activeTabIdRef.current,
+        workspaceId: activeWorkspaceIdRef.current,
+        workspaceName: rootHandle.name,
+        action: 'created',
+        affectedParentPaths: [currentPath, created.path],
+      });
       updateTask(taskId, {
         status: 'done',
         progress: 100,
@@ -2131,6 +2432,22 @@ export default function App() {
       });
       await loadDirectoryContents(currentPath);
       void refreshRecursiveIndex(rootHandle);
+      publishFsSyncEvent({
+        type: 'renamed',
+        sourceTabId: activeTabIdRef.current,
+        workspaceId: activeWorkspaceIdRef.current,
+        workspaceName: rootHandle.name,
+        items: [
+          {
+            oldPath,
+            newPath: updated.path,
+            oldName,
+            newName: updated.name,
+            parentPath: renamingEntry.parentPath,
+            kind: isDir ? 'directory' : 'file',
+          },
+        ],
+      });
       updateTask(taskId, {
         status: 'done',
         progress: 100,
@@ -2206,6 +2523,21 @@ export default function App() {
       });
       await loadDirectoryContents(currentPath);
       void refreshRecursiveIndex(rootHandle);
+      publishFsSyncEvent({
+        type: 'deleted',
+        sourceTabId: activeTabIdRef.current,
+        workspaceId: activeWorkspaceIdRef.current,
+        workspaceName: rootHandle.name,
+        mode,
+        items: [
+          {
+            path: deletedPath,
+            name: deletedName,
+            parentPath: target.parentPath,
+            kind: target.kind,
+          },
+        ],
+      });
     };
 
     try {
@@ -2291,16 +2623,67 @@ export default function App() {
     }
   };
 
-  // Move or copy 1 or multiple entries directly on local HD handles
+  // Move or copy 1 or multiple entries directly on local HD handles (supports both same-root and cross-workspace transfers)
   const handleMoveOrCopyEntries = useCallback(
     async (
       entriesToProcess: LocalEntry[],
       targetDirPath: string,
-      operation: 'move' | 'copy'
+      operation: 'move' | 'copy',
+      transferCtx?: {
+        sourceRootHandle?: ExtendedFileSystemDirectoryHandle | null;
+        destRootHandle?: ExtendedFileSystemDirectoryHandle | null;
+        sourceWorkspaceId?: string | null;
+        destWorkspaceId?: string | null;
+        destLabelOverride?: string;
+      }
     ) => {
-      if (!rootHandle || permissionMode !== 'granted' || entriesToProcess.length === 0) {
+      const srcRoot = transferCtx?.sourceRootHandle ?? rootHandle;
+      const dstRoot = transferCtx?.destRootHandle ?? rootHandle;
+      if (!srcRoot || !dstRoot || entriesToProcess.length === 0) {
         return;
       }
+      if (!transferCtx && permissionMode !== 'granted') {
+        return;
+      }
+
+      const isCrossRoot = srcRoot !== dstRoot;
+      const srcWorkspaceId =
+        transferCtx?.sourceWorkspaceId !== undefined
+          ? transferCtx.sourceWorkspaceId
+          : activeWorkspaceIdRef.current;
+      const dstWorkspaceId =
+        transferCtx?.destWorkspaceId !== undefined
+          ? transferCtx.destWorkspaceId
+          : activeWorkspaceIdRef.current;
+
+      // Ensure readwrite permission on both handles when transferring across different workspaces
+      if (isCrossRoot) {
+        let srcPerm = await checkHandlePermission(
+          srcRoot,
+          operation === 'move' ? 'readwrite' : 'read'
+        );
+        if (srcPerm !== 'granted') {
+          srcPerm = await requestHandlePermission(
+            srcRoot,
+            operation === 'move' ? 'readwrite' : 'read'
+          );
+        }
+        let dstPerm = await checkHandlePermission(dstRoot, 'readwrite');
+        if (dstPerm !== 'granted') {
+          dstPerm = await requestHandlePermission(dstRoot, 'readwrite');
+        }
+        if (srcPerm !== 'granted' || dstPerm !== 'granted') {
+          addToast({
+            type: 'warning',
+            title: 'Permissão necessária',
+            description:
+              'Autorize leitura e gravação nas duas pastas para concluir a transferência entre pastas.',
+          });
+          return;
+        }
+      }
+
+      lastInternalMutationAtRef.current = Date.now();
 
       const totalItems = entriesToProcess.length;
       const taskCtx = createTask(
@@ -2315,7 +2698,7 @@ export default function App() {
       );
 
       const byteEstimates = await Promise.all(
-        entriesToProcess.map((e) => estimateEntryBytes(rootHandle, e))
+        entriesToProcess.map((e) => estimateEntryBytes(srcRoot, e))
       );
       const totalBytes = byteEstimates.reduce((sum, n) => sum + n, 0);
       const startedAt = performance.now();
@@ -2336,6 +2719,17 @@ export default function App() {
         [];
       const movedUndoItems: { entry: LocalEntry; originalParentPath: string }[] =
         [];
+      let applyAllConflictAction: ConflictResolutionAction | null = null;
+      const normalizedDestPath = targetDirPath.replace(/^\/+|\/+$/g, '');
+      let resolvedDestDirForCheck: ExtendedFileSystemDirectoryHandle | null = null;
+      try {
+        resolvedDestDirForCheck = await resolveDirectoryByPath(
+          dstRoot,
+          normalizedDestPath
+        );
+      } catch {
+        resolvedDestDirForCheck = null;
+      }
 
       for (let i = 0; i < entriesToProcess.length; i++) {
         if (taskCtx.signal.aborted) break;
@@ -2359,46 +2753,107 @@ export default function App() {
         );
 
         try {
-          let receivedDelta = 0;
-          const resultEntry = await moveOrCopyEntryToDirectory(
-            rootHandle,
-            entry,
-            targetDirPath,
-            operation,
-            {
-              signal: taskCtx.signal,
-              onBytesDelta: (delta, fileName) => {
-                receivedDelta += delta;
-                bytesTransferred += delta;
-                const elapsedSec = Math.max(
-                  0.05,
-                  (performance.now() - startedAt) / 1000
-                );
-                const pct =
-                  totalBytes > 0
-                    ? Math.round((bytesTransferred / totalBytes) * 100)
-                    : Math.round(((i + 0.5) / totalItems) * 100);
-                updateTaskThrottled(taskCtx.taskId, {
-                  progress: Math.min(99, pct),
-                  bytesTransferred,
-                  totalBytes,
-                  speedBps: bytesTransferred / elapsedSec,
-                  completedItems: i,
-                  totalItems,
-                  currentItemName: fileName,
-                });
-              },
-            }
-          );
+          let conflictResolution: 'replace' | 'keep-both' | undefined;
+          const isSameDirCopy =
+            !isCrossRoot &&
+            operation === 'copy' &&
+            entry.parentPath === normalizedDestPath;
+          const isSameDirMove =
+            !isCrossRoot &&
+            operation === 'move' &&
+            entry.parentPath === normalizedDestPath;
 
-          // Ensure folder/native move counts full estimated size
+          if (
+            resolvedDestDirForCheck &&
+            !isSameDirCopy &&
+            !isSameDirMove &&
+            (await entryExistsInDirectory(resolvedDestDirForCheck, entry.name))
+          ) {
+            let chosenAction = applyAllConflictAction;
+            if (!chosenAction) {
+              let existingSize: number | undefined;
+              try {
+                const existingHandle = await resolvedDestDirForCheck.getFileHandle(
+                  entry.name
+                );
+                const existingFile = await existingHandle.getFile();
+                existingSize = existingFile.size;
+              } catch {
+                existingSize = undefined;
+              }
+              const decision = await promptFileConflict({
+                fileName: entry.name,
+                targetFolderLabel:
+                  transferCtx?.destLabelOverride ||
+                  normalizedDestPath ||
+                  dstRoot.name ||
+                  'Raiz',
+                sourceSize: entry.kind === 'file' ? entry.size : undefined,
+                existingSize,
+                remainingCount: entriesToProcess.length - i,
+              });
+              chosenAction = decision.action;
+              if (decision.applyToAll) {
+                applyAllConflictAction = decision.action;
+              }
+            }
+            if (chosenAction === 'skip') {
+              continue;
+            }
+            conflictResolution = chosenAction;
+          }
+
+          let receivedDelta = 0;
+          const transferOpts = {
+            signal: taskCtx.signal,
+            conflictResolution,
+            onBytesDelta: (delta: number, fileName: string) => {
+              receivedDelta += delta;
+              bytesTransferred += delta;
+              const elapsedSec = Math.max(
+                0.05,
+                (performance.now() - startedAt) / 1000
+              );
+              const pct =
+                totalBytes > 0
+                  ? Math.round((bytesTransferred / totalBytes) * 100)
+                  : Math.round(((i + 0.5) / totalItems) * 100);
+              updateTaskThrottled(taskCtx.taskId, {
+                progress: Math.min(99, pct),
+                bytesTransferred,
+                totalBytes,
+                speedBps: bytesTransferred / elapsedSec,
+                completedItems: i,
+                totalItems,
+                currentItemName: fileName,
+              });
+            },
+          };
+
+          const resultEntry = isCrossRoot
+            ? await moveOrCopyEntryBetweenRoots(
+                srcRoot,
+                entry,
+                dstRoot,
+                targetDirPath,
+                operation,
+                transferOpts
+              )
+            : await moveOrCopyEntryToDirectory(
+                srcRoot,
+                entry,
+                targetDirPath,
+                operation,
+                transferOpts
+              );
+
           const estimatedForEntry = byteEstimates[i];
           if (receivedDelta < estimatedForEntry) {
             bytesTransferred = entryStartBytes + estimatedForEntry;
           }
 
           succeeded += 1;
-          if (operation === 'move' && resultEntry.path !== entry.path) {
+          if (!isCrossRoot && operation === 'move' && resultEntry.path !== entry.path) {
             movedRemaps.push({
               oldPath: entry.path,
               newPath: resultEntry.path,
@@ -2408,7 +2863,7 @@ export default function App() {
               entry: resultEntry,
               originalParentPath: entry.parentPath,
             });
-          } else if (operation === 'copy') {
+          } else if (!isCrossRoot && operation === 'copy') {
             recordFileActivity(
               resultEntry.path,
               'copied',
@@ -2428,6 +2883,7 @@ export default function App() {
         }
       }
       setTransferringPath(null);
+      lastInternalMutationAtRef.current = Date.now();
 
       if (taskCtx.signal.aborted) {
         updateTask(taskCtx.taskId, {
@@ -2450,9 +2906,15 @@ export default function App() {
         });
       }
 
-      const destinationLabel = targetDirPath || rootHandle.name;
+      const destinationLabel =
+        transferCtx?.destLabelOverride ||
+        (targetDirPath
+          ? isCrossRoot
+            ? `${dstRoot.name}/${targetDirPath}`
+            : targetDirPath
+          : dstRoot.name);
 
-      if (movedRemaps.length > 0) {
+      if (!isCrossRoot && movedRemaps.length > 0) {
         remapActivityPaths(movedRemaps);
         for (const m of movedRemaps) {
           recordFileActivity(
@@ -2488,7 +2950,7 @@ export default function App() {
         });
       }
 
-      if (operation === 'move' && movedUndoItems.length > 0) {
+      if (!isCrossRoot && operation === 'move' && movedUndoItems.length > 0) {
         pushUndo({
           id: `undo-${Date.now()}`,
           type: 'move',
@@ -2501,9 +2963,59 @@ export default function App() {
       }
 
       setSelectedPaths(new Set());
-      await loadDirectoryContents(currentPath);
+      if (rootHandle) {
+        await loadDirectoryContents(currentPath);
+        void refreshRecursiveIndex(rootHandle);
+      }
       setSplitRefreshSignal((n) => n + 1);
-      void refreshRecursiveIndex(rootHandle);
+
+      if (succeeded > 0) {
+        if (isCrossRoot) {
+          publishFsSyncEvent({
+            type: 'mutated',
+            sourceTabId: activeTabIdRef.current,
+            workspaceId: dstWorkspaceId,
+            workspaceName: dstRoot.name,
+            action: operation === 'move' ? 'moved' : 'copied',
+            affectedParentPaths: [targetDirPath],
+          });
+          if (operation === 'move') {
+            publishFsSyncEvent({
+              type: 'mutated',
+              sourceTabId: activeTabIdRef.current,
+              workspaceId: srcWorkspaceId,
+              workspaceName: srcRoot.name,
+              action: 'moved',
+              affectedParentPaths: Array.from(
+                new Set(entriesToProcess.map((e) => e.parentPath))
+              ),
+            });
+          }
+        } else {
+          const affectedParents = Array.from(
+            new Set([
+              targetDirPath,
+              ...entriesToProcess.map((e) => e.parentPath),
+            ])
+          );
+          publishFsSyncEvent({
+            type: 'mutated',
+            sourceTabId: activeTabIdRef.current,
+            workspaceId: activeWorkspaceIdRef.current,
+            workspaceName: srcRoot.name,
+            action: operation === 'move' ? 'moved' : 'copied',
+            affectedParentPaths: affectedParents,
+            movedItems:
+              operation === 'move' && movedRemaps.length > 0
+                ? movedRemaps.map((m) => ({
+                    oldPath: m.oldPath,
+                    newPath: m.newPath,
+                    kind: m.isDir ? 'directory' : 'file',
+                  }))
+                : undefined,
+          });
+        }
+      }
 
       if (taskCtx.signal.aborted) {
         addToast({
@@ -2543,6 +3055,7 @@ export default function App() {
       currentPath,
       loadDirectoryContents,
       permissionMode,
+      promptFileConflict,
       pushUndo,
       recordFileActivity,
       refreshRecursiveIndex,
@@ -3169,6 +3682,24 @@ export default function App() {
 
     await loadDirectoryContents(currentPath);
     void refreshRecursiveIndex(rootHandle);
+    if (deletedPaths.size > 0) {
+      const deletedSyncItems: DeletedSyncItem[] = targets
+        .filter((t) => deletedPaths.has(t.path))
+        .map((t) => ({
+          path: t.path,
+          name: t.name,
+          parentPath: t.parentPath,
+          kind: t.kind,
+        }));
+      publishFsSyncEvent({
+        type: 'deleted',
+        sourceTabId: activeTabIdRef.current,
+        workspaceId: activeWorkspaceIdRef.current,
+        workspaceName: rootHandle.name,
+        mode,
+        items: deletedSyncItems,
+      });
+    }
 
     if (signal.aborted) {
       updateTask(taskId, {
@@ -3243,6 +3774,14 @@ export default function App() {
         await refreshTrashItems(rootHandle);
         await loadDirectoryContents(currentPathRef.current);
         void refreshRecursiveIndex(rootHandle);
+        publishFsSyncEvent({
+          type: 'mutated',
+          sourceTabId: activeTabIdRef.current,
+          workspaceId: activeWorkspaceIdRef.current,
+          workspaceName: rootHandle.name,
+          action: 'restored',
+          affectedParentPaths: [item.originalParentPath, restored.parentPath],
+        });
         updateTask(taskId, {
           status: 'done',
           progress: 100,
@@ -3291,6 +3830,14 @@ export default function App() {
       try {
         await permanentlyDeleteTrashEntry(rootHandle, item.id);
         await refreshTrashItems(rootHandle);
+        publishFsSyncEvent({
+          type: 'mutated',
+          sourceTabId: activeTabIdRef.current,
+          workspaceId: activeWorkspaceIdRef.current,
+          workspaceName: rootHandle.name,
+          action: 'trash-updated',
+          affectedParentPaths: [],
+        });
         updateTask(taskId, {
           status: 'done',
           progress: 100,
@@ -3322,6 +3869,14 @@ export default function App() {
     try {
       await emptyTrashDirectory(rootHandle);
       setTrashItems([]);
+      publishFsSyncEvent({
+        type: 'mutated',
+        sourceTabId: activeTabIdRef.current,
+        workspaceId: activeWorkspaceIdRef.current,
+        workspaceName: rootHandle.name,
+        action: 'trash-updated',
+        affectedParentPaths: [],
+      });
       updateTask(taskId, {
         status: 'done',
         progress: 100,
@@ -3403,63 +3958,115 @@ export default function App() {
   );
 
   const handleExecuteUndo = useCallback(async () => {
-    if (!rootHandle || !undoOp || undoBusy) return;
+    const targetUndo = undoOp ?? undoStack[undoStack.length - 1] ?? null;
+    if (!rootHandle || !targetUndo || undoBusy) return;
     setUndoBusy(true);
     if (undoTimerRef.current) {
       clearTimeout(undoTimerRef.current);
       undoTimerRef.current = null;
     }
-    const { taskId } = createTask(`Desfazendo: ${undoOp.label}`, false);
+    const { taskId } = createTask(`Desfazendo: ${targetUndo.label}`, false);
     try {
-      if (undoOp.type === 'trash') {
-        for (let i = 0; i < undoOp.items.length; i++) {
-          const item = undoOp.items[i];
+      if (targetUndo.type === 'trash') {
+        for (let i = 0; i < targetUndo.items.length; i++) {
+          const item = targetUndo.items[i];
           updateTaskThrottled(taskId, {
-            progress: Math.round((i / undoOp.items.length) * 100),
+            progress: Math.round((i / targetUndo.items.length) * 100),
             completedItems: i,
-            totalItems: undoOp.items.length,
+            totalItems: targetUndo.items.length,
             currentItemName: item.originalName,
           }, i === 0);
           await restoreTrashEntry(rootHandle, item);
         }
         await refreshTrashItems(rootHandle);
-      } else if (undoOp.type === 'rename') {
-        updateTask(taskId, { progress: 50, currentItemName: undoOp.oldName });
+      } else if (targetUndo.type === 'rename') {
+        updateTask(taskId, { progress: 50, currentItemName: targetUndo.oldName });
         const parentDir = await resolveDirectoryByPath(
           rootHandle,
-          undoOp.entry.parentPath
+          targetUndo.entry.parentPath
         );
-        await renameEntryInDirectory(parentDir, undoOp.entry, undoOp.oldName);
-      } else if (undoOp.type === 'move') {
-        for (let i = 0; i < undoOp.movedEntries.length; i++) {
-          const moved = undoOp.movedEntries[i];
+        await renameEntryInDirectory(parentDir, targetUndo.entry, targetUndo.oldName);
+      } else if (targetUndo.type === 'move') {
+        for (let i = 0; i < targetUndo.movedEntries.length; i++) {
+          const moved = targetUndo.movedEntries[i];
           updateTaskThrottled(taskId, {
-            progress: Math.round((i / undoOp.movedEntries.length) * 100),
+            progress: Math.round((i / targetUndo.movedEntries.length) * 100),
             completedItems: i,
-            totalItems: undoOp.movedEntries.length,
+            totalItems: targetUndo.movedEntries.length,
             currentItemName: moved.entry.name,
           }, i === 0);
           await moveOrCopyEntryToDirectory(
             rootHandle,
             moved.entry,
             moved.originalParentPath,
-            'move'
+            'move',
+            { conflictResolution: 'keep-both' }
           );
         }
       }
-      setUndoOp(null);
+      const completedUndo = targetUndo;
+      setUndoStack((prev) => prev.filter((item) => item.id !== completedUndo.id));
+      setUndoOp((curr) => (curr?.id === completedUndo.id ? null : curr));
       await loadDirectoryContents(currentPathRef.current);
       void refreshRecursiveIndex(rootHandle);
+      if (completedUndo.type === 'rename') {
+        const revertedPath = completedUndo.entry.parentPath
+          ? `${completedUndo.entry.parentPath}/${completedUndo.oldName}`
+          : completedUndo.oldName;
+        publishFsSyncEvent({
+          type: 'renamed',
+          sourceTabId: activeTabIdRef.current,
+          workspaceId: activeWorkspaceIdRef.current,
+          workspaceName: rootHandle.name,
+          items: [
+            {
+              oldPath: completedUndo.entry.path,
+              newPath: revertedPath,
+              oldName: completedUndo.entry.name,
+              newName: completedUndo.oldName,
+              parentPath: completedUndo.entry.parentPath,
+              kind: completedUndo.entry.kind,
+            },
+          ],
+        });
+      } else if (completedUndo.type === 'trash') {
+        publishFsSyncEvent({
+          type: 'mutated',
+          sourceTabId: activeTabIdRef.current,
+          workspaceId: activeWorkspaceIdRef.current,
+          workspaceName: rootHandle.name,
+          action: 'restored',
+          affectedParentPaths: Array.from(
+            new Set(completedUndo.items.map((i) => i.originalParentPath))
+          ),
+        });
+      } else if (completedUndo.type === 'move') {
+        publishFsSyncEvent({
+          type: 'mutated',
+          sourceTabId: activeTabIdRef.current,
+          workspaceId: activeWorkspaceIdRef.current,
+          workspaceName: rootHandle.name,
+          action: 'moved',
+          affectedParentPaths: Array.from(
+            new Set(
+              completedUndo.movedEntries.flatMap((m) => [
+                m.entry.parentPath,
+                m.originalParentPath,
+              ])
+            )
+          ),
+        });
+      }
       updateTask(taskId, {
         status: 'done',
         progress: 100,
         currentItemName: undefined,
-        detail: undoOp.label,
+        detail: targetUndo.label,
       });
       addToast({
         type: 'success',
-        title: 'Ação desfeita',
-        description: undoOp.label,
+        title: 'Ação desfeita (Ctrl+Z)',
+        description: targetUndo.label,
       });
     } catch (err) {
       const msg =
@@ -3482,6 +4089,7 @@ export default function App() {
     rootHandle,
     undoBusy,
     undoOp,
+    undoStack,
     updateTask,
     updateTaskThrottled,
   ]);
@@ -3755,6 +4363,50 @@ export default function App() {
         (e) => e.kind === 'file' && isImageExtension(e.extension)
       ),
     [selectedEntries]
+  );
+
+  const selectedVideoEntries = useMemo(
+    () =>
+      selectedEntries.filter(
+        (e) => e.kind === 'file' && isVideoExtension(e.extension)
+      ),
+    [selectedEntries]
+  );
+
+  const handleSaveConvertedVideoFile = useCallback(
+    async (
+      sourceEntry: LocalEntry,
+      outputFileName: string,
+      blob: Blob
+    ) => {
+      if (!rootHandle || permissionMode !== 'granted') {
+        downloadBlobAsFile(blob, outputFileName, blob.type);
+        return;
+      }
+      const targetDir = await resolveDirectoryByPath(
+        rootHandle,
+        sourceEntry.parentPath
+      );
+      lastInternalMutationAtRef.current = Date.now();
+      await writeNewBinaryFileInDirectory(
+        targetDir,
+        sourceEntry.parentPath,
+        outputFileName,
+        blob
+      );
+      lastInternalMutationAtRef.current = Date.now();
+      await loadDirectoryContents(currentPathRef.current);
+      void refreshRecursiveIndex(rootHandle);
+      publishFsSyncEvent({
+        type: 'mutated',
+        sourceTabId: activeTabIdRef.current,
+        workspaceId: activeWorkspaceIdRef.current,
+        workspaceName: rootHandle.name,
+        action: 'created',
+        affectedParentPaths: [sourceEntry.parentPath],
+      });
+    },
+    [loadDirectoryContents, permissionMode, refreshRecursiveIndex, rootHandle]
   );
 
   // Extract ZIP files into a new subfolder on connected local HD
@@ -5074,12 +5726,13 @@ export default function App() {
     [activeSmartFolderId]
   );
 
-  // Listen for drag-and-drop events from SplitPaneExplorer
+  // Listen for drag-and-drop events from SplitPaneExplorer (supports cross-workspace target!)
   useEffect(() => {
     const onPaneDrop = (ev: Event) => {
       const custom = ev as CustomEvent<{
         paths: string[];
         targetDirPath: string;
+        targetWorkspaceId?: string | null;
         operation: 'copy' | 'move';
       }>;
       const detail = custom.detail;
@@ -5089,17 +5742,35 @@ export default function App() {
       const matchedEntries = detail.paths
         .map((p) => indexedByPath.get(p))
         .filter((e): e is LocalEntry => Boolean(e));
-      if (matchedEntries.length > 0) {
-        void handleMoveOrCopyEntries(
-          matchedEntries,
-          detail.targetDirPath,
-          detail.operation
-        );
-      }
+      if (matchedEntries.length === 0) return;
+
+      const targetWs = detail.targetWorkspaceId
+        ? workspaces.find((w) => w.id === detail.targetWorkspaceId) ?? null
+        : null;
+
+      void handleMoveOrCopyEntries(
+        matchedEntries,
+        detail.targetDirPath,
+        detail.operation,
+        targetWs && targetWs.handle !== rootHandle
+          ? {
+              sourceRootHandle: rootHandle,
+              destRootHandle: targetWs.handle,
+              sourceWorkspaceId: activeWorkspaceId,
+              destWorkspaceId: targetWs.id,
+            }
+          : undefined
+      );
     };
     window.addEventListener('localdrive:pane-drop', onPaneDrop);
     return () => window.removeEventListener('localdrive:pane-drop', onPaneDrop);
-  }, [handleMoveOrCopyEntries, indexedByPath]);
+  }, [
+    activeWorkspaceId,
+    handleMoveOrCopyEntries,
+    indexedByPath,
+    rootHandle,
+    workspaces,
+  ]);
 
   // Batch Rename handler
   const handleBatchRename = useCallback(
@@ -5112,6 +5783,7 @@ export default function App() {
       );
       let renamed = 0;
       let firstError: string | null = null;
+      const renamedSyncItems: RenamedSyncItem[] = [];
 
       for (let i = 0; i < plans.length; i++) {
         if (signal.aborted) break;
@@ -5148,6 +5820,14 @@ export default function App() {
             'renamed',
             `De "${plan.entry.name}" para "${updated.name}"`
           );
+          renamedSyncItems.push({
+            oldPath: plan.entry.path,
+            newPath: updated.path,
+            oldName: plan.entry.name,
+            newName: updated.name,
+            parentPath: plan.entry.parentPath,
+            kind: plan.entry.kind,
+          });
           renamed += 1;
         } catch (err) {
           if (!firstError) {
@@ -5161,6 +5841,15 @@ export default function App() {
       setSelectedPaths(new Set());
       await loadDirectoryContents(currentPath);
       void refreshRecursiveIndex(rootHandle);
+      if (renamedSyncItems.length > 0) {
+        publishFsSyncEvent({
+          type: 'renamed',
+          sourceTabId: activeTabIdRef.current,
+          workspaceId: activeWorkspaceIdRef.current,
+          workspaceName: rootHandle.name,
+          items: renamedSyncItems,
+        });
+      }
 
       if (signal.aborted) {
         updateTask(taskId, {
@@ -5307,6 +5996,21 @@ export default function App() {
           const next = prev.filter((r) => !deletedPaths.has(r.path));
           void saveRecents(next);
           return next;
+        });
+        publishFsSyncEvent({
+          type: 'deleted',
+          sourceTabId: activeTabIdRef.current,
+          workspaceId: activeWorkspaceIdRef.current,
+          workspaceName: rootHandle.name,
+          mode: 'permanent',
+          items: entriesToDelete
+            .filter((e) => deletedPaths.has(e.path))
+            .map((e) => ({
+              path: e.path,
+              name: e.name,
+              parentPath: e.parentPath,
+              kind: e.kind,
+            })),
         });
         addToast({
           type: 'success',
@@ -5467,12 +6171,16 @@ export default function App() {
       tagId: activeTagId,
     };
     const title = computeTabTitle(loc);
+    const currentWorkspaceName = rootHandle?.name || fallbackTree?.rootName || null;
     setTabs((prev) =>
       prev.map((tab) =>
         tab.id === activeTabId
           ? {
               ...tab,
               title,
+              workspaceId: fallbackTree ? null : activeWorkspaceId,
+              workspaceName: currentWorkspaceName,
+              fallbackTree: fallbackTree ?? null,
               path: currentPath,
               section: activeSection,
               filter: activeFilter,
@@ -5488,11 +6196,115 @@ export default function App() {
     activeSection,
     activeTabId,
     activeTagId,
+    activeWorkspaceId,
     computeTabTitle,
     currentPath,
+    fallbackTree,
     navHistoryIdxState,
     navHistoryState,
+    rootHandle,
   ]);
+
+  const activateTabWorkspaceAndLocation = useCallback(
+    async (target: ExplorerTab) => {
+      const targetLoc: NavLocation = {
+        section: target.section,
+        path: target.path,
+        filter: target.filter,
+        tagId: target.tagId,
+      };
+
+      // Case 1: Tab holds an independent fallback folder tree
+      if (target.fallbackTree) {
+        if (target.fallbackTree !== fallbackTree) {
+          setRootHandle(null);
+          setActiveWorkspaceId(null);
+          setFallbackTree(target.fallbackTree);
+          setPermissionMode('fallback');
+          setTrashItems([]);
+          setUndoStack([]);
+          setUndoOp(null);
+          setSearchQuery('');
+          setSelectedPaths(new Set());
+          setFocusedEntryPath(null);
+          setIndexedEntries(target.fallbackTree.allEntries);
+          setCurrentEntries(
+            target.fallbackTree.directories.get(target.path) ?? []
+          );
+          void contentSearchRef.current?.indexEntries(
+            target.fallbackTree.allEntries,
+            target.fallbackTree.rootName
+          );
+        }
+        setActiveSection(targetLoc.section);
+        setActiveFilter(targetLoc.filter);
+        setActiveTagId(targetLoc.tagId);
+        setCurrentPath(targetLoc.path);
+        setCurrentEntries(
+          target.fallbackTree.directories.get(targetLoc.path) ?? []
+        );
+        return;
+      }
+
+      // Case 2: Tab belongs to a different connected local FileSystemDirectoryHandle workspace
+      if (
+        target.workspaceId &&
+        (target.workspaceId !== activeWorkspaceId || fallbackTree !== null)
+      ) {
+        let ws = workspaces.find((w) => w.id === target.workspaceId);
+        if (!ws) {
+          const allWs = await loadWorkspaces();
+          setWorkspaces(allWs);
+          ws = allWs.find((w) => w.id === target.workspaceId);
+        }
+
+        if (ws) {
+          setFallbackTree(null);
+          setActiveWorkspaceId(ws.id);
+          setRootHandle(ws.handle);
+          setActiveSection(targetLoc.section);
+          setActiveFilter(targetLoc.filter);
+          setActiveTagId(targetLoc.tagId);
+          setCurrentPath(targetLoc.path);
+          setSearchQuery('');
+          setSelectedPaths(new Set());
+          setFocusedEntryPath(null);
+          await saveActiveWorkspaceId(ws.id);
+          await saveRootDirectoryHandle(ws.handle);
+
+          let perm = await checkHandlePermission(ws.handle, 'readwrite');
+          if (perm !== 'granted') {
+            perm = await requestHandlePermission(ws.handle, 'readwrite');
+          }
+          if (perm === 'granted') {
+            setPermissionMode('granted');
+            await loadDirectoryContents(targetLoc.path, ws.handle, null);
+            void refreshRecursiveIndex(ws.handle);
+            void refreshTrashItems(ws.handle);
+          } else {
+            setCurrentEntries([]);
+            setIndexedEntries([]);
+            setTrashItems([]);
+            contentSearchRef.current?.clear();
+            setPermissionMode(perm === 'denied' ? 'denied' : 'prompt');
+          }
+          return;
+        }
+      }
+
+      // Case 3: Same root folder, switch location immediately
+      await applyNavLocation(targetLoc);
+    },
+    [
+      activeWorkspaceId,
+      applyNavLocation,
+      fallbackTree,
+      loadDirectoryContents,
+      refreshRecursiveIndex,
+      refreshTrashItems,
+      workspaces,
+    ]
+  );
 
   const handleSelectTab = useCallback(
     (tabId: string) => {
@@ -5517,14 +6329,9 @@ export default function App() {
       );
       navHistoryRef.current = tabHistory;
       navIdxRef.current = tabIdx;
-      void applyNavLocation({
-        section: target.section,
-        path: target.path,
-        filter: target.filter,
-        tagId: target.tagId,
-      });
+      void activateTabWorkspaceAndLocation(target);
     },
-    [activeTabId, applyNavLocation, tabs]
+    [activateTabWorkspaceAndLocation, activeTabId, tabs]
   );
 
   const handleAddTab = useCallback(
@@ -5537,9 +6344,13 @@ export default function App() {
         tagId: null,
       };
       const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const currentWorkspaceName = rootHandle?.name || fallbackTree?.rootName || null;
       const newTab: ExplorerTab = {
         id: newId,
         title: computeTabTitle(newLoc),
+        workspaceId: fallbackTree ? null : activeWorkspaceId,
+        workspaceName: currentWorkspaceName,
+        fallbackTree: fallbackTree ?? null,
         path: targetPath,
         section: 'drive',
         filter: 'all',
@@ -5553,11 +6364,822 @@ export default function App() {
       navIdxRef.current = 0;
       void applyNavLocation(newLoc);
     },
-    [applyNavLocation, computeTabTitle, currentPath]
+    [
+      activeWorkspaceId,
+      applyNavLocation,
+      computeTabTitle,
+      currentPath,
+      fallbackTree,
+      rootHandle,
+    ]
   );
+
+  const handleOpenWorkspaceInNewTab = useCallback(
+    async (ws: WorkspaceRecord) => {
+      const newLoc: NavLocation = {
+        section: 'drive',
+        path: '',
+        filter: 'all',
+        tagId: null,
+      };
+      const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const newTab: ExplorerTab = {
+        id: newId,
+        title: ws.name,
+        workspaceId: ws.id,
+        workspaceName: ws.name,
+        fallbackTree: null,
+        path: '',
+        section: 'drive',
+        filter: 'all',
+        tagId: null,
+        history: [newLoc],
+        historyIdx: 0,
+      };
+      setTabs((prev) => [...prev, newTab]);
+      setActiveTabId(newId);
+      navHistoryRef.current = [newLoc];
+      navIdxRef.current = 0;
+      await activateTabWorkspaceAndLocation(newTab);
+    },
+    [activateTabWorkspaceAndLocation]
+  );
+
+  const handleOpenFolderInNewTab = useCallback(async () => {
+    if (!fsApiSupported) {
+      fallbackOpenInNewTabRef.current = true;
+      addToast({
+        type: 'info',
+        title: 'Selecionar outra pasta em nova aba',
+        description: 'Escolha a pasta no seletor para abri-la em uma nova aba.',
+      });
+      fallbackDirInputRef.current?.click();
+      return;
+    }
+
+    try {
+      const { handle, permission } = await pickLocalDirectory();
+      const wsRecord = await upsertWorkspace(handle);
+      const updatedWorkspaces = await loadWorkspaces();
+      await saveActiveWorkspaceId(wsRecord.id);
+      await saveRootDirectoryHandle(handle);
+
+      const newLoc: NavLocation = {
+        section: 'drive',
+        path: '',
+        filter: 'all',
+        tagId: null,
+      };
+      const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const newTab: ExplorerTab = {
+        id: newId,
+        title: handle.name,
+        workspaceId: wsRecord.id,
+        workspaceName: handle.name,
+        fallbackTree: null,
+        path: '',
+        section: 'drive',
+        filter: 'all',
+        tagId: null,
+        history: [newLoc],
+        historyIdx: 0,
+      };
+
+      const prevWorkspaceId = activeWorkspaceIdRef.current;
+      const prevRootHandle = rootHandleRef.current;
+      const prevFallbackTree = fallbackTreeRef.current;
+      const prevTabId = activeTabIdRef.current;
+
+      setWorkspaces(updatedWorkspaces);
+      publishFsSyncEvent({
+        type: 'workspace-connected',
+        sourceTabId: newId,
+        workspaceId: wsRecord.id,
+        workspaceName: handle.name,
+      });
+      setTabs((prev) => [
+        ...prev.map((tab) =>
+          tab.id === prevTabId
+            ? {
+                ...tab,
+                workspaceId: prevFallbackTree
+                  ? null
+                  : (tab.workspaceId ?? prevWorkspaceId),
+                workspaceName:
+                  tab.workspaceName ??
+                  prevRootHandle?.name ??
+                  prevFallbackTree?.rootName ??
+                  null,
+                fallbackTree: tab.fallbackTree ?? prevFallbackTree ?? null,
+                history: [...navHistoryRef.current],
+                historyIdx: navIdxRef.current,
+              }
+            : tab
+        ),
+        newTab,
+      ]);
+      setActiveTabId(newId);
+      setActiveWorkspaceId(wsRecord.id);
+      setFallbackTree(null);
+      setRootHandle(handle);
+      setCurrentPath('');
+      setActiveSection('drive');
+      setActiveFilter('all');
+      setActiveTagId(null);
+      setSearchQuery('');
+      setSelectedPaths(new Set());
+      setFocusedEntryPath(null);
+      navHistoryRef.current = [newLoc];
+      navIdxRef.current = 0;
+      setNavHistoryState([newLoc]);
+      setNavHistoryIdxState(0);
+
+      if (permission === 'granted') {
+        setPermissionMode('granted');
+        await loadDirectoryContents('', handle, null);
+        void refreshRecursiveIndex(handle);
+        void refreshTrashItems(handle);
+        addToast({
+          type: 'success',
+          title: `Nova aba aberta: "${handle.name}"`,
+          description:
+            'Você pode alternar livremente entre suas pastas pelas abas no topo.',
+        });
+      } else {
+        const requested = await requestHandlePermission(handle, 'readwrite');
+        if (requested === 'granted') {
+          setPermissionMode('granted');
+          await loadDirectoryContents('', handle, null);
+          void refreshRecursiveIndex(handle);
+          void refreshTrashItems(handle);
+        } else {
+          setPermissionMode(requested === 'denied' ? 'denied' : 'prompt');
+        }
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      if (
+        err instanceof DOMException &&
+        (err.name === 'SecurityError' || err.name === 'NotAllowedError')
+      ) {
+        fallbackOpenInNewTabRef.current = true;
+        fallbackDirInputRef.current?.click();
+        return;
+      }
+      addToast({
+        type: 'error',
+        title: 'Não foi possível abrir a pasta em nova aba',
+        description:
+          err instanceof Error
+            ? err.message
+            : 'Tente novamente ou selecione outra pasta.',
+      });
+    }
+  }, [
+    addToast,
+    fsApiSupported,
+    loadDirectoryContents,
+    refreshRecursiveIndex,
+    refreshTrashItems,
+  ]);
+
+  // Connect a separate local folder specifically into the right SplitPaneExplorer (Bloco 1)
+  const handleConnectFolderForSplitPane = useCallback(async () => {
+    if (!fsApiSupported) {
+      addToast({
+        type: 'warning',
+        title: 'API direta indisponível neste navegador',
+        description:
+          'O painel duplo entre pastas diferentes requer Chrome ou Edge.',
+      });
+      return;
+    }
+    try {
+      const { handle, permission } = await pickLocalDirectory();
+      if (permission !== 'granted') {
+        const req = await requestHandlePermission(handle, 'readwrite');
+        if (req !== 'granted') {
+          addToast({
+            type: 'warning',
+            title: 'Permissão não concedida',
+            description:
+              'Autorize leitura e gravação para abrir a pasta no painel duplo.',
+          });
+          return;
+        }
+      }
+      const wsRecord = await upsertWorkspace(handle);
+      const updatedWorkspaces = await loadWorkspaces();
+      setWorkspaces(updatedWorkspaces);
+      publishFsSyncEvent({
+        type: 'workspace-connected',
+        sourceTabId: activeTabIdRef.current,
+        workspaceId: wsRecord.id,
+        workspaceName: handle.name,
+      });
+      setSplitPaneWorkspaceId(wsRecord.id);
+      setSplitPanePath('');
+      setSplitViewOpen(true);
+      addToast({
+        type: 'success',
+        title: 'Pasta aberta no painel duplo',
+        description: `"${handle.name}" pronta para mover ou copiar arquivos lado a lado.`,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      addToast({
+        type: 'error',
+        title: 'Falha ao conectar pasta no painel duplo',
+        description:
+          err instanceof Error ? err.message : 'Tente novamente.',
+      });
+    }
+  }, [addToast, fsApiSupported]);
+
+  // Drag-to-Tab transfer handler (Bloco 1)
+  const handleDropEntriesOnTab = useCallback(
+    async (
+      entries: LocalEntry[],
+      targetTab: ExplorerTab,
+      operation: 'move' | 'copy'
+    ) => {
+      if (!rootHandle || permissionMode !== 'granted' || entries.length === 0) {
+        return;
+      }
+      if (targetTab.fallbackTree) {
+        addToast({
+          type: 'warning',
+          title: 'Aba em modo somente leitura',
+          description:
+            'Não é possível gravar diretamente em uma aba aberta no modo fallback.',
+        });
+        return;
+      }
+      const destWs = targetTab.workspaceId
+        ? workspaces.find((w) => w.id === targetTab.workspaceId) ?? null
+        : null;
+      const destRootHandle = destWs?.handle ?? rootHandle;
+      const destWorkspaceId = destWs?.id ?? activeWorkspaceId;
+
+      const sameRoot = destRootHandle === rootHandle;
+      if (sameRoot && operation === 'move' && targetTab.path === currentPath) {
+        return;
+      }
+
+      await handleMoveOrCopyEntries(entries, targetTab.path, operation, {
+        sourceRootHandle: rootHandle,
+        destRootHandle,
+        sourceWorkspaceId: activeWorkspaceId,
+        destWorkspaceId,
+        destLabelOverride: `aba "${targetTab.title}"`,
+      });
+    },
+    [
+      activeWorkspaceId,
+      addToast,
+      currentPath,
+      handleMoveOrCopyEntries,
+      permissionMode,
+      rootHandle,
+      workspaces,
+    ]
+  );
+
+  // Saved Session Profiles (Bloco 1)
+  const handleSaveSessionProfile = useCallback(
+    (name: string) => {
+      const persistableTabs: PersistedTabRecord[] = tabs
+        .filter((t) => !t.fallbackTree)
+        .map((t) => {
+          const slicedHistory =
+            t.history && t.history.length > 0
+              ? t.history.slice(-15)
+              : [
+                  {
+                    section: t.section,
+                    path: t.path,
+                    filter: t.filter,
+                    tagId: t.tagId,
+                  },
+                ];
+          return {
+            id: t.id,
+            title: t.title || t.workspaceName || 'Raiz',
+            workspaceId: t.workspaceId ?? activeWorkspaceIdRef.current ?? null,
+            workspaceName: t.workspaceName ?? rootHandleRef.current?.name ?? null,
+            path: t.path,
+            section: t.section,
+            filter: t.filter,
+            tagId: t.tagId,
+            history: slicedHistory,
+            historyIdx: Math.min(
+              Math.max(0, t.historyIdx),
+              slicedHistory.length - 1
+            ),
+          };
+        });
+      if (persistableTabs.length === 0) {
+        addToast({
+          type: 'warning',
+          title: 'Nenhuma pasta conectada para salvar',
+          description: 'Conecte ao menos uma pasta local antes de salvar uma sessão.',
+        });
+        return;
+      }
+      const profile: SavedSessionProfile = {
+        id: `session-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        tabs: persistableTabs,
+        activeTabId,
+        splitViewOpen,
+        splitPaneWorkspaceId,
+        splitPanePath,
+        createdAt: Date.now(),
+      };
+      setSessionProfiles((prev) => {
+        const next = [profile, ...prev].slice(0, 20);
+        void saveSavedSessionProfiles(next);
+        return next;
+      });
+      addToast({
+        type: 'success',
+        title: 'Perfil de sessão salvo',
+        description: `"${name}" (${persistableTabs.length} ${persistableTabs.length === 1 ? 'aba' : 'abas'}${splitViewOpen ? ' + Painel duplo' : ''}).`,
+      });
+    },
+    [activeTabId, addToast, splitPanePath, splitPaneWorkspaceId, splitViewOpen, tabs]
+  );
+
+  const handleLoadSessionProfile = useCallback(
+    async (profile: SavedSessionProfile) => {
+      const wsById = new Map(workspaces.map((w) => [w.id, w]));
+      const rebuilt: ExplorerTab[] = [];
+      for (const rec of profile.tabs) {
+        const ws = rec.workspaceId ? wsById.get(rec.workspaceId) : workspaces[0];
+        if (!ws) continue;
+        const loc: NavLocation = {
+          section: rec.section || 'drive',
+          path: rec.path || '',
+          filter: rec.filter || 'all',
+          tagId: rec.tagId ?? null,
+        };
+        rebuilt.push({
+          id: rec.id,
+          title: rec.title || ws.name,
+          workspaceId: ws.id,
+          workspaceName: ws.name,
+          fallbackTree: null,
+          path: loc.path,
+          section: loc.section,
+          filter: loc.filter,
+          tagId: loc.tagId,
+          history: [loc],
+          historyIdx: 0,
+        });
+      }
+      if (rebuilt.length === 0) {
+        addToast({
+          type: 'warning',
+          title: 'Pastas da sessão não encontradas',
+          description:
+            'Reconecte as pastas locais usadas neste perfil para restaurá-lo.',
+        });
+        return;
+      }
+
+      const targetTab =
+        rebuilt.find((t) => t.id === profile.activeTabId) ?? rebuilt[0];
+      setTabs(rebuilt);
+      setActiveTabId(targetTab.id);
+      navHistoryRef.current = [...targetTab.history];
+      navIdxRef.current = 0;
+
+      setSplitViewOpen(Boolean(profile.splitViewOpen));
+      setSplitPaneWorkspaceId(
+        profile.splitPaneWorkspaceId && wsById.has(profile.splitPaneWorkspaceId)
+          ? profile.splitPaneWorkspaceId
+          : targetTab.workspaceId ?? null
+      );
+      setSplitPanePath(profile.splitPanePath || '');
+
+      await activateTabWorkspaceAndLocation(targetTab);
+      addToast({
+        type: 'success',
+        title: 'Sessão restaurada',
+        description: `Perfil "${profile.name}" carregado (${rebuilt.length} ${rebuilt.length === 1 ? 'aba' : 'abas'}).`,
+      });
+    },
+    [activateTabWorkspaceAndLocation, addToast, workspaces]
+  );
+
+  const handleDeleteSessionProfile = useCallback((profileId: string) => {
+    setSessionProfiles((prev) => {
+      const next = prev.filter((p) => p.id !== profileId);
+      void saveSavedSessionProfiles(next);
+      return next;
+    });
+  }, []);
+
+  // Real OS Sync controls (Bloco 2)
+  const handleToggleOsLiveSync = useCallback(() => {
+    setOsLiveSyncEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('localdrive_os_sync_enabled', String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleOsNotifyExternal = useCallback(() => {
+    setOsNotifyExternal((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('localdrive_os_sync_notify', String(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleTriggerOsSyncNow = useCallback(async () => {
+    if (!rootHandle || permissionMode !== 'granted') return;
+    const foundChanges = osWatcherRef.current
+      ? await osWatcherRef.current.triggerCheck('manual')
+      : false;
+    if (!foundChanges) {
+      await loadDirectoryContents(currentPath, rootHandle, null);
+      setSplitRefreshSignal((n) => n + 1);
+      void refreshRecursiveIndex(rootHandle);
+      void refreshTrashItems(rootHandle);
+      addToast({
+        type: 'info',
+        title: 'Pasta já está sincronizada',
+        description: 'Nenhuma alteração externa pendente no disco local.',
+      });
+    }
+  }, [
+    addToast,
+    currentPath,
+    loadDirectoryContents,
+    permissionMode,
+    refreshRecursiveIndex,
+    refreshTrashItems,
+    rootHandle,
+  ]);
+
+  const handleClearOsExternalChanges = useCallback(() => {
+    setOsRecentExternalChanges([]);
+  }, []);
+
+  // Derived Split Pane workspace (supports cross-workspace split view in Bloco 1)
+  const splitPaneWorkspace = useMemo(
+    () => workspaces.find((w) => w.id === splitPaneWorkspaceId) ?? null,
+    [splitPaneWorkspaceId, workspaces]
+  );
+  const effectiveSplitWorkspaceId = splitPaneWorkspace?.id ?? activeWorkspaceId;
+  const effectiveSplitRootHandle = splitPaneWorkspace?.handle ?? rootHandle;
+  const effectiveSplitRootName = splitPaneWorkspace?.name ?? rootName;
+
+  // Real-time cross-tab BroadcastChannel & in-app Event Bus synchronization
+  useEffect(() => {
+    const computeFolderTitle = (path: string, fallbackName: string | null) => {
+      if (!path) return fallbackName || 'Raiz';
+      const parts = path.split('/').filter(Boolean);
+      return parts[parts.length - 1] || fallbackName || 'Raiz';
+    };
+
+    const applyEntryRename = (
+      entry: LocalEntry,
+      items: RenamedSyncItem[]
+    ): LocalEntry => {
+      const exact = items.find((i) => i.oldPath === entry.path);
+      if (exact) {
+        const ext =
+          entry.kind === 'directory' ? '' : getExtension(exact.newName);
+        const { category, editorKind } = classifyFile(
+          exact.newName,
+          entry.kind
+        );
+        return {
+          ...entry,
+          name: exact.newName,
+          path: exact.newPath,
+          extension: ext,
+          category,
+          editorKind,
+          mimeType:
+            entry.kind === 'directory'
+              ? ''
+              : guessMimeType(exact.newName) || entry.mimeType,
+        };
+      }
+      const nextPath = remapPathForRenames(entry.path, items);
+      if (nextPath !== entry.path) {
+        const nextParent = remapPathForRenames(entry.parentPath, items);
+        return {
+          ...entry,
+          path: nextPath,
+          parentPath: nextParent,
+        };
+      }
+      return entry;
+    };
+
+    return subscribeFsSync((event, origin) => {
+      if (origin === 'local') {
+        lastInternalMutationAtRef.current = Date.now();
+      }
+      // 1. Sync newly connected workspaces across browser tabs
+      if (event.type === 'workspace-connected') {
+        if (origin === 'remote') {
+          void loadWorkspaces().then((wsList) => setWorkspaces(wsList));
+        }
+        return;
+      }
+
+      // 2. Always keep all internal ExplorerTabs in sync when a folder is renamed, deleted, or moved
+      if (event.type === 'renamed') {
+        setTabs((prev) =>
+          prev.map((tab) => {
+            if (
+              !isMatchingWorkspace(event, {
+                workspaceId: tab.workspaceId ?? null,
+                workspaceName: tab.workspaceName ?? null,
+              })
+            ) {
+              return tab;
+            }
+            const nextPath = remapPathForRenames(tab.path, event.items);
+            let historyChanged = false;
+            const nextHistory = tab.history.map((loc) => {
+              const mapped = remapPathForRenames(loc.path, event.items);
+              if (mapped !== loc.path) {
+                historyChanged = true;
+                return { ...loc, path: mapped };
+              }
+              return loc;
+            });
+            if (nextPath === tab.path && !historyChanged) return tab;
+            return {
+              ...tab,
+              path: nextPath,
+              title:
+                tab.section === 'drive' && tab.filter === 'all' && !tab.tagId
+                  ? computeFolderTitle(nextPath, tab.workspaceName ?? null)
+                  : tab.title,
+              history: nextHistory,
+            };
+          })
+        );
+      } else if (event.type === 'deleted') {
+        setTabs((prev) =>
+          prev.map((tab) => {
+            if (
+              !isMatchingWorkspace(event, {
+                workspaceId: tab.workspaceId ?? null,
+                workspaceName: tab.workspaceName ?? null,
+              })
+            ) {
+              return tab;
+            }
+            const check = isPathAffectedByDeletes(tab.path, event.items);
+            let historyChanged = false;
+            const nextHistory = tab.history.map((loc) => {
+              const hCheck = isPathAffectedByDeletes(loc.path, event.items);
+              if (hCheck.affected) {
+                historyChanged = true;
+                return { ...loc, path: hCheck.fallbackParentPath };
+              }
+              return loc;
+            });
+            if (!check.affected && !historyChanged) return tab;
+            return {
+              ...tab,
+              path: check.affected ? check.fallbackParentPath : tab.path,
+              title:
+                check.affected &&
+                tab.section === 'drive' &&
+                tab.filter === 'all' &&
+                !tab.tagId
+                  ? computeFolderTitle(
+                      check.fallbackParentPath,
+                      tab.workspaceName ?? null
+                    )
+                  : tab.title,
+              history: nextHistory,
+            };
+          })
+        );
+      } else if (
+        event.type === 'mutated' &&
+        event.movedItems &&
+        event.movedItems.length > 0
+      ) {
+        const movedItems = event.movedItems;
+        setTabs((prev) =>
+          prev.map((tab) => {
+            if (
+              !isMatchingWorkspace(event, {
+                workspaceId: tab.workspaceId ?? null,
+                workspaceName: tab.workspaceName ?? null,
+              })
+            ) {
+              return tab;
+            }
+            const nextPath = remapPathForMoves(tab.path, movedItems);
+            if (nextPath === tab.path) return tab;
+            return {
+              ...tab,
+              path: nextPath,
+              title:
+                tab.section === 'drive' && tab.filter === 'all' && !tab.tagId
+                  ? computeFolderTitle(nextPath, tab.workspaceName ?? null)
+                  : tab.title,
+            };
+          })
+        );
+      }
+
+      // 3. For remote events (from another browser tab via BroadcastChannel), reflect immediately
+      if (origin !== 'remote') return;
+
+      const activeHandle = rootHandleRef.current;
+      if (
+        !activeHandle ||
+        !isMatchingWorkspace(event, {
+          workspaceId: activeWorkspaceIdRef.current,
+          workspaceName: activeHandle.name,
+        })
+      ) {
+        return;
+      }
+
+      const activePath = currentPathRef.current;
+
+      if (event.type === 'renamed') {
+        const nextActivePath = remapPathForRenames(activePath, event.items);
+        if (nextActivePath !== activePath) {
+          setCurrentPath(nextActivePath);
+          currentPathRef.current = nextActivePath;
+        }
+
+        // Optimistic immediate UI reflection across entries, open editors, focus, favorites, recents
+        setCurrentEntries((prev) =>
+          prev.map((entry) => applyEntryRename(entry, event.items))
+        );
+        setIndexedEntries((prev) =>
+          prev.map((entry) => applyEntryRename(entry, event.items))
+        );
+        setFocusedEntryPath((prev) =>
+          prev ? remapPathForRenames(prev, event.items) : prev
+        );
+        setOpenEditorTabs((prev) =>
+          prev.map((entry) => applyEntryRename(entry, event.items))
+        );
+        setOpenEntry((prev) =>
+          prev ? applyEntryRename(prev, event.items) : prev
+        );
+        setSelectedPaths((prev) => {
+          if (prev.size === 0) return prev;
+          const next = new Set<string>();
+          for (const p of prev) next.add(remapPathForRenames(p, event.items));
+          return next;
+        });
+        setFavorites((prev) =>
+          prev.map((p) => remapPathForRenames(p, event.items))
+        );
+        setRecents((prev) =>
+          prev.map((r) => {
+            const mapped = remapPathForRenames(r.path, event.items);
+            if (mapped === r.path) return r;
+            const newName = mapped.split('/').pop() || r.name;
+            return { ...r, path: mapped, name: newName };
+          })
+        );
+
+        // Reconcile fresh real disk handles silently
+        if (
+          doesEventTouchDirectory(event, activePath) ||
+          nextActivePath !== activePath ||
+          activeSectionRef.current !== 'drive'
+        ) {
+          void loadDirectoryContents(nextActivePath, activeHandle, null);
+        }
+        void refreshRecursiveIndex(activeHandle);
+        setSplitRefreshSignal((n) => n + 1);
+        return;
+      }
+
+      if (event.type === 'deleted') {
+        const currentAffected = isPathAffectedByDeletes(activePath, event.items);
+        const nextPath = currentAffected.affected
+          ? currentAffected.fallbackParentPath
+          : activePath;
+
+        if (currentAffected.affected) {
+          setCurrentPath(nextPath);
+          currentPathRef.current = nextPath;
+        }
+
+        // Optimistic immediate removal from active view and caches
+        setCurrentEntries((prev) =>
+          prev.filter(
+            (e) => !isPathAffectedByDeletes(e.path, event.items).affected
+          )
+        );
+        setIndexedEntries((prev) =>
+          prev.filter(
+            (e) => !isPathAffectedByDeletes(e.path, event.items).affected
+          )
+        );
+        setSelectedPaths((prev) => {
+          if (prev.size === 0) return prev;
+          const next = new Set<string>();
+          for (const p of prev) {
+            if (!isPathAffectedByDeletes(p, event.items).affected) next.add(p);
+          }
+          return next;
+        });
+        setFocusedEntryPath((prev) =>
+          prev && isPathAffectedByDeletes(prev, event.items).affected
+            ? null
+            : prev
+        );
+        setOpenEditorTabs((prev) =>
+          prev.filter(
+            (e) => !isPathAffectedByDeletes(e.path, event.items).affected
+          )
+        );
+        setOpenEntry((prev) =>
+          prev && isPathAffectedByDeletes(prev.path, event.items).affected
+            ? null
+            : prev
+        );
+        setFavorites((prev) =>
+          prev.filter((p) => !isPathAffectedByDeletes(p, event.items).affected)
+        );
+        setRecents((prev) =>
+          prev.filter(
+            (r) => !isPathAffectedByDeletes(r.path, event.items).affected
+          )
+        );
+        for (const item of event.items) {
+          contentSearchRef.current?.removePath(item.path);
+        }
+
+        if (
+          doesEventTouchDirectory(event, activePath) ||
+          currentAffected.affected ||
+          activeSectionRef.current !== 'drive'
+        ) {
+          void loadDirectoryContents(nextPath, activeHandle, null);
+        }
+        void refreshRecursiveIndex(activeHandle);
+        if (event.mode === 'trash') {
+          void refreshTrashItems(activeHandle);
+        }
+        setSplitRefreshSignal((n) => n + 1);
+        return;
+      }
+
+      if (event.type === 'mutated') {
+        let nextPath = activePath;
+        if (event.movedItems && event.movedItems.length > 0) {
+          const remapped = remapPathForMoves(activePath, event.movedItems);
+          if (remapped !== activePath) {
+            nextPath = remapped;
+            setCurrentPath(remapped);
+            currentPathRef.current = remapped;
+          }
+        }
+        if (
+          doesEventTouchDirectory(event, activePath) ||
+          nextPath !== activePath ||
+          activeSectionRef.current !== 'drive'
+        ) {
+          void loadDirectoryContents(nextPath, activeHandle, null);
+        }
+        void refreshRecursiveIndex(activeHandle);
+        if (
+          event.action === 'restored' ||
+          event.action === 'trash-updated'
+        ) {
+          void refreshTrashItems(activeHandle);
+        }
+        setSplitRefreshSignal((n) => n + 1);
+      }
+    });
+  }, [loadDirectoryContents, refreshRecursiveIndex, refreshTrashItems]);
 
   const handleCloseTab = useCallback(
     (tabId: string) => {
+      let nextFallbackTab: ExplorerTab | null = null;
       setTabs((prev) => {
         if (prev.length <= 1) return prev;
         const idx = prev.findIndex((t) => t.id === tabId);
@@ -5566,6 +7188,7 @@ export default function App() {
         if (tabId === activeTabId) {
           const fallback = nextTabs[Math.max(0, idx - 1)] ?? nextTabs[0];
           if (fallback) {
+            nextFallbackTab = fallback;
             setActiveTabId(fallback.id);
             const h =
               fallback.history.length > 0
@@ -5583,18 +7206,15 @@ export default function App() {
               Math.max(0, fallback.historyIdx),
               h.length - 1
             );
-            void applyNavLocation({
-              section: fallback.section,
-              path: fallback.path,
-              filter: fallback.filter,
-              tagId: fallback.tagId,
-            });
           }
         }
         return nextTabs;
       });
+      if (nextFallbackTab) {
+        void activateTabWorkspaceAndLocation(nextFallbackTab);
+      }
     },
-    [activeTabId, applyNavLocation]
+    [activateTabWorkspaceAndLocation, activeTabId]
   );
 
   const handleGoUp = useCallback(() => {
@@ -5659,7 +7279,10 @@ export default function App() {
         whiteboardOpen ||
         calendarOpen ||
         spatialBoardOpen ||
-        diskTreemapOpen
+        diskTreemapOpen ||
+        batchVideoEntries.length > 0 ||
+        Boolean(quickLookEntry) ||
+        Boolean(activeConflict)
     );
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -5735,6 +7358,19 @@ export default function App() {
         }
       }
 
+      // Ctrl+Z / Cmd+Z executes multi-step real Undo (Trash restore, Rename revert, Move revert)
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 'z' &&
+        permissionMode === 'granted' &&
+        (undoOp || undoStack.length > 0)
+      ) {
+        e.preventDefault();
+        void handleExecuteUndo();
+        return;
+      }
+
       // Ctrl+V / Cmd+V pastes internal clipboard into active directory
       if (
         (e.ctrlKey || e.metaKey) &&
@@ -5804,12 +7440,16 @@ export default function App() {
 
       if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
-        if (!detailsOpen) {
-          if (!focusedEntryPath) {
-            setFocusedEntryPath(
-              selectedEntries[0]?.path ?? displayedEntries[0].path
-            );
-          }
+        const target =
+          (focusedEntryPath
+            ? displayedEntries.find((item) => item.path === focusedEntryPath)
+            : null) ??
+          selectedEntries[0] ??
+          displayedEntries[0];
+        if (target && target.kind === 'file') {
+          setQuickLookEntry(target);
+        } else if (!detailsOpen) {
+          if (target) setFocusedEntryPath(target.path);
           setDetailsOpen(true);
         } else {
           setDetailsOpen(false);
@@ -5877,10 +7517,12 @@ export default function App() {
       window.removeEventListener('mouseup', handleMouseUp);
     };
   }, [
+    activeConflict,
     batchDeleteOpen,
     batchMacroEntries.length,
     batchMoveOpen,
     batchRenameOpen,
+    batchVideoEntries.length,
     clipboard,
     commandPaletteOpen,
     compareEntries,
@@ -5892,6 +7534,7 @@ export default function App() {
     displayedEntries,
     focusedEntryPath,
     folderOrganizerOpen,
+    handleExecuteUndo,
     handleGoBack,
     handleGoForward,
     handleGoUp,
@@ -5904,9 +7547,12 @@ export default function App() {
     pdfDossierEntries,
     permissionMode,
     pinnedFolders,
+    quickLookEntry,
     renamingEntry,
     selectedEntries,
     singleMoveEntry,
+    undoOp,
+    undoStack.length,
     storageAnalyzerOpen,
     vaultModalState,
     whiteboardOpen,
@@ -6305,6 +7951,18 @@ export default function App() {
     }
   }, [selectedImageEntries]);
 
+  const handleOpenBatchVideoModalStable = useCallback(() => {
+    if (selectedVideoEntries.length > 0) {
+      setBatchVideoEntries(selectedVideoEntries);
+    }
+  }, [selectedVideoEntries]);
+
+  const handleQuickLookEntryStable = useCallback((entry: LocalEntry) => {
+    if (entry.kind === 'file') {
+      setQuickLookEntry(entry);
+    }
+  }, []);
+
   const clipboardInfo = useMemo(
     () =>
       clipboard && clipboard.entries.length > 0
@@ -6499,6 +8157,7 @@ export default function App() {
         onToggleCollapse={handleToggleSidebarCollapse}
         onCloseMobile={() => setMobileMenuOpen(false)}
         onSelectWorkspace={handleSelectWorkspaceStable}
+        onOpenWorkspaceInNewTab={(ws) => void handleOpenWorkspaceInNewTab(ws)}
         onRemoveWorkspace={(id) => void handleRemoveWorkspace(id)}
         onSelectSection={(sec) => {
           setActiveSection(sec);
@@ -6711,13 +8370,36 @@ export default function App() {
             activeTabId={activeTabId}
             onSelectTab={handleSelectTab}
             onAddTab={handleAddTab}
+            onOpenFolderInNewTab={() => void handleOpenFolderInNewTab()}
+            onOpenWorkspaceInNewTab={(ws) => void handleOpenWorkspaceInNewTab(ws)}
             onCloseTab={handleCloseTab}
+            onDropEntriesOnTab={handleDropEntriesOnTab}
+            sessionProfiles={sessionProfiles}
+            onSaveSessionProfile={handleSaveSessionProfile}
+            onLoadSessionProfile={(profile) =>
+              void handleLoadSessionProfile(profile)
+            }
+            onDeleteSessionProfile={handleDeleteSessionProfile}
+            osLiveSyncEnabled={osLiveSyncEnabled}
+            osWatcherMode={osWatcherMode}
+            osNotifyExternal={osNotifyExternal}
+            osRecentExternalChanges={osRecentExternalChanges}
+            onToggleOsLiveSync={handleToggleOsLiveSync}
+            onToggleOsNotifyExternal={handleToggleOsNotifyExternal}
+            onTriggerOsSyncNow={() => void handleTriggerOsSyncNow()}
+            onClearOsExternalChanges={handleClearOsExternalChanges}
             splitViewOpen={splitViewOpen}
             onToggleSplitView={() => {
               setSplitViewOpen((prev) => {
                 const next = !prev;
                 if (next) {
-                  setSplitPanePath(currentPath);
+                  setSplitPaneWorkspaceId((cur) => cur ?? activeWorkspaceId);
+                  setSplitPanePath((cur) =>
+                    splitPaneWorkspaceId &&
+                    splitPaneWorkspaceId !== activeWorkspaceId
+                      ? cur
+                      : currentPath
+                  );
                   setDetailsOpen(false);
                 }
                 return next;
@@ -6736,8 +8418,11 @@ export default function App() {
             serverCaps={serverCaps}
             canMergePdfs={selectedPdfEntries.length >= 2}
             canBatchProcessImages={selectedImageEntries.length >= 1}
+            canBatchProcessVideos={selectedVideoEntries.length >= 1}
             onBatchMergePdfs={() => void handleBatchMergePdfs()}
             onOpenBatchImageModal={handleOpenBatchImageModalStable}
+            onOpenBatchVideoModal={handleOpenBatchVideoModalStable}
+            onQuickLookEntry={handleQuickLookEntryStable}
             onConvertEntry={(entry, targetExt) =>
               void handleConvertEntry(entry, targetExt)
             }
@@ -6778,19 +8463,40 @@ export default function App() {
             onTogglePinFolder={handleTogglePinFolder}
           />
 
-          {/* Secondary Split View Folder Pane */}
-          {splitViewOpen && rootName && (
+          {/* Secondary Split View Folder Pane (supports independent cross-workspace browsing & transfers) */}
+          {splitViewOpen && effectiveSplitRootName && (
             <SplitPaneExplorer
-              rootName={rootName}
-              rootHandle={rootHandle}
-              fallbackTree={fallbackTree}
+              workspaceId={effectiveSplitWorkspaceId}
+              mainWorkspaceId={activeWorkspaceId}
+              workspaces={workspaces}
+              rootName={effectiveSplitRootName}
+              rootHandle={effectiveSplitRootHandle}
+              fallbackTree={
+                effectiveSplitWorkspaceId === activeWorkspaceId
+                  ? fallbackTree
+                  : null
+              }
               permissionMode={permissionMode}
               panePath={splitPanePath}
               mainPath={currentPath}
               refreshSignal={splitRefreshSignal}
               onChangePanePath={setSplitPanePath}
+              onChangePaneWorkspace={(wsId) => {
+                setSplitPaneWorkspaceId(wsId);
+                setSplitPanePath('');
+              }}
+              onConnectNewPaneWorkspace={() =>
+                void handleConnectFolderForSplitPane()
+              }
               onOpenEntry={(entry) => void handleOpenEntry(entry)}
-              onTransferEntries={handleMoveOrCopyEntries}
+              onTransferEntries={(entries, targetDirPath, op, srcHandle) =>
+                handleMoveOrCopyEntries(entries, targetDirPath, op, {
+                  sourceRootHandle: srcHandle ?? effectiveSplitRootHandle,
+                  destRootHandle: rootHandle,
+                  sourceWorkspaceId: effectiveSplitWorkspaceId,
+                  destWorkspaceId: activeWorkspaceId,
+                })
+              }
               onClose={() => setSplitViewOpen(false)}
             />
           )}
@@ -6937,6 +8643,35 @@ export default function App() {
           onRun={handleBatchImageProcess}
         />
       )}
+
+      {/* Batch Video Converter Modal (FLV/AVI/MKV/WMV -> MP4/MP3) */}
+      {batchVideoEntries.length > 0 && (
+        <BatchVideoModal
+          entries={batchVideoEntries}
+          onSaveConvertedFile={handleSaveConvertedVideoFile}
+          onClose={() => setBatchVideoEntries([])}
+        />
+      )}
+
+      {/* macOS-style Space Quick Look Modal */}
+      {quickLookEntry && (
+        <QuickLookModal
+          entry={quickLookEntry}
+          siblings={displayedEntries}
+          onNavigate={(next) => {
+            setQuickLookEntry(next);
+            setFocusedEntryPath(next.path);
+          }}
+          onOpenFullEditor={(entry) => {
+            setQuickLookEntry(null);
+            void handleOpenEntry(entry);
+          }}
+          onClose={() => setQuickLookEntry(null)}
+        />
+      )}
+
+      {/* File Conflict Resolution Modal (Replace / Keep Both / Skip) */}
+      {activeConflict && <FileConflictModal conflict={activeConflict} />}
 
       {/* Command Palette Modal (Ctrl+K) */}
       {commandPaletteOpen && (
@@ -7421,6 +9156,11 @@ export default function App() {
           } left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white border border-slate-700 shadow-2xl text-xs`}
         >
           <span className="max-w-xs truncate">{undoOp.label}</span>
+          {undoStack.length > 1 && (
+            <span className="px-1.5 py-0.5 rounded bg-slate-800 dark:bg-slate-700 text-[10px] font-mono text-slate-300">
+              {undoStack.length} ações
+            </span>
+          )}
           <button
             type="button"
             disabled={undoBusy}
@@ -7428,7 +9168,7 @@ export default function App() {
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold disabled:opacity-50"
           >
             <Undo2 className="w-3.5 h-3.5" />
-            <span>{undoBusy ? 'Desfazendo...' : 'Desfazer'}</span>
+            <span>{undoBusy ? 'Desfazendo...' : 'Desfazer (Ctrl+Z)'}</span>
           </button>
           <button
             type="button"

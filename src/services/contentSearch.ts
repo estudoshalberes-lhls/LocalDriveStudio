@@ -3,6 +3,12 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { readEntryAsArrayBuffer, readEntryAsText } from './fileSystem';
 import type { ContentSearchHit, LocalEntry } from '../types/files';
 
+import {
+  loadCachedSearchIndexMap,
+  saveCachedSearchIndexMap,
+  type CachedSearchTextRecord,
+} from './storage';
+
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 const MAX_TEXT_BYTES = 3 * 1024 * 1024;
@@ -30,6 +36,9 @@ export class ContentSearchController {
   private onIndexingChange: (indexing: boolean) => void;
   private latestCount = 0;
   private countTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeWorkspaceKey = '';
+  private cachedTexts: Record<string, CachedSearchTextRecord> = {};
+  private cacheDirty = false;
 
   constructor(opts: {
     onCountChange: (count: number) => void;
@@ -96,11 +105,32 @@ export class ContentSearchController {
 
   removePath(path: string): void {
     this.worker?.postMessage({ type: 'remove', path });
+    if (this.cachedTexts[path]) {
+      delete this.cachedTexts[path];
+      if (this.activeWorkspaceKey) {
+        void saveCachedSearchIndexMap(this.activeWorkspaceKey, this.cachedTexts);
+      }
+    }
   }
 
   private async indexSingleInternal(entry: LocalEntry): Promise<void> {
     if (!this.worker || entry.kind !== 'file') return;
     const ext = entry.extension.toLowerCase();
+
+    // Fast path: reuse persistent IndexedDB text if file size & lastModified are unchanged
+    const cached = this.cachedTexts[entry.path];
+    if (
+      cached &&
+      cached.size === entry.size &&
+      cached.lastModified === entry.lastModified
+    ) {
+      this.worker.postMessage({
+        type: 'index-text',
+        path: entry.path,
+        text: cached.text,
+      });
+      return;
+    }
 
     if (
       (entry.editorKind === 'text' || EXTRA_TEXT_EXTS.has(ext)) &&
@@ -108,6 +138,13 @@ export class ContentSearchController {
     ) {
       const text = await readEntryAsText(entry);
       this.worker.postMessage({ type: 'index-text', path: entry.path, text });
+      this.cachedTexts[entry.path] = {
+        path: entry.path,
+        size: entry.size,
+        lastModified: entry.lastModified,
+        text: text.slice(0, 48_000),
+      };
+      this.cacheDirty = true;
       return;
     }
 
@@ -144,11 +181,19 @@ export class ContentSearchController {
             .join(' ');
           if (line.trim()) parts.push(line);
         }
+        const extracted = parts.join('\n');
         this.worker.postMessage({
           type: 'index-text',
           path: entry.path,
-          text: parts.join('\n'),
+          text: extracted,
         });
+        this.cachedTexts[entry.path] = {
+          path: entry.path,
+          size: entry.size,
+          lastModified: entry.lastModified,
+          text: extracted.slice(0, 48_000),
+        };
+        this.cacheDirty = true;
       } finally {
         await pdfDoc.cleanup();
       }
@@ -157,17 +202,28 @@ export class ContentSearchController {
 
   async reindexSingleEntry(entry: LocalEntry): Promise<void> {
     try {
+      delete this.cachedTexts[entry.path];
       await this.indexSingleInternal(entry);
+      if (this.cacheDirty && this.activeWorkspaceKey) {
+        this.cacheDirty = false;
+        void saveCachedSearchIndexMap(this.activeWorkspaceKey, this.cachedTexts);
+      }
     } catch {
       // Ignore transient read error on single reindex
     }
   }
 
-  async indexEntries(entries: LocalEntry[]): Promise<void> {
+  async indexEntries(entries: LocalEntry[], workspaceKey?: string): Promise<void> {
     if (!this.worker) return;
     const token = ++this.currentBatchToken;
     this.worker.postMessage({ type: 'clear' });
     this.onCountChange(0);
+
+    const key = workspaceKey || this.activeWorkspaceKey || 'default_workspace';
+    this.activeWorkspaceKey = key;
+    this.cachedTexts = await loadCachedSearchIndexMap(key);
+    this.cacheDirty = false;
+    if (this.currentBatchToken !== token) return;
 
     const candidates = entries.filter((e) => {
       if (e.kind !== 'file') return false;
@@ -180,6 +236,15 @@ export class ContentSearchController {
         ext === 'pdf'
       );
     });
+
+    // Prune deleted paths from persistent cache
+    const activePaths = new Set(candidates.map((c) => c.path));
+    for (const cachedPath of Object.keys(this.cachedTexts)) {
+      if (!activePaths.has(cachedPath)) {
+        delete this.cachedTexts[cachedPath];
+        this.cacheDirty = true;
+      }
+    }
 
     if (candidates.length === 0) {
       this.onIndexingChange(false);
@@ -204,6 +269,10 @@ export class ContentSearchController {
       if (this.currentBatchToken === token) {
         this.flushCount();
         this.onIndexingChange(false);
+        if (this.cacheDirty && this.activeWorkspaceKey) {
+          this.cacheDirty = false;
+          void saveCachedSearchIndexMap(this.activeWorkspaceKey, this.cachedTexts);
+        }
       }
     }
   }

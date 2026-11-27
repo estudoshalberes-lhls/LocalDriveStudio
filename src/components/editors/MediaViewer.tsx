@@ -13,10 +13,12 @@ import {
   Camera,
   Captions,
   Check,
+  ChevronDown,
   ClipboardCopy,
   Clock,
   Columns2,
   Copy,
+  Cpu,
   Crop,
   Disc3,
   Expand,
@@ -92,6 +94,28 @@ import {
   runVideoToolOnServer,
   type UniversalVideoStreamResult,
 } from '../../services/serverApi';
+import {
+  attachMpegtsPlayer,
+  extractAudioWithBrowserWasm,
+  getMpegtsKindForExtension,
+  getVideoEngineLabel,
+  probeFlvCodecs,
+  transcodeVideoInBrowserWasm,
+  trimVideoWithBrowserWasm,
+  VIDEO_DECODER_OPTIONS,
+  type FlvProbeInfo,
+  type MpegtsKind,
+  type VideoDecoderMode,
+  type VideoPlaybackEngine,
+  type WasmTranscodeResult,
+} from '../../services/videoPlayerEngine';
+import {
+  buildOpfsVideoCacheKey,
+  clearOpfsVideoCache,
+  getCachedTranscodedVideoFromOpfs,
+  getOpfsVideoCacheStats,
+  saveTranscodedVideoToOpfs,
+} from '../../services/videoCacheOpfs';
 import {
   formatBytes,
   formatDate,
@@ -422,6 +446,12 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     const [subtitleSourceLabel, setSubtitleSourceLabel] = useState<string | null>(
       null
     );
+    const [subtitleOffsetSec, setSubtitleOffsetSec] = useState<number>(0);
+    const [wasmFromOpfsCache, setWasmFromOpfsCache] = useState(false);
+    const [opfsCacheStats, setOpfsCacheStats] = useState<{
+      count: number;
+      totalBytes: number;
+    }>(() => getOpfsVideoCacheStats());
     const [showSubtitleMenu, setShowSubtitleMenu] = useState(false);
     const subtitleInputRef = useRef<HTMLInputElement>(null);
     const [resumedVideoFromSec, setResumedVideoFromSec] = useState<number | null>(
@@ -458,13 +488,56 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       { timeSec: number; dataUrl: string }[]
     >([]);
 
-    // Universal Video Reader (FFmpeg remux/transcode for AVI, MKV, FLV, WMV, TS, VOB, MOV, etc.)
+    // Universal Video Reader (Selectable Multi-Engine: Auto, mpegts.js MSE, Server FFmpeg, Browser FFmpeg.wasm H.264/WebM)
+    const [decoderMode, setDecoderMode] = useState<VideoDecoderMode>(() => {
+      try {
+        const stored = localStorage.getItem('localdrive_video_decoder_mode');
+        if (
+          stored === 'auto' ||
+          stored === 'wasm-transcode' ||
+          stored === 'wasm-remux' ||
+          stored === 'mpegts' ||
+          stored === 'server' ||
+          stored === 'native'
+        ) {
+          return stored;
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return 'auto';
+    });
+    const decoderModeRef = useRef<VideoDecoderMode>(decoderMode);
+    decoderModeRef.current = decoderMode;
+    const [showDecoderMenu, setShowDecoderMenu] = useState(false);
+    const decoderMenuRef = useRef<HTMLDivElement>(null);
+    const [flvProbeInfo, setFlvProbeInfo] = useState<FlvProbeInfo | null>(null);
+    const activeVideoFileRef = useRef<File | null>(null);
+    const mpegtsBlobUrlRef = useRef<string | null>(null);
+    const nativeBlobUrlRef = useRef<string | null>(null);
+
     const [universalStream, setUniversalStream] =
       useState<UniversalVideoStreamResult | null>(null);
+    const [wasmVideoResult, setWasmVideoResult] =
+      useState<WasmTranscodeResult | null>(null);
+    const [mpegtsSource, setMpegtsSource] = useState<{
+      blobUrl: string;
+      kind: MpegtsKind;
+      file: File;
+    } | null>(null);
+    const [videoEngine, setVideoEngine] = useState<VideoPlaybackEngine | null>(
+      null
+    );
     const [universalDecoding, setUniversalDecoding] = useState(false);
+    const [decodeProgress, setDecodeProgress] = useState<{
+      pct: number;
+      stage: string;
+    } | null>(null);
     const [universalError, setUniversalError] = useState<string | null>(null);
+    const [savingMp4Copy, setSavingMp4Copy] = useState(false);
     const universalAbortRef = useRef<AbortController | null>(null);
     const universalSessionIdRef = useRef<string | null>(null);
+    const wasmBlobUrlRef = useRef<string | null>(null);
 
     // Music Studio: Synchronized .lrc Lyrics + MP3 ID3v2 Cover & Tags
     const [showLyricsPanel, setShowLyricsPanel] = useState(false);
@@ -693,8 +766,14 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     }, [isAudio, musicControls, musicState, musicState?.isPlaying]);
 
     const activeSubtitleCue = useMemo(
-      () => (isVideo ? findActiveSubtitleCue(subtitleCues, currentTime) : null),
-      [currentTime, isVideo, subtitleCues]
+      () =>
+        isVideo
+          ? findActiveSubtitleCue(
+              subtitleCues,
+              Math.max(0, currentTime + subtitleOffsetSec)
+            )
+          : null,
+      [currentTime, isVideo, subtitleCues, subtitleOffsetSec]
     );
 
     const activeAudioTime =
@@ -743,34 +822,139 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     };
 
     const activateUniversalDecoder = useCallback(
-      async (existingFile?: File) => {
+      async (
+        existingFile?: File,
+        opts?: {
+          skipServer?: boolean;
+          serverOnly?: boolean;
+          wasmStrategy?: 'auto' | 'remux-first' | 'force-transcode';
+          allowRemux?: boolean;
+        }
+      ) => {
         if (!isVideo) return;
         universalAbortRef.current?.abort();
         if (universalSessionIdRef.current) {
           releaseUniversalVideoStream(universalSessionIdRef.current);
           universalSessionIdRef.current = null;
         }
+        if (wasmBlobUrlRef.current) {
+          URL.revokeObjectURL(wasmBlobUrlRef.current);
+          wasmBlobUrlRef.current = null;
+        }
+        if (mpegtsBlobUrlRef.current) {
+          URL.revokeObjectURL(mpegtsBlobUrlRef.current);
+          mpegtsBlobUrlRef.current = null;
+        }
         const controller = new AbortController();
         universalAbortRef.current = controller;
+        setMpegtsSource(null);
+        setSourceUrl(null);
         setUniversalDecoding(true);
+        setDecodeProgress({
+          pct: 6,
+          stage: opts?.skipServer
+            ? `Iniciando FFmpeg.wasm local para .${ext.toUpperCase()}...`
+            : `Preparando decodificação de .${ext.toUpperCase()}...`,
+        });
         setUniversalError(null);
         setUniversalStream(null);
+        setWasmVideoResult(null);
+        setWasmFromOpfsCache(false);
+
         try {
-          const file = existingFile ?? (await readEntryFile(entry));
+          const file =
+            existingFile ?? activeVideoFileRef.current ?? (await readEntryFile(entry));
+          activeVideoFileRef.current = file;
           if (controller.signal.aborted) return;
-          const result = await requestUniversalVideoStream(
-            file,
-            entry.name,
-            controller.signal
-          );
+
+          const opfsCacheKey = buildOpfsVideoCacheKey({
+            path: entry.path,
+            size: entry.size,
+            lastModified: entry.lastModified,
+            strategy: opts?.wasmStrategy ?? 'auto',
+          });
+
+          // Tier 1.5: Instant local OPFS disk cache lookup for previously WASM-decoded videos
+          if (!opts?.serverOnly) {
+            const opfsCached = await getCachedTranscodedVideoFromOpfs(opfsCacheKey);
+            if (controller.signal.aborted) {
+              if (opfsCached) URL.revokeObjectURL(opfsCached.blobUrl);
+              return;
+            }
+            if (opfsCached) {
+              wasmBlobUrlRef.current = opfsCached.blobUrl;
+              setWasmVideoResult(opfsCached);
+              setWasmFromOpfsCache(true);
+              setVideoEngine(opfsCached.mode);
+              setDecodeProgress(null);
+              return;
+            }
+          }
+
+          // Tier 2: Try fast native FFmpeg server route when available and not skipped
+          if (!opts?.skipServer) {
+            try {
+              setDecodeProgress({
+                pct: 14,
+                stage: `Solicitando decodificação FFmpeg no servidor (.${ext.toUpperCase()})...`,
+              });
+              const result = await requestUniversalVideoStream(
+                file,
+                entry.name,
+                controller.signal
+              );
+              if (controller.signal.aborted) {
+                releaseUniversalVideoStream(result.sessionId);
+                return;
+              }
+              universalSessionIdRef.current = result.sessionId;
+              setUniversalStream(result);
+              setVideoEngine(
+                result.mode === 'remux' ? 'server-remux' : 'server-transcode'
+              );
+              setDecodeProgress(null);
+              return;
+            } catch (serverErr) {
+              if (
+                serverErr instanceof DOMException &&
+                serverErr.name === 'AbortError'
+              ) {
+                return;
+              }
+              if (opts?.serverOnly) {
+                throw serverErr;
+              }
+              // Fall through automatically to Tier 3 (100% in-browser FFmpeg WebAssembly)
+            }
+          }
+
+          // Tier 3: 100% Client-Side FFmpeg WebAssembly (works offline / static deploys / legacy FLV1, VP6, AVI, WMV, MKV, VOB, 3GP, etc.)
+          const wasmResult = await transcodeVideoInBrowserWasm(file, entry.name, {
+            signal: controller.signal,
+            strategy: opts?.wasmStrategy ?? 'auto',
+            allowRemux: opts?.allowRemux,
+            onProgress: (pct, stage) => {
+              if (!controller.signal.aborted) {
+                setDecodeProgress({ pct, stage });
+              }
+            },
+          });
           if (controller.signal.aborted) {
-            releaseUniversalVideoStream(result.sessionId);
+            URL.revokeObjectURL(wasmResult.blobUrl);
             return;
           }
-          universalSessionIdRef.current = result.sessionId;
-          setUniversalStream(result);
+          wasmBlobUrlRef.current = wasmResult.blobUrl;
+          setWasmVideoResult(wasmResult);
+          setWasmFromOpfsCache(false);
+          setVideoEngine(wasmResult.mode);
+          setDecodeProgress(null);
+          // Persist decoded copy in OPFS asynchronously so next open is instant (<100ms)
+          void saveTranscodedVideoToOpfs(opfsCacheKey, wasmResult).then(() => {
+            setOpfsCacheStats(getOpfsVideoCacheStats());
+          });
         } catch (err) {
           if (err instanceof DOMException && err.name === 'AbortError') return;
+          setDecodeProgress(null);
           setUniversalError(
             err instanceof Error
               ? err.message
@@ -782,8 +966,224 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           }
         }
       },
-      [entry, isVideo]
+      [entry, ext, isVideo]
     );
+
+    const startVideoWithMode = useCallback(
+      async (
+        mode: VideoDecoderMode,
+        fileOverride?: File,
+        probeOverride?: FlvProbeInfo | null
+      ) => {
+        if (!isVideo) return;
+        const file =
+          fileOverride ?? activeVideoFileRef.current ?? (await readEntryFile(entry));
+        activeVideoFileRef.current = file;
+
+        universalAbortRef.current?.abort();
+        if (universalSessionIdRef.current) {
+          releaseUniversalVideoStream(universalSessionIdRef.current);
+          universalSessionIdRef.current = null;
+        }
+        if (wasmBlobUrlRef.current) {
+          URL.revokeObjectURL(wasmBlobUrlRef.current);
+          wasmBlobUrlRef.current = null;
+        }
+        if (mpegtsBlobUrlRef.current) {
+          URL.revokeObjectURL(mpegtsBlobUrlRef.current);
+          mpegtsBlobUrlRef.current = null;
+        }
+        if (nativeBlobUrlRef.current) {
+          URL.revokeObjectURL(nativeBlobUrlRef.current);
+          nativeBlobUrlRef.current = null;
+        }
+
+        setUniversalStream(null);
+        setWasmVideoResult(null);
+        setMpegtsSource(null);
+        setUniversalError(null);
+        setUniversalDecoding(false);
+        setDecodeProgress(null);
+
+        const mpegtsKind = getMpegtsKindForExtension(ext);
+        let probe = probeOverride !== undefined ? probeOverride : flvProbeInfo;
+        if (probe === null && mpegtsKind === 'flv') {
+          probe = await probeFlvCodecs(file);
+          setFlvProbeInfo(probe);
+        }
+
+        if (mode === 'native') {
+          const url = URL.createObjectURL(file);
+          nativeBlobUrlRef.current = url;
+          setSourceUrl(url);
+          setVideoEngine('native');
+          return;
+        }
+
+        if (mode === 'mpegts') {
+          const url = URL.createObjectURL(file);
+          mpegtsBlobUrlRef.current = url;
+          const kind: MpegtsKind = mpegtsKind ?? 'flv';
+          setSourceUrl(null);
+          setMpegtsSource({ blobUrl: url, kind, file });
+          setVideoEngine(kind === 'flv' ? 'mpegts-flv' : 'mpegts-ts');
+          return;
+        }
+
+        if (mode === 'wasm-remux') {
+          void activateUniversalDecoder(file, {
+            skipServer: true,
+            wasmStrategy: 'remux-first',
+            allowRemux: true,
+          });
+          return;
+        }
+
+        if (mode === 'wasm-transcode') {
+          void activateUniversalDecoder(file, {
+            skipServer: true,
+            wasmStrategy: 'force-transcode',
+            allowRemux: false,
+          });
+          return;
+        }
+
+        if (mode === 'server') {
+          void activateUniversalDecoder(file, {
+            skipServer: false,
+            serverOnly: true,
+          });
+          return;
+        }
+
+        // mode === 'auto' (Intelligent Routing)
+        if (mpegtsKind === 'flv') {
+          if (probe && !probe.mseCompatible) {
+            // Legacy FLV codec (e.g. Sorenson FLV1 / On2 VP6 / Nellymoser / ADPCM / HEVC)
+            // Skip mpegts.js MSE immediately so there is no black screen or timeout delay
+            void activateUniversalDecoder(file, {
+              allowRemux: probe.remuxCompatible,
+              wasmStrategy: probe.remuxCompatible ? 'auto' : 'force-transcode',
+            });
+            return;
+          }
+          const url = URL.createObjectURL(file);
+          mpegtsBlobUrlRef.current = url;
+          setSourceUrl(null);
+          setMpegtsSource({ blobUrl: url, kind: 'flv', file });
+          setVideoEngine('mpegts-flv');
+          return;
+        }
+
+        if (mpegtsKind === 'mpegts') {
+          const url = URL.createObjectURL(file);
+          mpegtsBlobUrlRef.current = url;
+          setSourceUrl(null);
+          setMpegtsSource({ blobUrl: url, kind: 'mpegts', file });
+          setVideoEngine('mpegts-ts');
+          return;
+        }
+
+        if (isTranscodeRecommendedVideoExtension(ext)) {
+          void activateUniversalDecoder(file);
+          return;
+        }
+
+        const url = URL.createObjectURL(file);
+        nativeBlobUrlRef.current = url;
+        setSourceUrl(url);
+        setVideoEngine('native');
+      },
+      [activateUniversalDecoder, entry, ext, flvProbeInfo, isVideo]
+    );
+
+    const handleSelectDecoderMode = useCallback(
+      (nextMode: VideoDecoderMode) => {
+        setDecoderMode(nextMode);
+        decoderModeRef.current = nextMode;
+        setShowDecoderMenu(false);
+        try {
+          localStorage.setItem('localdrive_video_decoder_mode', nextMode);
+        } catch {
+          // ignore
+        }
+        void startVideoWithMode(nextMode);
+      },
+      [startVideoWithMode]
+    );
+
+    // Dismiss decoder selector popover on outside click / Escape
+    useEffect(() => {
+      if (!showDecoderMenu) return;
+      const onDown = (e: MouseEvent) => {
+        if (
+          decoderMenuRef.current &&
+          !decoderMenuRef.current.contains(e.target as Node)
+        ) {
+          setShowDecoderMenu(false);
+        }
+      };
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') setShowDecoderMenu(false);
+      };
+      window.addEventListener('mousedown', onDown);
+      window.addEventListener('keydown', onKey);
+      return () => {
+        window.removeEventListener('mousedown', onDown);
+        window.removeEventListener('keydown', onKey);
+      };
+    }, [showDecoderMenu]);
+
+    // Attach Tier 1 client-side mpegts.js MSE player for .flv / .f4v / .ts / .mts / .m2ts
+    useEffect(() => {
+      if (!isVideo || !mpegtsSource) return;
+      const videoEl = videoRef.current;
+      if (!videoEl) return;
+
+      let cancelled = false;
+      let disposePlayer: (() => void) | null = null;
+
+      void attachMpegtsPlayer(videoEl, mpegtsSource.blobUrl, mpegtsSource.kind, {
+        onReady: () => {
+          if (cancelled) return;
+          setVideoEngine(
+            mpegtsSource.kind === 'flv' ? 'mpegts-flv' : 'mpegts-ts'
+          );
+          if (autoPlayOnLoad) {
+            void videoEl.play().catch(() => {});
+          }
+        },
+        onFatalError: () => {
+          if (cancelled) return;
+          // Legacy codec (e.g. Sorenson FLV1 / VP6 / Nellymoser) not playable in MSE -> escalate to FFmpeg (Server or WASM)
+          setMpegtsSource(null);
+          void activateUniversalDecoder(mpegtsSource.file, {
+            allowRemux: flvProbeInfo?.remuxCompatible ?? false,
+            wasmStrategy:
+              flvProbeInfo && !flvProbeInfo.remuxCompatible
+                ? 'force-transcode'
+                : 'auto',
+          });
+        },
+      }).then((cleanup) => {
+        if (cancelled) {
+          cleanup();
+        } else {
+          disposePlayer = cleanup;
+        }
+      });
+
+      return () => {
+        cancelled = true;
+        disposePlayer?.();
+      };
+    }, [
+      activateUniversalDecoder,
+      autoPlayOnLoad,
+      flvProbeInfo,
+      isVideo,
+      mpegtsSource,
+    ]);
 
     useEffect(() => {
       let activeUrl: string | null = null;
@@ -819,6 +1219,9 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         setVideoBrightness(100);
         setVideoContrast(100);
         setShowVideoTune(false);
+        setShowDecoderMenu(false);
+        setFlvProbeInfo(null);
+        activeVideoFileRef.current = null;
         setLoopA(null);
         setLoopB(null);
         setShowMediaTrimPanel(false);
@@ -832,8 +1235,24 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           releaseUniversalVideoStream(universalSessionIdRef.current);
           universalSessionIdRef.current = null;
         }
+        if (wasmBlobUrlRef.current) {
+          URL.revokeObjectURL(wasmBlobUrlRef.current);
+          wasmBlobUrlRef.current = null;
+        }
+        if (mpegtsBlobUrlRef.current) {
+          URL.revokeObjectURL(mpegtsBlobUrlRef.current);
+          mpegtsBlobUrlRef.current = null;
+        }
+        if (nativeBlobUrlRef.current) {
+          URL.revokeObjectURL(nativeBlobUrlRef.current);
+          nativeBlobUrlRef.current = null;
+        }
         setUniversalStream(null);
+        setWasmVideoResult(null);
+        setMpegtsSource(null);
+        setVideoEngine(null);
         setUniversalDecoding(false);
+        setDecodeProgress(null);
         setUniversalError(null);
 
         onDirtyChange(false);
@@ -849,10 +1268,16 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           const file = await readEntryFile(entry);
           if (cancelled) return;
 
-          if (isVideo && isTranscodeRecommendedVideoExtension(ext)) {
-            setSourceUrl(null);
+          if (isVideo) {
+            activeVideoFileRef.current = file;
+            let probe: FlvProbeInfo | null = null;
+            if (getMpegtsKindForExtension(ext) === 'flv') {
+              probe = await probeFlvCodecs(file);
+              if (cancelled) return;
+              setFlvProbeInfo(probe);
+            }
             setLoading(false);
-            void activateUniversalDecoder(file);
+            await startVideoWithMode(decoderModeRef.current, file, probe);
             return;
           }
 
@@ -887,9 +1312,20 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           releaseUniversalVideoStream(universalSessionIdRef.current);
           universalSessionIdRef.current = null;
         }
+        if (wasmBlobUrlRef.current) {
+          URL.revokeObjectURL(wasmBlobUrlRef.current);
+          wasmBlobUrlRef.current = null;
+        }
+        if (mpegtsBlobUrlRef.current) {
+          URL.revokeObjectURL(mpegtsBlobUrlRef.current);
+          mpegtsBlobUrlRef.current = null;
+        }
+        if (nativeBlobUrlRef.current) {
+          URL.revokeObjectURL(nativeBlobUrlRef.current);
+          nativeBlobUrlRef.current = null;
+        }
       };
     }, [
-      activateUniversalDecoder,
       entry,
       ext,
       hasPersistentMusic,
@@ -897,6 +1333,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       isVideo,
       onDirtyChange,
       onError,
+      startVideoWithMode,
     ]);
 
     const currentVideoIndex = useMemo(() => {
@@ -1136,6 +1573,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           | 'full-mp3'
           | 'trim-mp3'
           | 'trim-wav'
+          | 'trim-mp4'
           | 'trim-webm'
           | 'trim-gif'
           | 'trim-mute'
@@ -1159,28 +1597,57 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           const start = isTrimmed ? Math.max(0, trimStartSec) : undefined;
           const end = isTrimmed && effectiveTrimEnd > 0 ? effectiveTrimEnd : undefined;
 
-          if (mode === 'trim-gif' || mode === 'trim-mute') {
-            setMediaExportLabel(
-              mode === 'trim-gif'
-                ? 'Criando GIF animado do trecho no servidor...'
-                : 'Removendo faixa de áudio do vídeo no servidor...'
-            );
-            setMediaExportPct(35);
-            const res = await runVideoToolOnServer({
-              file,
-              fileName: targetEntry.name,
-              mode: mode === 'trim-gif' ? 'gif' : 'mute',
-              startTime: start ?? 0,
-              endTime: end && end > (start ?? 0) + 0.2 ? end : (duration || 10),
-              signal: controller.signal,
-            });
+          if (mode === 'trim-gif' || mode === 'trim-mute' || mode === 'trim-mp4') {
+            let res: { blob: Blob; fileName: string; mimeType: string };
+            if (mode === 'trim-mp4') {
+              try {
+                setMediaExportLabel('Cortando vídeo (.MP4) com FFmpeg no servidor...');
+                setMediaExportPct(35);
+                res = await runVideoToolOnServer({
+                  file,
+                  fileName: targetEntry.name,
+                  mode: 'trim',
+                  startTime: start ?? 0,
+                  endTime: end && end > (start ?? 0) + 0.2 ? end : (duration || 10),
+                  signal: controller.signal,
+                });
+              } catch (serverErr) {
+                if (controller.signal.aborted) throw serverErr;
+                res = await trimVideoWithBrowserWasm(file, {
+                  startTime: start ?? 0,
+                  endTime: end && end > (start ?? 0) + 0.2 ? end : (duration || 10),
+                  signal: controller.signal,
+                  onProgress: ({ progress, message }) => {
+                    setMediaExportPct(progress);
+                    setMediaExportLabel(message);
+                  },
+                });
+              }
+            } else {
+              setMediaExportLabel(
+                mode === 'trim-gif'
+                  ? 'Criando GIF animado do trecho no servidor...'
+                  : 'Removendo faixa de áudio do vídeo no servidor...'
+              );
+              setMediaExportPct(35);
+              res = await runVideoToolOnServer({
+                file,
+                fileName: targetEntry.name,
+                mode: mode === 'trim-gif' ? 'gif' : 'mute',
+                startTime: start ?? 0,
+                endTime: end && end > (start ?? 0) + 0.2 ? end : (duration || 10),
+                signal: controller.signal,
+              });
+            }
             setMediaExportPct(94);
             if (onSaveCompanionFile) {
               await onSaveCompanionFile(res.fileName, res.blob, res.mimeType);
               setMediaExportDoneMsg(
                 mode === 'trim-gif'
                   ? `GIF animado salvo na pasta: ${res.fileName}`
-                  : `Vídeo sem áudio salvo na pasta: ${res.fileName}`
+                  : mode === 'trim-mp4'
+                    ? `Trecho MP4 cortado salvo na pasta: ${res.fileName}`
+                    : `Vídeo sem áudio salvo na pasta: ${res.fileName}`
               );
             } else {
               downloadBlobAsFile(res.blob, res.fileName, res.mimeType);
@@ -1208,8 +1675,57 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           } else {
             setMediaExportLabel('Decodificando faixa de áudio...');
             setMediaExportPct(14);
-            const audioBuffer = await decodeMediaAudioBuffer(file);
+            let audioBuffer: AudioBuffer | null = null;
+            try {
+              audioBuffer = await decodeMediaAudioBuffer(file);
+            } catch {
+              audioBuffer = null;
+            }
             if (controller.signal.aborted) return;
+
+            if (!audioBuffer && (mode === 'full-mp3' || mode === 'trim-mp3')) {
+              // Resilient FFmpeg / WASM extraction for legacy formats (.flv, .mkv, .wmv, .avi)
+              let extracted: { blob: Blob; fileName: string; mimeType: string };
+              const br = String(trimBitrate) as '128' | '192' | '320';
+              try {
+                setMediaExportLabel('Extraindo áudio MP3 via FFmpeg do servidor...');
+                setMediaExportPct(40);
+                extracted = await runVideoToolOnServer({
+                  file,
+                  fileName: targetEntry.name,
+                  mode: 'audio',
+                  startTime: start ?? 0,
+                  endTime: end ?? 0,
+                  bitrate: br,
+                  signal: controller.signal,
+                });
+              } catch (serverErr) {
+                if (controller.signal.aborted) throw serverErr;
+                extracted = await extractAudioWithBrowserWasm(file, {
+                  bitrate: br,
+                  startTime: start ?? 0,
+                  endTime: end ?? 0,
+                  signal: controller.signal,
+                  onProgress: ({ progress, message }) => {
+                    setMediaExportPct(progress);
+                    setMediaExportLabel(message);
+                  },
+                });
+              }
+              const mp3Name =
+                mode === 'full-mp3' ? `${base}.mp3` : `${base}_trecho.mp3`;
+              if (onSaveCompanionFile) {
+                await onSaveCompanionFile(mp3Name, extracted.blob, 'audio/mpeg');
+                setMediaExportDoneMsg(`Áudio MP3 salvo na pasta: ${mp3Name}`);
+              } else {
+                downloadBlobAsFile(extracted.blob, mp3Name, 'audio/mpeg');
+                setMediaExportDoneMsg(`Áudio MP3 baixado: ${mp3Name}`);
+              }
+              return;
+            }
+            if (!audioBuffer) {
+              throw new Error('Não foi possível decodificar a faixa de áudio deste arquivo.');
+            }
 
             if (mode === 'trim-wav') {
               setMediaExportLabel('Gerando áudio WAV...');
@@ -1670,7 +2186,8 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     };
 
     const generateStoryboard = async () => {
-      const videoSrcUrl = universalStream?.streamUrl ?? sourceUrl;
+      const videoSrcUrl =
+        universalStream?.streamUrl ?? wasmVideoResult?.blobUrl ?? sourceUrl;
       if (!videoSrcUrl || !isVideo || storyboardLoading) return;
       if (storyboardFrames.length > 0) {
         setShowStoryboard((s) => !s);
@@ -2915,13 +3432,41 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
               >
                 <video
                   ref={videoRef}
-                  src={universalStream?.streamUrl ?? sourceUrl ?? undefined}
+                  src={
+                    mpegtsSource
+                      ? undefined
+                      : (universalStream?.streamUrl ??
+                          wasmVideoResult?.blobUrl ??
+                          sourceUrl ??
+                          undefined)
+                  }
                   playsInline
                   onClick={toggleVideoPlay}
                   onDoubleClick={() => void toggleFullscreen()}
                   onError={() => {
-                    if (!universalStream && !universalDecoding && !universalError) {
-                      void activateUniversalDecoder();
+                    if (universalDecoding || universalError) return;
+                    if (universalStream) {
+                      if (decoderMode === 'server') {
+                        setUniversalError(
+                          'O stream FFmpeg do servidor falhou ao reproduzir este vídeo. Troque o motor para FFmpeg.wasm (Legado).'
+                        );
+                      } else {
+                        setUniversalStream(null);
+                        void activateUniversalDecoder(undefined, {
+                          skipServer: true,
+                          wasmStrategy: 'force-transcode',
+                        });
+                      }
+                      return;
+                    }
+                    if (!mpegtsSource && !wasmVideoResult) {
+                      if (decoderMode === 'native') {
+                        setUniversalError(
+                          `O player nativo HTML5 do navegador não suporta o formato .${ext.toUpperCase()} ou seus codecs internos. Selecione FFmpeg.wasm no seletor de motor.`
+                        );
+                      } else {
+                        void activateUniversalDecoder();
+                      }
                     }
                   }}
                   onPlay={() => {
@@ -3043,25 +3588,234 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   className="w-full h-full object-contain cursor-pointer transition-transform duration-200"
                 />
 
-                {/* Universal Video Reader Loading / Error Overlay */}
+                {/* Interactive Multi-Engine Video Decoder Selector + Save MP4/WebM copy button */}
+                {!universalDecoding && (
+                  <div
+                    ref={decoderMenuRef}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`absolute top-3 left-3 z-30 flex flex-wrap items-center gap-2 transition-opacity duration-200 ${
+                      hudVisible || !isPlaying || showDecoderMenu || Boolean(universalError)
+                        ? 'opacity-100'
+                        : 'opacity-0 pointer-events-none'
+                    }`}
+                  >
+                    <div className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setShowDecoderMenu((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg backdrop-blur-md border text-[11px] font-medium transition-colors shadow-sm ${
+                          showDecoderMenu
+                            ? 'bg-blue-600/90 border-blue-400 text-white'
+                            : 'bg-black/75 hover:bg-black/90 border-white/15 text-blue-100'
+                        }`}
+                        title="Escolher motor de decodificação de vídeo (Automático, FFmpeg.wasm, mpegts.js, Servidor, Nativo)"
+                      >
+                        <Cpu className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                        <span>
+                          {videoEngine
+                            ? getVideoEngineLabel(videoEngine)
+                            : 'Motor de Vídeo'}
+                        </span>
+                        <ChevronDown className="w-3 h-3 opacity-75 shrink-0" />
+                      </button>
+
+                      {showDecoderMenu && (
+                        <div className="absolute left-0 top-full mt-1.5 w-80 max-w-[calc(100vw-2rem)] rounded-xl bg-slate-950/95 backdrop-blur-md border border-white/15 shadow-2xl p-2.5 text-left z-40">
+                          <div className="flex items-center justify-between gap-2 px-1.5 pb-2 border-b border-white/10">
+                            <div>
+                              <p className="text-xs font-semibold text-white">
+                                Motor de Decodificação (.{ext.toUpperCase()})
+                              </p>
+                              <p className="text-[10px] text-slate-400">
+                                Alterne entre MSE local, FFmpeg.wasm ou servidor se o vídeo não reproduzir.
+                              </p>
+                            </div>
+                          </div>
+
+                          {flvProbeInfo && (
+                            <div className="mt-2 px-2 py-1.5 rounded-lg bg-white/5 border border-white/10 text-[10px] text-slate-300 flex items-center justify-between gap-2">
+                              <span className="truncate">
+                                <strong className="text-blue-300">Codec detectado:</strong>{' '}
+                                {flvProbeInfo.summary}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-semibold shrink-0 ${
+                                  flvProbeInfo.mseCompatible
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-amber-500/20 text-amber-300'
+                                }`}
+                              >
+                                {flvProbeInfo.mseCompatible ? 'MSE OK' : 'Requer FFmpeg'}
+                              </span>
+                            </div>
+                          )}
+
+                          <div className="mt-2 space-y-1 max-h-72 overflow-y-auto">
+                            {VIDEO_DECODER_OPTIONS.map((opt) => {
+                              const selected = decoderMode === opt.mode;
+                              return (
+                                <button
+                                  key={opt.mode}
+                                  type="button"
+                                  onClick={() => handleSelectDecoderMode(opt.mode)}
+                                  className={`w-full text-left px-2.5 py-2 rounded-lg border transition-colors flex items-start gap-2 ${
+                                    selected
+                                      ? 'bg-blue-600/25 border-blue-500/60 text-white'
+                                      : 'bg-transparent border-transparent hover:bg-white/10 text-slate-200'
+                                  }`}
+                                >
+                                  <span
+                                    className={`mt-0.5 w-4 h-4 rounded-full flex items-center justify-center shrink-0 border ${
+                                      selected
+                                        ? 'bg-blue-500 border-blue-400 text-white'
+                                        : 'border-white/25'
+                                    }`}
+                                  >
+                                    {selected && <Check className="w-2.5 h-2.5" />}
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="text-xs font-semibold">
+                                        {opt.label}
+                                      </span>
+                                      {opt.badge && (
+                                        <span className="px-1.5 py-0.5 rounded bg-white/10 text-[9px] font-semibold uppercase tracking-wide text-blue-200">
+                                          {opt.badge}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[10px] text-slate-400 leading-snug mt-0.5">
+                                      {opt.description}
+                                    </p>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {/* OPFS Persistent Video Cache status & clear button */}
+                          <div className="px-3 py-2 border-t border-white/10 bg-white/[0.03] flex items-center justify-between gap-2 text-[10px]">
+                            <span className="text-slate-400">
+                              Cache OPFS:{' '}
+                              <strong className="text-slate-200">
+                                {opfsCacheStats.count} vídeo(s)
+                              </strong>{' '}
+                              ({formatBytes(opfsCacheStats.totalBytes)})
+                            </span>
+                            {opfsCacheStats.count > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void clearOpfsVideoCache().then(() => {
+                                    setOpfsCacheStats({ count: 0, totalBytes: 0 });
+                                    setWasmFromOpfsCache(false);
+                                  });
+                                }}
+                                className="px-2 py-0.5 rounded bg-white/10 hover:bg-red-500/30 text-slate-200 hover:text-white font-medium transition-colors"
+                              >
+                                Limpar cache
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {wasmVideoResult && (
+                      <button
+                        type="button"
+                        disabled={savingMp4Copy}
+                        onClick={() => {
+                          setSavingMp4Copy(true);
+                          void (async () => {
+                            try {
+                              if (onSaveCompanionFile) {
+                                await onSaveCompanionFile(
+                                  wasmVideoResult.suggestedFileName,
+                                  wasmVideoResult.blob,
+                                  wasmVideoResult.mimeType
+                                );
+                              } else {
+                                downloadBlobAsFile(
+                                  wasmVideoResult.blob,
+                                  wasmVideoResult.suggestedFileName,
+                                  wasmVideoResult.mimeType
+                                );
+                              }
+                            } finally {
+                              setSavingMp4Copy(false);
+                            }
+                          })();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600/90 hover:bg-blue-500 text-[11px] font-medium text-white shadow-sm transition-colors disabled:opacity-60"
+                        title={`Salvar uma cópia convertida (${wasmVideoResult.suggestedFileName}) na pasta atual`}
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>
+                          {savingMp4Copy
+                            ? 'Salvando cópia...'
+                            : wasmVideoResult.mimeType === 'video/webm'
+                              ? 'Salvar cópia .WebM'
+                              : 'Salvar cópia .MP4'}
+                        </span>
+                      </button>
+                    )}
+
+                    {wasmVideoResult?.audioDropped && (
+                      <span className="px-2 py-1 rounded-md bg-amber-500/20 border border-amber-400/40 text-[10px] font-medium text-amber-200">
+                        Vídeo recuperado sem faixa de áudio incompatível
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {/* Universal Video Reader Loading Overlay */}
                 {universalDecoding && (
                   <div
                     onClick={(e) => e.stopPropagation()}
                     className="absolute inset-0 z-25 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center gap-3 text-white px-6 text-center"
                   >
                     <Loader2 className="w-8 h-8 animate-spin text-blue-400" />
-                    <div className="space-y-1 max-w-sm">
+                    <div className="space-y-1.5 max-w-md w-full">
                       <p className="text-sm font-semibold">
-                        Decodificando vídeo ({ext.toUpperCase()}) no leitor universal...
+                        Decodificando vídeo (.{ext.toUpperCase()}) no leitor universal...
                       </p>
+                      {flvProbeInfo && (
+                        <p className="text-[11px] text-blue-300 font-medium">
+                          Codec detectado: {flvProbeInfo.summary}
+                        </p>
+                      )}
                       <p className="text-xs text-slate-300">
-                        Convertendo container e codecs para reprodução imediata no navegador.
+                        {decodeProgress?.stage ||
+                          'Convertendo container e codecs para reprodução imediata no navegador.'}
                       </p>
+                      {decodeProgress && (
+                        <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden mt-2">
+                          <div
+                            className="h-full bg-blue-500 transition-all duration-200"
+                            style={{ width: `${Math.max(5, Math.min(100, decodeProgress.pct))}%` }}
+                          />
+                        </div>
+                      )}
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        universalAbortRef.current?.abort();
+                        setUniversalDecoding(false);
+                        setDecodeProgress(null);
+                        setUniversalError(
+                          'Decodificação cancelada. Escolha outro motor de vídeo abaixo ou tente novamente.'
+                        );
+                      }}
+                      className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/20 bg-white/10 hover:bg-white/20 text-xs font-medium text-white transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Cancelar</span>
+                    </button>
                   </div>
                 )}
 
-                {universalError && !universalStream && !universalDecoding && (
+                {universalError && !universalStream && !wasmVideoResult && !universalDecoding && (
                   <div
                     onClick={(e) => e.stopPropagation()}
                     className="absolute inset-0 z-25 bg-black/90 flex flex-col items-center justify-center gap-3 text-white px-6 text-center"
@@ -3069,18 +3823,33 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     <Film className="w-8 h-8 text-red-400" />
                     <div className="space-y-1 max-w-md">
                       <p className="text-sm font-semibold">
-                        Não foi possível reproduzir este arquivo de vídeo
+                        Não foi possível reproduzir este arquivo (.{ext.toUpperCase()})
                       </p>
+                      {flvProbeInfo && (
+                        <p className="text-[11px] text-blue-300">
+                          Codec detectado: {flvProbeInfo.summary}
+                        </p>
+                      )}
                       <p className="text-xs text-slate-300">{universalError}</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void activateUniversalDecoder()}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-medium text-white transition-colors"
-                    >
-                      <RotateCw className="w-3.5 h-3.5" />
-                      <span>Tentar decodificar novamente</span>
-                    </button>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectDecoderMode('wasm-transcode')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-medium text-white transition-colors"
+                      >
+                        <Cpu className="w-3.5 h-3.5" />
+                        <span>Decodificar com FFmpeg.wasm (Legado)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectDecoderMode('server')}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-medium text-white transition-colors"
+                      >
+                        <RotateCw className="w-3.5 h-3.5" />
+                        <span>Tentar via FFmpeg Servidor</span>
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -3213,6 +3982,44 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       <Upload className="w-3.5 h-3.5" />
                       <span>Carregar arquivo .srt / .vtt...</span>
                     </button>
+                    {subtitleCues.length > 0 && (
+                      <div className="border-t border-white/10 mt-1.5 pt-2 px-1 space-y-1.5">
+                        <div className="flex items-center justify-between text-[10px] text-slate-400">
+                          <span>Sincronia da legenda</span>
+                          <span className="font-mono text-white">
+                            {subtitleOffsetSec > 0 ? '+' : ''}
+                            {subtitleOffsetSec.toFixed(1)}s
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSubtitleOffsetSec((v) => Math.round((v - 0.5) * 10) / 10)
+                            }
+                            className="h-6 rounded bg-white/10 hover:bg-white/20 text-[10px] font-mono text-white"
+                          >
+                            -0.5s
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSubtitleOffsetSec(0)}
+                            className="h-6 rounded bg-white/10 hover:bg-white/20 text-[10px] text-slate-200"
+                          >
+                            0.0s
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSubtitleOffsetSec((v) => Math.round((v + 0.5) * 10) / 10)
+                            }
+                            className="h-6 rounded bg-white/10 hover:bg-white/20 text-[10px] font-mono text-white"
+                          >
+                            +0.5s
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -3739,6 +4546,29 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       </span>
                     </>
                   )}
+                  {!universalStream && wasmVideoResult && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono text-[11px] font-medium text-violet-600 dark:text-violet-400">
+                        {wasmVideoResult.mode === 'wasm-remux'
+                          ? 'FFmpeg.wasm Remux (MP4)'
+                          : wasmVideoResult.mode === 'wasm-webm'
+                            ? 'FFmpeg.wasm WebM (VP8)'
+                            : wasmVideoResult.audioDropped
+                              ? 'FFmpeg.wasm H.264 (só vídeo)'
+                              : 'FFmpeg.wasm H.264/AAC'}
+                        {wasmFromOpfsCache ? ' · Cache OPFS ⚡' : ''}
+                      </span>
+                    </>
+                  )}
+                  {flvProbeInfo?.isValidFlv && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                        {flvProbeInfo.summary}
+                      </span>
+                    </>
+                  )}
                   <span aria-hidden="true" className="hidden sm:inline">·</span>
                   <span className="hidden sm:inline">
                     {formatDate(entry.lastModified)}
@@ -3746,13 +4576,13 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {!universalStream && (
+                  {!universalStream && !wasmVideoResult && (
                     <button
                       type="button"
                       disabled={universalDecoding}
                       onClick={() => void activateUniversalDecoder()}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-[11px] font-medium transition-colors"
-                      title="Decodificar com leitor universal FFmpeg (útil para codecs sem som ou formatos antigos)"
+                      title="Decodificar com leitor universal FFmpeg / WebAssembly (útil para codecs sem som ou formatos legados)"
                     >
                       {universalDecoding ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
@@ -3966,6 +4796,15 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={mediaExportBusy}
+                          onClick={() => void runMediaConversionOrTrim('trim-mp4')}
+                          className="h-7 px-2.5 rounded-lg bg-violet-600 hover:bg-violet-700 disabled:opacity-45 text-white font-medium"
+                          title="Salvar trecho recortado em .MP4 (FFmpeg / WASM) direto na pasta"
+                        >
+                          Salvar trecho .MP4
+                        </button>
                         <button
                           type="button"
                           disabled={mediaExportBusy}

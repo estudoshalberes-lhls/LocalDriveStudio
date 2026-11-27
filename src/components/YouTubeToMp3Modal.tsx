@@ -14,16 +14,23 @@ import {
   Server,
   Sparkles,
   Terminal,
+  Upload,
   Volume2,
   X,
 } from 'lucide-react';
 import {
   downloadYouTubeMediaOnServer,
   fetchYouTubeVideoInfo,
+  getMediaApiBaseUrl,
+  setMediaApiBaseUrl,
   YouTubeApiError,
   type YouTubeMetadataStrategy,
   type YouTubeVideoInfo,
 } from '../services/serverApi';
+import {
+  decodeMediaAudioBuffer,
+  encodeAudioBufferToMp3Blob,
+} from '../services/audioTools';
 import { formatBytes } from '../utils/fileHelpers';
 import {
   preflightYouTubeOEmbedBeforeBackend,
@@ -72,6 +79,7 @@ interface CompletedDownloadItem {
   targetPath: string;
   size: number;
   format: 'mp3' | 'mp4';
+  source?: string;
 }
 
 function formatDuration(sec: number): string {
@@ -112,6 +120,7 @@ export function YouTubeToMp3Modal({
   const [targetFolder, setTargetFolder] = useState(currentPath);
   const [format, setFormat] = useState<'mp3' | 'mp4'>('mp3');
   const [bitrate, setBitrate] = useState<'128' | '192' | '320'>('320');
+  const [videoQuality, setVideoQuality] = useState<'360' | '720' | '1080'>('720');
   const [customFileName, setCustomFileName] = useState('');
   const [normalizeAudio, setNormalizeAudio] = useState(false);
   const [useTrim, setUseTrim] = useState(false);
@@ -125,12 +134,18 @@ export function YouTubeToMp3Modal({
       return '';
     }
   });
+  const [mediaApiBase, setMediaApiBaseState] = useState<string>(() =>
+    getMediaApiBaseUrl()
+  );
 
   const [metadataStrategy, setMetadataStrategy] =
     useState<YouTubeMetadataStrategy>('auto');
   const [videoInfo, setVideoInfo] = useState<YouTubeVideoInfo | null>(null);
   const [loadingInfo, setLoadingInfo] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [downloadProgressText, setDownloadProgressText] = useState<string | null>(
+    null
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [completedItems, setCompletedItems] = useState<CompletedDownloadItem[]>(
     []
@@ -138,6 +153,7 @@ export function YouTubeToMp3Modal({
 
   const inspectAbortRef = useRef<AbortController | null>(null);
   const downloadAbortRef = useRef<AbortController | null>(null);
+  const localConvertInputRef = useRef<HTMLInputElement | null>(null);
 
   const handleCookieChange = (nextVal: string) => {
     setYtCookie(nextVal);
@@ -149,6 +165,74 @@ export function YouTubeToMp3Modal({
       }
     } catch {
       // ignore storage error
+    }
+  };
+
+  const handleMediaApiBaseChange = (nextVal: string) => {
+    setMediaApiBaseState(nextVal);
+    setMediaApiBaseUrl(nextVal);
+  };
+
+  const handleLocalFileToMp3 = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    downloadAbortRef.current?.abort();
+    const ac = new AbortController();
+    downloadAbortRef.current = ac;
+
+    setDownloading(true);
+    setErrorMsg(null);
+    setDownloadProgressText(`Decodificando "${file.name}" no navegador...`);
+    try {
+      const startSec = useTrim ? parseTimeInput(startInput) : 0;
+      const endSec = useTrim ? parseTimeInput(endInput) : 0;
+      const audioBuffer = await decodeMediaAudioBuffer(file);
+      const kbps = Number(bitrate) || 320;
+      const mp3Blob = await encodeAudioBufferToMp3Blob(audioBuffer, {
+        startSec: startSec > 0 ? startSec : undefined,
+        endSec: endSec > startSec + 0.5 ? endSec : undefined,
+        kbps,
+        signal: ac.signal,
+        onProgress: (pct) => {
+          setDownloadProgressText(
+            `Convertendo arquivo local para MP3 ${kbps} kbps (${pct}%)...`
+          );
+        },
+      });
+      const baseName =
+        (customFileName.trim() || file.name.replace(/\.[^.]+$/, ''))
+          .replace(/[<>:"/\\|?*\x00-\x1F]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim() || 'Audio_Convertido';
+      const finalFileName = `${baseName}.mp3`;
+      await onSaveToFolder(finalFileName, mp3Blob, 'audio/mpeg', targetFolder);
+      setCompletedItems((prev) => [
+        {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          fileName: finalFileName,
+          targetPath: targetFolder,
+          size: mp3Blob.size,
+          format: 'mp3',
+        },
+        ...prev,
+      ]);
+    } catch (err) {
+      if (ac.signal.aborted) return;
+      setErrorMsg(
+        toSafeErrorText(
+          err,
+          'Não foi possível converter o arquivo local para MP3.'
+        )
+      );
+    } finally {
+      if (!ac.signal.aborted) {
+        setDownloading(false);
+        setDownloadProgressText(null);
+      }
     }
   };
 
@@ -292,18 +376,22 @@ export function YouTubeToMp3Modal({
     downloadAbortRef.current = ac;
 
     setDownloading(true);
+    setDownloadProgressText(`Preparando download .${format.toUpperCase()}...`);
     setErrorMsg(null);
 
     try {
-      const preflight = await preflightYouTubeOEmbedBeforeBackend(
-        trimmedUrl,
-        ac.signal
-      );
-      if (ac.signal.aborted) return;
+      // Only run oEmbed preflight if we don't already have verified video metadata
+      if (!videoInfo) {
+        const preflight = await preflightYouTubeOEmbedBeforeBackend(
+          trimmedUrl,
+          ac.signal
+        );
+        if (ac.signal.aborted) return;
 
-      if (!preflight.shouldRouteToBackend && preflight.blockingMessage) {
-        setErrorMsg(preflight.blockingMessage);
-        return;
+        if (!preflight.shouldRouteToBackend && preflight.blockingMessage) {
+          setErrorMsg(preflight.blockingMessage);
+          return;
+        }
       }
 
       const startSec = useTrim ? parseTimeInput(startInput) : 0;
@@ -313,12 +401,14 @@ export function YouTubeToMp3Modal({
         url: trimmedUrl,
         format,
         bitrate,
+        videoQuality,
         customFileName: customFileName.trim() || videoInfo?.suggestedFileName,
         startTime: startSec,
         endTime: endSec,
         normalizeAudio: format === 'mp3' ? normalizeAudio : false,
         cookie: ytCookie.trim() || undefined,
         signal: ac.signal,
+        onProgress: (statusText) => setDownloadProgressText(statusText),
       });
 
       const cleanBase =
@@ -329,6 +419,7 @@ export function YouTubeToMp3Modal({
           .trim() || 'YouTube_Audio';
       const finalFileName = `${cleanBase}.${format}`;
 
+      setDownloadProgressText('Gravando arquivo na pasta selecionada...');
       await onSaveToFolder(
         finalFileName,
         result.blob,
@@ -343,6 +434,7 @@ export function YouTubeToMp3Modal({
           targetPath: targetFolder,
           size: result.blob.size,
           format,
+          source: result.source,
         },
         ...prev,
       ]);
@@ -358,7 +450,11 @@ export function YouTubeToMp3Modal({
             'Falha ao baixar e converter vídeo do YouTube.'
           )
         );
-        if (err.errorCode === 'BOT_CHECK' || err.errorCode === 'AGE_RESTRICTED') {
+        if (
+          err.errorCode === 'BOT_CHECK' ||
+          err.errorCode === 'AGE_RESTRICTED' ||
+          err.errorCode === 'BACKEND_ROUTE_404'
+        ) {
           setShowAdvancedAuth(true);
         }
       } else {
@@ -372,6 +468,7 @@ export function YouTubeToMp3Modal({
     } finally {
       if (!ac.signal.aborted) {
         setDownloading(false);
+        setDownloadProgressText(null);
       }
     }
   };
@@ -658,8 +755,22 @@ export function YouTubeToMp3Modal({
                   ))}
                 </div>
               ) : (
-                <div className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs text-slate-600 dark:text-slate-300 flex items-center">
-                  HD 720p (H.264 + Áudio AAC)
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(['360', '720', '1080'] as const).map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      onClick={() => setVideoQuality(q)}
+                      disabled={downloading}
+                      className={`h-9 px-2 rounded-lg border text-xs font-semibold transition-all ${
+                        videoQuality === q
+                          ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {q === '1080' ? '1080p Full HD' : q === '720' ? '720p HD' : '360p Leve'}
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
@@ -729,29 +840,64 @@ export function YouTubeToMp3Modal({
             </div>
           )}
 
-          {/* Optional YouTube Cookie Authentication for age-restricted or private videos */}
-          <div className="pt-1">
-            <button
-              type="button"
-              onClick={() => setShowAdvancedAuth((prev) => !prev)}
-              className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 underline underline-offset-2"
-            >
-              {showAdvancedAuth
-                ? 'Ocultar autenticação avançada (Cookies opcionais)'
-                : 'Opções avançadas Anti-Bot / Cookies opcionais do YouTube'}
-            </button>
+          {/* Optional YouTube Cookie Authentication, Server URL & Local File-to-MP3 Fallback */}
+          <div className="pt-1 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAdvancedAuth((prev) => !prev)}
+                className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 underline underline-offset-2"
+              >
+                {showAdvancedAuth
+                  ? 'Ocultar opções avançadas (Servidor / Cookies)'
+                  : 'Opções avançadas Anti-Bot / Servidor / Cookies'}
+              </button>
+
+              <input
+                ref={localConvertInputRef}
+                type="file"
+                accept="audio/*,video/*"
+                onChange={(e) => void handleLocalFileToMp3(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={downloading}
+                onClick={() => localConvertInputRef.current?.click()}
+                className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 transition-colors"
+                title="Converter qualquer arquivo de vídeo ou áudio local para MP3 diretamente no navegador"
+              >
+                <Upload className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+                <span>Converter vídeo/áudio local para MP3</span>
+              </button>
+            </div>
+
             {showAdvancedAuth && (
-              <div className="mt-2 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-1.5">
-                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                  Cookie de sessão ou cookies.txt do YouTube (opcional — apenas para vídeos restritos por idade)
-                </label>
-                <textarea
-                  value={ytCookie}
-                  onChange={(e) => handleCookieChange(e.target.value)}
-                  rows={2}
-                  placeholder="Opcional: cole aqui o cabeçalho Cookie ou conteúdo Netscape cookies.txt..."
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-red-500"
-                />
+              <div className="mt-2 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-3">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    URL do servidor de download (opcional — deixe em branco para usar o servidor atual)
+                  </label>
+                  <input
+                    type="url"
+                    value={mediaApiBase}
+                    onChange={(e) => handleMediaApiBaseChange(e.target.value)}
+                    placeholder="Ex.: http://localhost:3000 (vazio = padrão /api)"
+                    className="w-full h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-red-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                    Cookie de sessão ou cookies.txt do YouTube (opcional — apenas para vídeos restritos por idade)
+                  </label>
+                  <textarea
+                    value={ytCookie}
+                    onChange={(e) => handleCookieChange(e.target.value)}
+                    rows={2}
+                    placeholder="Opcional: cole aqui o cabeçalho Cookie ou conteúdo Netscape cookies.txt..."
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-red-500"
+                  />
+                </div>
               </div>
             )}
           </div>
@@ -824,6 +970,7 @@ export function YouTubeToMp3Modal({
                     </div>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono shrink-0">
                       {formatBytes(item.size)} · /{item.targetPath || 'Raiz'}
+                      {item.source ? ` · ${item.source}` : ''}
                     </span>
                   </div>
                 ))}
@@ -839,13 +986,27 @@ export function YouTubeToMp3Modal({
                 : 'Modo navegador: o arquivo convertido será baixado imediatamente'}
             </span>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-              >
-                Fechar
-              </button>
+              {downloading ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadAbortRef.current?.abort();
+                    setDownloading(false);
+                    setDownloadProgressText(null);
+                  }}
+                  className="h-10 px-4 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-xs font-semibold text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors"
+                >
+                  Cancelar download
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                >
+                  Fechar
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={downloading || !url.trim()}
@@ -854,7 +1015,10 @@ export function YouTubeToMp3Modal({
                 {downloading ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Baixando e Convertendo em .{format.toUpperCase()}...</span>
+                    <span>
+                      {downloadProgressText ||
+                        `Baixando e Convertendo em .${format.toUpperCase()}...`}
+                    </span>
                   </>
                 ) : (
                   <>
