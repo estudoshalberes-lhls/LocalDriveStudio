@@ -626,7 +626,7 @@ export function YouTubeToMp3Modal({
 
           {/* Footer Submit */}
           <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
               {canWriteDirectly
                 ? 'Gravação direta via File System Access API na pasta selecionada'
                 : 'Modo navegador: o arquivo convertido será baixado imediatamente'}

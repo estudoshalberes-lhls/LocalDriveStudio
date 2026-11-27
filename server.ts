@@ -2734,6 +2734,7 @@ async function createApp() {
             ytdlErr instanceof Error ? ytdlErr.message : String(ytdlErr);
           downloadedRawPath = null;
           downloadedSeparateAudioPath = null;
+          // Continue to fallback strategies instead of failing immediately
         }
 
         // If getInfo failed with BOT_CHECK, try ytdl.search to enrich title/duration and test alternative playable YouTube IDs
@@ -2881,14 +2882,10 @@ async function createApp() {
             }
 
             // Strategy 3 (Automatic Audio Mirror Fallback when YouTube Datacenter IP triggers BOT_CHECK)
-            if (
-              !downloadedRawPath &&
-              resolvedTitle &&
-              resolvedTitle !== `YouTube_${videoId}`
-            ) {
+            if (!downloadedRawPath) {
               const mirrorPath = await downloadMirrorAudioViaYtDlp({
                 ytDlpBin,
-                title: resolvedTitle,
+                title: resolvedTitle !== `YouTube_${videoId}` ? resolvedTitle : `YouTube Video ${videoId}`,
                 author: resolvedAuthor,
                 targetDurationSec,
                 rawMediaPath,
