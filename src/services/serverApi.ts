@@ -505,6 +505,23 @@ export interface YouTubeVideoInfo {
   suggestedFileName: string;
 }
 
+export class YouTubeApiError extends Error {
+  readonly status: number;
+  readonly errorCode?: string;
+  readonly diagnostics?: string[];
+
+  constructor(
+    message: string,
+    options: { status?: number; errorCode?: string; diagnostics?: string[] } = {}
+  ) {
+    super(message);
+    this.name = 'YouTubeApiError';
+    this.status = options.status ?? 500;
+    this.errorCode = options.errorCode;
+    this.diagnostics = options.diagnostics;
+  }
+}
+
 export async function fetchYouTubeVideoInfo(
   url: string,
   signal?: AbortSignal,
@@ -520,22 +537,27 @@ export async function fetchYouTubeVideoInfo(
     });
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') throw err;
-    throw new Error(
-      'Falha de conexão com o servidor local ao consultar o vídeo do YouTube.'
+    throw new YouTubeApiError(
+      'Falha de conexão com o servidor local ao consultar o vídeo do YouTube.',
+      { status: 0, errorCode: 'NETWORK_ERROR' }
     );
   }
 
   if (!res.ok) {
-    const payload = (await res.json().catch(() => ({}))) as { error?: string };
-    if (res.status === 404) {
-      throw new Error(
-        payload.error ||
-          'Vídeo não encontrado ou rota indisponível (HTTP 404). Verifique o link do YouTube.'
-      );
-    }
-    throw new Error(
-      payload.error || `Erro HTTP ${res.status} ao consultar vídeo do YouTube.`
-    );
+    const payload = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      errorCode?: string;
+      diagnostics?: string[];
+    };
+    const fallbackMessage =
+      res.status === 404
+        ? 'Vídeo não encontrado ou rota indisponível (HTTP 404). Verifique o link do YouTube.'
+        : `Erro HTTP ${res.status} ao consultar vídeo do YouTube.`;
+    throw new YouTubeApiError(payload.error || fallbackMessage, {
+      status: res.status,
+      errorCode: payload.errorCode,
+      diagnostics: payload.diagnostics,
+    });
   }
 
   return (await res.json()) as YouTubeVideoInfo;
@@ -592,23 +614,27 @@ export async function downloadYouTubeMediaOnServer({
     });
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') throw err;
-    throw new Error(
-      'Falha de conexão com o servidor local durante o download do YouTube.'
+    throw new YouTubeApiError(
+      'Falha de conexão com o servidor local durante o download do YouTube.',
+      { status: 0, errorCode: 'NETWORK_ERROR' }
     );
   }
 
   if (!res.ok) {
-    const payload = (await res.json().catch(() => ({}))) as { error?: string };
-    if (res.status === 404) {
-      throw new Error(
-        payload.error ||
-          'Vídeo não encontrado no YouTube (HTTP 404). Verifique se o link está correto.'
-      );
-    }
-    throw new Error(
-      payload.error ||
-        `Erro HTTP ${res.status} ao baixar e converter vídeo do YouTube.`
-    );
+    const payload = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      errorCode?: string;
+      diagnostics?: string[];
+    };
+    const fallbackMessage =
+      res.status === 404
+        ? 'Vídeo não encontrado no YouTube (HTTP 404). Verifique se o link está correto.'
+        : `Erro HTTP ${res.status} ao baixar e converter vídeo do YouTube.`;
+    throw new YouTubeApiError(payload.error || fallbackMessage, {
+      status: res.status,
+      errorCode: payload.errorCode,
+      diagnostics: payload.diagnostics,
+    });
   }
 
   const blob = await res.blob();

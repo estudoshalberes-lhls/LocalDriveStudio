@@ -17,6 +17,7 @@ import {
 import {
   downloadYouTubeMediaOnServer,
   fetchYouTubeVideoInfo,
+  YouTubeApiError,
   type YouTubeVideoInfo,
 } from '../services/serverApi';
 import { formatBytes } from '../utils/fileHelpers';
@@ -152,11 +153,18 @@ export function YouTubeToMp3Modal({
     } catch (err) {
       if (ac.signal.aborted) return;
       setVideoInfo(null);
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível ler os dados deste link do YouTube.'
-      );
+      if (err instanceof YouTubeApiError) {
+        setErrorMsg(err.message);
+        if (err.errorCode === 'BOT_CHECK' || err.errorCode === 'AGE_RESTRICTED') {
+          setShowAdvancedAuth(true);
+        }
+      } else {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível ler os dados deste link do YouTube.'
+        );
+      }
     } finally {
       if (!ac.signal.aborted) {
         setLoadingInfo(false);
@@ -255,11 +263,18 @@ export function YouTubeToMp3Modal({
       setCustomFileName('');
     } catch (err) {
       if (ac.signal.aborted) return;
-      setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Falha ao baixar e converter vídeo do YouTube.'
-      );
+      if (err instanceof YouTubeApiError) {
+        setErrorMsg(err.message);
+        if (err.errorCode === 'BOT_CHECK' || err.errorCode === 'AGE_RESTRICTED') {
+          setShowAdvancedAuth(true);
+        }
+      } else {
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : 'Falha ao baixar e converter vídeo do YouTube.'
+        );
+      }
     } finally {
       if (!ac.signal.aborted) {
         setDownloading(false);
