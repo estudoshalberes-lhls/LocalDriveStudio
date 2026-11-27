@@ -2521,11 +2521,19 @@ async function createApp() {
     }
 
     if (oembedNotFound && !foundMetadata) {
-      res.status(404).json({
-        error:
-          'Vídeo não encontrado ou indisponível no YouTube (HTTP 404). Verifique se o link está correto ou se o vídeo é privado.',
-      });
-      return;
+      // If oembed returned 404/400 but videoId is valid, construct default metadata instead of failing with 404
+      if (/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+        title = `YouTube_${videoId}`;
+        author = 'YouTube';
+        thumbnailUrl = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+        durationSeconds = 0;
+      } else {
+        res.status(404).json({
+          error:
+            'Vídeo não encontrado ou indisponível no YouTube (HTTP 404). Verifique se o link está correto ou se o vídeo é privado.',
+        });
+        return;
+      }
     }
 
     const suggestedFileName =
