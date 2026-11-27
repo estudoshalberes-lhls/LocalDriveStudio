@@ -2486,6 +2486,86 @@ async function createApp() {
 
   const ytdlSafeFetch: typeof fetch = createYtdlFetch(DEFAULT_BROWSER_USER_AGENT);
 
+  interface ParsedYouTubeCookie {
+    ytdlHttpCookie?: string;
+    ytDlpRawCookie?: string;
+    isNetscape: boolean;
+    hasAuthTokens: boolean;
+    warning?: string;
+  }
+
+  function parseAndValidateYouTubeCookie(rawCookie?: string): ParsedYouTubeCookie {
+    const trimmed = (rawCookie || '').trim();
+    if (!trimmed) {
+      return { isNetscape: false, hasAuthTokens: false };
+    }
+
+    const pairs = new Map<string, string>();
+    const isNetscape =
+      trimmed.includes('\t') &&
+      trimmed
+        .split(/\r?\n/)
+        .some((line) => !line.startsWith('#') && line.split('\t').length >= 7);
+
+    if (isNetscape) {
+      for (const rawLine of trimmed.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        const cols = line.split('\t');
+        if (cols.length < 7) continue;
+        const domain = cols[0].toLowerCase();
+        const name = cols[5].trim();
+        const value = cols[6].trim();
+        if (
+          name &&
+          value &&
+          (domain.includes('youtube.com') || domain.includes('google.com'))
+        ) {
+          pairs.set(name, value);
+        }
+      }
+    } else {
+      const cleaned = trimmed
+        .replace(/^cookie\s*:\s*/i, '')
+        .replace(/[\r\n]+/g, '; ');
+      for (const part of cleaned.split(';')) {
+        const eqIdx = part.indexOf('=');
+        if (eqIdx <= 0) continue;
+        const name = part.slice(0, eqIdx).trim();
+        const value = part.slice(eqIdx + 1).trim();
+        if (name && value) {
+          pairs.set(name, value);
+        }
+      }
+    }
+
+    const hasAuthTokens = Boolean(
+      pairs.get('SAPISID') ||
+        pairs.get('__Secure-3PAPISID') ||
+        pairs.get('__Secure-1PAPISID')
+    );
+
+    if (!hasAuthTokens) {
+      return {
+        isNetscape,
+        hasAuthTokens: false,
+        warning:
+          'Cookie informado não contém SAPISID/__Secure-3PAPISID (sessão desconectada); ignorado automaticamente para prosseguir sem erro.',
+      };
+    }
+
+    const httpCookie = Array.from(pairs.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ');
+
+    return {
+      ytdlHttpCookie: httpCookie,
+      ytDlpRawCookie: isNetscape ? trimmed : httpCookie,
+      isNetscape,
+      hasAuthTokens: true,
+    };
+  }
+
   async function getSharedYtdl(
     cookie?: string,
     options?: {
@@ -2540,7 +2620,8 @@ async function createApp() {
     }
 
     const baseBundle = await sharedYtdlInstancePromise;
-    const cleanCookie = cookie?.trim();
+    const parsedCookie = parseAndValidateYouTubeCookie(cookie);
+    const cleanCookie = parsedCookie.ytdlHttpCookie;
     const customUa = options?.userAgent?.trim();
     const needsCustomInstance = Boolean(
       cleanCookie || customUa || options?.clients || options?.fresh
@@ -2622,13 +2703,18 @@ async function createApp() {
     ];
 
     let lastErr: unknown = new Error('Falha ao extrair metadados com ytdl-core.');
+    const parsedCookie = parseAndValidateYouTubeCookie(cookie);
+    let effectiveCookie = parsedCookie.ytdlHttpCookie;
+    if (parsedCookie.warning) {
+      log('warn', 'CookieCheck', parsedCookie.warning);
+    }
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       const attemptUa = uaRotation[(attempt - 1) % uaRotation.length];
       const attemptClients = clientProfiles[(attempt - 1) % clientProfiles.length];
 
       try {
-        const bundle = await getSharedYtdl(cookie, {
+        const bundle = await getSharedYtdl(effectiveCookie, {
           userAgent: attemptUa,
           clients: attemptClients,
           fresh: attempt > 1,
@@ -2647,6 +2733,16 @@ async function createApp() {
         lastErr = err;
         const errCode = (err as { code?: string })?.code || 'UNKNOWN';
         const errMsg = formatUnknownError(err);
+        const isCookieErr = /sapisid|signed out|cookie/i.test(errMsg);
+        if (isCookieErr && effectiveCookie) {
+          log(
+            'warn',
+            'CookieCheck',
+            `Cookie rejeitado pelo ytdl-core (${errMsg}); repetindo automaticamente sem cookie.`
+          );
+          effectiveCookie = undefined;
+          continue;
+        }
         const retryable = isRetryableYtdlError(err);
 
         log(
@@ -3048,15 +3144,18 @@ async function createApp() {
 
     let cookieFilePath: string | null = null;
     try {
+      const parsedCookie = parseAndValidateYouTubeCookie(cookie);
       const extraCookieArgs: string[] = [];
-      if (cookie && cookie.includes('\t')) {
-        cookieFilePath = path.join(UPLOAD_TMP_ROOT, `yt_info_cookies_${jobId}.txt`);
-        await fs.writeFile(cookieFilePath, cookie, 'utf8');
-        extraCookieArgs.push('--cookies', cookieFilePath);
-      } else if (cookie) {
-        const sanitizedCookie = cookie.replace(/[\r\n]+/g, ' ').trim();
-        if (sanitizedCookie) {
-          extraCookieArgs.push('--add-header', `Cookie:${sanitizedCookie}`);
+      if (parsedCookie.hasAuthTokens && parsedCookie.ytDlpRawCookie) {
+        if (parsedCookie.isNetscape) {
+          cookieFilePath = path.join(UPLOAD_TMP_ROOT, `yt_info_cookies_${jobId}.txt`);
+          await fs.writeFile(cookieFilePath, parsedCookie.ytDlpRawCookie, 'utf8');
+          extraCookieArgs.push('--cookies', cookieFilePath);
+        } else {
+          const sanitizedCookie = parsedCookie.ytDlpRawCookie.replace(/[\r\n]+/g, ' ').trim();
+          if (sanitizedCookie) {
+            extraCookieArgs.push('--add-header', `Cookie:${sanitizedCookie}`);
+          }
         }
       }
 
@@ -3256,7 +3355,8 @@ async function createApp() {
       log,
     } = params;
 
-    const cleanTitle = title
+    const beforePipe = title.includes('|') ? title.split('|')[0].trim() : title;
+    const cleanTitle = beforePipe
       .replace(/\((?:official|lyric|lyrics|music|hd|4k|hq|audio|video|remaster|remastered|visualizer)[^)]*\)/gi, ' ')
       .replace(/\[(?:official|lyric|lyrics|music|hd|4k|hq|audio|video|remaster|remastered|visualizer)[^\]]*\]/gi, ' ')
       .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
@@ -3265,7 +3365,7 @@ async function createApp() {
 
     if (!cleanTitle) return null;
 
-    const strippedParentheses = title
+    const strippedParentheses = beforePipe
       .replace(/\([^)]*\)/g, ' ')
       .replace(/\[[^\]]*\]/g, ' ')
       .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
@@ -3690,8 +3790,8 @@ async function createApp() {
       // Default 'auto': Primary ytdl-core -> Public Invidious/Piped API -> yt-dlp CLI -> ytdl discovery -> oEmbed
       await runYtdlPrimary();
 
-      if (!foundMetadata && !ytdlNotFound) {
-        // Bypass YouTube internal bot protection via Invidious / Piped public API first
+      if (!foundMetadata) {
+        // Bypass YouTube internal bot protection / false 404 via Invidious / Piped / Noembed public API first
         const pubRes = await fetchPublicApiMetadata({
           videoId,
           canonicalUrl,
@@ -3701,7 +3801,7 @@ async function createApp() {
         applyAlternative(pubRes);
       }
 
-      if (!foundMetadata && !ytdlNotFound) {
+      if (!foundMetadata) {
         // Optional secondary backend command: yt-dlp --dump-single-json
         const ytDlpRes = await fetchYtDlpMetadata({
           videoId,
@@ -3714,7 +3814,7 @@ async function createApp() {
         applyAlternative(ytDlpRes);
       }
 
-      if (!foundMetadata && !ytdlNotFound) {
+      if (!foundMetadata) {
         // Secondary ytdl-core discovery lookup (ytdl.getSong + ytdl.search)
         const disc = await fetchYtdlDiscoveryMetadata({
           videoId,
@@ -3769,6 +3869,87 @@ async function createApp() {
       metadataProvider,
       diagnostics,
     });
+  });
+
+  app.post('/api/media/youtube-watch-title', express.json(), async (req, res) => {
+    const rawUrl = String(req.body?.url || '').trim();
+    const videoId = extractYouTubeVideoId(rawUrl);
+    if (!videoId) {
+      res.status(400).json({ error: 'Link do YouTube inválido.', ok: false });
+      return;
+    }
+
+    const uaAudit = resolveYouTubeUserAgent(req);
+    const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+
+    try {
+      const watchRes = await fetch(canonicalUrl, {
+        method: 'GET',
+        signal: AbortSignal.timeout(7500),
+        headers: {
+          'User-Agent': uaAudit.effective,
+          'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+          Cookie: 'CONSENT=YES+cb.20210328-17-p0.en+FX+999',
+        },
+      });
+
+      if (!watchRes.ok || !watchRes.body) {
+        res.json({
+          ok: false,
+          httpStatus: watchRes.status,
+          title: null,
+        });
+        return;
+      }
+
+      const reader = watchRes.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let collected = '';
+      let totalBytes = 0;
+      const maxBytes = 1_400_000;
+      try {
+        while (totalBytes < maxBytes) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            totalBytes += value.byteLength;
+            collected += decoder.decode(value, { stream: true });
+            if (/<\/title>/i.test(collected)) {
+              void reader.cancel().catch(() => {});
+              break;
+            }
+          }
+        }
+        collected += decoder.decode();
+      } finally {
+        reader.releaseLock();
+      }
+
+      const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(collected);
+      const ogMatch =
+        /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i.exec(collected) ||
+        /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i.exec(collected);
+      const rawTitle =
+        (ogMatch?.[1] || titleMatch?.[1] || '').replace(/\s+/g, ' ').trim() || null;
+      const isGenericShell =
+        !rawTitle || /^-?\s*youtube$/i.test(rawTitle);
+      const isBotShell =
+        isGenericShell && /sign in to confirm|not a bot|consent\.youtube/i.test(collected);
+
+      res.json({
+        ok: Boolean(rawTitle) && !isGenericShell,
+        httpStatus: watchRes.status,
+        title: isGenericShell ? null : rawTitle,
+        botShell: isBotShell,
+      });
+    } catch {
+      res.json({
+        ok: false,
+        httpStatus: null,
+        title: null,
+      });
+    }
   });
 
   app.post(
@@ -4199,15 +4380,20 @@ async function createApp() {
                 }
               }
 
+              const parsedCookie = parseAndValidateYouTubeCookie(cookie);
               const extraCookieArgs: string[] = [];
-              if (cookie && cookie.includes('\t')) {
-                cookieFilePath = path.join(UPLOAD_TMP_ROOT, `yt_cookies_${jobId}.txt`);
-                await fs.writeFile(cookieFilePath, cookie, 'utf8');
-                extraCookieArgs.push('--cookies', cookieFilePath);
-              } else if (cookie) {
-                const sanitizedCookie = cookie.replace(/[\r\n]+/g, ' ').trim();
-                if (sanitizedCookie) {
-                  extraCookieArgs.push('--add-header', `Cookie:${sanitizedCookie}`);
+              if (parsedCookie.hasAuthTokens && parsedCookie.ytDlpRawCookie) {
+                if (parsedCookie.isNetscape) {
+                  cookieFilePath = path.join(UPLOAD_TMP_ROOT, `yt_cookies_${jobId}.txt`);
+                  await fs.writeFile(cookieFilePath, parsedCookie.ytDlpRawCookie, 'utf8');
+                  extraCookieArgs.push('--cookies', cookieFilePath);
+                } else {
+                  const sanitizedCookie = parsedCookie.ytDlpRawCookie
+                    .replace(/[\r\n]+/g, ' ')
+                    .trim();
+                  if (sanitizedCookie) {
+                    extraCookieArgs.push('--add-header', `Cookie:${sanitizedCookie}`);
+                  }
                 }
               }
 

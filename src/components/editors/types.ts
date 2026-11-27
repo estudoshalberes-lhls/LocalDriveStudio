@@ -26,9 +26,11 @@ export interface BaseEditorProps {
 }
 
 export interface MediaViewerProps extends BaseEditorProps {
+  workspaceKey?: string;
   videoQueue?: LocalEntry[];
   subtitleSiblings?: LocalEntry[];
   mediaResumeRecord?: MediaResumeRecord | null;
+  mediaResumeMap?: Record<string, MediaResumeRecord>;
   onSaveMediaResume?: (
     input: MediaResumeRecord | { path: string; remove: true }
   ) => void;

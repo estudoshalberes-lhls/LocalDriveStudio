@@ -108,6 +108,15 @@ function parseTimeInput(raw: string): number {
   return Math.max(0, Number.parseFloat(clean) || 0);
 }
 
+function hasValidYouTubeSessionCookie(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.includes('\t')) {
+    return /\t(?:SAPISID|__Secure-3PAPISID|__Secure-1PAPISID)\t\S+/.test(trimmed);
+  }
+  return /(?:^|;\s*)(?:SAPISID|__Secure-3PAPISID|__Secure-1PAPISID)=[^;\s]+/.test(trimmed);
+}
+
 export function YouTubeToMp3Modal({
   rootName,
   currentPath,
@@ -150,6 +159,11 @@ export function YouTubeToMp3Modal({
   const [completedItems, setCompletedItems] = useState<CompletedDownloadItem[]>(
     []
   );
+
+  const hasCookieText = ytCookie.trim().length > 0;
+  const isCookieSignedOut = hasCookieText && !hasValidYouTubeSessionCookie(ytCookie);
+  const effectiveYtCookie =
+    hasCookieText && !isCookieSignedOut ? ytCookie.trim() : undefined;
 
   const inspectAbortRef = useRef<AbortController | null>(null);
   const downloadAbortRef = useRef<AbortController | null>(null);
@@ -327,20 +341,20 @@ export function YouTubeToMp3Modal({
     (nextStrategy: YouTubeMetadataStrategy) => {
       setMetadataStrategy(nextStrategy);
       if (url.trim()) {
-        void inspectUrl(url, ytCookie, nextStrategy);
+        void inspectUrl(url, effectiveYtCookie, nextStrategy);
       }
     },
-    [inspectUrl, url, ytCookie]
+    [effectiveYtCookie, inspectUrl, url]
   );
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       if (url.trim()) {
-        void inspectUrl(url, ytCookie, metadataStrategy);
+        void inspectUrl(url, effectiveYtCookie, metadataStrategy);
       }
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [inspectUrl, url, ytCookie, metadataStrategy]);
+  }, [effectiveYtCookie, inspectUrl, url, metadataStrategy]);
 
   useEffect(() => {
     return () => {
@@ -354,7 +368,7 @@ export function YouTubeToMp3Modal({
       const text = await navigator.clipboard.readText();
       if (text && text.trim()) {
         setUrl(text.trim());
-        void inspectUrl(text.trim(), ytCookie, metadataStrategy);
+        void inspectUrl(text.trim(), effectiveYtCookie, metadataStrategy);
       }
     } catch {
       setErrorMsg(
@@ -406,7 +420,7 @@ export function YouTubeToMp3Modal({
         startTime: startSec,
         endTime: endSec,
         normalizeAudio: format === 'mp3' ? normalizeAudio : false,
-        cookie: ytCookie.trim() || undefined,
+        cookie: effectiveYtCookie,
         signal: ac.signal,
         onProgress: (statusText) => setDownloadProgressText(statusText),
       });
@@ -872,6 +886,21 @@ export function YouTubeToMp3Modal({
               </button>
             </div>
 
+            {isCookieSignedOut && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border border-amber-300/80 dark:border-amber-800/80 bg-amber-50/90 dark:bg-amber-950/40 text-[11px] text-amber-800 dark:text-amber-200">
+                <span>
+                  Cookie salvo sem sessão ativa (falta <code className="font-mono">SAPISID</code> / <code className="font-mono">__Secure-3PAPISID</code>) — ignorado automaticamente para não causar erro.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleCookieChange('')}
+                  className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold shrink-0"
+                >
+                  Limpar cookie
+                </button>
+              </div>
+            )}
+
             {showAdvancedAuth && (
               <div className="mt-2 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-3">
                 <div className="space-y-1">
@@ -887,14 +916,25 @@ export function YouTubeToMp3Modal({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                    Cookie de sessão ou cookies.txt do YouTube (opcional — apenas para vídeos restritos por idade)
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                      Cookie de sessão logada do YouTube (opcional — deve conter SAPISID / __Secure-3PAPISID)
+                    </label>
+                    {hasCookieText && (
+                      <button
+                        type="button"
+                        onClick={() => handleCookieChange('')}
+                        className="text-[11px] font-semibold text-red-600 dark:text-red-400 hover:underline"
+                      >
+                        Limpar
+                      </button>
+                    )}
+                  </div>
                   <textarea
                     value={ytCookie}
                     onChange={(e) => handleCookieChange(e.target.value)}
                     rows={2}
-                    placeholder="Opcional: cole aqui o cabeçalho Cookie ou conteúdo Netscape cookies.txt..."
+                    placeholder="Opcional: cole aqui o cabeçalho Cookie de uma aba LOGADA no YouTube ou conteúdo Netscape cookies.txt..."
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-red-500"
                   />
                 </div>
@@ -946,7 +986,7 @@ export function YouTubeToMp3Modal({
           {/* Client-side YouTube oEmbed Connectivity Diagnostic (CORS vs IP Ban vs 404) */}
           <YouTubeConnectivityDiagnostic
             currentUrl={url}
-            cookie={ytCookie}
+            cookie={effectiveYtCookie || ''}
           />
 
           {/* Completed Downloads in this session */}

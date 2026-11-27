@@ -12,9 +12,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import { extractClientYouTubeVideoId } from './YouTubeConnectivityDiagnostic';
-import type {
-  YouTubeMetadataStrategy,
-  YouTubeVideoInfo,
+import {
+  getMediaApiBaseUrl,
+  type YouTubeMetadataStrategy,
+  type YouTubeVideoInfo,
 } from '../services/serverApi';
 
 export interface PageTitleProbeItem {
@@ -73,6 +74,17 @@ function normalizeExtractedTitle(raw: string | null | undefined): {
     return { cleaned: stripped, isGeneric: true };
   }
   return { cleaned: stripped, isGeneric: false };
+}
+
+function decodeBasicHtmlEntities(raw: string): string {
+  try {
+    const parser = new DOMParser();
+    const safeFragment = `<title>${raw.replace(/<\/title>/gi, '')}</title>`;
+    const doc = parser.parseFromString(safeFragment, 'text/html');
+    return doc.querySelector('title')?.textContent?.trim() || raw;
+  } catch {
+    return raw;
+  }
 }
 
 /**
@@ -161,6 +173,70 @@ async function probeWatchPageTitleViaCorsProxy(
   canonicalUrl: string,
   signal?: AbortSignal
 ): Promise<PageTitleProbeItem> {
+  const startedAt = performance.now();
+  const failures: string[] = [];
+
+  // 1. Try local same-origin backend watch-page title fetcher first (avoids unreliable third-party CORS proxies)
+  try {
+    const apiBase = getMediaApiBaseUrl();
+    const localStart = performance.now();
+    const localRes = await fetchResponseWithTimeout(
+      `${apiBase}/api/media/youtube-watch-title`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: canonicalUrl }),
+        cache: 'no-store',
+      },
+      8000,
+      signal
+    );
+    const localLatency = Math.round(performance.now() - localStart);
+    if (localRes.ok) {
+      const payload = (await localRes.json().catch(() => null)) as {
+        ok?: boolean;
+        httpStatus?: number | null;
+        title?: string | null;
+        botShell?: boolean;
+      } | null;
+      if (payload && typeof payload.title === 'string' && payload.title.trim()) {
+        const decoded = decodeBasicHtmlEntities(payload.title);
+        const { cleaned, isGeneric } = normalizeExtractedTitle(decoded);
+        if (cleaned && !isGeneric) {
+          return {
+            id: 'cors-proxy-html',
+            label: 'Página Watch (<title> HTML Direto)',
+            method: 'Backend Local (/api/media/youtube-watch-title)',
+            status: 'ok',
+            httpStatus: payload.httpStatus ?? 200,
+            latencyMs: localLatency,
+            pageTitle: cleaned,
+            detail: `Título extraído diretamente do HTML da página Watch via servidor local em ${localLatency} ms.`,
+          };
+        }
+      }
+      if (payload?.botShell || payload?.httpStatus === 200) {
+        return {
+          id: 'cors-proxy-html',
+          label: 'Página Watch (<title> HTML Direto)',
+          method: 'Backend Local (/api/media/youtube-watch-title)',
+          status: 'error',
+          httpStatus: payload.httpStatus ?? 200,
+          latencyMs: localLatency,
+          detail:
+            'Página Watch respondeu HTTP 200 em modo anti-bot/SPA no servidor (título omitido no HTML inicial — utilize oEmbed / Noembed / mirror automático).',
+        };
+      }
+      failures.push(`Servidor Local: HTTP ${payload?.httpStatus ?? localRes.status}`);
+    } else {
+      failures.push(`Servidor Local: HTTP ${localRes.status}`);
+    }
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    failures.push('Servidor Local: indisponível');
+  }
+
+  // 2. Fallback to third-party CORS proxies only if local backend was unreachable
   const proxies: Array<{ name: string; buildUrl: (target: string) => string }> = [
     {
       name: 'AllOrigins CORS Proxy',
@@ -175,9 +251,6 @@ async function probeWatchPageTitleViaCorsProxy(
       buildUrl: (t) => `https://corsproxy.io/?url=${encodeURIComponent(t)}`,
     },
   ];
-
-  const startedAt = performance.now();
-  const failures: string[] = [];
 
   for (const proxy of proxies) {
     if (signal?.aborted) {
@@ -238,12 +311,12 @@ async function probeWatchPageTitleViaCorsProxy(
 
   return {
     id: 'cors-proxy-html',
-    label: 'Página Watch (<title> via CORS Proxy)',
-    method: 'CORS Proxies Públicos',
+    label: 'Página Watch (<title> HTML)',
+    method: 'Servidor Local + CORS Proxies',
     status: 'error',
     httpStatus: null,
     latencyMs: Math.round(performance.now() - startedAt),
-    detail: `Não foi possível ler o HTML via proxy CORS (${failures.join(' | ')}).`,
+    detail: `Não foi possível ler o HTML da página (${failures.join(' | ')}).`,
   };
 }
 

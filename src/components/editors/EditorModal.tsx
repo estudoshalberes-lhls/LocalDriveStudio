@@ -1305,6 +1305,7 @@ export function EditorModal({
                   key={`media-${entry.path}-${editorMountKey}`}
                   ref={editorRef}
                   entry={entry}
+                  workspaceKey={workspaceKey}
                   onDirtyChange={setIsDirty}
                   onError={setEditorError}
                   onSaveCompanionFile={onSaveCompanionFile}
@@ -1315,6 +1316,7 @@ export function EditorModal({
                     (s) => s.kind === 'file' && isSubtitleExtension(s.extension)
                   )}
                   mediaResumeRecord={mediaResumeMap?.[entry.path] ?? null}
+                  mediaResumeMap={mediaResumeMap}
                   onSaveMediaResume={onSaveMediaResume}
                   autoPlayNextVideo={autoPlayNextVideo}
                   onToggleAutoPlayNextVideo={onToggleAutoPlayNextVideo}

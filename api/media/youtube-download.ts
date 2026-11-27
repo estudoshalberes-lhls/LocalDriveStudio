@@ -205,13 +205,51 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     let activeYtdl: InstanceType<typeof YtdlCtor> | null = null;
     let lastErr: unknown = null;
 
+    const parseYtdlCookie = (raw?: string): string | undefined => {
+      const trimmed = (raw || '').trim();
+      if (!trimmed) return undefined;
+      const pairs = new Map<string, string>();
+      const isNetscape =
+        trimmed.includes('\t') &&
+        trimmed.split(/\r?\n/).some((l) => !l.startsWith('#') && l.split('\t').length >= 7);
+      if (isNetscape) {
+        for (const rawLine of trimmed.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith('#')) continue;
+          const cols = line.split('\t');
+          if (cols.length < 7) continue;
+          const domain = cols[0].toLowerCase();
+          if (cols[5].trim() && cols[6].trim() && (domain.includes('youtube.com') || domain.includes('google.com'))) {
+            pairs.set(cols[5].trim(), cols[6].trim());
+          }
+        }
+      } else {
+        const cleaned = trimmed.replace(/^cookie\s*:\s*/i, '').replace(/[\r\n]+/g, '; ');
+        for (const part of cleaned.split(';')) {
+          const idx = part.indexOf('=');
+          if (idx <= 0) continue;
+          const k = part.slice(0, idx).trim();
+          const v = part.slice(idx + 1).trim();
+          if (k && v) pairs.set(k, v);
+        }
+      }
+      if (!pairs.get('SAPISID') && !pairs.get('__Secure-3PAPISID') && !pairs.get('__Secure-1PAPISID')) {
+        return undefined;
+      }
+      return Array.from(pairs.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join('; ');
+    };
+
+    let effectiveCookie = parseYtdlCookie(cookie);
+
     for (let attempt = 0; attempt < clientProfiles.length; attempt++) {
       const ua = REAL_BROWSER_USER_AGENTS[attempt % REAL_BROWSER_USER_AGENTS.length];
       try {
         const ytdl = new YtdlCtor({
           fetch: createPatchedFetch(ua),
           timeoutMs: 22000,
-          ...(cookie ? { cookie } : {}),
+          ...(effectiveCookie ? { cookie: effectiveCookie } : {}),
           ...(clientProfiles[attempt] ? { clients: clientProfiles[attempt] } : {}),
         });
         const candidate = await ytdl.getInfo(canonicalUrl);
@@ -222,8 +260,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
       } catch (err) {
         lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err || '');
+        if (/sapisid|signed out|cookie/i.test(msg) && effectiveCookie) {
+          effectiveCookie = undefined;
+          attempt -= 1;
+          continue;
+        }
         const code = String((err as { code?: unknown })?.code || '').toUpperCase();
-        if (code === 'NOT_FOUND' || code === 'PRIVATE' || code === 'AGE_RESTRICTED') {
+        if (code === 'PRIVATE' || code === 'AGE_RESTRICTED') {
           break;
         }
       }

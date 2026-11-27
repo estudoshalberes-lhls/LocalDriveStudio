@@ -144,7 +144,44 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   let metadataProvider = 'ytdl-core (Serverless)';
   let notFound = false;
 
+function normalizeCookieForYtdl(rawCookie?: string): string | undefined {
+  const trimmed = (rawCookie || '').trim();
+  if (!trimmed) return undefined;
+  const pairs = new Map<string, string>();
+  const isNetscape =
+    trimmed.includes('\t') &&
+    trimmed.split(/\r?\n/).some((l) => !l.startsWith('#') && l.split('\t').length >= 7);
+  if (isNetscape) {
+    for (const rawLine of trimmed.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const cols = line.split('\t');
+      if (cols.length < 7) continue;
+      const domain = cols[0].toLowerCase();
+      if (cols[5].trim() && cols[6].trim() && (domain.includes('youtube.com') || domain.includes('google.com'))) {
+        pairs.set(cols[5].trim(), cols[6].trim());
+      }
+    }
+  } else {
+    const cleaned = trimmed.replace(/^cookie\s*:\s*/i, '').replace(/[\r\n]+/g, '; ');
+    for (const part of cleaned.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      if (k && v) pairs.set(k, v);
+    }
+  }
+  if (!pairs.get('SAPISID') && !pairs.get('__Secure-3PAPISID') && !pairs.get('__Secure-1PAPISID')) {
+    return undefined;
+  }
+  return Array.from(pairs.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+}
+
   // 1. Primary @distube/ytdl-core unless user explicitly selected invidious
+  const safeYtdlCookie = normalizeCookieForYtdl(cookie);
   if (strategy !== 'invidious') {
     try {
       const mod = await import('@distube/ytdl-core');
@@ -153,7 +190,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const ytdl = new YtdlCtor({
           fetch: createPatchedFetch(ua),
           timeoutMs: 18000,
-          ...(cookie ? { cookie } : {}),
+          ...(safeYtdlCookie ? { cookie: safeYtdlCookie } : {}),
         });
         const info = await ytdl.getInfo(canonicalUrl);
         if (info?.videoDetails?.title) {
