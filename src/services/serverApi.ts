@@ -495,6 +495,8 @@ export async function runVideoToolOnServer({
   return { blob, fileName: outName, mimeType };
 }
 
+export type YouTubeMetadataStrategy = 'auto' | 'ytdl-core' | 'invidious' | 'yt-dlp';
+
 export interface YouTubeVideoInfo {
   videoId: string;
   canonicalUrl: string;
@@ -503,6 +505,9 @@ export interface YouTubeVideoInfo {
   thumbnailUrl: string;
   durationSeconds: number;
   suggestedFileName: string;
+  metadataSource?: 'ytdl-core' | 'invidious' | 'yt-dlp' | 'ytdl-discovery' | 'oembed';
+  metadataProvider?: string;
+  diagnostics?: string[];
 }
 
 export class YouTubeApiError extends Error {
@@ -514,7 +519,11 @@ export class YouTubeApiError extends Error {
     message: string,
     options: { status?: number; errorCode?: string; diagnostics?: string[] } = {}
   ) {
-    super(message);
+    super(
+      typeof message === 'string' && message.trim() && message !== '[object Object]'
+        ? message
+        : 'Erro inesperado na comunicação com o servidor do YouTube.'
+    );
     this.name = 'YouTubeApiError';
     this.status = options.status ?? 500;
     this.errorCode = options.errorCode;
@@ -522,10 +531,47 @@ export class YouTubeApiError extends Error {
   }
 }
 
+function extractApiErrorMessage(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const obj = payload as Record<string, unknown>;
+
+  const unwrap = (val: unknown): string | undefined => {
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      return trimmed && trimmed !== '[object Object]' ? trimmed : undefined;
+    }
+    if (val && typeof val === 'object') {
+      const nested = val as Record<string, unknown>;
+      const nestedMsg =
+        unwrap(nested.message) ||
+        unwrap(nested.error) ||
+        unwrap(nested.detail) ||
+        unwrap(nested.status);
+      if (nestedMsg) {
+        const nestedCode =
+          typeof nested.code === 'string' || typeof nested.code === 'number'
+            ? ` (${nested.code})`
+            : '';
+        return `${nestedMsg}${nestedCode}`;
+      }
+      try {
+        const serialized = JSON.stringify(val);
+        if (serialized && serialized !== '{}') return serialized.slice(0, 240);
+      } catch {
+        // ignore circular JSON
+      }
+    }
+    return undefined;
+  };
+
+  return unwrap(obj.error) || unwrap(obj.message) || unwrap(obj.detail);
+}
+
 export async function fetchYouTubeVideoInfo(
   url: string,
   signal?: AbortSignal,
-  cookie?: string
+  cookie?: string,
+  metadataStrategy: YouTubeMetadataStrategy = 'auto'
 ): Promise<YouTubeVideoInfo> {
   let res: Response;
   try {
@@ -536,7 +582,11 @@ export async function fetchYouTubeVideoInfo(
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify({ url, ...(cookie ? { cookie } : {}) }),
+      body: JSON.stringify({
+        url,
+        metadataStrategy,
+        ...(cookie ? { cookie } : {}),
+      }),
       signal,
     });
   } catch (err) {
@@ -549,20 +599,26 @@ export async function fetchYouTubeVideoInfo(
 
   if (!res.ok) {
     const rawText = await res.text().catch(() => '');
-    let payload: { error?: string; errorCode?: string; diagnostics?: string[] } = {};
+    let payload: Record<string, unknown> = {};
     try {
-      if (rawText) payload = JSON.parse(rawText) as typeof payload;
+      if (rawText) payload = JSON.parse(rawText) as Record<string, unknown>;
     } catch {
       // Non-JSON response (e.g., intermediary proxy or stale cache 404)
     }
+    const parsedMessage = extractApiErrorMessage(payload);
+    const parsedCode =
+      typeof payload.errorCode === 'string' ? payload.errorCode : undefined;
+    const parsedDiagnostics = Array.isArray(payload.diagnostics)
+      ? payload.diagnostics.filter((d): d is string => typeof d === 'string')
+      : undefined;
     const fallbackMessage =
       res.status === 404
         ? 'Rota do servidor indisponível (HTTP 404). Recarregue a página e tente novamente.'
         : `Erro HTTP ${res.status} ao consultar vídeo do YouTube.`;
-    throw new YouTubeApiError(payload.error || fallbackMessage, {
+    throw new YouTubeApiError(parsedMessage || fallbackMessage, {
       status: res.status,
-      errorCode: payload.errorCode || (res.status === 404 ? 'ROUTE_NOT_FOUND' : undefined),
-      diagnostics: payload.diagnostics,
+      errorCode: parsedCode || (res.status === 404 ? 'ROUTE_NOT_FOUND' : undefined),
+      diagnostics: parsedDiagnostics,
     });
   }
 
@@ -631,20 +687,26 @@ export async function downloadYouTubeMediaOnServer({
 
   if (!res.ok) {
     const rawText = await res.text().catch(() => '');
-    let payload: { error?: string; errorCode?: string; diagnostics?: string[] } = {};
+    let payload: Record<string, unknown> = {};
     try {
-      if (rawText) payload = JSON.parse(rawText) as typeof payload;
+      if (rawText) payload = JSON.parse(rawText) as Record<string, unknown>;
     } catch {
       // Non-JSON error response from proxy/host
     }
+    const parsedMessage = extractApiErrorMessage(payload);
+    const parsedCode =
+      typeof payload.errorCode === 'string' ? payload.errorCode : undefined;
+    const parsedDiagnostics = Array.isArray(payload.diagnostics)
+      ? payload.diagnostics.filter((d): d is string => typeof d === 'string')
+      : undefined;
     const fallbackMessage =
       res.status === 404
         ? 'O endpoint de download não respondeu (HTTP 404). Atualize a página (Ctrl+F5) para sincronizar com o servidor.'
         : `Erro HTTP ${res.status} ao baixar e converter vídeo do YouTube.`;
-    throw new YouTubeApiError(payload.error || fallbackMessage, {
+    throw new YouTubeApiError(parsedMessage || fallbackMessage, {
       status: res.status,
-      errorCode: payload.errorCode || (res.status === 404 ? 'ROUTE_NOT_FOUND' : undefined),
-      diagnostics: payload.diagnostics,
+      errorCode: parsedCode || (res.status === 404 ? 'ROUTE_NOT_FOUND' : undefined),
+      diagnostics: parsedDiagnostics,
     });
   }
 

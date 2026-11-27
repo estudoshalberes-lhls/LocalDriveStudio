@@ -2133,6 +2133,33 @@ async function createApp() {
   const sleepMs = (ms: number) =>
     new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+  function formatUnknownError(err: unknown, fallback = 'Erro desconhecido'): string {
+    if (err instanceof Error) {
+      const m = err.message?.trim();
+      if (m && m !== '[object Object]') return m;
+    }
+    if (typeof err === 'string') {
+      const trimmed = err.trim();
+      if (trimmed && trimmed !== '[object Object]') return trimmed;
+    }
+    if (err && typeof err === 'object') {
+      const obj = err as Record<string, unknown>;
+      if (typeof obj.message === 'string' && obj.message.trim() && obj.message !== '[object Object]') {
+        return obj.message.trim();
+      }
+      if (typeof obj.error === 'string' && obj.error.trim() && obj.error !== '[object Object]') {
+        return obj.error.trim();
+      }
+      try {
+        const serialized = JSON.stringify(err);
+        if (serialized && serialized !== '{}') return serialized.slice(0, 240);
+      } catch {
+        // ignore circular JSON
+      }
+    }
+    return fallback;
+  }
+
   function resolveYouTubeUserAgent(req: Request): UserAgentAudit {
     const rawUa = String(req.headers['user-agent'] || '').trim();
     const botLikePattern =
@@ -2553,7 +2580,7 @@ async function createApp() {
       } catch (err) {
         lastErr = err;
         const errCode = (err as { code?: string })?.code || 'UNKNOWN';
-        const errMsg = err instanceof Error ? err.message : String(err);
+        const errMsg = formatUnknownError(err);
         const retryable = isRetryableYtdlError(err);
 
         log(
@@ -2653,6 +2680,393 @@ async function createApp() {
     }
 
     return { found: false };
+  }
+
+  // Cached public Invidious HTTPS instances discovered from api.invidious.io
+  let cachedInvidiousOrigins: { origins: string[]; fetchedAt: number } | null = null;
+
+  function isSafePublicHttpsOrigin(rawUri: string): string | null {
+    try {
+      const parsed = new URL(rawUri);
+      if (parsed.protocol !== 'https:') return null;
+      const host = parsed.hostname.toLowerCase();
+      if (
+        !host ||
+        host === 'localhost' ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
+        host.includes(':')
+      ) {
+        return null;
+      }
+      return parsed.origin;
+    } catch {
+      return null;
+    }
+  }
+
+  async function getPublicInvidiousOrigins(): Promise<string[]> {
+    const now = Date.now();
+    if (cachedInvidiousOrigins && now - cachedInvidiousOrigins.fetchedAt < 30 * 60 * 1000) {
+      return cachedInvidiousOrigins.origins;
+    }
+
+    const fallbackOrigins = [
+      'https://yt.chocolatemoo53.com',
+      'https://inv.nadeko.net',
+      'https://invidious.nerdvpn.de',
+    ];
+
+    try {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 3500);
+      try {
+        const res = await fetch('https://api.invidious.io/instances.json?sort_by=api,health', {
+          signal: ac.signal,
+          headers: { 'User-Agent': DEFAULT_BROWSER_USER_AGENT, Accept: 'application/json' },
+        });
+        if (res.ok) {
+          const rows = (await res.json()) as unknown;
+          if (Array.isArray(rows)) {
+            const discovered: string[] = [];
+            for (const row of rows) {
+              if (!Array.isArray(row) || row.length < 2) continue;
+              const info = row[1] as { api?: boolean; type?: string; uri?: string } | null;
+              if (info?.api === true && info?.type === 'https' && typeof info.uri === 'string') {
+                const safe = isSafePublicHttpsOrigin(info.uri);
+                if (safe && !discovered.includes(safe)) {
+                  discovered.push(safe);
+                }
+              }
+              if (discovered.length >= 4) break;
+            }
+            if (discovered.length > 0) {
+              const merged = Array.from(new Set([...discovered, ...fallbackOrigins])).slice(0, 5);
+              cachedInvidiousOrigins = { origins: merged, fetchedAt: now };
+              return merged;
+            }
+          }
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      // Use curated fallback list if directory lookup fails
+    }
+
+    cachedInvidiousOrigins = { origins: fallbackOrigins, fetchedAt: now };
+    return fallbackOrigins;
+  }
+
+  interface AlternativeMetadataResult {
+    found: boolean;
+    notFoundConfirmed?: boolean;
+    title?: string;
+    author?: string;
+    durationSeconds?: number;
+    thumbnailUrl?: string;
+    metadataSource?: 'invidious' | 'yt-dlp';
+    metadataProvider?: string;
+  }
+
+  /**
+   * Alternative public API metadata retrieval (Piped / Invidious / Noembed)
+   * to bypass YouTube's internal InnerTube/ytdl-core bot protection.
+   */
+  async function fetchPublicApiMetadata(params: {
+    videoId: string;
+    canonicalUrl: string;
+    userAgent: string;
+    log: (level: 'info' | 'warn' | 'error', stage: string, msg: string) => void;
+  }): Promise<AlternativeMetadataResult> {
+    const { videoId, canonicalUrl, userAgent, log } = params;
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+      return { found: false };
+    }
+
+    const fetchJsonWithTimeout = async (url: string, timeoutMs = 4500) => {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), timeoutMs);
+      try {
+        const res = await fetch(url, {
+          signal: ac.signal,
+          headers: {
+            'User-Agent': userAgent,
+            Accept: 'application/json',
+          },
+        });
+        const text = await res.text().catch(() => '');
+        let json: Record<string, unknown> | null = null;
+        try {
+          if (text) json = JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          json = null;
+        }
+        return { ok: res.ok, status: res.status, json };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const invidiousOrigins = await getPublicInvidiousOrigins();
+    const pipedOrigins = [
+      'https://api.piped.private.coffee',
+      'https://pipedapi.kavin.rocks',
+    ];
+
+    type CandidateTask = {
+      label: string;
+      kind: 'piped' | 'invidious';
+      url: string;
+    };
+
+    const candidates: CandidateTask[] = [
+      ...pipedOrigins.map((origin) => ({
+        label: `Piped (${new URL(origin).hostname})`,
+        kind: 'piped' as const,
+        url: `${origin}/streams/${videoId}`,
+      })),
+      ...invidiousOrigins.slice(0, 3).map((origin) => ({
+        label: `Invidious (${new URL(origin).hostname})`,
+        kind: 'invidious' as const,
+        url: `${origin}/api/v1/videos/${videoId}?fields=title,author,lengthSeconds,videoThumbnails`,
+      })),
+    ];
+
+    let sawExplicitNotFound = false;
+
+    const tryCandidate = async (cand: CandidateTask): Promise<AlternativeMetadataResult> => {
+      const resp = await fetchJsonWithTimeout(cand.url, 4500);
+      if (resp.status === 404) {
+        const errText = String(resp.json?.error || resp.json?.message || '').toLowerCase();
+        if (errText.includes('unavailable') || errText.includes('not found') || errText.includes('private')) {
+          sawExplicitNotFound = true;
+        }
+        throw new Error(`${cand.label} HTTP 404`);
+      }
+      if (!resp.ok || !resp.json) {
+        throw new Error(`${cand.label} HTTP ${resp.status}`);
+      }
+
+      if (cand.kind === 'piped') {
+        const title = typeof resp.json.title === 'string' ? resp.json.title.trim() : '';
+        if (!title) throw new Error(`${cand.label} sem título`);
+        const author =
+          typeof resp.json.uploader === 'string' && resp.json.uploader.trim()
+            ? resp.json.uploader.trim()
+            : undefined;
+        const dur = Number(resp.json.duration || 0);
+        const thumb =
+          typeof resp.json.thumbnailUrl === 'string' && resp.json.thumbnailUrl.startsWith('https://')
+            ? resp.json.thumbnailUrl
+            : undefined;
+        return {
+          found: true,
+          title,
+          author,
+          durationSeconds: Number.isFinite(dur) && dur > 0 ? Math.round(dur) : undefined,
+          thumbnailUrl: thumb,
+          metadataSource: 'invidious',
+          metadataProvider: cand.label,
+        };
+      }
+
+      // Invidious API v1 response
+      const title = typeof resp.json.title === 'string' ? resp.json.title.trim() : '';
+      if (!title) throw new Error(`${cand.label} sem título`);
+      const author =
+        typeof resp.json.author === 'string' && resp.json.author.trim()
+          ? resp.json.author.trim()
+          : undefined;
+      const dur = Number(resp.json.lengthSeconds || 0);
+      let thumb: string | undefined;
+      if (Array.isArray(resp.json.videoThumbnails) && resp.json.videoThumbnails.length > 0) {
+        const firstThumb = resp.json.videoThumbnails[0] as { url?: string } | undefined;
+        if (typeof firstThumb?.url === 'string' && firstThumb.url.startsWith('https://')) {
+          thumb = firstThumb.url;
+        }
+      }
+      return {
+        found: true,
+        title,
+        author,
+        durationSeconds: Number.isFinite(dur) && dur > 0 ? Math.round(dur) : undefined,
+        thumbnailUrl: thumb,
+        metadataSource: 'invidious',
+        metadataProvider: cand.label,
+      };
+    };
+
+    try {
+      const winner = await Promise.any(candidates.map((c) => tryCandidate(c)));
+      log(
+        'info',
+        'PublicAPI',
+        `Metadados alternativos obtidos via ${winner.metadataProvider} ("${winner.title}", ${winner.durationSeconds || 0}s).`
+      );
+      return winner;
+    } catch (aggErr) {
+      const reasons =
+        aggErr instanceof AggregateError
+          ? aggErr.errors.map((e) => formatUnknownError(e)).slice(0, 4).join('; ')
+          : formatUnknownError(aggErr);
+      log('warn', 'PublicAPI', `Instâncias Invidious/Piped indisponíveis: ${reasons}`);
+    }
+
+    // Secondary lightweight public API fallback: noembed.com (public oEmbed aggregator)
+    try {
+      const noembedResp = await fetchJsonWithTimeout(
+        `https://noembed.com/embed?url=${encodeURIComponent(canonicalUrl)}`,
+        4000
+      );
+      if (
+        noembedResp.ok &&
+        noembedResp.json &&
+        !noembedResp.json.error &&
+        typeof noembedResp.json.title === 'string' &&
+        noembedResp.json.title.trim()
+      ) {
+        const title = noembedResp.json.title.trim();
+        const author =
+          typeof noembedResp.json.author_name === 'string' && noembedResp.json.author_name.trim()
+            ? noembedResp.json.author_name.trim()
+            : undefined;
+        const thumb =
+          typeof noembedResp.json.thumbnail_url === 'string' &&
+          noembedResp.json.thumbnail_url.startsWith('https://')
+            ? noembedResp.json.thumbnail_url
+            : undefined;
+        log('info', 'PublicAPI', `Metadados obtidos via Noembed API ("${title}").`);
+        return {
+          found: true,
+          title,
+          author,
+          thumbnailUrl: thumb,
+          metadataSource: 'invidious',
+          metadataProvider: 'Noembed Public API',
+        };
+      }
+      if (noembedResp.json?.error) {
+        log('warn', 'PublicAPI', `Noembed retornou: ${String(noembedResp.json.error)}`);
+      }
+    } catch (neErr) {
+      log('warn', 'PublicAPI', `Falha no Noembed API: ${formatUnknownError(neErr)}`);
+    }
+
+    return { found: false, notFoundConfirmed: sawExplicitNotFound };
+  }
+
+  /**
+   * Optional secondary backend command: yt-dlp --dump-single-json
+   * Uses execFile with strict argument array (no shell) and validated canonical URL.
+   */
+  async function fetchYtDlpMetadata(params: {
+    videoId: string;
+    canonicalUrl: string;
+    cookie?: string;
+    userAgent: string;
+    jobId: string;
+    log: (level: 'info' | 'warn' | 'error', stage: string, msg: string) => void;
+  }): Promise<AlternativeMetadataResult> {
+    const { videoId, canonicalUrl, cookie, userAgent, jobId, log } = params;
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
+      return { found: false };
+    }
+
+    const ytDlpBin = await ensureYtDlpBinary();
+    if (!ytDlpBin) {
+      log('warn', 'YtDlpInfo', 'Binário yt-dlp indisponível para extração secundária de metadados.');
+      return { found: false };
+    }
+
+    let cookieFilePath: string | null = null;
+    try {
+      const extraCookieArgs: string[] = [];
+      if (cookie && cookie.includes('\t')) {
+        cookieFilePath = path.join(UPLOAD_TMP_ROOT, `yt_info_cookies_${jobId}.txt`);
+        await fs.writeFile(cookieFilePath, cookie, 'utf8');
+        extraCookieArgs.push('--cookies', cookieFilePath);
+      } else if (cookie) {
+        const sanitizedCookie = cookie.replace(/[\r\n]+/g, ' ').trim();
+        if (sanitizedCookie) {
+          extraCookieArgs.push('--add-header', `Cookie:${sanitizedCookie}`);
+        }
+      }
+
+      const args = [
+        '--dump-single-json',
+        '--no-download',
+        '--no-playlist',
+        '--no-warnings',
+        '--js-runtimes',
+        'node',
+        '--user-agent',
+        userAgent.replace(/[\r\n]+/g, ' ').trim() || DEFAULT_BROWSER_USER_AGENT,
+        '--extractor-args',
+        'youtube:player_client=web_music,mweb,tv,web_embedded',
+        ...extraCookieArgs,
+        '--',
+        canonicalUrl,
+      ];
+
+      log('info', 'YtDlpInfo', 'Executando comando secundário yt-dlp --dump-single-json...');
+      const run = await execFileCapture(ytDlpBin, args, {
+        timeout: 22000,
+        maxBuffer: 12 * 1024 * 1024,
+      });
+
+      if (run.exitCode === 0 && run.stdout.trim()) {
+        const parsed = JSON.parse(run.stdout.trim()) as {
+          title?: string;
+          uploader?: string;
+          channel?: string;
+          artist?: string;
+          duration?: number;
+          thumbnail?: string;
+        };
+        const title = typeof parsed.title === 'string' ? parsed.title.trim() : '';
+        if (title) {
+          const author = parsed.uploader || parsed.channel || parsed.artist || undefined;
+          const dur = Number(parsed.duration || 0);
+          const thumb =
+            typeof parsed.thumbnail === 'string' && parsed.thumbnail.startsWith('https://')
+              ? parsed.thumbnail
+              : undefined;
+          log(
+            'info',
+            'YtDlpInfo',
+            `Metadados extraídos via yt-dlp ("${title}", ${Number.isFinite(dur) ? Math.round(dur) : 0}s).`
+          );
+          return {
+            found: true,
+            title,
+            author,
+            durationSeconds: Number.isFinite(dur) && dur > 0 ? Math.round(dur) : undefined,
+            thumbnailUrl: thumb,
+            metadataSource: 'yt-dlp',
+            metadataProvider: 'yt-dlp CLI (--dump-single-json)',
+          };
+        }
+      }
+
+      const stderrTail =
+        run.stderr
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(-1)[0] || `exit code ${run.exitCode}`;
+      log('warn', 'YtDlpInfo', `yt-dlp secundário falhou: ${stderrTail}`);
+      const isNotFound = /video unavailable|private video|removed/i.test(stderrTail);
+      return { found: false, notFoundConfirmed: isNotFound };
+    } catch (err) {
+      log('warn', 'YtDlpInfo', `Erro ao executar yt-dlp secundário: ${formatUnknownError(err)}`);
+      return { found: false };
+    } finally {
+      if (cookieFilePath) {
+        await fs.rm(cookieFilePath, { force: true }).catch(() => {});
+      }
+    }
   }
 
   function extractYouTubeVideoId(rawUrl: string): string | null {
@@ -3023,6 +3437,12 @@ async function createApp() {
 
     const rawUrl = String(req.body?.url || '').trim();
     const cookie = typeof req.body?.cookie === 'string' ? req.body.cookie.trim() : undefined;
+    const rawStrategy = String(req.body?.metadataStrategy || 'auto').toLowerCase().trim();
+    const metadataStrategy: 'auto' | 'ytdl-core' | 'invidious' | 'yt-dlp' =
+      rawStrategy === 'invidious' || rawStrategy === 'yt-dlp' || rawStrategy === 'ytdl-core'
+        ? rawStrategy
+        : 'auto';
+
     const videoId = extractYouTubeVideoId(rawUrl);
     if (!videoId) {
       log('warn', 'Validation', `URL inválida recebida: "${rawUrl.slice(0, 120)}"`);
@@ -3035,6 +3455,8 @@ async function createApp() {
       return;
     }
 
+    log('info', 'Strategy', `Estratégia de metadados solicitada: ${metadataStrategy}`);
+
     const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
     let title = `YouTube_${videoId}`;
     let author = 'YouTube';
@@ -3043,95 +3465,216 @@ async function createApp() {
     let ytdlNotFound = false;
     let foundMetadata = false;
     let oembedStatus: number | null = null;
+    let metadataSource: 'ytdl-core' | 'invidious' | 'yt-dlp' | 'ytdl-discovery' | 'oembed' =
+      'ytdl-core';
+    let metadataProvider = 'ytdl-core (Primário)';
+    let lastErrorCode = '';
+    let lastErrorDetail = '';
 
-    // 1. Primary metadata extraction via @distube/ytdl-core with real User-Agent & retry mechanism
-    try {
-      const { info, attempts } = await fetchYtdlInfoWithRetry({
-        canonicalUrl,
-        cookie,
-        primaryUserAgent: uaAudit.effective,
-        maxAttempts: 2,
-        log,
-      });
+    const applyAlternative = (alt: AlternativeMetadataResult) => {
+      if (!alt.found) return false;
       foundMetadata = true;
       ytdlNotFound = false;
-      if (info.videoDetails.title) title = info.videoDetails.title;
-      if (info.videoDetails.author?.name) author = info.videoDetails.author.name;
-      const len = Number(info.videoDetails.lengthSeconds || 0);
-      if (Number.isFinite(len) && len > 0) durationSeconds = Math.round(len);
-      const thumbs = info.videoDetails.thumbnails;
-      if (Array.isArray(thumbs) && thumbs.length > 0) {
-        thumbnailUrl = thumbs[thumbs.length - 1]?.url || thumbnailUrl;
-      }
-      log(
-        'info',
-        'YtdlInfo',
-        `Metadados completos extraídos via ytdl-core na tentativa ${attempts} (${durationSeconds}s, ${info.formats.length} formatos).`
-      );
-    } catch (err) {
-      const errCode = (err as { code?: string })?.code || 'UNKNOWN';
-      const errMsg = err instanceof Error ? err.message : String(err);
-      if (errCode === 'NOT_FOUND') {
-        ytdlNotFound = true;
-      }
-      log('warn', 'YtdlInfo', `ytdl-core getInfo esgotou tentativas (${errCode}): ${errMsg}`);
+      if (alt.title) title = alt.title;
+      if (alt.author) author = alt.author;
+      if (alt.durationSeconds) durationSeconds = alt.durationSeconds;
+      if (alt.thumbnailUrl) thumbnailUrl = alt.thumbnailUrl;
+      if (alt.metadataSource) metadataSource = alt.metadataSource;
+      if (alt.metadataProvider) metadataProvider = alt.metadataProvider;
+      return true;
+    };
 
-      // 2. Secondary ytdl-core discovery lookup (ytdl.getSong + ytdl.search) for metadata resilience
-      const disc = await fetchYtdlDiscoveryMetadata({
+    const runYtdlPrimary = async () => {
+      try {
+        const { info, attempts } = await fetchYtdlInfoWithRetry({
+          canonicalUrl,
+          cookie,
+          primaryUserAgent: uaAudit.effective,
+          maxAttempts: 2,
+          log,
+        });
+        foundMetadata = true;
+        ytdlNotFound = false;
+        metadataSource = 'ytdl-core';
+        metadataProvider = `ytdl-core (${info.client || 'default'}, tentativa ${attempts})`;
+        if (info.videoDetails.title) title = info.videoDetails.title;
+        if (info.videoDetails.author?.name) author = info.videoDetails.author.name;
+        const len = Number(info.videoDetails.lengthSeconds || 0);
+        if (Number.isFinite(len) && len > 0) durationSeconds = Math.round(len);
+        const thumbs = info.videoDetails.thumbnails;
+        if (Array.isArray(thumbs) && thumbs.length > 0) {
+          thumbnailUrl = thumbs[thumbs.length - 1]?.url || thumbnailUrl;
+        }
+        log(
+          'info',
+          'YtdlInfo',
+          `Metadados completos extraídos via ytdl-core na tentativa ${attempts} (${durationSeconds}s, ${info.formats.length} formatos).`
+        );
+      } catch (err) {
+        const errCode = (err as { code?: string })?.code || 'UNKNOWN';
+        const errMsg = formatUnknownError(err);
+        lastErrorCode = errCode;
+        lastErrorDetail = errMsg;
+        if (errCode === 'NOT_FOUND') {
+          ytdlNotFound = true;
+        }
+        log('warn', 'YtdlInfo', `ytdl-core getInfo esgotou tentativas (${errCode}): ${errMsg}`);
+      }
+    };
+
+    const runOembedSupplement = async () => {
+      try {
+        const oembedRes = await fetch(
+          `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`,
+          {
+            headers: {
+              'User-Agent': uaAudit.effective,
+              'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+            },
+          }
+        );
+        oembedStatus = oembedRes.status;
+        log('info', 'oEmbedFallback', `HTTP ${oembedRes.status} para vídeo ${videoId}`);
+        if (oembedRes.ok) {
+          const data = (await oembedRes.json()) as {
+            title?: string;
+            author_name?: string;
+            thumbnail_url?: string;
+          };
+          if (data.title) {
+            title = data.title;
+            foundMetadata = true;
+            ytdlNotFound = false;
+            metadataSource = 'oembed';
+            metadataProvider = 'YouTube oEmbed';
+          }
+          if (data.author_name && author === 'YouTube') author = data.author_name;
+          if (data.thumbnail_url) thumbnailUrl = data.thumbnail_url;
+        }
+      } catch (oembedErr) {
+        log(
+          'warn',
+          'oEmbedFallback',
+          `Falha de rede no oEmbed: ${formatUnknownError(oembedErr)}`
+        );
+      }
+    };
+
+    if (metadataStrategy === 'invidious') {
+      // Explicit Invidious / Piped public API bypass mode
+      const pubRes = await fetchPublicApiMetadata({
+        videoId,
+        canonicalUrl,
+        userAgent: uaAudit.effective,
+        log,
+      });
+      if (!applyAlternative(pubRes)) {
+        if (pubRes.notFoundConfirmed) ytdlNotFound = true;
+        const ytDlpRes = await fetchYtDlpMetadata({
+          videoId,
+          canonicalUrl,
+          cookie,
+          userAgent: uaAudit.effective,
+          jobId: infoJobId,
+          log,
+        });
+        if (!applyAlternative(ytDlpRes)) {
+          await runOembedSupplement();
+        }
+      }
+    } else if (metadataStrategy === 'yt-dlp') {
+      // Explicit optional secondary yt-dlp command mode
+      const ytDlpRes = await fetchYtDlpMetadata({
         videoId,
         canonicalUrl,
         cookie,
         userAgent: uaAudit.effective,
+        jobId: infoJobId,
         log,
       });
-      if (disc.found) {
-        foundMetadata = true;
-        ytdlNotFound = false;
-        if (disc.title) title = disc.title;
-        if (disc.author) author = disc.author;
-        if (disc.durationSeconds) durationSeconds = disc.durationSeconds;
-        if (disc.thumbnailUrl) thumbnailUrl = disc.thumbnailUrl;
+      if (!applyAlternative(ytDlpRes)) {
+        if (ytDlpRes.notFoundConfirmed) ytdlNotFound = true;
+        const pubRes = await fetchPublicApiMetadata({
+          videoId,
+          canonicalUrl,
+          userAgent: uaAudit.effective,
+          log,
+        });
+        if (!applyAlternative(pubRes)) {
+          await runOembedSupplement();
+        }
+      }
+    } else if (metadataStrategy === 'ytdl-core') {
+      // Strict primary ytdl-core only (for diagnostic comparison)
+      await runYtdlPrimary();
+      if (!foundMetadata) {
+        const classified = classifyYouTubeError({
+          code: lastErrorCode,
+          detail: lastErrorDetail,
+          confirmedNotFound: ytdlNotFound,
+        });
+        res.status(classified.httpStatus).json({
+          error: classified.friendlyMessage,
+          errorCode: classified.errorCode,
+          diagnostics,
+        });
+        return;
+      }
+    } else {
+      // Default 'auto': Primary ytdl-core -> Public Invidious/Piped API -> yt-dlp CLI -> ytdl discovery -> oEmbed
+      await runYtdlPrimary();
+
+      if (!foundMetadata && !ytdlNotFound) {
+        // Bypass YouTube internal bot protection via Invidious / Piped public API first
+        const pubRes = await fetchPublicApiMetadata({
+          videoId,
+          canonicalUrl,
+          userAgent: uaAudit.effective,
+          log,
+        });
+        applyAlternative(pubRes);
       }
 
-      // 3. Final metadata supplement via YouTube oEmbed (also confirms genuine 404 vs BOT_CHECK)
-      if (!foundMetadata || title === `YouTube_${videoId}`) {
-        try {
-          const oembedRes = await fetch(
-            `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`,
-            {
-              headers: {
-                'User-Agent': uaAudit.effective,
-                'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
-              },
-            }
-          );
-          oembedStatus = oembedRes.status;
-          log('info', 'oEmbedFallback', `HTTP ${oembedRes.status} para vídeo ${videoId}`);
-          if (oembedRes.ok) {
-            const data = (await oembedRes.json()) as {
-              title?: string;
-              author_name?: string;
-              thumbnail_url?: string;
-            };
-            if (data.title) {
-              title = data.title;
-              foundMetadata = true;
-              ytdlNotFound = false;
-            }
-            if (data.author_name && author === 'YouTube') author = data.author_name;
-            if (data.thumbnail_url) thumbnailUrl = data.thumbnail_url;
-          }
-        } catch (oembedErr) {
-          log(
-            'warn',
-            'oEmbedFallback',
-            `Falha de rede no oEmbed: ${oembedErr instanceof Error ? oembedErr.message : String(oembedErr)}`
-          );
+      if (!foundMetadata && !ytdlNotFound) {
+        // Optional secondary backend command: yt-dlp --dump-single-json
+        const ytDlpRes = await fetchYtDlpMetadata({
+          videoId,
+          canonicalUrl,
+          cookie,
+          userAgent: uaAudit.effective,
+          jobId: infoJobId,
+          log,
+        });
+        applyAlternative(ytDlpRes);
+      }
+
+      if (!foundMetadata && !ytdlNotFound) {
+        // Secondary ytdl-core discovery lookup (ytdl.getSong + ytdl.search)
+        const disc = await fetchYtdlDiscoveryMetadata({
+          videoId,
+          canonicalUrl,
+          cookie,
+          userAgent: uaAudit.effective,
+          log,
+        });
+        if (disc.found) {
+          foundMetadata = true;
+          ytdlNotFound = false;
+          metadataSource = 'ytdl-discovery';
+          metadataProvider = 'ytdl-core Discovery (Music/Search)';
+          if (disc.title) title = disc.title;
+          if (disc.author) author = disc.author;
+          if (disc.durationSeconds) durationSeconds = disc.durationSeconds;
+          if (disc.thumbnailUrl) thumbnailUrl = disc.thumbnailUrl;
         }
+      }
+
+      if (!foundMetadata || title === `YouTube_${videoId}`) {
+        await runOembedSupplement();
       }
     }
 
-    if (ytdlNotFound && !foundMetadata && (oembedStatus === 404 || oembedStatus === 400)) {
+    if (ytdlNotFound && !foundMetadata && (oembedStatus === 404 || oembedStatus === 400 || oembedStatus === null)) {
       res.status(404).json({
         error:
           'Vídeo não encontrado ou indisponível no YouTube (HTTP 404). Verifique se o link está correto ou se o vídeo foi removido.',
@@ -3156,6 +3699,9 @@ async function createApp() {
       thumbnailUrl,
       durationSeconds,
       suggestedFileName,
+      metadataSource,
+      metadataProvider,
+      diagnostics,
     });
   });
 
@@ -3421,7 +3967,7 @@ async function createApp() {
           }
         } catch (ytdlErr) {
           const code = (ytdlErr as { code?: string })?.code || 'UNKNOWN';
-          const msg = ytdlErr instanceof Error ? ytdlErr.message : String(ytdlErr);
+          const msg = formatUnknownError(ytdlErr);
           lastErrorCode = code;
           lastErrorDetail = msg;
           if (code === 'NOT_FOUND') {
@@ -3432,26 +3978,48 @@ async function createApp() {
           downloadedSeparateAudioPath = null;
         }
 
-        // Strategy 1b: Enrich title/duration via ytdl-core discovery (getSong + search) & oEmbed supplement
+        // Strategy 1b: Enrich title/duration via Public API (Invidious/Piped), ytdl-core discovery & oEmbed supplement
         if (!downloadedRawPath && isRetryableYtdlError({ code: lastErrorCode, message: lastErrorDetail })) {
-          const disc = await fetchYtdlDiscoveryMetadata({
+          const pubMeta = await fetchPublicApiMetadata({
             videoId,
             canonicalUrl,
-            cookie,
             userAgent: uaAudit.effective,
             log,
           });
-          if (disc.found) {
+          if (pubMeta.found) {
             ytdlNotFound = false;
-            if (disc.title) {
-              youtubeOriginalTitle = disc.title;
-              if (!customTitle) resolvedTitle = disc.title;
+            if (pubMeta.title) {
+              youtubeOriginalTitle = pubMeta.title;
+              if (!customTitle) resolvedTitle = pubMeta.title;
             }
-            if (disc.author && resolvedAuthor === 'YouTube') {
-              resolvedAuthor = disc.author;
+            if (pubMeta.author && resolvedAuthor === 'YouTube') {
+              resolvedAuthor = pubMeta.author;
             }
-            if (disc.durationSeconds && targetDurationSec === 0) {
-              targetDurationSec = disc.durationSeconds;
+            if (pubMeta.durationSeconds && targetDurationSec === 0) {
+              targetDurationSec = pubMeta.durationSeconds;
+            }
+          }
+
+          if (!youtubeOriginalTitle || targetDurationSec === 0) {
+            const disc = await fetchYtdlDiscoveryMetadata({
+              videoId,
+              canonicalUrl,
+              cookie,
+              userAgent: uaAudit.effective,
+              log,
+            });
+            if (disc.found) {
+              ytdlNotFound = false;
+              if (disc.title && !youtubeOriginalTitle) {
+                youtubeOriginalTitle = disc.title;
+                if (!customTitle) resolvedTitle = disc.title;
+              }
+              if (disc.author && resolvedAuthor === 'YouTube') {
+                resolvedAuthor = disc.author;
+              }
+              if (disc.durationSeconds && targetDurationSec === 0) {
+                targetDurationSec = disc.durationSeconds;
+              }
             }
           }
 
@@ -3868,7 +4436,7 @@ async function createApp() {
         );
         res.send(finalBuffer);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Falha desconhecida';
+        const msg = formatUnknownError(err, 'Falha desconhecida');
         const classified = classifyYouTubeError({
           code: lastErrorCode,
           detail: msg,

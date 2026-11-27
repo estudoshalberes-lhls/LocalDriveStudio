@@ -7,10 +7,13 @@ import {
   Download,
   Film,
   FolderOpen,
+  Globe,
   Loader2,
   Music,
   Scissors,
+  Server,
   Sparkles,
+  Terminal,
   Volume2,
   X,
 } from 'lucide-react';
@@ -18,9 +21,36 @@ import {
   downloadYouTubeMediaOnServer,
   fetchYouTubeVideoInfo,
   YouTubeApiError,
+  type YouTubeMetadataStrategy,
   type YouTubeVideoInfo,
 } from '../services/serverApi';
 import { formatBytes } from '../utils/fileHelpers';
+import {
+  preflightYouTubeOEmbedBeforeBackend,
+  YouTubeConnectivityDiagnostic,
+} from './YouTubeConnectivityDiagnostic';
+import { YouTubeDiagnostic } from './YouTubeDiagnostic';
+
+function toSafeErrorText(err: unknown, fallback: string): string {
+  if (err instanceof Error) {
+    const msg = err.message?.trim();
+    if (msg && msg !== '[object Object]') return msg;
+  }
+  if (typeof err === 'string') {
+    const trimmed = err.trim();
+    if (trimmed && trimmed !== '[object Object]') return trimmed;
+  }
+  if (err && typeof err === 'object') {
+    const obj = err as Record<string, unknown>;
+    if (typeof obj.message === 'string' && obj.message.trim() && obj.message !== '[object Object]') {
+      return obj.message.trim();
+    }
+    if (typeof obj.error === 'string' && obj.error.trim() && obj.error !== '[object Object]') {
+      return obj.error.trim();
+    }
+  }
+  return fallback;
+}
 
 interface YouTubeToMp3ModalProps {
   rootName: string | null;
@@ -96,6 +126,8 @@ export function YouTubeToMp3Modal({
     }
   });
 
+  const [metadataStrategy, setMetadataStrategy] =
+    useState<YouTubeMetadataStrategy>('auto');
   const [videoInfo, setVideoInfo] = useState<YouTubeVideoInfo | null>(null);
   const [loadingInfo, setLoadingInfo] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -120,66 +152,111 @@ export function YouTubeToMp3Modal({
     }
   };
 
-  const inspectUrl = useCallback(async (candidateUrl: string, currentCookie?: string) => {
-    const trimmed = candidateUrl.trim();
-    if (!trimmed) {
-      setVideoInfo(null);
+  const inspectUrl = useCallback(
+    async (
+      candidateUrl: string,
+      currentCookie?: string,
+      strategy: YouTubeMetadataStrategy = 'auto'
+    ) => {
+      const trimmed = candidateUrl.trim();
+      if (!trimmed) {
+        setVideoInfo(null);
+        setErrorMsg(null);
+        return;
+      }
+      const looksLikeYt =
+        trimmed.includes('youtube.com/') ||
+        trimmed.includes('youtu.be/') ||
+        trimmed.includes('youtube-nocookie.com/') ||
+        /^[a-zA-Z0-9_-]{11}$/.test(trimmed);
+      if (!looksLikeYt) {
+        return;
+      }
+
+      inspectAbortRef.current?.abort();
+      const ac = new AbortController();
+      inspectAbortRef.current = ac;
+
+      setLoadingInfo(true);
       setErrorMsg(null);
-      return;
-    }
-    const looksLikeYt =
-      trimmed.includes('youtube.com/') ||
-      trimmed.includes('youtu.be/') ||
-      trimmed.includes('youtube-nocookie.com/') ||
-      /^[a-zA-Z0-9_-]{11}$/.test(trimmed);
-    if (!looksLikeYt) {
-      return;
-    }
+      try {
+        // When using default auto strategy, run lightweight client-side oEmbed pre-flight
+        // before routing to backend. When user explicitly chooses Invidious or yt-dlp bypass,
+        // route directly to the requested alternative backend strategy.
+        if (strategy === 'auto') {
+          const preflight = await preflightYouTubeOEmbedBeforeBackend(
+            trimmed,
+            ac.signal
+          );
+          if (ac.signal.aborted) return;
 
-    inspectAbortRef.current?.abort();
-    const ac = new AbortController();
-    inspectAbortRef.current = ac;
-
-    setLoadingInfo(true);
-    setErrorMsg(null);
-    try {
-      const info = await fetchYouTubeVideoInfo(trimmed, ac.signal, currentCookie);
-      if (ac.signal.aborted) return;
-      setVideoInfo(info);
-      setCustomFileName(info.suggestedFileName);
-      if (info.durationSeconds > 0) {
-        setEndInput(formatDuration(info.durationSeconds));
-      }
-    } catch (err) {
-      if (ac.signal.aborted) return;
-      setVideoInfo(null);
-      if (err instanceof YouTubeApiError) {
-        setErrorMsg(err.message);
-        if (err.errorCode === 'BOT_CHECK' || err.errorCode === 'AGE_RESTRICTED') {
-          setShowAdvancedAuth(true);
+          if (!preflight.shouldRouteToBackend && preflight.blockingMessage) {
+            setVideoInfo(null);
+            setErrorMsg(preflight.blockingMessage);
+            return;
+          }
         }
-      } else {
-        setErrorMsg(
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível ler os dados deste link do YouTube.'
+
+        const info = await fetchYouTubeVideoInfo(
+          trimmed,
+          ac.signal,
+          currentCookie,
+          strategy
         );
+        if (ac.signal.aborted) return;
+        setVideoInfo(info);
+        setCustomFileName(info.suggestedFileName);
+        if (info.durationSeconds > 0) {
+          setEndInput(formatDuration(info.durationSeconds));
+        }
+      } catch (err) {
+        if (ac.signal.aborted) return;
+        setVideoInfo(null);
+        if (err instanceof YouTubeApiError) {
+          setErrorMsg(
+            toSafeErrorText(
+              err,
+              'Não foi possível ler os dados deste link do YouTube.'
+            )
+          );
+          if (err.errorCode === 'BOT_CHECK' || err.errorCode === 'AGE_RESTRICTED') {
+            setShowAdvancedAuth(true);
+          }
+        } else {
+          setErrorMsg(
+            toSafeErrorText(
+              err,
+              'Não foi possível ler os dados deste link do YouTube.'
+            )
+          );
+        }
+      } finally {
+        if (!ac.signal.aborted) {
+          setLoadingInfo(false);
+        }
       }
-    } finally {
-      if (!ac.signal.aborted) {
-        setLoadingInfo(false);
+    },
+    []
+  );
+
+  const handleSelectAlternativeStrategy = useCallback(
+    (nextStrategy: YouTubeMetadataStrategy) => {
+      setMetadataStrategy(nextStrategy);
+      if (url.trim()) {
+        void inspectUrl(url, ytCookie, nextStrategy);
       }
-    }
-  }, []);
+    },
+    [inspectUrl, url, ytCookie]
+  );
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       if (url.trim()) {
-        void inspectUrl(url, ytCookie);
+        void inspectUrl(url, ytCookie, metadataStrategy);
       }
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [inspectUrl, url, ytCookie]);
+  }, [inspectUrl, url, ytCookie, metadataStrategy]);
 
   useEffect(() => {
     return () => {
@@ -193,7 +270,7 @@ export function YouTubeToMp3Modal({
       const text = await navigator.clipboard.readText();
       if (text && text.trim()) {
         setUrl(text.trim());
-        void inspectUrl(text.trim(), ytCookie);
+        void inspectUrl(text.trim(), ytCookie, metadataStrategy);
       }
     } catch {
       setErrorMsg(
@@ -218,6 +295,17 @@ export function YouTubeToMp3Modal({
     setErrorMsg(null);
 
     try {
+      const preflight = await preflightYouTubeOEmbedBeforeBackend(
+        trimmedUrl,
+        ac.signal
+      );
+      if (ac.signal.aborted) return;
+
+      if (!preflight.shouldRouteToBackend && preflight.blockingMessage) {
+        setErrorMsg(preflight.blockingMessage);
+        return;
+      }
+
       const startSec = useTrim ? parseTimeInput(startInput) : 0;
       const endSec = useTrim ? parseTimeInput(endInput) : 0;
 
@@ -264,15 +352,21 @@ export function YouTubeToMp3Modal({
     } catch (err) {
       if (ac.signal.aborted) return;
       if (err instanceof YouTubeApiError) {
-        setErrorMsg(err.message);
+        setErrorMsg(
+          toSafeErrorText(
+            err,
+            'Falha ao baixar e converter vídeo do YouTube.'
+          )
+        );
         if (err.errorCode === 'BOT_CHECK' || err.errorCode === 'AGE_RESTRICTED') {
           setShowAdvancedAuth(true);
         }
       } else {
         setErrorMsg(
-          err instanceof Error
-            ? err.message
-            : 'Falha ao baixar e converter vídeo do YouTube.'
+          toSafeErrorText(
+            err,
+            'Falha ao baixar e converter vídeo do YouTube.'
+          )
         );
       }
     } finally {
@@ -383,13 +477,65 @@ export function YouTubeToMp3Modal({
                 <span>Colar link</span>
               </button>
             </div>
+            {/* Metadata Retrieval Source Selector (Primary ytdl-core + Invidious/Piped + yt-dlp secondary) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Método de extração de metadados:
+              </span>
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900">
+                {(
+                  [
+                    {
+                      id: 'auto',
+                      label: 'Auto (ytdl-core + Fallback)',
+                      icon: Server,
+                    },
+                    {
+                      id: 'invidious',
+                      label: 'Invidious / Piped API',
+                      icon: Globe,
+                    },
+                    {
+                      id: 'yt-dlp',
+                      label: 'yt-dlp (Secundário)',
+                      icon: Terminal,
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const Icon = opt.icon;
+                  const active = metadataStrategy === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={downloading || loadingInfo}
+                      onClick={() => handleSelectAlternativeStrategy(opt.id)}
+                      className={`h-7 px-2 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                        active
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      <Icon className="w-3 h-3" />
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
           {/* Loading Metadata Indicator */}
           {loadingInfo && (
             <div className="flex items-center gap-2.5 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 text-xs text-slate-600 dark:text-slate-300">
               <Loader2 className="w-4 h-4 animate-spin text-red-600" />
-              <span>Consultando informações do vídeo no YouTube...</span>
+              <span>
+                {metadataStrategy === 'invidious'
+                  ? 'Consultando metadados via API pública Invidious / Piped...'
+                  : metadataStrategy === 'yt-dlp'
+                    ? 'Executando comando secundário yt-dlp para obter metadados...'
+                    : 'Consultando informações do vídeo no YouTube (ytdl-core com fallback automático)...'}
+              </span>
             </div>
           )}
 
@@ -417,9 +563,16 @@ export function YouTubeToMp3Modal({
                     Canal: <span className="font-medium">{videoInfo.author}</span>
                   </p>
                 </div>
-                <div className="flex items-center gap-2 text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>Vídeo identificado e pronto para conversão local</span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Vídeo identificado e pronto para conversão local</span>
+                  </div>
+                  {(videoInfo.metadataProvider || videoInfo.metadataSource) && (
+                    <span className="px-2 py-0.5 rounded-md bg-slate-200/80 dark:bg-slate-800 text-[10px] font-mono font-semibold text-slate-600 dark:text-slate-300">
+                      Fonte: {videoInfo.metadataProvider || videoInfo.metadataSource}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -603,13 +756,52 @@ export function YouTubeToMp3Modal({
             )}
           </div>
 
-          {/* Error Banner */}
+          {/* Error Banner with 1-click Alternative Metadata Fallbacks */}
           {errorMsg && (
-            <div className="flex items-start gap-2.5 p-3.5 rounded-xl border border-red-200 dark:border-red-900/70 bg-red-50/80 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+            <div className="p-3.5 rounded-xl border border-red-200 dark:border-red-900/70 bg-red-50/80 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300 space-y-2.5">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{errorMsg}</span>
+              </div>
+              {url.trim() && (
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  <button
+                    type="button"
+                    disabled={loadingInfo || downloading}
+                    onClick={() => handleSelectAlternativeStrategy('invidious')}
+                    className="h-7 px-2.5 rounded-lg border border-red-300 dark:border-red-800 bg-white dark:bg-slate-900 hover:bg-red-100/60 dark:hover:bg-red-950/60 text-[11px] font-semibold text-red-800 dark:text-red-200 inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <Globe className="w-3 h-3" />
+                    <span>Tentar metadados via Invidious / Piped API</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loadingInfo || downloading}
+                    onClick={() => handleSelectAlternativeStrategy('yt-dlp')}
+                    className="h-7 px-2.5 rounded-lg border border-red-300 dark:border-red-800 bg-white dark:bg-slate-900 hover:bg-red-100/60 dark:hover:bg-red-950/60 text-[11px] font-semibold text-red-800 dark:text-red-200 inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <Terminal className="w-3 h-3" />
+                    <span>Tentar via comando secundário yt-dlp</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
+
+          {/* YouTube Diagnostic Utility: Client-side Page Title (CORS Proxy / Lightweight Fetch) */}
+          <YouTubeDiagnostic
+            currentUrl={url}
+            backendError={errorMsg}
+            videoInfo={videoInfo}
+            activeStrategy={metadataStrategy}
+            onSelectAlternativeStrategy={handleSelectAlternativeStrategy}
+          />
+
+          {/* Client-side YouTube oEmbed Connectivity Diagnostic (CORS vs IP Ban vs 404) */}
+          <YouTubeConnectivityDiagnostic
+            currentUrl={url}
+            cookie={ytCookie}
+          />
 
           {/* Completed Downloads in this session */}
           {completedItems.length > 0 && (
