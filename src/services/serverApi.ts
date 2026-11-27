@@ -507,17 +507,32 @@ export interface YouTubeVideoInfo {
 
 export async function fetchYouTubeVideoInfo(
   url: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  cookie?: string
 ): Promise<YouTubeVideoInfo> {
-  const res = await fetch('/api/media/youtube-info', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ url }),
-    signal,
-  });
+  let res: Response;
+  try {
+    res = await fetch('/api/media/youtube-info', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, ...(cookie ? { cookie } : {}) }),
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') throw err;
+    throw new Error(
+      'Falha de conexão com o servidor local ao consultar o vídeo do YouTube.'
+    );
+  }
 
   if (!res.ok) {
     const payload = (await res.json().catch(() => ({}))) as { error?: string };
+    if (res.status === 404) {
+      throw new Error(
+        payload.error ||
+          'Vídeo não encontrado ou rota indisponível (HTTP 404). Verifique o link do YouTube.'
+      );
+    }
     throw new Error(
       payload.error || `Erro HTTP ${res.status} ao consultar vídeo do YouTube.`
     );
@@ -534,6 +549,7 @@ export interface YouTubeDownloadParams {
   startTime?: number;
   endTime?: number;
   normalizeAudio?: boolean;
+  cookie?: string;
   signal?: AbortSignal;
 }
 
@@ -543,6 +559,7 @@ export interface YouTubeDownloadResult {
   mimeType: string;
   title: string;
   author: string;
+  source?: string;
 }
 
 export async function downloadYouTubeMediaOnServer({
@@ -553,25 +570,41 @@ export async function downloadYouTubeMediaOnServer({
   startTime = 0,
   endTime = 0,
   normalizeAudio = false,
+  cookie,
   signal,
 }: YouTubeDownloadParams): Promise<YouTubeDownloadResult> {
-  const res = await fetch('/api/media/youtube-download', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      url,
-      format,
-      bitrate,
-      customFileName,
-      startTime,
-      endTime,
-      normalizeAudio,
-    }),
-    signal,
-  });
+  let res: Response;
+  try {
+    res = await fetch('/api/media/youtube-download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url,
+        format,
+        bitrate,
+        customFileName,
+        startTime,
+        endTime,
+        normalizeAudio,
+        ...(cookie ? { cookie } : {}),
+      }),
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') throw err;
+    throw new Error(
+      'Falha de conexão com o servidor local durante o download do YouTube.'
+    );
+  }
 
   if (!res.ok) {
     const payload = (await res.json().catch(() => ({}))) as { error?: string };
+    if (res.status === 404) {
+      throw new Error(
+        payload.error ||
+          'Vídeo não encontrado no YouTube (HTTP 404). Verifique se o link está correto.'
+      );
+    }
     throw new Error(
       payload.error ||
         `Erro HTTP ${res.status} ao baixar e converter vídeo do YouTube.`
@@ -589,6 +622,7 @@ export async function downloadYouTubeMediaOnServer({
     (format === 'mp3' ? 'audio/mpeg' : 'video/mp4');
   const titleHeader = res.headers.get('X-Video-Title');
   const authorHeader = res.headers.get('X-Video-Author');
+  const sourceHeader = res.headers.get('X-Download-Source') || undefined;
 
   return {
     blob,
@@ -596,7 +630,9 @@ export async function downloadYouTubeMediaOnServer({
     mimeType,
     title: titleHeader ? decodeURIComponent(titleHeader) : outName,
     author: authorHeader ? decodeURIComponent(authorHeader) : 'YouTube',
+    source: sourceHeader,
   };
 }
+
 
 

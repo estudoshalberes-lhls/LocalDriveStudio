@@ -86,6 +86,14 @@ export function YouTubeToMp3Modal({
   const [useTrim, setUseTrim] = useState(false);
   const [startInput, setStartInput] = useState('0:00');
   const [endInput, setEndInput] = useState('');
+  const [showAdvancedAuth, setShowAdvancedAuth] = useState(false);
+  const [ytCookie, setYtCookie] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('localdrive_yt_cookie') || '';
+    } catch {
+      return '';
+    }
+  });
 
   const [videoInfo, setVideoInfo] = useState<YouTubeVideoInfo | null>(null);
   const [loadingInfo, setLoadingInfo] = useState(false);
@@ -98,7 +106,20 @@ export function YouTubeToMp3Modal({
   const inspectAbortRef = useRef<AbortController | null>(null);
   const downloadAbortRef = useRef<AbortController | null>(null);
 
-  const inspectUrl = useCallback(async (candidateUrl: string) => {
+  const handleCookieChange = (nextVal: string) => {
+    setYtCookie(nextVal);
+    try {
+      if (nextVal.trim()) {
+        window.localStorage.setItem('localdrive_yt_cookie', nextVal.trim());
+      } else {
+        window.localStorage.removeItem('localdrive_yt_cookie');
+      }
+    } catch {
+      // ignore storage error
+    }
+  };
+
+  const inspectUrl = useCallback(async (candidateUrl: string, currentCookie?: string) => {
     const trimmed = candidateUrl.trim();
     if (!trimmed) {
       setVideoInfo(null);
@@ -108,6 +129,7 @@ export function YouTubeToMp3Modal({
     const looksLikeYt =
       trimmed.includes('youtube.com/') ||
       trimmed.includes('youtu.be/') ||
+      trimmed.includes('youtube-nocookie.com/') ||
       /^[a-zA-Z0-9_-]{11}$/.test(trimmed);
     if (!looksLikeYt) {
       return;
@@ -120,7 +142,7 @@ export function YouTubeToMp3Modal({
     setLoadingInfo(true);
     setErrorMsg(null);
     try {
-      const info = await fetchYouTubeVideoInfo(trimmed, ac.signal);
+      const info = await fetchYouTubeVideoInfo(trimmed, ac.signal, currentCookie);
       if (ac.signal.aborted) return;
       setVideoInfo(info);
       setCustomFileName(info.suggestedFileName);
@@ -145,11 +167,11 @@ export function YouTubeToMp3Modal({
   useEffect(() => {
     const timer = window.setTimeout(() => {
       if (url.trim()) {
-        void inspectUrl(url);
+        void inspectUrl(url, ytCookie);
       }
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [inspectUrl, url]);
+  }, [inspectUrl, url, ytCookie]);
 
   useEffect(() => {
     return () => {
@@ -163,7 +185,7 @@ export function YouTubeToMp3Modal({
       const text = await navigator.clipboard.readText();
       if (text && text.trim()) {
         setUrl(text.trim());
-        void inspectUrl(text.trim());
+        void inspectUrl(text.trim(), ytCookie);
       }
     } catch {
       setErrorMsg(
@@ -199,6 +221,7 @@ export function YouTubeToMp3Modal({
         startTime: startSec,
         endTime: endSec,
         normalizeAudio: format === 'mp3' ? normalizeAudio : false,
+        cookie: ytCookie.trim() || undefined,
         signal: ac.signal,
       });
 
@@ -537,6 +560,33 @@ export function YouTubeToMp3Modal({
               </div>
             </div>
           )}
+
+          {/* Optional YouTube Cookie Authentication for age-restricted or private videos */}
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => setShowAdvancedAuth((prev) => !prev)}
+              className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 underline underline-offset-2"
+            >
+              {showAdvancedAuth
+                ? 'Ocultar autenticação avançada (Cookies opcionais)'
+                : 'Opções avançadas Anti-Bot / Cookies opcionais do YouTube'}
+            </button>
+            {showAdvancedAuth && (
+              <div className="mt-2 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-1.5">
+                <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                  Cookie de sessão ou cookies.txt do YouTube (opcional — apenas para vídeos restritos por idade)
+                </label>
+                <textarea
+                  value={ytCookie}
+                  onChange={(e) => handleCookieChange(e.target.value)}
+                  rows={2}
+                  placeholder="Opcional: cole aqui o cabeçalho Cookie ou conteúdo Netscape cookies.txt..."
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-red-500"
+                />
+              </div>
+            )}
+          </div>
 
           {/* Error Banner */}
           {errorMsg && (
