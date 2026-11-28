@@ -13,6 +13,7 @@ import {
   HardDrive,
   Image as ImageIcon,
   Layers,
+  LayoutDashboard,
   Lock,
   PanelLeftClose,
   PanelLeftOpen,
@@ -22,6 +23,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Star,
+  StickyNote,
   Tag,
   Trash2,
   X,
@@ -54,6 +56,7 @@ interface SidebarProps {
   recentCount: number;
   favoritesCount: number;
   trashCount?: number;
+  studyNotesCount?: number;
   collapsed: boolean;
   onToggleCollapse: () => void;
   isOpenMobile: boolean;
@@ -94,6 +97,7 @@ export const Sidebar = memo(function Sidebar({
   recentCount,
   favoritesCount,
   trashCount = 0,
+  studyNotesCount = 0,
   collapsed,
   onToggleCollapse,
   isOpenMobile,
@@ -130,7 +134,9 @@ export const Sidebar = memo(function Sidebar({
     icon: typeof HardDrive;
     count?: number;
   }[] = [
+    { id: 'dashboard', label: 'Painel', icon: LayoutDashboard },
     { id: 'drive', label: 'Meu HD Conectado', icon: HardDrive },
+    { id: 'notes', label: 'Notas de Estudo', icon: StickyNote, count: studyNotesCount },
     { id: 'recent', label: 'Recentes', icon: Clock, count: recentCount },
     { id: 'favorites', label: 'Favoritos', icon: Star, count: favoritesCount },
     { id: 'trash', label: 'Lixeira', icon: Trash2, count: trashCount },

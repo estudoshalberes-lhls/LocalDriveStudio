@@ -7,6 +7,7 @@ import {
   Image as ImageIcon,
   Loader2,
   Lock,
+  LockOpen,
   MoreVertical,
   Star,
   StickyNote,
@@ -731,6 +732,7 @@ export interface FileExplorerItemProps {
   canMutate: boolean;
   isGlobalQuery: boolean;
   isMenuOpen: boolean;
+  folderLockState?: 'locked' | 'unlocked' | null;
   entryMeta?: FileAnnotationMeta;
   tagById: Map<string, FileTag>;
   contentHit?: ContentSearchHit;
@@ -773,6 +775,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   canMutate,
   isGlobalQuery,
   isMenuOpen,
+  folderLockState = null,
   entryMeta,
   tagById,
   contentHit,
@@ -982,6 +985,24 @@ export const FileExplorerItem = memo(function FileExplorerItem({
               >
                 {entry.name}
               </span>
+              {entry.kind === 'directory' && folderLockState === 'locked' && (
+                <span
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 text-[10px] font-semibold shrink-0"
+                  title="Pasta protegida por senha"
+                >
+                  <Lock className="w-2.5 h-2.5" />
+                  <span className="hidden sm:inline">Protegida</span>
+                </span>
+              )}
+              {entry.kind === 'directory' && folderLockState === 'unlocked' && (
+                <span
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold shrink-0"
+                  title="Pasta protegida (desbloqueada nesta sessão)"
+                >
+                  <LockOpen className="w-2.5 h-2.5" />
+                  <span className="hidden sm:inline">Desbloqueada</span>
+                </span>
+              )}
               {entryTags.length > 0 && (
                 <span className="inline-flex items-center gap-1 shrink-0">
                   {entryTags.map((t) => (
@@ -1141,11 +1162,29 @@ export const FileExplorerItem = memo(function FileExplorerItem({
             <FileTypeIcon category="folder" className="w-5 h-5" />
           )}
           <div className="min-w-0">
-            <span
-              className={`${isCompact ? 'text-[13px]' : 'text-sm'} font-medium text-slate-900 dark:text-slate-100 truncate block`}
-            >
-              {entry.name}
-            </span>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className={`${isCompact ? 'text-[13px]' : 'text-sm'} font-medium text-slate-900 dark:text-slate-100 truncate block`}
+              >
+                {entry.name}
+              </span>
+              {folderLockState === 'locked' && (
+                <span
+                  className="inline-flex items-center justify-center p-1 rounded-md bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 shrink-0"
+                  title="Pasta protegida por senha"
+                >
+                  <Lock className="w-3 h-3" />
+                </span>
+              )}
+              {folderLockState === 'unlocked' && (
+                <span
+                  className="inline-flex items-center justify-center p-1 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 shrink-0"
+                  title="Pasta protegida (desbloqueada nesta sessão)"
+                >
+                  <LockOpen className="w-3 h-3" />
+                </span>
+              )}
+            </div>
             {isDropTarget && (
               <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400 block">
                 {isCopyDrag ? 'Solte para copiar' : 'Solte para mover'}

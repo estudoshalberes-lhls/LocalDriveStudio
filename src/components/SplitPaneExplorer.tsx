@@ -6,10 +6,14 @@ import {
   ChevronRight,
   Copy,
   CornerLeftUp,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   HardDrive,
   Loader2,
+  Lock,
+  LockOpen,
+  Minus,
   RefreshCw,
   X,
 } from 'lucide-react';
@@ -63,6 +67,15 @@ interface SplitPaneExplorerProps {
     operation: 'copy' | 'move',
     sourceHandleOverride?: ExtendedFileSystemDirectoryHandle | null
   ) => Promise<void>;
+  onOpenMoveCopyModal?: (
+    entries: LocalEntry[],
+    sourceHandle: ExtendedFileSystemDirectoryHandle | null,
+    sourceWorkspaceId: string | null,
+    sourceRootName: string | null
+  ) => void;
+  lockedFolderPaths?: Set<string>;
+  unlockedFolderPaths?: Set<string>;
+  onRequestUnlockFolder?: (folderPath: string, onUnlocked: () => void) => void;
   onClose: () => void;
 }
 
@@ -82,6 +95,10 @@ export function SplitPaneExplorer({
   onConnectNewPaneWorkspace,
   onOpenEntry,
   onTransferEntries,
+  onOpenMoveCopyModal,
+  lockedFolderPaths,
+  unlockedFolderPaths,
+  onRequestUnlockFolder,
   onClose,
 }: SplitPaneExplorerProps) {
   const [entries, setEntries] = useState<LocalEntry[]>([]);
@@ -273,6 +290,18 @@ export function SplitPaneExplorer({
     [entries, selectedPaths]
   );
 
+  const fileOnlyEntries = useMemo(
+    () => entries.filter((e) => e.kind === 'file'),
+    [entries]
+  );
+
+  const hasFoldersAndFiles =
+    fileOnlyEntries.length > 0 && fileOnlyEntries.length < entries.length;
+
+  const allSelected =
+    entries.length > 0 && entries.every((e) => selectedPaths.has(e.path));
+  const someSelected = selectedPaths.size > 0 && !allSelected;
+
   const goUp = () => {
     if (!panePath) return;
     const parts = panePath.split('/').filter(Boolean);
@@ -287,6 +316,23 @@ export function SplitPaneExplorer({
       else next.add(path);
       return next;
     });
+  };
+
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedPaths(new Set());
+    } else {
+      setSelectedPaths(new Set(entries.map((e) => e.path)));
+    }
+  };
+
+  const selectFilesOnly = () => {
+    setSelectedPaths(new Set(fileOnlyEntries.map((e) => e.path)));
+  };
+
+  const handleOpenMoveCopy = (itemsToMove: LocalEntry[]) => {
+    if (!onOpenMoveCopyModal || itemsToMove.length === 0) return;
+    onOpenMoveCopyModal(itemsToMove, rootHandle, workspaceId, rootName);
   };
 
   const handleSendToMain = async (op: 'copy' | 'move') => {
@@ -464,12 +510,33 @@ export function SplitPaneExplorer({
 
       {/* Transfer bar when items selected */}
       {canMutate && selectedEntries.length > 0 && (
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2 bg-blue-50/80 dark:bg-blue-950/40 border-b border-blue-200/80 dark:border-blue-900/70 text-xs shrink-0">
-          <span className="font-medium text-blue-900 dark:text-blue-200 tabular-nums">
-            {selectedEntries.length}{' '}
-            {selectedEntries.length === 1 ? 'selecionado' : 'selecionados'}
-          </span>
-          <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-blue-50/80 dark:bg-blue-950/40 border-b border-blue-200/80 dark:border-blue-900/70 text-xs shrink-0">
+          <div className="flex items-center gap-2">
+            <span className="font-medium text-blue-900 dark:text-blue-200 tabular-nums">
+              {selectedEntries.length}{' '}
+              {selectedEntries.length === 1 ? 'selecionado' : 'selecionados'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedPaths(new Set())}
+              className="text-[11px] text-blue-700 dark:text-blue-300 hover:underline"
+            >
+              Limpar
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {onOpenMoveCopyModal && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => handleOpenMoveCopy(selectedEntries)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-white dark:bg-slate-800 border border-blue-200 dark:border-blue-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 font-medium"
+                title="Mover, recortar ou copiar selecionados diretamente para outra pasta"
+              >
+                <FolderInput className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+                <span>Mover / Copiar</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={busy}
@@ -491,6 +558,71 @@ export function SplitPaneExplorer({
               <span>Mover p/ esquerda</span>
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Select-All Master Checkbox Row for Right Pane */}
+      {panePermState === 'granted' && !loading && entries.length > 0 && (
+        <div className="flex items-center justify-between gap-2 px-3.5 py-1.5 bg-slate-100/70 dark:bg-slate-900/70 border-b border-slate-200/80 dark:border-slate-800 text-[11px] shrink-0 select-none">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={toggleSelectAll}
+              className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 font-medium"
+              title={
+                allSelected
+                  ? 'Desmarcar todos os itens deste painel'
+                  : 'Selecionar todos os itens deste painel de uma vez'
+              }
+            >
+              <span
+                className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                  allSelected || someSelected
+                    ? 'bg-blue-600 border-blue-600 text-white'
+                    : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-600'
+                }`}
+              >
+                {allSelected ? (
+                  <Check className="w-3 h-3" />
+                ) : someSelected ? (
+                  <Minus className="w-3 h-3" />
+                ) : null}
+              </span>
+              <span>
+                {allSelected ? 'Desmarcar todos' : 'Selecionar todos'} (
+                {entries.length})
+              </span>
+            </button>
+            {hasFoldersAndFiles && (
+              <button
+                type="button"
+                onClick={selectFilesOnly}
+                className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                title="Selecionar apenas os arquivos desta pasta (ignora subpastas)"
+              >
+                Só arquivos ({fileOnlyEntries.length})
+              </button>
+            )}
+          </div>
+
+          {canMutate && onOpenMoveCopyModal && (
+            <button
+              type="button"
+              onClick={() => {
+                const targetItems =
+                  selectedEntries.length > 0 ? selectedEntries : entries;
+                if (selectedEntries.length === 0) {
+                  setSelectedPaths(new Set(entries.map((e) => e.path)));
+                }
+                handleOpenMoveCopy(targetItems);
+              }}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-blue-700 dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-950/60 font-medium transition-colors shrink-0"
+              title="Mover, recortar ou copiar todos os itens diretamente para outra pasta"
+            >
+              <FolderInput className="w-3.5 h-3.5" />
+              <span>Mover todos</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -546,10 +678,16 @@ export function SplitPaneExplorer({
         ) : (
           entries.map((item) => {
             const isSelected = selectedPaths.has(item.path);
+            const isProtectedFolder =
+              item.kind === 'directory' &&
+              !isDifferentWorkspace &&
+              Boolean(lockedFolderPaths?.has(item.path));
+            const isLockedFolder =
+              isProtectedFolder && !unlockedFolderPaths?.has(item.path);
             return (
               <div
                 key={item.path}
-                draggable={canMutate}
+                draggable={canMutate && !isLockedFolder}
                 onDragStart={(e) => {
                   const paths = isSelected
                     ? Array.from(selectedPaths)
@@ -569,6 +707,12 @@ export function SplitPaneExplorer({
                 onClick={() => toggleSelect(item.path)}
                 onDoubleClick={() => {
                   if (item.kind === 'directory') {
+                    if (isLockedFolder && onRequestUnlockFolder) {
+                      onRequestUnlockFolder(item.path, () =>
+                        onChangePanePath(item.path)
+                      );
+                      return;
+                    }
                     onChangePanePath(item.path);
                   } else {
                     onOpenEntry(item);
@@ -602,6 +746,21 @@ export function SplitPaneExplorer({
                     className="w-4 h-4 shrink-0"
                   />
                   <span className="truncate font-medium">{item.name}</span>
+                  {isLockedFolder ? (
+                    <span
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 text-[10px] font-medium shrink-0"
+                      title="Pasta protegida por senha"
+                    >
+                      <Lock className="w-2.5 h-2.5" />
+                    </span>
+                  ) : isProtectedFolder ? (
+                    <span
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium shrink-0"
+                      title="Pasta protegida (desbloqueada nesta sessão)"
+                    >
+                      <LockOpen className="w-2.5 h-2.5" />
+                    </span>
+                  ) : null}
                 </div>
                 <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
                   {item.kind === 'directory' ? 'Pasta' : formatBytes(item.size)}

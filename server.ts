@@ -349,10 +349,18 @@ async function detectCapabilities(): Promise<{
     return { caps: cachedCapsResult.caps, bins: cachedCapsResult.bins };
   }
 
+  const ffmpegCandidates = [
+    process.env.FFMPEG_PATH?.trim() || '',
+    'ffmpeg',
+    '/usr/bin/ffmpeg',
+    '/usr/local/bin/ffmpeg',
+    '/opt/homebrew/bin/ffmpeg',
+  ].filter(Boolean);
+
   const [libreoffice, pandoc, ffmpeg] = await Promise.all([
     checkCommand(['soffice', 'libreoffice'], ['--version']),
     checkCommand(['pandoc'], ['--version']),
-    checkCommand(['ffmpeg'], ['-version']),
+    checkCommand(ffmpegCandidates, ['-version']),
   ]);
 
   const result = {
@@ -4295,6 +4303,7 @@ async function createApp() {
     title: string;
     author: string;
     source: 'innertube-direct' | 'ytdl-core' | 'yt-dlp' | 'ytdl-alt' | 'mirror-fallback';
+    needsClientMp3Encode?: boolean;
     diagnostics: string[];
   }
 
@@ -4343,13 +4352,12 @@ async function createApp() {
 
     const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
     const { bins } = await detectCapabilities();
-    if (!bins.ffmpeg) {
-      log('error', 'Capabilities', 'Binário FFmpeg não encontrado no servidor.');
-      throw new YouTubePipelineError(
-        'FFmpeg não está disponível no servidor para conversão de mídia.',
-        501,
-        'FFMPEG_MISSING',
-        diagnostics
+    const hasFfmpeg = Boolean(bins.ffmpeg);
+    if (!hasFfmpeg) {
+      log(
+        'warn',
+        'Capabilities',
+        'Binário FFmpeg não encontrado no servidor — operando em modo direto (conversão MP3 será feita no navegador).'
       );
     }
 
@@ -4362,6 +4370,7 @@ async function createApp() {
     let targetDurationSec = 0;
     let downloadedRawPath: string | null = null;
     let downloadedSeparateAudioPath: string | null = null;
+    let rawMimeType = format === 'mp3' ? 'audio/mp4' : 'video/mp4';
     let usedAudioOnlyForMp4 = false;
     let downloadSource:
       | 'innertube-direct'
@@ -4488,6 +4497,7 @@ async function createApp() {
                 },
               });
               downloadedRawPath = directPath;
+              rawMimeType = (bestAudio.mimeType || 'audio/mp4').split(';')[0].trim() || 'audio/mp4';
               downloadSource = 'innertube-direct';
               log(
                 'info',
@@ -4526,6 +4536,7 @@ async function createApp() {
               })[0];
 
             const preferAdaptive =
+              hasFfmpeg &&
               Boolean(bestAdaptiveVideo?.url && bestAdaptiveAudio?.url) &&
               (bestAdaptiveVideo.height || 0) > (bestCombined?.height || 0);
 
@@ -4541,13 +4552,14 @@ async function createApp() {
                 },
               });
               downloadedRawPath = directPath;
+              rawMimeType = (bestCombined.mimeType || 'video/mp4').split(';')[0].trim() || 'video/mp4';
               downloadSource = 'innertube-direct';
               log(
                 'info',
                 'Strategy0:InnerTube',
                 `Vídeo combinado baixado diretamente via InnerTube (${direct.clientId}, ${bytes} bytes).`
               );
-            } else if (bestAdaptiveVideo?.url && bestAdaptiveAudio?.url) {
+            } else if (hasFfmpeg && bestAdaptiveVideo?.url && bestAdaptiveAudio?.url) {
               const audioPath = `${rawMediaPath}_it_audio.media`;
               let vidPct = 0;
               let audPct = 0;
@@ -4674,6 +4686,7 @@ async function createApp() {
               })[0];
 
             const preferAdaptive =
+              hasFfmpeg &&
               Boolean(bestAdaptiveVideo) &&
               (bestAdaptiveVideo.height ?? 0) > (combinedMp4Formats[0]?.height ?? 0) &&
               info.formats.some((f) => f.hasAudio);
@@ -4697,13 +4710,15 @@ async function createApp() {
                 'combined-mp4'
               );
               downloadedRawPath = ytdlPath;
+              rawMimeType =
+                (combinedMp4Formats[0]?.mimeType || 'video/mp4').split(';')[0].trim() || 'video/mp4';
               downloadSource = 'ytdl-core';
               log(
                 'info',
                 'Strategy1:ytdl-core',
                 `Vídeo+áudio combinados extraídos via ytdl-core (cliente=${info.client}, tentativa=${attempts}).`
               );
-            } else {
+            } else if (hasFfmpeg) {
               const audioPath = `${rawMediaPath}_audio.media`;
               await Promise.all([
                 pipeYtdlStreamWithRetry(
@@ -4921,19 +4936,29 @@ async function createApp() {
               const ytArgs =
                 format === 'mp3'
                   ? [...baseArgs, '-f', 'bestaudio/best', '-o', outTemplate, '--', canonicalUrl]
-                  : [
-                      ...baseArgs,
-                      '-f',
-                      cIdx === 0
-                        ? `bestvideo[height<=${maxVideoHeight}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${maxVideoHeight}]+bestaudio/best[height<=${maxVideoHeight}]/best`
-                        : `best[height<=${maxVideoHeight}]/best`,
-                      '--merge-output-format',
-                      'mp4',
-                      '-o',
-                      outTemplate,
-                      '--',
-                      canonicalUrl,
-                    ];
+                  : hasFfmpeg
+                    ? [
+                        ...baseArgs,
+                        '-f',
+                        cIdx === 0
+                          ? `bestvideo[height<=${maxVideoHeight}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${maxVideoHeight}]+bestaudio/best[height<=${maxVideoHeight}]/best`
+                          : `best[height<=${maxVideoHeight}]/best`,
+                        '--merge-output-format',
+                        'mp4',
+                        '-o',
+                        outTemplate,
+                        '--',
+                        canonicalUrl,
+                      ]
+                    : [
+                        ...baseArgs,
+                        '-f',
+                        `best[height<=${maxVideoHeight}][ext=mp4]/best[height<=${maxVideoHeight}]/best`,
+                        '-o',
+                        outTemplate,
+                        '--',
+                        canonicalUrl,
+                      ];
 
               const ytDlpRun = await execFileCapture(ytDlpBin, ytArgs, {
                 timeout: 45000,
@@ -4955,6 +4980,12 @@ async function createApp() {
                     const st = await fs.stat(candidatePath).catch(() => null);
                     if (st && st.size > 1024) {
                       downloadedRawPath = candidatePath;
+                      const extLower = path.extname(match).toLowerCase();
+                      if (extLower === '.mp3') rawMimeType = 'audio/mpeg';
+                      else if (extLower === '.m4a') rawMimeType = 'audio/mp4';
+                      else if (extLower === '.webm') rawMimeType = format === 'mp3' ? 'audio/webm' : 'video/webm';
+                      else if (extLower === '.ogg' || extLower === '.opus') rawMimeType = 'audio/ogg';
+                      else if (extLower === '.mp4') rawMimeType = 'video/mp4';
                       downloadSource = 'yt-dlp';
                       log(
                         'info',
@@ -5036,32 +5067,45 @@ async function createApp() {
       lastErrorCode = '';
       lastErrorDetail = '';
 
-      // Convert / Master with FFmpeg into final MP3 or MP4
-      onProgress?.(
-        75,
-        format === 'mp3'
-          ? `Convertendo para MP3 ${bitrate} kbps via FFmpeg...`
-          : 'Processando e finalizando vídeo MP4 via FFmpeg...',
-        { title: resolvedTitle, author: resolvedAuthor }
-      );
+      let needsClientMp3Encode = false;
 
-      const timeArgs: string[] = [];
-      if (startSec > 0) {
-        timeArgs.push('-ss', startSec.toFixed(3));
-      }
-      if (endSec > startSec + 0.5) {
-        timeArgs.push('-t', (endSec - startSec).toFixed(3));
-      }
-      const safeMetaTitle = resolvedTitle.replace(/[\x00-\x1F\x7F]+/g, ' ').trim();
-      const safeMetaAuthor = resolvedAuthor.replace(/[\x00-\x1F\x7F]+/g, ' ').trim();
+      if (!bins.ffmpeg) {
+        onProgress?.(
+          85,
+          format === 'mp3'
+            ? 'Preparando áudio para conversão MP3 no navegador...'
+            : 'Finalizando arquivo de vídeo MP4...',
+          { title: resolvedTitle, author: resolvedAuthor }
+        );
+        await fs.copyFile(downloadedRawPath, finalOutPath);
+        needsClientMp3Encode = format === 'mp3' && rawMimeType !== 'audio/mpeg';
+      } else {
+        // Convert / Master with FFmpeg into final MP3 or MP4
+        onProgress?.(
+          75,
+          format === 'mp3'
+            ? `Convertendo para MP3 ${bitrate} kbps via FFmpeg...`
+            : 'Processando e finalizando vídeo MP4 via FFmpeg...',
+          { title: resolvedTitle, author: resolvedAuthor }
+        );
 
-      if (format === 'mp3') {
-        const filterArgs: string[] = [];
-        if (normalizeAudio) {
-          filterArgs.push('-af', 'loudnorm=I=-16:TP=-1.5:LRA=11');
+        const timeArgs: string[] = [];
+        if (startSec > 0) {
+          timeArgs.push('-ss', startSec.toFixed(3));
         }
-        await execFileAsync(
-          bins.ffmpeg,
+        if (endSec > startSec + 0.5) {
+          timeArgs.push('-t', (endSec - startSec).toFixed(3));
+        }
+        const safeMetaTitle = resolvedTitle.replace(/[\x00-\x1F\x7F]+/g, ' ').trim();
+        const safeMetaAuthor = resolvedAuthor.replace(/[\x00-\x1F\x7F]+/g, ' ').trim();
+
+        if (format === 'mp3') {
+          const filterArgs: string[] = [];
+          if (normalizeAudio) {
+            filterArgs.push('-af', 'loudnorm=I=-16:TP=-1.5:LRA=11');
+          }
+          await execFileAsync(
+            bins.ffmpeg,
           [
             '-y',
             ...timeArgs,
@@ -5276,12 +5320,13 @@ async function createApp() {
             ],
             { timeout: 240000 }
           );
+          }
         }
       }
 
       const outStat = await fs.stat(finalOutPath);
       if (!outStat.isFile() || outStat.size <= 0) {
-        throw new Error('O arquivo de saída gerado pelo FFmpeg está vazio.');
+        throw new Error('O arquivo de saída gerado está vazio.');
       }
 
       const cleanBase =
@@ -5300,12 +5345,18 @@ async function createApp() {
           .replace(/["\\;]/g, '')
           .replace(/\s+/g, ' ')
           .trim() || `YouTube_${videoId}.${format}`;
-      const mimeType = format === 'mp3' ? 'audio/mpeg' : 'video/mp4';
+      const mimeType = needsClientMp3Encode
+        ? rawMimeType
+        : format === 'mp3'
+          ? 'audio/mpeg'
+          : rawMimeType.startsWith('video/')
+            ? rawMimeType
+            : 'video/mp4';
 
       log(
         'info',
         'Done',
-        `Arquivo "${finalFileName}" pronto (${outStat.size} bytes, fonte=${downloadSource}).`
+        `Arquivo "${finalFileName}" pronto (${outStat.size} bytes, fonte=${downloadSource}, clientMp3=${needsClientMp3Encode}).`
       );
       onProgress?.(100, 'Conversão concluída! Preparando transferência...');
 
@@ -5318,6 +5369,7 @@ async function createApp() {
         title: youtubeOriginalTitle || resolvedTitle,
         author: resolvedAuthor,
         source: downloadSource,
+        needsClientMp3Encode,
         diagnostics,
       };
     } catch (err) {
@@ -5370,6 +5422,7 @@ async function createApp() {
     mimeType: string;
     size: number;
     source?: string;
+    needsClientMp3Encode?: boolean;
     outputPath?: string;
     error?: string;
     errorCode?: string;
@@ -5486,6 +5539,7 @@ async function createApp() {
         job.mimeType = result.mimeType;
         job.size = result.size;
         job.source = result.source;
+        job.needsClientMp3Encode = Boolean(result.needsClientMp3Encode);
         job.outputPath = result.finalOutPath;
         job.diagnostics = result.diagnostics;
         job.updatedAt = Date.now();
@@ -5538,6 +5592,7 @@ async function createApp() {
       mimeType: job.mimeType,
       size: job.size,
       source: job.source,
+      needsClientMp3Encode: Boolean(job.needsClientMp3Encode),
       error: job.error,
       errorCode: job.errorCode,
       httpStatus: job.httpStatus,
@@ -5568,6 +5623,9 @@ async function createApp() {
       res.setHeader('X-Video-Title', encodeURIComponent(job.title));
       res.setHeader('X-Video-Author', encodeURIComponent(job.author));
       res.setHeader('X-Download-Source', job.source || 'innertube-direct');
+      if (job.needsClientMp3Encode) {
+        res.setHeader('X-Needs-Client-Mp3-Encode', '1');
+      }
       res.setHeader(
         'Content-Disposition',
         `attachment; filename="${job.asciiFileName}"; filename*=UTF-8''${encodeURIComponent(job.fileName)}`
@@ -5666,6 +5724,9 @@ async function createApp() {
         res.setHeader('X-Video-Title', encodeURIComponent(result.title));
         res.setHeader('X-Video-Author', encodeURIComponent(result.author));
         res.setHeader('X-Download-Source', result.source);
+        if (result.needsClientMp3Encode) {
+          res.setHeader('X-Needs-Client-Mp3-Encode', '1');
+        }
         res.setHeader(
           'Content-Disposition',
           `attachment; filename="${result.asciiFileName}"; filename*=UTF-8''${encodeURIComponent(result.finalFileName)}`

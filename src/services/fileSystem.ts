@@ -135,6 +135,7 @@ export async function pickLocalDirectory(): Promise<{
   const handle = await win.showDirectoryPicker({
     id: 'localdrive-studio-root',
     mode: 'readwrite',
+    startIn: 'documents',
   });
 
   const permission = await checkHandlePermission(handle, 'readwrite');
@@ -222,6 +223,7 @@ const IGNORED_SYSTEM_ENTRIES = new Set([
   'bootmgr',
   'bootnxt',
   TRASH_DIR_NAME,
+  '.localdrive-folder-lock.json',
 ]);
 
 const IGNORED_RECURSIVE_DIRS = new Set([

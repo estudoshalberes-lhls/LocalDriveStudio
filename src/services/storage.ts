@@ -840,3 +840,45 @@ export async function saveCachedSearchIndexMap(
   await idbSet(STORE_META, `searchIndex:${workspaceKey}`, trimmed);
 }
 
+// --- Study Keep Notes (Fallback / Offline Draft Cache when HD handle unavailable) ---
+
+export async function loadFallbackStudyNotes(
+  scopeKey = 'default'
+): Promise<import('../types/files').StudyNote[]> {
+  const stored = await idbGet<import('../types/files').StudyNote[]>(
+    STORE_META,
+    `studyNotesFallback:${scopeKey}`
+  );
+  return Array.isArray(stored) ? stored : [];
+}
+
+export async function saveFallbackStudyNotes(
+  scopeKey: string,
+  notes: import('../types/files').StudyNote[]
+): Promise<void> {
+  await idbSet(STORE_META, `studyNotesFallback:${scopeKey}`, notes);
+}
+
+// --- Folder Password Locks (PBKDF2 hashes per workspace) ---
+
+export async function loadFolderLocks(
+  workspaceKey: string
+): Promise<import('./folderLock').FolderLockMap> {
+  if (!workspaceKey) return {};
+  const stored = await idbGet<import('./folderLock').FolderLockMap>(
+    STORE_META,
+    `folderLocks:${workspaceKey}`
+  );
+  if (!stored || typeof stored !== 'object') return {};
+  return stored;
+}
+
+export async function saveFolderLocks(
+  workspaceKey: string,
+  locks: import('./folderLock').FolderLockMap
+): Promise<void> {
+  if (!workspaceKey) return;
+  await idbSet(STORE_META, `folderLocks:${workspaceKey}`, locks);
+}
+
+

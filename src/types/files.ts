@@ -15,7 +15,13 @@ export type FilterCategory =
   | 'text'
   | 'media';
 
-export type SidebarSection = 'drive' | 'recent' | 'favorites' | 'trash';
+export type SidebarSection =
+  | 'dashboard'
+  | 'drive'
+  | 'notes'
+  | 'recent'
+  | 'favorites'
+  | 'trash';
 
 export type ViewMode = 'list' | 'grid';
 
@@ -477,4 +483,45 @@ export interface Mp3Id3Metadata {
   coverMime: string | null;
   coverBytes: Uint8Array | null;
 }
+
+export type StudyNoteColor =
+  | 'default'
+  | 'amber'
+  | 'emerald'
+  | 'sky'
+  | 'violet'
+  | 'rose'
+  | 'stone';
+
+export type StudyMasteryLevel = 'to_review' | 'learning' | 'mastered';
+
+export interface StudyChecklistItem {
+  id: string;
+  text: string;
+  checked: boolean;
+}
+
+export interface StudyNote {
+  id: string;
+  /** Real Markdown filename stored inside "<root>/Notas de Estudo/" */
+  fileName: string;
+  title: string;
+  content: string;
+  mode: 'note' | 'checklist';
+  checklist: StudyChecklistItem[];
+  color: StudyNoteColor;
+  pinned: boolean;
+  archived: boolean;
+  trashed: boolean;
+  subject: string;
+  labels: string[];
+  mastery: StudyMasteryLevel;
+  /** Relative paths of real files in the connected HD linked to this study note */
+  linkedPaths: string[];
+  /** Optional YYYY-MM-DD scheduled review date */
+  reviewDate?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 

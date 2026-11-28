@@ -7,6 +7,7 @@ import {
 import { BatchRenameModal } from './components/BatchRenameModal';
 import { BatchVideoModal } from './components/BatchVideoModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { DashboardPanel } from './components/DashboardPanel';
 import { DetailsPanel } from './components/DetailsPanel';
 import {
   FileConflictModal,
@@ -19,7 +20,12 @@ import {
   ConfirmDeleteDialog,
   FolderPickerDialog,
   NamePromptDialog,
+  type FolderPickerExternalTarget,
 } from './components/Dialogs';
+import {
+  FolderLockModal,
+  type FolderLockModalMode,
+} from './components/FolderLockModal';
 import { EditorModal } from './components/editors/EditorModal';
 import { FileExplorer } from './components/FileExplorer';
 import { OfflineIndicator } from './components/PWAControls';
@@ -31,11 +37,20 @@ import {
 } from './components/PersistentMediaPlayer';
 import { Sidebar } from './components/Sidebar';
 import { SplitPaneExplorer } from './components/SplitPaneExplorer';
+import { StudyKeepBoard } from './components/StudyKeepBoard';
 import { TaskCenter } from './components/TaskCenter';
 import { ToastContainer } from './components/ToastContainer';
 import { TopBar } from './components/TopBar';
 import { VaultCryptoModal } from './components/VaultCryptoModal';
 import { ContentSearchController } from './services/contentSearch';
+import {
+  createStudyNoteMarkdownBlob,
+  deleteStudyNoteFromDisk,
+  loadStudyNotesFromDisk,
+  loadStudyNotesFromFallbackTree,
+  saveStudyNoteToDisk,
+  STUDY_NOTES_DIR_NAME,
+} from './services/studyNotesFs';
 import {
   buildFallbackTreeFromFiles,
   checkHandlePermission,
@@ -99,7 +114,9 @@ import {
   loadActiveSessionState,
   loadActiveWorkspaceId,
   loadCustomTags,
+  loadFallbackStudyNotes,
   loadFavorites,
+  loadFolderLocks,
   loadMediaResumeMap,
   loadPinnedFolders,
   loadPreferences,
@@ -114,8 +131,10 @@ import {
   saveActiveSessionState,
   saveActiveWorkspaceId,
   saveCustomTags,
+  saveFallbackStudyNotes,
   saveFavorites,
   saveFileSnapshot,
+  saveFolderLocks,
   saveMediaResumePosition,
   savePinnedFolders,
   savePreferences,
@@ -127,6 +146,19 @@ import {
   saveWorkspaceAnnotations,
   upsertWorkspace,
 } from './services/storage';
+import {
+  createFolderLockRecord,
+  findActiveProtectedAncestor,
+  findBlockingLockedAncestor,
+  normalizeFolderPath,
+  readDiskFolderLockMarker,
+  remapFolderLocksOnRename,
+  removeDiskFolderLockMarker,
+  removeFolderLocksUnderPath,
+  verifyFolderPassword,
+  writeDiskFolderLockMarker,
+  type FolderLockMap,
+} from './services/folderLock';
 import type {
   AdvancedFilterState,
   BackgroundTask,
@@ -155,6 +187,7 @@ import type {
   SmartFolder,
   SortDirection,
   SortField,
+  StudyNote,
   ThemeMode,
   ToastItem,
   TrashItemMeta,
@@ -540,8 +573,102 @@ export default function App() {
   const [activityMap, setActivityMap] = useState<
     Record<string, FileActivityEvent[]>
   >({});
+  const [studyNotes, setStudyNotes] = useState<StudyNote[]>([]);
+  const [loadingStudyNotes, setLoadingStudyNotes] = useState(false);
+  const [savingStudyNoteIds, setSavingStudyNoteIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [hasUnsyncedStudyDrafts, setHasUnsyncedStudyDrafts] = useState(false);
+  const [selectedStudyNoteId, setSelectedStudyNoteId] = useState<string | null>(
+    null
+  );
   const workspaceKeyRef = useRef<string>('default');
   workspaceKeyRef.current = workspaceKey;
+
+  // Folder Password Lock System (PBKDF2 hashes persisted in IndexedDB + .localdrive-folder-lock.json on disk)
+  const [folderLocks, setFolderLocks] = useState<FolderLockMap>({});
+  const folderLocksRef = useRef<FolderLockMap>({});
+  folderLocksRef.current = folderLocks;
+  const [unlockedFolderPaths, setUnlockedFolderPaths] = useState<Set<string>>(
+    () => new Set()
+  );
+  const unlockedFolderPathsRef = useRef<Set<string>>(new Set());
+  unlockedFolderPathsRef.current = unlockedFolderPaths;
+  const [folderLockModal, setFolderLockModal] = useState<{
+    mode: FolderLockModalMode;
+    folderPath: string;
+    folderName: string;
+    onUnlocked?: () => void;
+  } | null>(null);
+  const [splitPaneMoveState, setSplitPaneMoveState] = useState<{
+    entries: LocalEntry[];
+    sourceHandle: ExtendedFileSystemDirectoryHandle | null;
+    sourceWorkspaceId: string | null;
+    sourceRootName: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setUnlockedFolderPaths(new Set());
+    if (!workspaceKey || workspaceKey === 'default') {
+      setFolderLocks({});
+      return;
+    }
+    void loadFolderLocks(workspaceKey).then((loaded) => {
+      if (!cancelled) {
+        setFolderLocks(loaded);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceKey]);
+
+  const persistFolderLocks = useCallback((nextLocks: FolderLockMap) => {
+    folderLocksRef.current = nextLocks;
+    setFolderLocks(nextLocks);
+    const wsKey = workspaceKeyRef.current;
+    if (wsKey && wsKey !== 'default') {
+      void saveFolderLocks(wsKey, nextLocks);
+    }
+  }, []);
+
+  const lockedFolderPathSet = useMemo(
+    () => new Set(Object.keys(folderLocks)),
+    [folderLocks]
+  );
+
+  const activeProtectedFolderPath = useMemo(
+    () =>
+      findActiveProtectedAncestor(currentPath, folderLocks)?.folderPath ?? null,
+    [currentPath, folderLocks]
+  );
+
+  const requestUnlockIfLocked = useCallback(
+    (
+      targetPath: string,
+      onUnlocked: () => void,
+      locksOverride?: FolderLockMap
+    ): boolean => {
+      const locksMap = locksOverride ?? folderLocksRef.current;
+      const blocking = findBlockingLockedAncestor(
+        targetPath,
+        locksMap,
+        unlockedFolderPathsRef.current
+      );
+      if (!blocking) return false;
+      const folderName =
+        blocking.folderPath.split('/').pop() || blocking.folderPath;
+      setFolderLockModal({
+        mode: 'unlock',
+        folderPath: blocking.folderPath,
+        folderName,
+        onUnlocked,
+      });
+      return true;
+    },
+    []
+  );
 
   const recordFileActivity = useCallback(
     (entryPath: string, type: FileActivityType, detail?: string) => {
@@ -908,7 +1035,8 @@ export default function App() {
     async (
       targetPath: string,
       handleOverride?: ExtendedFileSystemDirectoryHandle | null,
-      fallbackOverride?: FallbackTree | null
+      fallbackOverride?: FallbackTree | null,
+      opts?: { bypassLockCheck?: boolean }
     ) => {
       const activeHandle =
         handleOverride !== undefined ? handleOverride : rootHandleRef.current;
@@ -916,6 +1044,53 @@ export default function App() {
         fallbackOverride !== undefined
           ? fallbackOverride
           : fallbackTreeRef.current;
+
+      // Enforce password-protected folder locks before entering any subfolder
+      const normalizedTarget = normalizeFolderPath(targetPath);
+      if (!opts?.bypassLockCheck && normalizedTarget) {
+        let activeLocks = folderLocksRef.current;
+        let blocking = findBlockingLockedAncestor(
+          normalizedTarget,
+          activeLocks,
+          unlockedFolderPathsRef.current
+        );
+        if (!blocking && activeHandle) {
+          const diskRec = await readDiskFolderLockMarker(
+            activeHandle,
+            normalizedTarget
+          );
+          if (diskRec) {
+            activeLocks = {
+              ...activeLocks,
+              [diskRec.folderPath]: diskRec,
+            };
+            persistFolderLocks(activeLocks);
+            blocking = findBlockingLockedAncestor(
+              normalizedTarget,
+              activeLocks,
+              unlockedFolderPathsRef.current
+            );
+          }
+        }
+        if (blocking) {
+          const folderName =
+            blocking.folderPath.split('/').pop() || blocking.folderPath;
+          setFolderLockModal({
+            mode: 'unlock',
+            folderPath: blocking.folderPath,
+            folderName,
+            onUnlocked: () => {
+              void loadDirectoryContents(
+                targetPath,
+                handleOverride,
+                fallbackOverride,
+                { bypassLockCheck: true }
+              );
+            },
+          });
+          return;
+        }
+      }
 
       const seq = ++dirLoadSeqRef.current;
       if (loadingTimerRef.current) {
@@ -976,7 +1151,7 @@ export default function App() {
         }
       }
     },
-    [addToast]
+    [addToast, persistFolderLocks]
   );
 
   const contentIndexDirtyRef = useRef(false);
@@ -2146,6 +2321,14 @@ export default function App() {
       entry: LocalEntry,
       opts?: { autoPlay?: boolean; seekTime?: number | null }
     ) => {
+      if (
+        requestUnlockIfLocked(entry.path, () => {
+          void handleOpenEntry(entry, opts);
+        })
+      ) {
+        return;
+      }
+
       if (entry.kind === 'directory') {
         setActiveSection('drive');
         setActiveFilter('all');
@@ -2218,6 +2401,7 @@ export default function App() {
       buildMediaQueue,
       loadDirectoryContents,
       musicControls,
+      requestUnlockIfLocked,
       rootHandle,
     ]
   );
@@ -2414,6 +2598,23 @@ export default function App() {
         newName
       );
       remapActivityPaths([{ oldPath, newPath: updated.path, isDir }]);
+      if (isDir) {
+        const remappedLocks = remapFolderLocksOnRename(
+          folderLocksRef.current,
+          oldPath,
+          updated.path
+        );
+        if (remappedLocks !== folderLocksRef.current) {
+          persistFolderLocks(remappedLocks);
+          setUnlockedFolderPaths((prev) => {
+            if (!prev.has(oldPath)) return prev;
+            const next = new Set(prev);
+            next.delete(oldPath);
+            next.add(updated.path);
+            return next;
+          });
+        }
+      }
       recordFileActivity(
         updated.path,
         'renamed',
@@ -2521,6 +2722,15 @@ export default function App() {
         void saveRecents(next);
         return next;
       });
+      if (target.kind === 'directory') {
+        const cleanedLocks = removeFolderLocksUnderPath(
+          folderLocksRef.current,
+          deletedPath
+        );
+        if (cleanedLocks !== folderLocksRef.current) {
+          persistFolderLocks(cleanedLocks);
+        }
+      }
       await loadDirectoryContents(currentPath);
       void refreshRecursiveIndex(rootHandle);
       publishFsSyncEvent({
@@ -3476,6 +3686,131 @@ export default function App() {
     });
   }, [displayedEntries]);
 
+  const handleSelectFilesOnly = useCallback(() => {
+    setSelectedPaths(
+      new Set(
+        displayedEntries
+          .filter((e) => e.kind === 'file')
+          .map((e) => e.path)
+      )
+    );
+  }, [displayedEntries]);
+
+  const handleBatchCutSelected = useCallback(() => {
+    const items = Array.from(selectedPaths)
+      .map((p) => indexedByPath.get(p))
+      .filter((e): e is LocalEntry => Boolean(e));
+    if (items.length === 0) return;
+    setClipboard({ entries: items, mode: 'cut' });
+    addToast({
+      type: 'info',
+      title: `${items.length} ${items.length === 1 ? 'item pronto' : 'itens prontos'} para recortar`,
+      description:
+        'Abra a pasta de destino e clique com o botão direito → Colar (ou pressione Ctrl+V).',
+    });
+  }, [addToast, indexedByPath, selectedPaths]);
+
+  const handleMoveAllCurrentEntries = useCallback(() => {
+    if (displayedEntries.length === 0) return;
+    if (selectedPaths.size === 0) {
+      setSelectedPaths(new Set(displayedEntries.map((e) => e.path)));
+    }
+    setBatchMoveOpen(true);
+  }, [displayedEntries, selectedPaths.size]);
+
+  const handleCreateSubfolderInPicker = useCallback(
+    async (parentPath: string, folderName: string): Promise<string | null> => {
+      if (!rootHandle || permissionMode !== 'granted') return null;
+      try {
+        const parentDir = await resolveDirectoryByPath(rootHandle, parentPath);
+        const created = await createFolderInDirectory(
+          parentDir,
+          folderName,
+          parentPath
+        );
+        void refreshRecursiveIndex(rootHandle);
+        if (parentPath === currentPath) {
+          await loadDirectoryContents(currentPath, undefined, undefined, {
+            bypassLockCheck: true,
+          });
+        }
+        addToast({
+          type: 'success',
+          title: 'Subpasta criada',
+          description: `Pasta "/${created.path}" criada no HD.`,
+        });
+        return created.path;
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: 'Erro ao criar subpasta',
+          description:
+            err instanceof Error ? err.message : 'Verifique o nome da pasta.',
+        });
+        return null;
+      }
+    },
+    [
+      addToast,
+      currentPath,
+      loadDirectoryContents,
+      permissionMode,
+      refreshRecursiveIndex,
+      rootHandle,
+    ]
+  );
+
+  const handleManageFolderLock = useCallback((entry: LocalEntry) => {
+    if (entry.kind !== 'directory') return;
+    const normPath = normalizeFolderPath(entry.path);
+    const hasLock = Boolean(folderLocksRef.current[normPath]);
+    setFolderLockModal({
+      mode: hasLock ? 'manage' : 'set',
+      folderPath: normPath,
+      folderName: entry.name,
+    });
+  }, []);
+
+  const handleRelockFolder = useCallback(
+    (folderPath: string) => {
+      const normPath = normalizeFolderPath(folderPath);
+      setUnlockedFolderPaths((prev) => {
+        const next = new Set(prev);
+        for (const p of prev) {
+          if (p === normPath || p.startsWith(`${normPath}/`)) {
+            next.delete(p);
+          }
+        }
+        return next;
+      });
+      // Navigate back to parent if currently browsing inside the locked folder
+      if (
+        currentPathRef.current === normPath ||
+        currentPathRef.current.startsWith(`${normPath}/`)
+      ) {
+        const parentParts = normPath.split('/').filter(Boolean);
+        parentParts.pop();
+        void loadDirectoryContents(parentParts.join('/'), undefined, undefined, {
+          bypassLockCheck: true,
+        });
+      }
+      if (
+        splitPanePath === normPath ||
+        splitPanePath.startsWith(`${normPath}/`)
+      ) {
+        const parentParts = normPath.split('/').filter(Boolean);
+        parentParts.pop();
+        setSplitPanePath(parentParts.join('/'));
+      }
+      addToast({
+        type: 'info',
+        title: 'Pasta bloqueada',
+        description: `A senha será exigida novamente ao abrir "${normPath.split('/').pop() || normPath}".`,
+      });
+    },
+    [addToast, loadDirectoryContents, splitPanePath]
+  );
+
   const handleMarqueeSelectPaths = useCallback(
     (paths: string[], additive: boolean) => {
       setSelectedPaths((prev) => {
@@ -4115,6 +4450,267 @@ export default function App() {
       cancelled = true;
     };
   }, [workspaceKey]);
+
+  // --- Study Keep Notes (Direct local HD Markdown persistence in "<root>/Notas de Estudo/") ---
+  const reloadStudyNotesFromSource = useCallback(async () => {
+    setLoadingStudyNotes(true);
+    try {
+      if (rootHandle && permissionMode === 'granted') {
+        const { notes: diskNotes } = await loadStudyNotesFromDisk(rootHandle);
+        const fallbackDrafts = await loadFallbackStudyNotes('default');
+        setStudyNotes(diskNotes);
+        setHasUnsyncedStudyDrafts(fallbackDrafts.length > 0);
+      } else if (fallbackTree) {
+        const [treeNotes, cachedNotes] = await Promise.all([
+          loadStudyNotesFromFallbackTree(fallbackTree),
+          loadFallbackStudyNotes(workspaceKey),
+        ]);
+        const merged = new Map<string, StudyNote>();
+        for (const n of treeNotes) merged.set(n.id, n);
+        for (const n of cachedNotes) merged.set(n.id, n);
+        setStudyNotes(
+          Array.from(merged.values()).sort((a, b) => b.updatedAt - a.updatedAt)
+        );
+        setHasUnsyncedStudyDrafts(false);
+      } else {
+        const drafts = await loadFallbackStudyNotes('default');
+        setStudyNotes(drafts.sort((a, b) => b.updatedAt - a.updatedAt));
+        setHasUnsyncedStudyDrafts(drafts.length > 0);
+      }
+    } catch {
+      // Keep current notes state if folder is temporarily locked
+    } finally {
+      setLoadingStudyNotes(false);
+    }
+  }, [fallbackTree, permissionMode, rootHandle, workspaceKey]);
+
+  useEffect(() => {
+    void reloadStudyNotesFromSource();
+  }, [reloadStudyNotesFromSource]);
+
+  const markStudyNoteSaving = useCallback((noteId: string, saving: boolean) => {
+    setSavingStudyNoteIds((prev) => {
+      const next = new Set(prev);
+      if (saving) next.add(noteId);
+      else next.delete(noteId);
+      return next;
+    });
+  }, []);
+
+  const handleCreateStudyNote = useCallback(
+    async (note: StudyNote) => {
+      setStudyNotes((prev) => [note, ...prev.filter((n) => n.id !== note.id)]);
+
+      if (rootHandle && permissionMode === 'granted') {
+        markStudyNoteSaving(note.id, true);
+        try {
+          const saved = await saveStudyNoteToDisk(rootHandle, note);
+          const finalized: StudyNote = {
+            ...note,
+            fileName: saved.fileName,
+            updatedAt: saved.lastModified || note.updatedAt,
+          };
+          setStudyNotes((prev) =>
+            prev.map((n) => (n.id === note.id ? finalized : n))
+          );
+          recordFileActivity(
+            `${STUDY_NOTES_DIR_NAME}/${saved.fileName}`,
+            'created',
+            note.subject || 'Nota de Estudo'
+          );
+          addToast({
+            type: 'success',
+            title: 'Nota salva diretamente no HD',
+            description: `${STUDY_NOTES_DIR_NAME}/${saved.fileName}`,
+          });
+        } catch (err) {
+          addToast({
+            type: 'error',
+            title: 'Falha ao gravar nota no HD',
+            description:
+              err instanceof Error
+                ? err.message
+                : 'Erro de permissão ou arquivo bloqueado no disco.',
+            action: {
+              label: 'Baixar cópia (.md)',
+              onClick: () =>
+                downloadBlobAsFile(
+                  createStudyNoteMarkdownBlob(note),
+                  note.fileName || 'nota-estudo.md'
+                ),
+            },
+          });
+        } finally {
+          markStudyNoteSaving(note.id, false);
+        }
+      } else {
+        const scope = fallbackTree ? workspaceKey : 'default';
+        setStudyNotes((prev) => {
+          void saveFallbackStudyNotes(scope, prev);
+          return prev;
+        });
+        if (!fallbackTree) setHasUnsyncedStudyDrafts(true);
+        addToast({
+          type: 'info',
+          title: 'Nota salva em cache local',
+          description:
+            'Conecte uma pasta do HD para gravar automaticamente em Notas de Estudo/.',
+        });
+      }
+    },
+    [
+      addToast,
+      fallbackTree,
+      markStudyNoteSaving,
+      permissionMode,
+      recordFileActivity,
+      rootHandle,
+      workspaceKey,
+    ]
+  );
+
+  const handleUpdateStudyNote = useCallback(
+    async (note: StudyNote, previousFileName?: string) => {
+      setStudyNotes((prev) =>
+        prev
+          .map((n) => (n.id === note.id ? note : n))
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+      );
+
+      if (rootHandle && permissionMode === 'granted') {
+        markStudyNoteSaving(note.id, true);
+        try {
+          const saved = await saveStudyNoteToDisk(
+            rootHandle,
+            note,
+            previousFileName
+          );
+          const finalized: StudyNote = {
+            ...note,
+            fileName: saved.fileName,
+          };
+          setStudyNotes((prev) =>
+            prev.map((n) => (n.id === note.id ? finalized : n))
+          );
+          recordFileActivity(
+            `${STUDY_NOTES_DIR_NAME}/${saved.fileName}`,
+            'modified',
+            note.subject || 'Nota de Estudo'
+          );
+        } catch (err) {
+          addToast({
+            type: 'error',
+            title: 'Não foi possível salvar alteração no HD',
+            description:
+              err instanceof Error
+                ? err.message
+                : 'Arquivo bloqueado ou permissão revogada.',
+            action: {
+              label: 'Baixar cópia (.md)',
+              onClick: () =>
+                downloadBlobAsFile(
+                  createStudyNoteMarkdownBlob(note),
+                  note.fileName || 'nota-estudo.md'
+                ),
+            },
+          });
+        } finally {
+          markStudyNoteSaving(note.id, false);
+        }
+      } else {
+        const scope = fallbackTree ? workspaceKey : 'default';
+        setStudyNotes((prev) => {
+          void saveFallbackStudyNotes(scope, prev);
+          return prev;
+        });
+      }
+    },
+    [
+      addToast,
+      fallbackTree,
+      markStudyNoteSaving,
+      permissionMode,
+      recordFileActivity,
+      rootHandle,
+      workspaceKey,
+    ]
+  );
+
+  const handleDeleteStudyNotePermanently = useCallback(
+    async (note: StudyNote) => {
+      if (rootHandle && permissionMode === 'granted') {
+        markStudyNoteSaving(note.id, true);
+        try {
+          await deleteStudyNoteFromDisk(rootHandle, note.fileName);
+          setStudyNotes((prev) => prev.filter((n) => n.id !== note.id));
+          addToast({
+            type: 'info',
+            title: 'Arquivo de nota excluído do HD',
+            description: `${STUDY_NOTES_DIR_NAME}/${note.fileName}`,
+          });
+        } catch (err) {
+          addToast({
+            type: 'error',
+            title: 'Erro ao excluir nota do HD',
+            description:
+              err instanceof Error
+                ? err.message
+                : 'Não foi possível remover o arquivo do disco.',
+          });
+        } finally {
+          markStudyNoteSaving(note.id, false);
+        }
+      } else {
+        const scope = fallbackTree ? workspaceKey : 'default';
+        setStudyNotes((prev) => {
+          const next = prev.filter((n) => n.id !== note.id);
+          void saveFallbackStudyNotes(scope, next);
+          return next;
+        });
+      }
+    },
+    [
+      addToast,
+      fallbackTree,
+      markStudyNoteSaving,
+      permissionMode,
+      rootHandle,
+      workspaceKey,
+    ]
+  );
+
+  const handleSyncStudyDraftsToDisk = useCallback(async () => {
+    if (!rootHandle || permissionMode !== 'granted') return;
+    const drafts = await loadFallbackStudyNotes('default');
+    if (drafts.length === 0) {
+      setHasUnsyncedStudyDrafts(false);
+      return;
+    }
+    let writtenCount = 0;
+    for (const draft of drafts) {
+      try {
+        await saveStudyNoteToDisk(rootHandle, draft);
+        writtenCount += 1;
+      } catch {
+        // Continue syncing remaining notes
+      }
+    }
+    if (writtenCount > 0) {
+      await saveFallbackStudyNotes('default', []);
+      setHasUnsyncedStudyDrafts(false);
+      await reloadStudyNotesFromSource();
+      addToast({
+        type: 'success',
+        title: `${writtenCount} ${writtenCount === 1 ? 'nota gravada' : 'notas gravadas'} no HD`,
+        description: `Salvas na pasta ${STUDY_NOTES_DIR_NAME}/`,
+      });
+    }
+  }, [addToast, permissionMode, reloadStudyNotesFromSource, rootHandle]);
+
+  const activeStudyNotesCount = useMemo(
+    () => studyNotes.filter((n) => !n.trashed && !n.archived).length,
+    [studyNotes]
+  );
 
   const handleToggleTagOnEntry = useCallback(
     (entryPath: string, tagId: string) => {
@@ -6139,6 +6735,8 @@ export default function App() {
   // Keep active tab synced with current location & history
   const computeTabTitle = useCallback(
     (loc: NavLocation) => {
+      if (loc.section === 'dashboard') return 'Painel';
+      if (loc.section === 'notes') return 'Notas de Estudo';
       if (loc.section === 'recent') return 'Recentes';
       if (loc.section === 'favorites') return 'Favoritos';
       if (loc.section === 'trash') return 'Lixeira';
@@ -7687,13 +8285,33 @@ export default function App() {
     [handleOpenEntry]
   );
 
-  const handleRenameEntryRequest = useCallback((entry: LocalEntry) => {
-    setRenamingEntry(entry);
-  }, []);
+  const handleRenameEntryRequest = useCallback(
+    (entry: LocalEntry) => {
+      if (
+        requestUnlockIfLocked(entry.path, () => {
+          setRenamingEntry(entry);
+        })
+      ) {
+        return;
+      }
+      setRenamingEntry(entry);
+    },
+    [requestUnlockIfLocked]
+  );
 
-  const handleDeleteEntryRequest = useCallback((entry: LocalEntry) => {
-    setDeletingEntry(entry);
-  }, []);
+  const handleDeleteEntryRequest = useCallback(
+    (entry: LocalEntry) => {
+      if (
+        requestUnlockIfLocked(entry.path, () => {
+          setDeletingEntry(entry);
+        })
+      ) {
+        return;
+      }
+      setDeletingEntry(entry);
+    },
+    [requestUnlockIfLocked]
+  );
 
   const handleDownloadEntryStable = useCallback((entry: LocalEntry) => {
     void latestActionsRef.current.handleDownloadEntry(entry);
@@ -8152,6 +8770,7 @@ export default function App() {
         recentCount={recents.filter((r) => indexedByPath.has(r.path)).length}
         favoritesCount={favorites.filter((p) => indexedByPath.has(p)).length}
         trashCount={trashItems.length}
+        studyNotesCount={activeStudyNotesCount}
         isOpenMobile={mobileMenuOpen}
         collapsed={sidebarCollapsed}
         onToggleCollapse={handleToggleSidebarCollapse}
@@ -8280,273 +8899,358 @@ export default function App() {
         />
 
         <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
-          <FileExplorer
-            workspaceKey={workspaceKey}
-            rootName={rootName}
-            currentPath={currentPath}
-            entries={displayedEntries}
-            loading={loadingDir}
-            indexing={indexingTree}
-            activeSection={activeSection}
-            activeFilter={activeFilter}
-            activeTag={activeTagObj}
-            tags={customTags}
-            annotationsMap={annotationsMap}
-            searchQuery={searchQuery}
-            searchMode={searchMode}
-            contentHitMap={contentHitMap}
-            permissionMode={permissionMode}
-            fsApiSupported={fsApiSupported}
-            viewMode={viewMode}
-            density={density}
-            sortField={sortField}
-            sortDirection={sortDirection}
-            workspaces={workspaces}
-            favorites={favoritesSet}
-            selectedPaths={selectedPaths}
-            focusedEntryPath={focusedEntryPath}
-            detailsOpen={detailsOpen}
-            exportingZip={exportingZip}
-            canCompareSelected={Boolean(comparablePair)}
-            onToggleSelectEntry={handleToggleSelectEntry}
-            onToggleSelectAll={handleToggleSelectAll}
-            onClearSelection={handleClearSelection}
-            onBatchDownloadZip={handleBatchDownloadZipStable}
-            onBatchMoveCopy={handleOpenBatchMove}
-            onBatchRename={handleOpenBatchRename}
-            onCompareSelected={handleCompareSelectedStable}
-            onBatchFavorite={handleBatchFavoriteStable}
-            onBatchDelete={handleOpenBatchDelete}
-            onToggleDetails={handleToggleDetailsStable}
-            onFocusEntry={handleFocusEntryStable}
-            onNavigatePath={handleNavigatePathStable}
-            canGoBack={canGoBack}
-            canGoForward={canGoForward}
-            canGoUp={canGoUp}
-            onGoBack={() => void handleGoBack()}
-            onGoForward={() => void handleGoForward()}
-            onGoUp={handleGoUp}
-            onOpenEntry={handleOpenEntryStable}
-            onToggleFavorite={handleToggleFavorite}
-            onRenameEntry={handleRenameEntryRequest}
-            onDeleteEntry={handleDeleteEntryRequest}
-            onDownloadEntry={handleDownloadEntryStable}
-            onEncryptOrDecryptEntry={handleEncryptOrDecryptStable}
-            onMoveOrCopyEntries={handleMoveOrCopyEntries}
-            onImportExternalFiles={handleImportExternalFiles}
-            transferringPath={transferringPath}
-            onChangeViewMode={handleChangeViewModeStable}
-            onChangeDensity={handleChangeDensityStable}
-            onChangeSortField={handleChangeSortFieldStable}
-            onToggleSortDirection={handleToggleSortDirectionStable}
-            onColumnSort={handleColumnSortStable}
-            onRefresh={handleRefreshStable}
-            onConnectFolder={handleConnectFolderStable}
-            onSelectWorkspace={handleSelectWorkspaceStable}
-            onFallbackFolder={handleFallbackFolderStable}
-            onFallbackFiles={handleFallbackFilesStable}
-            onReauthorize={handleReauthorizeStable}
-            onClearSearchAndFilter={handleClearSearchAndFilterStable}
-            clipboardInfo={clipboardInfo}
-            onRequestNewFolder={handleRequestNewFolderStable}
-            onRequestNewProject={handleRequestNewProjectStable}
-            onRequestNewFile={handleRequestNewFileStable}
-            onRequestUploadFiles={handleRequestUploadFilesStable}
-            onRequestUploadFolder={handleRequestUploadFolderStable}
-            onDuplicateEntry={handleDuplicateEntryStable}
-            onCopyOrCutEntry={handleCopyOrCutEntry}
-            onPasteClipboard={handlePasteClipboardStable}
-            onMoveSingleEntry={handleMoveSingleEntryStable}
-            onZipEntry={handleZipEntryStable}
-            onOpenStorageAnalyzer={handleOpenStorageAnalyzerStable}
-            onMarqueeSelectPaths={handleMarqueeSelectPaths}
-            trashItems={trashItems}
-            onRestoreTrashItem={(item) => void handleRestoreTrashItem(item)}
-            onPermanentDeleteTrashItem={(item) => void handlePermanentDeleteTrashItem(item)}
-            onEmptyTrash={() => void handleEmptyTrash()}
-            onCleanOldTrash={(days) => void handleCleanOldTrash(days)}
-            onPreviewTrashItem={(item) => void handlePreviewTrashItem(item)}
-            tabs={rootName ? tabs : []}
-            activeTabId={activeTabId}
-            onSelectTab={handleSelectTab}
-            onAddTab={handleAddTab}
-            onOpenFolderInNewTab={() => void handleOpenFolderInNewTab()}
-            onOpenWorkspaceInNewTab={(ws) => void handleOpenWorkspaceInNewTab(ws)}
-            onCloseTab={handleCloseTab}
-            onDropEntriesOnTab={handleDropEntriesOnTab}
-            sessionProfiles={sessionProfiles}
-            onSaveSessionProfile={handleSaveSessionProfile}
-            onLoadSessionProfile={(profile) =>
-              void handleLoadSessionProfile(profile)
-            }
-            onDeleteSessionProfile={handleDeleteSessionProfile}
-            osLiveSyncEnabled={osLiveSyncEnabled}
-            osWatcherMode={osWatcherMode}
-            osNotifyExternal={osNotifyExternal}
-            osRecentExternalChanges={osRecentExternalChanges}
-            onToggleOsLiveSync={handleToggleOsLiveSync}
-            onToggleOsNotifyExternal={handleToggleOsNotifyExternal}
-            onTriggerOsSyncNow={() => void handleTriggerOsSyncNow()}
-            onClearOsExternalChanges={handleClearOsExternalChanges}
-            splitViewOpen={splitViewOpen}
-            onToggleSplitView={() => {
-              setSplitViewOpen((prev) => {
-                const next = !prev;
-                if (next) {
-                  setSplitPaneWorkspaceId((cur) => cur ?? activeWorkspaceId);
-                  setSplitPanePath((cur) =>
-                    splitPaneWorkspaceId &&
-                    splitPaneWorkspaceId !== activeWorkspaceId
-                      ? cur
-                      : currentPath
-                  );
-                  setDetailsOpen(false);
-                }
-                return next;
-              });
-            }}
-            navHistory={navHistoryState}
-            navHistoryIdx={navHistoryIdxState}
-            onJumpToHistory={(idx) => void handleJumpToHistory(idx)}
-            availableDirectoryPaths={allFolderPaths}
-            advancedFilters={advancedFilters}
-            onChangeAdvancedFilters={(next) => {
-              setAdvancedFilters(next);
-              setActiveSmartFolderId(null);
-            }}
-            onSaveSmartFolder={handleSaveSmartFolder}
-            serverCaps={serverCaps}
-            canMergePdfs={selectedPdfEntries.length >= 2}
-            canBatchProcessImages={selectedImageEntries.length >= 1}
-            canBatchProcessVideos={selectedVideoEntries.length >= 1}
-            onBatchMergePdfs={() => void handleBatchMergePdfs()}
-            onOpenBatchImageModal={handleOpenBatchImageModalStable}
-            onOpenBatchVideoModal={handleOpenBatchVideoModalStable}
-            onQuickLookEntry={handleQuickLookEntryStable}
-            onConvertEntry={(entry, targetExt) =>
-              void handleConvertEntry(entry, targetExt)
-            }
-            onOptimizeEntry={(entry) => void handleOptimizeEntry(entry)}
-            onExtractZipEntry={(entry) => void handleExtractZipEntry(entry)}
-            onOpenEntryHistory={handleOpenEntryHistoryStable}
-            onPlayAudioBackground={(entry, mode) =>
-              void handlePlayAudioBackgroundStable(entry, mode)
-            }
-            onPlayVideoPip={(entry) => void handlePlayVideoPipStable(entry)}
-            onOpenFolderOrganizer={() => setFolderOrganizerOpen(true)}
-            onOpenBatchMacro={() => setBatchMacroEntries(selectedEntries)}
-            onOpenIntegrityChecker={(items) =>
-              setIntegrityModalEntries(
-                items && items.length > 0
-                  ? items
-                  : displayedEntries.filter((e) => e.kind === 'file')
-              )
-            }
-            onOpenFolderSync={() => setFolderSyncOpen(true)}
-            onOpenBatchFindReplace={() => setBatchFindReplaceOpen(true)}
-            onOpenPdfDossier={(entries) => {
-              if (entries && entries.length > 0) {
-                setPdfDossierEntries(entries);
-              } else {
-                const compatible = displayedEntries.filter(isDossierCompatibleEntry);
-                setPdfDossierEntries(compatible.slice(0, 6));
-              }
-            }}
-            onConvertVideoToMp3={(entry) => void handleConvertVideoToMp3(entry)}
-            onOpenOcr={(entry) => setOcrTargetEntry(entry ?? null)}
-            onOpenWhiteboard={() => setWhiteboardOpen(true)}
-            onOpenCalendarTimeline={() => setCalendarOpen(true)}
-            onOpenSpatialBoard={() => setSpatialBoardOpen(true)}
-            onOpenDiskTreemap={() => setDiskTreemapOpen(true)}
-            onOpenYouTubeMp3={() => setYoutubeMp3Open(true)}
-            pinnedFolderPaths={pinnedFolderPathSet}
-            onTogglePinFolder={handleTogglePinFolder}
-          />
-
-          {/* Secondary Split View Folder Pane (supports independent cross-workspace browsing & transfers) */}
-          {splitViewOpen && effectiveSplitRootName && (
-            <SplitPaneExplorer
-              workspaceId={effectiveSplitWorkspaceId}
-              mainWorkspaceId={activeWorkspaceId}
-              workspaces={workspaces}
-              rootName={effectiveSplitRootName}
-              rootHandle={effectiveSplitRootHandle}
-              fallbackTree={
-                effectiveSplitWorkspaceId === activeWorkspaceId
-                  ? fallbackTree
-                  : null
-              }
+          {activeSection === 'dashboard' ? (
+            <DashboardPanel
+              rootName={rootName}
               permissionMode={permissionMode}
-              panePath={splitPanePath}
-              mainPath={currentPath}
-              refreshSignal={splitRefreshSignal}
-              onChangePanePath={setSplitPanePath}
-              onChangePaneWorkspace={(wsId) => {
-                setSplitPaneWorkspaceId(wsId);
-                setSplitPanePath('');
+              indexedEntries={indexedEntries}
+              indexing={indexingTree}
+              recents={recents}
+              activityMap={activityMap}
+              trashItems={trashItems}
+              studyNotes={studyNotes}
+              searchQuery={searchQuery}
+              onConnectFolder={handleConnectFolderStable}
+              onFallbackFolder={handleFallbackFolderStable}
+              onRefresh={handleRefreshStable}
+              onOpenEntry={handleOpenEntryStable}
+              onNavigateToFolder={(folderPath) => {
+                setActiveSection('drive');
+                setActiveFilter('all');
+                setActiveTagId(null);
+                setActiveSmartFolderId(null);
+                handleNavigatePathStable(folderPath);
               }}
-              onConnectNewPaneWorkspace={() =>
-                void handleConnectFolderForSplitPane()
-              }
-              onOpenEntry={(entry) => void handleOpenEntry(entry)}
-              onTransferEntries={(entries, targetDirPath, op, srcHandle) =>
-                handleMoveOrCopyEntries(entries, targetDirPath, op, {
-                  sourceRootHandle: srcHandle ?? effectiveSplitRootHandle,
-                  destRootHandle: rootHandle,
-                  sourceWorkspaceId: effectiveSplitWorkspaceId,
-                  destWorkspaceId: activeWorkspaceId,
-                })
-              }
-              onClose={() => setSplitViewOpen(false)}
+              onSelectCategoryFilter={(filter) => {
+                setActiveFilter(filter);
+                setActiveTagId(null);
+                setActiveSmartFolderId(null);
+                setActiveSection('drive');
+              }}
+              onOpenStorageAnalyzer={handleOpenStorageAnalyzerStable}
+              onOpenDiskTreemap={() => setDiskTreemapOpen(true)}
+              onOpenStudyNotes={(noteId) => {
+                if (noteId) setSelectedStudyNoteId(noteId);
+                setActiveSection('notes');
+              }}
+              onOpenTrash={() => setActiveSection('trash')}
             />
-          )}
+          ) : activeSection === 'notes' ? (
+            <StudyKeepBoard
+              rootName={rootName}
+              permissionMode={permissionMode}
+              notes={studyNotes}
+              loading={loadingStudyNotes}
+              savingNoteIds={savingStudyNoteIds}
+              hasUnsyncedDrafts={hasUnsyncedStudyDrafts}
+              indexedEntries={indexedEntries}
+              initialSelectedNoteId={selectedStudyNoteId}
+              onClearInitialSelectedNote={() => setSelectedStudyNoteId(null)}
+              onCreateNote={handleCreateStudyNote}
+              onUpdateNote={handleUpdateStudyNote}
+              onDeleteNotePermanently={handleDeleteStudyNotePermanently}
+              onReloadFromDisk={reloadStudyNotesFromSource}
+              onSyncDraftsToDisk={handleSyncStudyDraftsToDisk}
+              onConnectFolder={handleConnectFolderStable}
+              onOpenLinkedEntry={handleOpenEntryStable}
+            />
+          ) : (
+            <>
+              <FileExplorer
+                workspaceKey={workspaceKey}
+                rootName={rootName}
+                currentPath={currentPath}
+                entries={displayedEntries}
+                loading={loadingDir}
+                indexing={indexingTree}
+                activeSection={activeSection}
+                activeFilter={activeFilter}
+                activeTag={activeTagObj}
+                tags={customTags}
+                annotationsMap={annotationsMap}
+                searchQuery={searchQuery}
+                searchMode={searchMode}
+                contentHitMap={contentHitMap}
+                permissionMode={permissionMode}
+                fsApiSupported={fsApiSupported}
+                viewMode={viewMode}
+                density={density}
+                sortField={sortField}
+                sortDirection={sortDirection}
+                workspaces={workspaces}
+                favorites={favoritesSet}
+                selectedPaths={selectedPaths}
+                focusedEntryPath={focusedEntryPath}
+                detailsOpen={detailsOpen}
+                exportingZip={exportingZip}
+                canCompareSelected={Boolean(comparablePair)}
+                onToggleSelectEntry={handleToggleSelectEntry}
+                onToggleSelectAll={handleToggleSelectAll}
+                onClearSelection={handleClearSelection}
+                onBatchDownloadZip={handleBatchDownloadZipStable}
+                onBatchMoveCopy={handleOpenBatchMove}
+                onBatchRename={handleOpenBatchRename}
+                onCompareSelected={handleCompareSelectedStable}
+                onBatchFavorite={handleBatchFavoriteStable}
+                onBatchDelete={handleOpenBatchDelete}
+                onToggleDetails={handleToggleDetailsStable}
+                onFocusEntry={handleFocusEntryStable}
+                onNavigatePath={handleNavigatePathStable}
+                canGoBack={canGoBack}
+                canGoForward={canGoForward}
+                canGoUp={canGoUp}
+                onGoBack={() => void handleGoBack()}
+                onGoForward={() => void handleGoForward()}
+                onGoUp={handleGoUp}
+                onOpenEntry={handleOpenEntryStable}
+                onToggleFavorite={handleToggleFavorite}
+                onRenameEntry={handleRenameEntryRequest}
+                onDeleteEntry={handleDeleteEntryRequest}
+                onDownloadEntry={handleDownloadEntryStable}
+                onEncryptOrDecryptEntry={handleEncryptOrDecryptStable}
+                onMoveOrCopyEntries={handleMoveOrCopyEntries}
+                onImportExternalFiles={handleImportExternalFiles}
+                transferringPath={transferringPath}
+                onChangeViewMode={handleChangeViewModeStable}
+                onChangeDensity={handleChangeDensityStable}
+                onChangeSortField={handleChangeSortFieldStable}
+                onToggleSortDirection={handleToggleSortDirectionStable}
+                onColumnSort={handleColumnSortStable}
+                onRefresh={handleRefreshStable}
+                onConnectFolder={handleConnectFolderStable}
+                onSelectWorkspace={handleSelectWorkspaceStable}
+                onFallbackFolder={handleFallbackFolderStable}
+                onFallbackFiles={handleFallbackFilesStable}
+                onReauthorize={handleReauthorizeStable}
+                onClearSearchAndFilter={handleClearSearchAndFilterStable}
+                clipboardInfo={clipboardInfo}
+                onRequestNewFolder={handleRequestNewFolderStable}
+                onRequestNewProject={handleRequestNewProjectStable}
+                onRequestNewFile={handleRequestNewFileStable}
+                onRequestUploadFiles={handleRequestUploadFilesStable}
+                onRequestUploadFolder={handleRequestUploadFolderStable}
+                onDuplicateEntry={handleDuplicateEntryStable}
+                onCopyOrCutEntry={handleCopyOrCutEntry}
+                onPasteClipboard={handlePasteClipboardStable}
+                onMoveSingleEntry={handleMoveSingleEntryStable}
+                onZipEntry={handleZipEntryStable}
+                onOpenStorageAnalyzer={handleOpenStorageAnalyzerStable}
+                onMarqueeSelectPaths={handleMarqueeSelectPaths}
+                trashItems={trashItems}
+                onRestoreTrashItem={(item) => void handleRestoreTrashItem(item)}
+                onPermanentDeleteTrashItem={(item) => void handlePermanentDeleteTrashItem(item)}
+                onEmptyTrash={() => void handleEmptyTrash()}
+                onCleanOldTrash={(days) => void handleCleanOldTrash(days)}
+                onPreviewTrashItem={(item) => void handlePreviewTrashItem(item)}
+                tabs={rootName ? tabs : []}
+                activeTabId={activeTabId}
+                onSelectTab={handleSelectTab}
+                onAddTab={handleAddTab}
+                onOpenFolderInNewTab={() => void handleOpenFolderInNewTab()}
+                onOpenWorkspaceInNewTab={(ws) => void handleOpenWorkspaceInNewTab(ws)}
+                onCloseTab={handleCloseTab}
+                onDropEntriesOnTab={handleDropEntriesOnTab}
+                sessionProfiles={sessionProfiles}
+                onSaveSessionProfile={handleSaveSessionProfile}
+                onLoadSessionProfile={(profile) =>
+                  void handleLoadSessionProfile(profile)
+                }
+                onDeleteSessionProfile={handleDeleteSessionProfile}
+                osLiveSyncEnabled={osLiveSyncEnabled}
+                osWatcherMode={osWatcherMode}
+                osNotifyExternal={osNotifyExternal}
+                osRecentExternalChanges={osRecentExternalChanges}
+                onToggleOsLiveSync={handleToggleOsLiveSync}
+                onToggleOsNotifyExternal={handleToggleOsNotifyExternal}
+                onTriggerOsSyncNow={() => void handleTriggerOsSyncNow()}
+                onClearOsExternalChanges={handleClearOsExternalChanges}
+                splitViewOpen={splitViewOpen}
+                onToggleSplitView={() => {
+                  setSplitViewOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      setSplitPaneWorkspaceId((cur) => cur ?? activeWorkspaceId);
+                      setSplitPanePath((cur) =>
+                        splitPaneWorkspaceId &&
+                        splitPaneWorkspaceId !== activeWorkspaceId
+                          ? cur
+                          : currentPath
+                      );
+                      setDetailsOpen(false);
+                    }
+                    return next;
+                  });
+                }}
+                navHistory={navHistoryState}
+                navHistoryIdx={navHistoryIdxState}
+                onJumpToHistory={(idx) => void handleJumpToHistory(idx)}
+                availableDirectoryPaths={allFolderPaths}
+                advancedFilters={advancedFilters}
+                onChangeAdvancedFilters={(next) => {
+                  setAdvancedFilters(next);
+                  setActiveSmartFolderId(null);
+                }}
+                onSaveSmartFolder={handleSaveSmartFolder}
+                serverCaps={serverCaps}
+                canMergePdfs={selectedPdfEntries.length >= 2}
+                canBatchProcessImages={selectedImageEntries.length >= 1}
+                canBatchProcessVideos={selectedVideoEntries.length >= 1}
+                onBatchMergePdfs={() => void handleBatchMergePdfs()}
+                onOpenBatchImageModal={handleOpenBatchImageModalStable}
+                onOpenBatchVideoModal={handleOpenBatchVideoModalStable}
+                onQuickLookEntry={handleQuickLookEntryStable}
+                onConvertEntry={(entry, targetExt) =>
+                  void handleConvertEntry(entry, targetExt)
+                }
+                onOptimizeEntry={(entry) => void handleOptimizeEntry(entry)}
+                onExtractZipEntry={(entry) => void handleExtractZipEntry(entry)}
+                onOpenEntryHistory={handleOpenEntryHistoryStable}
+                onPlayAudioBackground={(entry, mode) =>
+                  void handlePlayAudioBackgroundStable(entry, mode)
+                }
+                onPlayVideoPip={(entry) => void handlePlayVideoPipStable(entry)}
+                onOpenFolderOrganizer={() => setFolderOrganizerOpen(true)}
+                onOpenBatchMacro={() => setBatchMacroEntries(selectedEntries)}
+                onOpenIntegrityChecker={(items) =>
+                  setIntegrityModalEntries(
+                    items && items.length > 0
+                      ? items
+                      : displayedEntries.filter((e) => e.kind === 'file')
+                  )
+                }
+                onOpenFolderSync={() => setFolderSyncOpen(true)}
+                onOpenBatchFindReplace={() => setBatchFindReplaceOpen(true)}
+                onOpenPdfDossier={(entries) => {
+                  if (entries && entries.length > 0) {
+                    setPdfDossierEntries(entries);
+                  } else {
+                    const compatible = displayedEntries.filter(isDossierCompatibleEntry);
+                    setPdfDossierEntries(compatible.slice(0, 6));
+                  }
+                }}
+                onConvertVideoToMp3={(entry) => void handleConvertVideoToMp3(entry)}
+                onOpenOcr={(entry) => setOcrTargetEntry(entry ?? null)}
+                onOpenWhiteboard={() => setWhiteboardOpen(true)}
+                onOpenCalendarTimeline={() => setCalendarOpen(true)}
+                onOpenSpatialBoard={() => setSpatialBoardOpen(true)}
+                onOpenDiskTreemap={() => setDiskTreemapOpen(true)}
+                onOpenYouTubeMp3={() => setYoutubeMp3Open(true)}
+                pinnedFolderPaths={pinnedFolderPathSet}
+                onTogglePinFolder={handleTogglePinFolder}
+                lockedFolderPaths={lockedFolderPathSet}
+                unlockedFolderPaths={unlockedFolderPaths}
+                activeProtectedFolderPath={activeProtectedFolderPath}
+                onManageFolderLock={handleManageFolderLock}
+                onRelockFolder={handleRelockFolder}
+                onBatchCutSelected={handleBatchCutSelected}
+                onMoveAllCurrentEntries={handleMoveAllCurrentEntries}
+                onSelectFilesOnly={handleSelectFilesOnly}
+              />
 
-          {/* Right Quick Preview, Tags, Notes & Metadata Details Panel */}
-          {detailsOpen && focusedEntry && (
-            <DetailsPanel
-              entry={focusedEntry}
-              workspaceKey={workspaceKey}
-              isFavorite={favoritesSet.has(focusedEntry.path)}
-              canMutate={permissionMode === 'granted'}
-              availableTags={customTags}
-              entryMeta={annotationsMap[focusedEntry.path]}
-              activityEvents={activityMap[focusedEntry.path] ?? []}
-              onClearActivity={handleClearFileActivity}
-              onOpenVersionHistory={(entry) => {
-                setOpenHistoryOnMount(true);
-                void handleOpenEntry(entry);
-              }}
-              onClose={() => setDetailsOpen(false)}
-              onOpenEditor={(entry) => void handleOpenEntry(entry)}
-              onToggleFavorite={handleToggleFavorite}
-              onDownload={(entry) => void handleDownloadEntry(entry)}
-              onRename={(entry) => setRenamingEntry(entry)}
-              onDelete={(entry) => setDeletingEntry(entry)}
-              onToggleTag={handleToggleTagOnEntry}
-              onCreateTag={handleCreateCustomTag}
-              onUpdateNote={handleUpdateNoteOnEntry}
-              onEncryptOrDecrypt={(entry) =>
-                setVaultModalState({
-                  entry,
-                  mode:
-                    entry.extension.toLowerCase() === 'ldenc'
-                      ? 'decrypt'
-                      : 'encrypt',
-                })
-              }
-              canGoPrev={focusedSiblingIndex > 0}
-              canGoNext={
-                focusedSiblingIndex !== -1 &&
-                focusedSiblingIndex < displayedEntries.length - 1
-              }
-              siblingPositionLabel={
-                focusedSiblingIndex !== -1
-                  ? `${focusedSiblingIndex + 1} / ${displayedEntries.length}`
-                  : undefined
-              }
-              onNavigateSibling={handleNavigateDetailsSibling}
-              onVerifyIntegrity={(entry) => setIntegrityModalEntries([entry])}
-            />
+              {/* Secondary Split View Folder Pane (supports independent cross-workspace browsing & transfers) */}
+              {splitViewOpen && effectiveSplitRootName && (
+                <SplitPaneExplorer
+                  workspaceId={effectiveSplitWorkspaceId}
+                  mainWorkspaceId={activeWorkspaceId}
+                  workspaces={workspaces}
+                  rootName={effectiveSplitRootName}
+                  rootHandle={effectiveSplitRootHandle}
+                  fallbackTree={
+                    effectiveSplitWorkspaceId === activeWorkspaceId
+                      ? fallbackTree
+                      : null
+                  }
+                  permissionMode={permissionMode}
+                  panePath={splitPanePath}
+                  mainPath={currentPath}
+                  refreshSignal={splitRefreshSignal}
+                  onChangePanePath={setSplitPanePath}
+                  onChangePaneWorkspace={(wsId) => {
+                    setSplitPaneWorkspaceId(wsId);
+                    setSplitPanePath('');
+                  }}
+                  onConnectNewPaneWorkspace={() =>
+                    void handleConnectFolderForSplitPane()
+                  }
+                  onOpenEntry={(entry) => void handleOpenEntry(entry)}
+                  onTransferEntries={(entries, targetDirPath, op, srcHandle) =>
+                    handleMoveOrCopyEntries(entries, targetDirPath, op, {
+                      sourceRootHandle: srcHandle ?? effectiveSplitRootHandle,
+                      destRootHandle: rootHandle,
+                      sourceWorkspaceId: effectiveSplitWorkspaceId,
+                      destWorkspaceId: activeWorkspaceId,
+                    })
+                  }
+                  onOpenMoveCopyModal={(
+                    items,
+                    srcHandle,
+                    srcWorkspaceId,
+                    srcRootName
+                  ) => {
+                    setSplitPaneMoveState({
+                      entries: items,
+                      sourceHandle: srcHandle,
+                      sourceWorkspaceId: srcWorkspaceId,
+                      sourceRootName: srcRootName,
+                    });
+                  }}
+                  lockedFolderPaths={lockedFolderPathSet}
+                  unlockedFolderPaths={unlockedFolderPaths}
+                  onRequestUnlockFolder={(folderPath, onUnlocked) => {
+                    requestUnlockIfLocked(folderPath, onUnlocked);
+                  }}
+                  onClose={() => setSplitViewOpen(false)}
+                />
+              )}
+
+              {/* Right Quick Preview, Tags, Notes & Metadata Details Panel */}
+              {detailsOpen && focusedEntry && (
+                <DetailsPanel
+                  entry={focusedEntry}
+                  workspaceKey={workspaceKey}
+                  isFavorite={favoritesSet.has(focusedEntry.path)}
+                  canMutate={permissionMode === 'granted'}
+                  availableTags={customTags}
+                  entryMeta={annotationsMap[focusedEntry.path]}
+                  activityEvents={activityMap[focusedEntry.path] ?? []}
+                  onClearActivity={handleClearFileActivity}
+                  onOpenVersionHistory={(entry) => {
+                    setOpenHistoryOnMount(true);
+                    void handleOpenEntry(entry);
+                  }}
+                  onClose={() => setDetailsOpen(false)}
+                  onOpenEditor={(entry) => void handleOpenEntry(entry)}
+                  onToggleFavorite={handleToggleFavorite}
+                  onDownload={(entry) => void handleDownloadEntry(entry)}
+                  onRename={(entry) => setRenamingEntry(entry)}
+                  onDelete={(entry) => setDeletingEntry(entry)}
+                  onToggleTag={handleToggleTagOnEntry}
+                  onCreateTag={handleCreateCustomTag}
+                  onUpdateNote={handleUpdateNoteOnEntry}
+                  onEncryptOrDecrypt={(entry) =>
+                    setVaultModalState({
+                      entry,
+                      mode:
+                        entry.extension.toLowerCase() === 'ldenc'
+                          ? 'decrypt'
+                          : 'encrypt',
+                    })
+                  }
+                  canGoPrev={focusedSiblingIndex > 0}
+                  canGoNext={
+                    focusedSiblingIndex !== -1 &&
+                    focusedSiblingIndex < displayedEntries.length - 1
+                  }
+                  siblingPositionLabel={
+                    focusedSiblingIndex !== -1
+                      ? `${focusedSiblingIndex + 1} / ${displayedEntries.length}`
+                      : undefined
+                  }
+                  onNavigateSibling={handleNavigateDetailsSibling}
+                  onVerifyIntegrity={(entry) => setIntegrityModalEntries([entry])}
+                />
+              )}
+            </>
           )}
         </div>
       </div>
@@ -9115,36 +9819,227 @@ export default function App() {
         />
       )}
 
-      {/* Batch Move / Copy Folder Picker Dialog */}
+      {/* Batch Move / Cut / Copy Folder Picker Dialog */}
       {batchMoveOpen && selectedEntries.length > 0 && rootName && (
         <FolderPickerDialog
           rootName={rootName}
           folderPaths={allFolderPaths}
           selectedCount={selectedEntries.length}
-          onConfirm={async (targetDirPath, operation) => {
+          workspaces={workspaces}
+          activeWorkspaceId={activeWorkspaceId}
+          lockedFolderPaths={lockedFolderPathSet}
+          canPickExternalFolder={isFileSystemAccessSupported()}
+          onCutToClipboard={handleBatchCutSelected}
+          onCreateSubfolder={handleCreateSubfolderInPicker}
+          onConfirm={async (
+            targetDirPath,
+            operation,
+            targetRootOverride?: FolderPickerExternalTarget
+          ) => {
             setBatchMoveOpen(false);
-            await handleMoveOrCopyEntries(
-              selectedEntries,
-              targetDirPath,
-              operation
-            );
+            if (targetRootOverride) {
+              await handleMoveOrCopyEntries(
+                selectedEntries,
+                targetDirPath,
+                operation,
+                {
+                  sourceRootHandle: rootHandle,
+                  destRootHandle: targetRootOverride.handle,
+                  sourceWorkspaceId: activeWorkspaceId,
+                  destWorkspaceId: targetRootOverride.workspaceId ?? null,
+                  destLabelOverride: targetRootOverride.label,
+                }
+              );
+            } else {
+              await handleMoveOrCopyEntries(
+                selectedEntries,
+                targetDirPath,
+                operation
+              );
+            }
           }}
           onCancel={() => setBatchMoveOpen(false)}
         />
       )}
 
-      {/* Single Item Move / Copy Folder Picker Dialog (from Right-Click Menu) */}
+      {/* Split Pane Move / Cut / Copy Folder Picker Dialog */}
+      {splitPaneMoveState &&
+        splitPaneMoveState.entries.length > 0 &&
+        rootName && (
+          <FolderPickerDialog
+            rootName={rootName}
+            folderPaths={allFolderPaths}
+            selectedCount={splitPaneMoveState.entries.length}
+            workspaces={workspaces}
+            activeWorkspaceId={activeWorkspaceId}
+            lockedFolderPaths={lockedFolderPathSet}
+            canPickExternalFolder={isFileSystemAccessSupported()}
+            onCreateSubfolder={handleCreateSubfolderInPicker}
+            onConfirm={async (
+              targetDirPath,
+              operation,
+              targetRootOverride?: FolderPickerExternalTarget
+            ) => {
+              const pending = splitPaneMoveState;
+              setSplitPaneMoveState(null);
+              await handleMoveOrCopyEntries(
+                pending.entries,
+                targetDirPath,
+                operation,
+                {
+                  sourceRootHandle: pending.sourceHandle ?? rootHandle,
+                  destRootHandle: targetRootOverride?.handle ?? rootHandle,
+                  sourceWorkspaceId: pending.sourceWorkspaceId,
+                  destWorkspaceId:
+                    targetRootOverride !== undefined
+                      ? (targetRootOverride.workspaceId ?? null)
+                      : activeWorkspaceId,
+                  destLabelOverride: targetRootOverride?.label,
+                }
+              );
+              setSplitRefreshSignal((n) => n + 1);
+            }}
+            onCancel={() => setSplitPaneMoveState(null)}
+          />
+        )}
+
+      {/* Single Item Move / Cut / Copy Folder Picker Dialog (from Right-Click Menu) */}
       {singleMoveEntry && rootName && (
         <FolderPickerDialog
           rootName={rootName}
           folderPaths={allFolderPaths}
           selectedCount={1}
-          onConfirm={async (targetDirPath, operation) => {
+          workspaces={workspaces}
+          activeWorkspaceId={activeWorkspaceId}
+          lockedFolderPaths={lockedFolderPathSet}
+          canPickExternalFolder={isFileSystemAccessSupported()}
+          onCutToClipboard={() => handleCopyOrCutEntry(singleMoveEntry, 'cut')}
+          onCreateSubfolder={handleCreateSubfolderInPicker}
+          onConfirm={async (
+            targetDirPath,
+            operation,
+            targetRootOverride?: FolderPickerExternalTarget
+          ) => {
             const target = singleMoveEntry;
             setSingleMoveEntry(null);
-            await handleMoveOrCopyEntries([target], targetDirPath, operation);
+            if (targetRootOverride) {
+              await handleMoveOrCopyEntries([target], targetDirPath, operation, {
+                sourceRootHandle: rootHandle,
+                destRootHandle: targetRootOverride.handle,
+                sourceWorkspaceId: activeWorkspaceId,
+                destWorkspaceId: targetRootOverride.workspaceId ?? null,
+                destLabelOverride: targetRootOverride.label,
+              });
+            } else {
+              await handleMoveOrCopyEntries([target], targetDirPath, operation);
+            }
           }}
           onCancel={() => setSingleMoveEntry(null)}
+        />
+      )}
+
+      {/* Folder Password Lock Modal (Set / Unlock / Manage) */}
+      {folderLockModal && (
+        <FolderLockModal
+          mode={folderLockModal.mode}
+          folderPath={folderLockModal.folderPath}
+          folderName={folderLockModal.folderName}
+          existingRecord={folderLocks[folderLockModal.folderPath] ?? null}
+          isCurrentlyUnlocked={unlockedFolderPaths.has(
+            folderLockModal.folderPath
+          )}
+          onSetPassword={async (password, hint) => {
+            const record = await createFolderLockRecord(
+              folderLockModal.folderPath,
+              password,
+              hint
+            );
+            const nextLocks = {
+              ...folderLocksRef.current,
+              [record.folderPath]: record,
+            };
+            persistFolderLocks(nextLocks);
+            // Lock immediately (remove from unlocked session set)
+            setUnlockedFolderPaths((prev) => {
+              const next = new Set(prev);
+              next.delete(record.folderPath);
+              return next;
+            });
+            await writeDiskFolderLockMarker(rootHandle, record);
+            addToast({
+              type: 'success',
+              title: 'Pasta protegida com senha',
+              description: `A senha será solicitada ao abrir "${folderLockModal.folderName}".`,
+            });
+          }}
+          onUnlock={async (password) => {
+            const rec = folderLocksRef.current[folderLockModal.folderPath];
+            if (!rec) return true;
+            const valid = await verifyFolderPassword(password, rec);
+            if (!valid) return false;
+            const nextUnlocked = new Set(unlockedFolderPathsRef.current);
+            nextUnlocked.add(folderLockModal.folderPath);
+            unlockedFolderPathsRef.current = nextUnlocked;
+            setUnlockedFolderPaths(nextUnlocked);
+            addToast({
+              type: 'success',
+              title: 'Pasta desbloqueada',
+              description: `"${folderLockModal.folderName}" liberada para esta sessão.`,
+            });
+            const cb = folderLockModal.onUnlocked;
+            if (cb) {
+              window.setTimeout(() => cb(), 20);
+            }
+            return true;
+          }}
+          onChangePassword={async (currentPassword, newPassword, hint) => {
+            const rec = folderLocksRef.current[folderLockModal.folderPath];
+            if (!rec) return false;
+            const valid = await verifyFolderPassword(currentPassword, rec);
+            if (!valid) return false;
+            const updated = await createFolderLockRecord(
+              folderLockModal.folderPath,
+              newPassword,
+              hint
+            );
+            persistFolderLocks({
+              ...folderLocksRef.current,
+              [updated.folderPath]: updated,
+            });
+            await writeDiskFolderLockMarker(rootHandle, updated);
+            addToast({
+              type: 'success',
+              title: 'Senha da pasta atualizada',
+              description: `A nova senha de "${folderLockModal.folderName}" foi salva com segurança.`,
+            });
+            return true;
+          }}
+          onRemovePassword={async (currentPassword) => {
+            const rec = folderLocksRef.current[folderLockModal.folderPath];
+            if (!rec) return true;
+            const valid = await verifyFolderPassword(currentPassword, rec);
+            if (!valid) return false;
+            const nextLocks = { ...folderLocksRef.current };
+            delete nextLocks[folderLockModal.folderPath];
+            persistFolderLocks(nextLocks);
+            setUnlockedFolderPaths((prev) => {
+              const next = new Set(prev);
+              next.delete(folderLockModal.folderPath);
+              return next;
+            });
+            await removeDiskFolderLockMarker(
+              rootHandle,
+              folderLockModal.folderPath
+            );
+            addToast({
+              type: 'info',
+              title: 'Proteção removida',
+              description: `"${folderLockModal.folderName}" não exige mais senha.`,
+            });
+            return true;
+          }}
+          onLockNow={() => handleRelockFolder(folderLockModal.folderPath)}
+          onClose={() => setFolderLockModal(null)}
         />
       )}
 

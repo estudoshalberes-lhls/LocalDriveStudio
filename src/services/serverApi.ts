@@ -1252,11 +1252,14 @@ async function tryDownloadViaAsyncJob(params: {
   apiBase: string;
   baseBody: Record<string, unknown>;
   format: 'mp3' | 'mp4';
+  bitrate: '128' | '192' | '320';
+  startTime: number;
+  endTime: number;
   customFileName?: string;
   signal?: AbortSignal;
   onProgress?: (statusText: string) => void;
 }): Promise<{ kind: 'ok'; result: YouTubeDownloadResult } | { kind: 'unsupported' } | { kind: 'error'; error: YouTubeApiError }> {
-  const { apiBase, baseBody, format, customFileName, signal, onProgress } = params;
+  const { apiBase, baseBody, format, bitrate, startTime, endTime, customFileName, signal, onProgress } = params;
   const jobsEndpoint = `${apiBase}/api/media/youtube-jobs`;
 
   let createRes: Response;
@@ -1380,6 +1383,7 @@ async function tryDownloadViaAsyncJob(params: {
         mimeType?: string;
         size?: number;
         source?: string;
+        needsClientMp3Encode?: boolean;
         error?: string;
         errorCode?: string;
         httpStatus?: number;
@@ -1451,6 +1455,22 @@ async function tryDownloadViaAsyncJob(params: {
           blob = await fileRes.blob();
         }
 
+        const needsClientEncode =
+          format === 'mp3' &&
+          (Boolean(job.needsClientMp3Encode) ||
+            fileRes.headers.get('X-Needs-Client-Mp3-Encode') === '1');
+
+        if (needsClientEncode) {
+          blob = await encodeRawAudioBlobToMp3Client({
+            rawBlob: blob,
+            bitrate,
+            startTime,
+            endTime,
+            signal,
+            onProgress,
+          });
+        }
+
         const fallbackName = `${customFileName || job.title || 'YouTube_Audio'}.${format}`;
         const fileName =
           job.fileName ||
@@ -1463,10 +1483,11 @@ async function tryDownloadViaAsyncJob(params: {
           result: {
             blob,
             fileName,
-            mimeType:
-              fileRes.headers.get('Content-Type') ||
-              job.mimeType ||
-              (format === 'mp3' ? 'audio/mpeg' : 'video/mp4'),
+            mimeType: needsClientEncode
+              ? 'audio/mpeg'
+              : fileRes.headers.get('Content-Type') ||
+                job.mimeType ||
+                (format === 'mp3' ? 'audio/mpeg' : 'video/mp4'),
             title: job.title || (titleHeader ? decodeURIComponent(titleHeader) : fileName),
             author: job.author || (authorHeader ? decodeURIComponent(authorHeader) : 'YouTube'),
             source: job.source || fileRes.headers.get('X-Download-Source') || 'innertube-direct',
@@ -1521,6 +1542,9 @@ export async function downloadYouTubeMediaOnServer({
     apiBase,
     baseBody,
     format,
+    bitrate,
+    startTime,
+    endTime,
     customFileName,
     signal,
     onProgress,
@@ -1535,7 +1559,8 @@ export async function downloadYouTubeMediaOnServer({
     const canFallbackFromJob =
       jobErr.errorCode === 'BOT_CHECK' ||
       jobErr.errorCode === 'JOB_TIMEOUT' ||
-      [408, 429, 500, 502, 503, 504].includes(jobErr.status);
+      jobErr.errorCode === 'FFMPEG_MISSING' ||
+      [408, 429, 500, 501, 502, 503, 504].includes(jobErr.status);
     if (canFallbackFromJob) {
       const browserResult = await downloadYouTubeViaBrowserFallback({
         url,
@@ -1602,7 +1627,8 @@ export async function downloadYouTubeMediaOnServer({
       isStaticRoute404 ||
       parsedCode === 'BOT_CHECK' ||
       parsedCode === 'STREAM_UNAVAILABLE' ||
-      (res && [408, 429, 500, 502, 503, 504].includes(res.status));
+      parsedCode === 'FFMPEG_MISSING' ||
+      (res && [408, 429, 500, 501, 502, 503, 504].includes(res.status));
 
     if (canTryBrowserFallback) {
       const browserResult = await downloadYouTubeViaBrowserFallback({
