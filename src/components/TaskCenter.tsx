@@ -17,6 +17,8 @@ interface TaskCenterProps {
   onCancelTask: (taskId: string) => void;
   onDismissTask: (taskId: string) => void;
   onClearFinished: () => void;
+  onAutoArchiveFinished?: () => void;
+  autoCloseDelayMs?: number;
   bottomOffsetClass?: string;
 }
 
@@ -25,13 +27,17 @@ export function TaskCenter({
   onCancelTask,
   onDismissTask,
   onClearFinished,
+  onAutoArchiveFinished,
+  autoCloseDelayMs = 1800,
   bottomOffsetClass = 'bottom-4',
 }: TaskCenterProps) {
   const [collapsed, setCollapsed] = useState(false);
+  const [hovered, setHovered] = useState(false);
 
   const activeCount = tasks.filter(
     (t) => t.status === 'running' || t.status === 'queued'
   ).length;
+  const hasErrorTask = tasks.some((t) => t.status === 'error');
   const prevActiveCountRef = useRef(activeCount);
 
   useEffect(() => {
@@ -41,6 +47,30 @@ export function TaskCenter({
     prevActiveCountRef.current = activeCount;
   }, [activeCount]);
 
+  // Auto-close popup after all operations finish (paused while user hovers)
+  useEffect(() => {
+    if (tasks.length === 0 || activeCount > 0 || hovered) return;
+    const delay = hasErrorTask
+      ? Math.max(autoCloseDelayMs, 3200)
+      : autoCloseDelayMs;
+    const timer = window.setTimeout(() => {
+      if (onAutoArchiveFinished) {
+        onAutoArchiveFinished();
+      } else {
+        onClearFinished();
+      }
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [
+    tasks.length,
+    activeCount,
+    hovered,
+    hasErrorTask,
+    autoCloseDelayMs,
+    onAutoArchiveFinished,
+    onClearFinished,
+  ]);
+
   if (tasks.length === 0) return null;
 
   const finishedCount = tasks.length - activeCount;
@@ -48,6 +78,8 @@ export function TaskCenter({
   return (
     <section
       aria-label="Central de progresso e tarefas em tempo real"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
       className={`fixed ${bottomOffsetClass} right-4 z-40 w-[360px] max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl overflow-hidden`}
     >
       <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800">
@@ -58,14 +90,25 @@ export function TaskCenter({
         >
           {activeCount > 0 ? (
             <Loader2 className="w-4 h-4 text-blue-600 dark:text-blue-400 animate-spin shrink-0" />
+          ) : hasErrorTask ? (
+            <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
           ) : (
             <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
           )}
-          <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate tabular-nums">
-            {activeCount > 0
-              ? `${activeCount} ${activeCount === 1 ? 'operação em andamento' : 'operações em andamento'}`
-              : 'Operações concluídas'}
-          </span>
+          <div className="min-w-0 flex-1">
+            <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100 truncate tabular-nums">
+              {activeCount > 0
+                ? `${activeCount} ${activeCount === 1 ? 'operação em andamento' : 'operações em andamento'}`
+                : 'Operações concluídas'}
+            </span>
+            {activeCount === 0 && (
+              <span className="block text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                {hovered
+                  ? 'Salvo no histórico · tire o mouse para fechar'
+                  : 'Salvo no histórico · fechando automaticamente...'}
+              </span>
+            )}
+          </div>
         </button>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -75,7 +118,7 @@ export function TaskCenter({
               onClick={onClearFinished}
               className="px-2 py-1 text-[11px] font-medium rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors"
             >
-              Limpar
+              Fechar
             </button>
           )}
           <button

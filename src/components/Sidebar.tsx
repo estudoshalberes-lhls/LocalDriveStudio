@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import {
   Bookmark,
   ChevronDown,
@@ -73,12 +73,72 @@ interface SidebarProps {
   onDeleteSmartFolder?: (folderId: string) => void;
   pinnedFolders?: PinnedFolderShortcut[];
   currentPath?: string;
+  folderPaths?: string[];
+  pinnedTabPaths?: Set<string>;
+  lockedFolderPaths?: Set<string>;
   onSelectPinnedFolder?: (path: string) => void;
+  onPinFolderToTab?: (path: string) => void;
   onUnpinFolder?: (path: string) => void;
   onOpenStorageAnalyzer: () => void;
   onConnectFolder: () => void;
   onFallbackFolder: () => void;
   onReauthorize: () => void;
+}
+
+interface HdFolderTreeNode {
+  name: string;
+  path: string;
+  children: HdFolderTreeNode[];
+}
+
+function buildHdFolderTree(paths: string[]): HdFolderTreeNode[] {
+  const rootMap = new Map<string, HdFolderTreeNode>();
+  const nodeByPath = new Map<string, HdFolderTreeNode>();
+
+  const cleanPaths = Array.from(
+    new Set(
+      paths
+        .map((p) => p.replace(/^\/+|\/+$/g, '').trim())
+        .filter((p) => p.length > 0 && !p.startsWith('.localdrive_trash'))
+    )
+  ).sort((a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' }));
+
+  for (const fullPath of cleanPaths) {
+    const parts = fullPath.split('/').filter(Boolean);
+    let acc = '';
+    for (let i = 0; i < parts.length; i += 1) {
+      const segment = parts[i];
+      const nextPath = acc ? `${acc}/${segment}` : segment;
+      if (!nodeByPath.has(nextPath)) {
+        const node: HdFolderTreeNode = {
+          name: segment,
+          path: nextPath,
+          children: [],
+        };
+        nodeByPath.set(nextPath, node);
+        if (i === 0) {
+          rootMap.set(nextPath, node);
+        } else {
+          const parent = nodeByPath.get(acc);
+          if (parent) parent.children.push(node);
+        }
+      }
+      acc = nextPath;
+    }
+  }
+
+  const sortRecursive = (nodes: HdFolderTreeNode[]) => {
+    nodes.sort((a, b) =>
+      a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' })
+    );
+    for (const n of nodes) {
+      if (n.children.length > 0) sortRecursive(n.children);
+    }
+  };
+
+  const roots = Array.from(rootMap.values());
+  sortRecursive(roots);
+  return roots;
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -114,7 +174,11 @@ export const Sidebar = memo(function Sidebar({
   onDeleteSmartFolder,
   pinnedFolders = [],
   currentPath = '',
+  folderPaths = [],
+  pinnedTabPaths,
+  lockedFolderPaths,
   onSelectPinnedFolder,
+  onPinFolderToTab,
   onUnpinFolder,
   onOpenStorageAnalyzer,
   onConnectFolder,
@@ -122,11 +186,152 @@ export const Sidebar = memo(function Sidebar({
   onReauthorize,
 }: SidebarProps) {
   const [openWorkspaces, setOpenWorkspaces] = useState(false);
+  const [openHdSubfolders, setOpenHdSubfolders] = useState(true);
+  const [expandedFolderPaths, setExpandedFolderPaths] = useState<Set<string>>(
+    () => new Set()
+  );
   const [openFilters, setOpenFilters] = useState(true);
   const [openTags, setOpenTags] = useState(true);
   const [openSmartFolders, setOpenSmartFolders] = useState(false);
   const [openPinned, setOpenPinned] = useState(false);
   const [openStorage, setOpenStorage] = useState(false);
+
+  const hdFolderTree = useMemo(
+    () => buildHdFolderTree(folderPaths),
+    [folderPaths]
+  );
+
+  // Auto-expand ancestor folders in the HD tree when navigating into a subfolder
+  useEffect(() => {
+    const clean = currentPath.replace(/^\/+|\/+$/g, '');
+    if (!clean) return;
+    const parts = clean.split('/').filter(Boolean);
+    if (parts.length === 0) return;
+    setExpandedFolderPaths((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      let acc = '';
+      for (const seg of parts) {
+        acc = acc ? `${acc}/${seg}` : seg;
+        if (!next.has(acc)) {
+          next.add(acc);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [currentPath]);
+
+  const toggleExpandFolder = (folderPath: string) => {
+    setExpandedFolderPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderPath)) {
+        next.delete(folderPath);
+      } else {
+        next.add(folderPath);
+      }
+      return next;
+    });
+  };
+
+  const renderHdFolderNodes = (
+    nodes: HdFolderTreeNode[],
+    depth: number
+  ): React.ReactNode => {
+    if (depth > 6) return null;
+    return nodes.map((node) => {
+      const hasChildren = node.children.length > 0;
+      const isExpanded = expandedFolderPaths.has(node.path);
+      const isCurrent =
+        activeSection === 'drive' && currentPath === node.path;
+      const isTabPinned = pinnedTabPaths?.has(node.path) ?? false;
+      const isLocked = lockedFolderPaths?.has(node.path) ?? false;
+
+      return (
+        <div key={node.path}>
+          <div
+            className={`group flex items-center gap-1 pr-1.5 py-1 rounded-md text-xs transition-colors ${
+              isCurrent
+                ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 font-medium'
+                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+            style={{ paddingLeft: `${8 + depth * 12}px` }}
+          >
+            {hasChildren ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleExpandFolder(node.path);
+                }}
+                className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 shrink-0"
+                aria-label={isExpanded ? 'Recolher subpastas' : 'Expandir subpastas'}
+              >
+                {isExpanded ? (
+                  <ChevronDown className="w-3 h-3" />
+                ) : (
+                  <ChevronRight className="w-3 h-3" />
+                )}
+              </button>
+            ) : (
+              <span className="w-4 shrink-0" />
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTag(null);
+                onSelectPinnedFolder?.(node.path);
+                onCloseMobile();
+              }}
+              className="flex items-center gap-1.5 min-w-0 flex-1 text-left py-0.5"
+              title={`Abrir ${node.path}`}
+            >
+              {isCurrent || (hasChildren && isExpanded) ? (
+                <FolderOpen className="w-3.5 h-3.5 shrink-0 text-blue-500 dark:text-blue-400" />
+              ) : (
+                <Folder className="w-3.5 h-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+              )}
+              <span className="truncate flex-1">{node.name}</span>
+              {isLocked && (
+                <Lock className="w-3 h-3 shrink-0 text-amber-600 dark:text-amber-400" />
+              )}
+            </button>
+
+            {onPinFolderToTab && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPinFolderToTab(node.path);
+                }}
+                className={`p-0.5 rounded transition-opacity shrink-0 ${
+                  isTabPinned
+                    ? 'opacity-100 text-amber-500 dark:text-amber-400 hover:text-amber-600'
+                    : 'opacity-0 group-hover:opacity-100 text-slate-400 hover:text-blue-600 dark:hover:text-blue-400'
+                }`}
+                title={
+                  isTabPinned
+                    ? 'Desanexar pasta da barra de abas'
+                    : 'Anexar pasta na barra de abas'
+                }
+                aria-label={
+                  isTabPinned
+                    ? `Desanexar ${node.name} das abas`
+                    : `Anexar ${node.name} nas abas`
+                }
+              >
+                <Pin className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+          {hasChildren && isExpanded && (
+            <div>{renderHdFolderNodes(node.children, depth + 1)}</div>
+          )}
+        </div>
+      );
+    });
+  };
 
   const navItems: {
     id: SidebarSection;
@@ -420,31 +625,74 @@ export const Sidebar = memo(function Sidebar({
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id && !activeTagId;
+            const isDriveItem = item.id === 'drive';
             return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  onSelectTag(null);
-                  onSelectSection(item.id);
-                  onCloseMobile();
-                }}
-                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
-                  active
-                    ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
-                }`}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
-                </span>
-                {typeof item.count === 'number' && item.count > 0 && (
-                  <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
-                    {item.count}
-                  </span>
+              <div key={item.id}>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectTag(null);
+                      onSelectSection(item.id);
+                      onCloseMobile();
+                    }}
+                    className={`flex-1 flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors min-w-0 ${
+                      active && (!isDriveItem || !currentPath)
+                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                        : active
+                          ? 'bg-blue-50/50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300'
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {typeof item.count === 'number' && item.count > 0 && (
+                      <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                  {isDriveItem && rootName && (
+                    <button
+                      type="button"
+                      onClick={() => setOpenHdSubfolders((o) => !o)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors shrink-0"
+                      title={
+                        openHdSubfolders
+                          ? 'Recolher subpastas do HD'
+                          : 'Mostrar subpastas do HD'
+                      }
+                      aria-label={
+                        openHdSubfolders
+                          ? 'Recolher subpastas do HD'
+                          : 'Mostrar subpastas do HD'
+                      }
+                    >
+                      {openHdSubfolders ? (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                {isDriveItem && rootName && openHdSubfolders && (
+                  <div className="mt-1 ml-3 pl-1.5 border-l border-slate-200/90 dark:border-slate-800 space-y-0.5 max-h-64 overflow-y-auto pr-0.5">
+                    {hdFolderTree.length > 0 ? (
+                      renderHdFolderNodes(hdFolderTree, 0)
+                    ) : (
+                      <p className="px-2 py-1 text-[11px] text-slate-400 dark:text-slate-500">
+                        {indexing
+                          ? 'Lendo subpastas do HD...'
+                          : 'Nenhuma subpasta neste HD'}
+                      </p>
+                    )}
+                  </div>
                 )}
-              </button>
+              </div>
             );
           })}
         </div>

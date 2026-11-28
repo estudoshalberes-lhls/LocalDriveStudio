@@ -55,8 +55,14 @@ import {
   getCategoryLabel,
   isAudioExtension,
   isImageExtension,
+  isOpusExtension,
   isVideoExtension,
 } from '../utils/fileHelpers';
+import {
+  parseOpusMetadata,
+  prepareOpusPlaybackBlob,
+  type OpusAudioInfo,
+} from '../services/opusAudio';
 import { FileTypeIcon } from './FileTypeIcon';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -215,6 +221,7 @@ export function DetailsPanel({
   const [activeSheetName, setActiveSheetName] = useState<string>('');
   const [activityFilter, setActivityFilter] = useState<ActivityFilter>('all');
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
+  const [opusMeta, setOpusMeta] = useState<OpusAudioInfo | null>(null);
   const [textPreview, setTextPreview] = useState<string | null>(null);
   const [pdfPreview, setPdfPreview] = useState<PdfQuickPreview | null>(null);
   const [docxPreview, setDocxPreview] = useState<DocxQuickPreview | null>(null);
@@ -287,12 +294,24 @@ export function DetailsPanel({
       if (!hasRichPreview) return;
 
       setLoadingPreview(true);
+      setOpusMeta(null);
       try {
         if (isImage || isVideo || isAudio) {
           const file = await readEntryFile(entry);
           if (cancelled) return;
-          activeObjectUrl = URL.createObjectURL(file);
-          setMediaUrl(activeObjectUrl);
+          if (isAudio && (ext === 'opus' || ext === 'oga' || ext === 'weba')) {
+            const [{ blob }, parsedOpus] = await Promise.all([
+              prepareOpusPlaybackBlob(file),
+              isOpusExtension(ext) ? parseOpusMetadata(file) : Promise.resolve(null),
+            ]);
+            if (cancelled) return;
+            activeObjectUrl = URL.createObjectURL(blob);
+            setMediaUrl(activeObjectUrl);
+            setOpusMeta(parsedOpus);
+          } else {
+            activeObjectUrl = URL.createObjectURL(file);
+            setMediaUrl(activeObjectUrl);
+          }
         } else if (isTextPreviewable) {
           const raw = await readEntryAsText(entry);
           if (cancelled) return;
@@ -751,13 +770,32 @@ export function DetailsPanel({
               className="w-full max-h-48 bg-black"
             />
           ) : isAudio && mediaUrl ? (
-            <div className="p-4 flex flex-col items-center gap-3">
-              <FileTypeIcon
-                category={entry.category}
-                extension={entry.extension}
-                className="w-8 h-8"
-              />
+            <div className="p-4 flex flex-col items-center gap-2.5">
+              <div className="flex items-center gap-2">
+                <FileTypeIcon
+                  category={entry.category}
+                  extension={entry.extension}
+                  className="w-8 h-8"
+                />
+                {isOpusExtension(ext) && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold uppercase tracking-wider">
+                    OPUS
+                  </span>
+                )}
+              </div>
               <audio src={mediaUrl} controls className="w-full h-9" />
+              {opusMeta && (
+                <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  <span>{opusMeta.channelLabel}</span>
+                  <span>
+                    {(opusMeta.inputSampleRate / 1000).toFixed(
+                      opusMeta.inputSampleRate % 1000 === 0 ? 0 : 1
+                    )}{' '}
+                    kHz
+                  </span>
+                  {opusMeta.bitrateKbps && <span>~{opusMeta.bitrateKbps} kbps</span>}
+                </div>
+              )}
             </div>
           ) : pdfPreview ? (
             <div className="p-2.5 bg-slate-100/70 dark:bg-slate-950/60 flex flex-col items-center gap-2">

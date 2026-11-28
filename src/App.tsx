@@ -111,6 +111,7 @@ import {
 } from './services/serverApi';
 import {
   DEFAULT_TAGS,
+  deduplicateSavedWorkspaces,
   loadActiveSessionState,
   loadActiveWorkspaceId,
   loadCustomTags,
@@ -118,6 +119,7 @@ import {
   loadFavorites,
   loadFolderLocks,
   loadMediaResumeMap,
+  loadOperationHistory,
   loadPinnedFolders,
   loadPreferences,
   loadRecents,
@@ -128,6 +130,7 @@ import {
   loadWorkspaceAnnotations,
   loadWorkspaces,
   removeWorkspace,
+  resolveWorkspaceOverlap,
   saveActiveSessionState,
   saveActiveWorkspaceId,
   saveCustomTags,
@@ -136,6 +139,7 @@ import {
   saveFileSnapshot,
   saveFolderLocks,
   saveMediaResumePosition,
+  saveOperationHistory,
   savePinnedFolders,
   savePreferences,
   saveRecents,
@@ -176,6 +180,7 @@ import type {
   MediaResumeRecord,
   NavLocation,
   NewFileType,
+  OperationHistoryItem,
   PermissionMode,
   PersistedTabRecord,
   PinnedFolderShortcut,
@@ -272,11 +277,6 @@ const CalendarTimelineModal = lazy(() =>
 const SpatialCanvasModal = lazy(() =>
   import('./components/SpatialCanvasModal').then((m) => ({
     default: m.SpatialCanvasModal,
-  }))
-);
-const YouTubeToMp3Modal = lazy(() =>
-  import('./components/YouTubeToMp3Modal').then((m) => ({
-    default: m.YouTubeToMp3Modal,
   }))
 );
 const DiskTreemapModal = lazy(() =>
@@ -388,6 +388,8 @@ export default function App() {
       historyIdx: 0,
     },
   ]);
+  const tabsRef = useRef<ExplorerTab[]>(tabs);
+  tabsRef.current = tabs;
   const [activeTabId, setActiveTabId] = useState('tab-1');
   activeTabIdRef.current = activeTabId;
   const [splitViewOpen, setSplitViewOpen] = useState(false);
@@ -435,10 +437,51 @@ export default function App() {
   );
   const [serverCaps, setServerCaps] = useState<ServerCapabilities | null>(null);
   const [tasks, setTasks] = useState<BackgroundTask[]>([]);
+  const tasksRef = useRef<BackgroundTask[]>([]);
+  tasksRef.current = tasks;
+  const [operationHistory, setOperationHistory] = useState<
+    OperationHistoryItem[]
+  >([]);
+  const archivedTaskIdsRef = useRef<Set<string>>(new Set());
   const taskAbortMapRef = useRef<Map<string, AbortController>>(new Map());
   const taskThrottleMapRef = useRef<Map<string, number>>(new Map());
   const [openHistoryOnMount, setOpenHistoryOnMount] = useState(false);
   const [batchImageEntries, setBatchImageEntries] = useState<LocalEntry[]>([]);
+
+  const archiveTaskToHistory = useCallback(
+    (
+      task: BackgroundTask,
+      status: 'done' | 'error' | 'cancelled',
+      detailOverride?: string
+    ) => {
+      if (archivedTaskIdsRef.current.has(task.id)) return;
+      archivedTaskIdsRef.current.add(task.id);
+      const entry: OperationHistoryItem = {
+        id: task.id,
+        title: task.title,
+        status,
+        detail: detailOverride ?? task.detail,
+        totalBytes: task.totalBytes,
+        totalItems: task.totalItems,
+        createdAt: task.createdAt,
+        finishedAt: Date.now(),
+      };
+      setOperationHistory((prev) => {
+        const next = [entry, ...prev.filter((item) => item.id !== entry.id)].slice(
+          0,
+          100
+        );
+        void saveOperationHistory(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleClearOperationHistory = useCallback(() => {
+    setOperationHistory([]);
+    void saveOperationHistory([]);
+  }, []);
 
   const createTask = useCallback((title: string, cancellable = true) => {
     const id = `task-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -446,36 +489,45 @@ export default function App() {
     if (cancellable) {
       taskAbortMapRef.current.set(id, controller);
     }
-    setTasks((prev) => [
-      {
-        id,
-        title,
-        status: 'running',
-        progress: 0,
-        cancellable,
-        createdAt: Date.now(),
-      },
-      ...prev.slice(0, 14),
-    ]);
+    const created: BackgroundTask = {
+      id,
+      title,
+      status: 'running',
+      progress: 0,
+      cancellable,
+      createdAt: Date.now(),
+    };
+    tasksRef.current = [created, ...tasksRef.current.slice(0, 14)];
+    setTasks((prev) => [created, ...prev.slice(0, 14)]);
     return { taskId: id, signal: controller.signal };
   }, []);
 
   const updateTask = useCallback(
     (taskId: string, patch: Partial<BackgroundTask>) => {
-      if (
-        patch.status &&
-        (patch.status === 'done' ||
-          patch.status === 'error' ||
-          patch.status === 'cancelled')
-      ) {
+      const isTerminal =
+        patch.status === 'done' ||
+        patch.status === 'error' ||
+        patch.status === 'cancelled';
+
+      if (isTerminal) {
         taskAbortMapRef.current.delete(taskId);
         taskThrottleMapRef.current.delete(taskId);
+        const existing = tasksRef.current.find((t) => t.id === taskId);
+        if (existing && patch.status) {
+          const merged: BackgroundTask = { ...existing, ...patch };
+          archiveTaskToHistory(
+            merged,
+            patch.status as 'done' | 'error' | 'cancelled',
+            merged.detail
+          );
+        }
       }
+
       setTasks((prev) =>
         prev.map((t) => (t.id === taskId ? { ...t, ...patch } : t))
       );
     },
-    []
+    [archiveTaskToHistory]
   );
 
   const updateTaskThrottled = useCallback(
@@ -489,25 +541,36 @@ export default function App() {
     [updateTask]
   );
 
-  const handleCancelTask = useCallback((taskId: string) => {
-    const controller = taskAbortMapRef.current.get(taskId);
-    if (controller) {
-      controller.abort();
-      taskAbortMapRef.current.delete(taskId);
-    }
-    taskThrottleMapRef.current.delete(taskId);
-    setTasks((prev) =>
-      prev.map((t) =>
-        t.id === taskId
-          ? {
-              ...t,
-              status: 'cancelled',
-              detail: 'Cancelado pelo usuário',
-            }
-          : t
-      )
-    );
-  }, []);
+  const handleCancelTask = useCallback(
+    (taskId: string) => {
+      const controller = taskAbortMapRef.current.get(taskId);
+      if (controller) {
+        controller.abort();
+        taskAbortMapRef.current.delete(taskId);
+      }
+      taskThrottleMapRef.current.delete(taskId);
+      const existing = tasksRef.current.find((t) => t.id === taskId);
+      if (existing) {
+        archiveTaskToHistory(
+          { ...existing, status: 'cancelled', detail: 'Cancelado pelo usuário' },
+          'cancelled',
+          'Cancelado pelo usuário'
+        );
+      }
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.id === taskId
+            ? {
+                ...t,
+                status: 'cancelled',
+                detail: 'Cancelado pelo usuário',
+              }
+            : t
+        )
+      );
+    },
+    [archiveTaskToHistory]
+  );
 
   const handleDismissTask = useCallback((taskId: string) => {
     taskAbortMapRef.current.delete(taskId);
@@ -521,11 +584,62 @@ export default function App() {
     );
   }, []);
 
+  const getCanonicalTabKey = useCallback(
+    (
+      tab: Pick<
+        ExplorerTab,
+        'workspaceId' | 'workspaceName' | 'section' | 'path' | 'filter' | 'tagId'
+      >
+    ) => {
+      const wsScope = tab.workspaceId ?? tab.workspaceName ?? 'default';
+      return `${wsScope}::${tab.section}::${normalizeFolderPath(tab.path)}::${tab.filter}::${tab.tagId ?? ''}`;
+    },
+    []
+  );
+
+  const deduplicateAndOrderTabs = useCallback(
+    (list: ExplorerTab[]): ExplorerTab[] => {
+      const byKey = new Map<string, ExplorerTab>();
+      const orderedKeys: string[] = [];
+      for (const tab of list) {
+        const key = getCanonicalTabKey(tab);
+        const existing = byKey.get(key);
+        if (!existing) {
+          byKey.set(key, tab);
+          orderedKeys.push(key);
+        } else if (tab.pinned && !existing.pinned) {
+          byKey.set(key, { ...existing, pinned: true });
+        }
+      }
+      const deduped = orderedKeys
+        .map((k) => byKey.get(k))
+        .filter((t): t is ExplorerTab => Boolean(t));
+      return [
+        ...deduped.filter((t) => t.pinned),
+        ...deduped.filter((t) => !t.pinned),
+      ];
+    },
+    [getCanonicalTabKey]
+  );
+
   const syncNavFlags = useCallback(() => {
     setHasHistoryBack(navIdxRef.current > 0);
     setHasHistoryForward(navIdxRef.current < navHistoryRef.current.length - 1);
     setNavHistoryState([...navHistoryRef.current]);
     setNavHistoryIdxState(navIdxRef.current);
+  }, []);
+
+  const resetOnlyNavStack = useCallback((initialPath = '') => {
+    const initial: NavLocation[] = [
+      { ...INITIAL_NAV_LOCATION, path: normalizeFolderPath(initialPath) },
+    ];
+    navHistoryRef.current = initial;
+    navIdxRef.current = 0;
+    pendingStepTargetRef.current = null;
+    setHasHistoryBack(false);
+    setHasHistoryForward(false);
+    setNavHistoryState(initial);
+    setNavHistoryIdxState(0);
   }, []);
 
   const resetNavHistory = useCallback(() => {
@@ -774,7 +888,6 @@ export default function App() {
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [spatialBoardOpen, setSpatialBoardOpen] = useState(false);
   const [diskTreemapOpen, setDiskTreemapOpen] = useState(false);
-  const [youtubeMp3Open, setYoutubeMp3Open] = useState(false);
   const [pinnedFolders, setPinnedFolders] = useState<PinnedFolderShortcut[]>([]);
   const [mediaResumeMap, setMediaResumeMap] = useState<
     Record<string, MediaResumeRecord>
@@ -1216,17 +1329,19 @@ export default function App() {
         savedSmartFolders,
         savedSession,
         savedProfiles,
+        savedOpHistory,
       ] = await Promise.all([
         loadPreferences(),
         loadFavorites(),
         loadRecents(),
-        loadWorkspaces(),
+        deduplicateSavedWorkspaces(),
         loadActiveWorkspaceId(),
         loadRootDirectoryHandle(),
         loadCustomTags(),
         loadSmartFolders(),
         loadActiveSessionState(),
         loadSavedSessionProfiles(),
+        loadOperationHistory(),
       ]);
 
       if (cancelled) return;
@@ -1241,6 +1356,7 @@ export default function App() {
       setCustomTags(savedTags);
       setSmartFolders(savedSmartFolders);
       setSessionProfiles(savedProfiles);
+      setOperationHistory(savedOpHistory);
 
       void fetchServerCapabilities().then((caps) => {
         if (!cancelled && caps) setServerCaps(caps);
@@ -1258,7 +1374,7 @@ export default function App() {
       const wsById = new Map(wsList.map((w) => [w.id, w]));
       let restoredActiveTab: ExplorerTab | null = null;
       if (savedSession && Array.isArray(savedSession.tabs) && wsList.length > 0) {
-        const validTabs: ExplorerTab[] = [];
+        const rawTabs: ExplorerTab[] = [];
         for (const rec of savedSession.tabs) {
           const matchedWs = rec.workspaceId
             ? wsById.get(rec.workspaceId)
@@ -1266,11 +1382,11 @@ export default function App() {
           if (!matchedWs) continue;
           const loc: NavLocation = {
             section: rec.section || 'drive',
-            path: rec.path || '',
+            path: normalizeFolderPath(rec.path || ''),
             filter: rec.filter || 'all',
             tagId: rec.tagId ?? null,
           };
-          validTabs.push({
+          rawTabs.push({
             id: rec.id,
             title: rec.title || matchedWs.name,
             workspaceId: matchedWs.id,
@@ -1282,8 +1398,10 @@ export default function App() {
             tagId: loc.tagId,
             history: [loc],
             historyIdx: 0,
+            pinned: Boolean(rec.pinned),
           });
         }
+        const validTabs = deduplicateAndOrderTabs(rawTabs);
         if (validTabs.length > 0) {
           restoredActiveTab =
             validTabs.find((t) => t.id === savedSession.activeTabId) ??
@@ -1376,6 +1494,7 @@ export default function App() {
             Math.max(0, t.historyIdx),
             slicedHistory.length - 1
           ),
+          pinned: Boolean(t.pinned),
         };
       });
     if (persistableTabs.length === 0) return;
@@ -1524,7 +1643,98 @@ export default function App() {
     };
   }, [searchMode, searchQuery, indexedContentCount]);
 
-  // Connect local folder via File System Access API (adds to Multi-Workspaces)
+  // Helper: Focus an existing tab for (workspaceId, path) or open/reuse an unpinned tab without duplicating across HDs
+  const focusOrOpenWorkspaceTab = useCallback(
+    (
+      wsId: string,
+      wsName: string,
+      targetPath = '',
+      opts?: { preferNewTab?: boolean }
+    ) => {
+      const normPath = normalizeFolderPath(targetPath);
+      const loc: NavLocation = {
+        section: 'drive',
+        path: normPath,
+        filter: 'all',
+        tagId: null,
+      };
+      const title = normPath
+        ? normPath.split('/').filter(Boolean).pop() || normPath
+        : wsName;
+
+      const currentTabs = tabsRef.current;
+      const exactMatch = currentTabs.find(
+        (t) =>
+          !t.fallbackTree &&
+          t.workspaceId === wsId &&
+          t.section === 'drive' &&
+          normalizeFolderPath(t.path) === normPath
+      );
+
+      if (exactMatch) {
+        setActiveTabId(exactMatch.id);
+        resetOnlyNavStack(normPath);
+        return exactMatch.id;
+      }
+
+      const activeTab = currentTabs.find((t) => t.id === activeTabIdRef.current);
+      // Reuse active unpinned tab only when switching in-place (not explicitly opening in a new tab)
+      // AND when the active tab has no workspace yet or belongs to the same workspace
+      if (
+        !opts?.preferNewTab &&
+        activeTab &&
+        !activeTab.pinned &&
+        !activeTab.fallbackTree &&
+        (!activeTab.workspaceId || activeTab.workspaceId === wsId)
+      ) {
+        setTabs((prev) =>
+          deduplicateAndOrderTabs(
+            prev.map((t) =>
+              t.id === activeTab.id
+                ? {
+                    ...t,
+                    title,
+                    workspaceId: wsId,
+                    workspaceName: wsName,
+                    fallbackTree: null,
+                    path: normPath,
+                    section: 'drive',
+                    filter: 'all',
+                    tagId: null,
+                    history: [loc],
+                    historyIdx: 0,
+                  }
+                : t
+            )
+          )
+        );
+        resetOnlyNavStack(normPath);
+        return activeTab.id;
+      }
+
+      const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const newTab: ExplorerTab = {
+        id: newId,
+        title,
+        workspaceId: wsId,
+        workspaceName: wsName,
+        fallbackTree: null,
+        path: normPath,
+        section: 'drive',
+        filter: 'all',
+        tagId: null,
+        history: [loc],
+        historyIdx: 0,
+      };
+      setTabs((prev) => deduplicateAndOrderTabs([...prev, newTab]));
+      setActiveTabId(newId);
+      resetOnlyNavStack(normPath);
+      return newId;
+    },
+    [deduplicateAndOrderTabs, resetOnlyNavStack]
+  );
+
+  // Connect local folder via File System Access API (deduplicated across HDs)
   const handleConnectLocalFolder = async () => {
     if (!fsApiSupported) {
       addToast({
@@ -1539,50 +1749,113 @@ export default function App() {
 
     try {
       const { handle, permission } = await pickLocalDirectory();
-      const wsRecord = await upsertWorkspace(handle);
-      const updatedWorkspaces = await loadWorkspaces();
-      await saveActiveWorkspaceId(wsRecord.id);
-      await saveRootDirectoryHandle(handle);
+      const existingWorkspaces = await deduplicateSavedWorkspaces();
+      const overlap = await resolveWorkspaceOverlap(handle, existingWorkspaces);
+
+      let targetWs: WorkspaceRecord;
+      let targetPath = '';
+      let noticeToast: { title: string; description: string } | null = null;
+
+      if (overlap.kind === 'same') {
+        targetWs = await upsertWorkspace(handle);
+        noticeToast = {
+          title: 'Pasta já conectada',
+          description: `"${targetWs.name}" já estava conectada — alternando para ela sem duplicar HDs.`,
+        };
+      } else if (overlap.kind === 'child-of-existing') {
+        targetWs = overlap.workspace;
+        targetPath = normalizeFolderPath(overlap.relativePath);
+        noticeToast = {
+          title: 'Pasta já existe no HD conectado',
+          description: `Abrindo "${targetPath}" dentro de "${targetWs.name}" para evitar pastas duplicadas entre HDs.`,
+        };
+      } else if (overlap.kind === 'parent-of-existing') {
+        targetWs = await upsertWorkspace(handle);
+        const childMap = new Map(
+          overlap.children.map((c) => [c.workspace.id, c.relativePath])
+        );
+        for (const child of overlap.children) {
+          await removeWorkspace(child.workspace.id);
+        }
+        // Remap any open tabs that pointed to child workspaces into the parent HD
+        setTabs((prev) =>
+          deduplicateAndOrderTabs(
+            prev.map((tab) => {
+              if (!tab.workspaceId || !childMap.has(tab.workspaceId)) return tab;
+              const prefix = normalizeFolderPath(
+                childMap.get(tab.workspaceId) || ''
+              );
+              const sub = normalizeFolderPath(tab.path);
+              const combined = prefix && sub ? `${prefix}/${sub}` : prefix || sub;
+              const leaf =
+                combined.split('/').filter(Boolean).pop() || targetWs.name;
+              return {
+                ...tab,
+                workspaceId: targetWs.id,
+                workspaceName: targetWs.name,
+                path: combined,
+                title: leaf,
+              };
+            })
+          )
+        );
+        noticeToast = {
+          title: 'Pastas unificadas no HD principal',
+          description: `"${targetWs.name}" incorporou ${overlap.children.length} ${overlap.children.length === 1 ? 'subpasta já conectada' : 'subpastas já conectadas'} sem duplicação.`,
+        };
+      } else {
+        targetWs = await upsertWorkspace(handle);
+      }
+
+      const updatedWorkspaces = await deduplicateSavedWorkspaces();
+      await saveActiveWorkspaceId(targetWs.id);
+      await saveRootDirectoryHandle(targetWs.handle);
 
       setWorkspaces(updatedWorkspaces);
+      const tabId = focusOrOpenWorkspaceTab(
+        targetWs.id,
+        targetWs.name,
+        targetPath
+      );
       publishFsSyncEvent({
         type: 'workspace-connected',
-        sourceTabId: activeTabIdRef.current,
-        workspaceId: wsRecord.id,
-        workspaceName: handle.name,
+        sourceTabId: tabId,
+        workspaceId: targetWs.id,
+        workspaceName: targetWs.name,
       });
-      setActiveWorkspaceId(wsRecord.id);
+      setActiveWorkspaceId(targetWs.id);
       setFallbackTree(null);
-      setRootHandle(handle);
-      setCurrentPath('');
+      setRootHandle(targetWs.handle);
+      setCurrentPath(targetPath);
       setActiveSection('drive');
       setActiveFilter('all');
       setActiveTagId(null);
       setSearchQuery('');
       setSelectedPaths(new Set());
       setFocusedEntryPath(null);
-      resetNavHistory();
 
-      if (permission === 'granted') {
+      let activePerm =
+        overlap.kind === 'child-of-existing'
+          ? await checkHandlePermission(targetWs.handle, 'readwrite')
+          : permission;
+      if (activePerm !== 'granted') {
+        activePerm = await requestHandlePermission(targetWs.handle, 'readwrite');
+      }
+
+      if (activePerm === 'granted') {
         setPermissionMode('granted');
-        await loadDirectoryContents('', handle, null);
-        void refreshRecursiveIndex(handle);
-        void refreshTrashItems(handle);
+        await loadDirectoryContents(targetPath, targetWs.handle, null);
+        void refreshRecursiveIndex(targetWs.handle);
+        void refreshTrashItems(targetWs.handle);
         addToast({
-          type: 'success',
-          title: 'Pasta local conectada',
-          description: `Operando diretamente em "${handle.name}" com leitura e escrita.`,
+          type: noticeToast ? 'info' : 'success',
+          title: noticeToast ? noticeToast.title : 'Pasta local conectada',
+          description: noticeToast
+            ? noticeToast.description
+            : `Operando diretamente em "${targetWs.name}" com leitura e escrita.`,
         });
       } else {
-        const requested = await requestHandlePermission(handle, 'readwrite');
-        if (requested === 'granted') {
-          setPermissionMode('granted');
-          await loadDirectoryContents('', handle, null);
-          void refreshRecursiveIndex(handle);
-          void refreshTrashItems(handle);
-        } else {
-          setPermissionMode(requested === 'denied' ? 'denied' : 'prompt');
-        }
+        setPermissionMode(activePerm === 'denied' ? 'denied' : 'prompt');
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -1615,23 +1888,41 @@ export default function App() {
     }
   };
 
-  // Switch between saved local workspaces
+  // Switch between saved local workspaces without duplicating tabs or wiping pinned tabs
   const handleSelectWorkspace = async (ws: WorkspaceRecord) => {
+    const existingTab = tabsRef.current.find(
+      (t) =>
+        !t.fallbackTree &&
+        t.workspaceId === ws.id &&
+        t.section === 'drive' &&
+        normalizeFolderPath(t.path) === ''
+    );
+    const anyTabForWs =
+      existingTab ??
+      tabsRef.current.find((t) => !t.fallbackTree && t.workspaceId === ws.id);
+
+    const targetPath = anyTabForWs ? normalizeFolderPath(anyTabForWs.path) : '';
+    if (anyTabForWs) {
+      setActiveTabId(anyTabForWs.id);
+      resetOnlyNavStack(targetPath);
+    } else {
+      focusOrOpenWorkspaceTab(ws.id, ws.name, '');
+    }
+
     setFallbackTree(null);
     setActiveWorkspaceId(ws.id);
     setRootHandle(ws.handle);
-    setCurrentPath('');
-    setActiveSection('drive');
-    setActiveFilter('all');
-    setActiveTagId(null);
+    setCurrentPath(targetPath);
+    setActiveSection(anyTabForWs?.section ?? 'drive');
+    setActiveFilter(anyTabForWs?.filter ?? 'all');
+    setActiveTagId(anyTabForWs?.tagId ?? null);
     setSearchQuery('');
     setSelectedPaths(new Set());
     setFocusedEntryPath(null);
-    resetNavHistory();
     await saveActiveWorkspaceId(ws.id);
     await saveRootDirectoryHandle(ws.handle);
     await upsertWorkspace(ws.handle);
-    setWorkspaces(await loadWorkspaces());
+    setWorkspaces(await deduplicateSavedWorkspaces());
 
     let perm = await checkHandlePermission(ws.handle, 'readwrite');
     if (perm !== 'granted') {
@@ -1639,7 +1930,7 @@ export default function App() {
     }
     if (perm === 'granted') {
       setPermissionMode('granted');
-      await loadDirectoryContents('', ws.handle, null);
+      await loadDirectoryContents(targetPath, ws.handle, null);
       void refreshRecursiveIndex(ws.handle);
       void refreshTrashItems(ws.handle);
     } else {
@@ -1656,6 +1947,10 @@ export default function App() {
     await removeWorkspace(workspaceId);
     const remaining = await loadWorkspaces();
     setWorkspaces(remaining);
+    setTabs((prev) => {
+      const kept = prev.filter((t) => t.workspaceId !== workspaceId);
+      return kept.length > 0 ? kept : prev;
+    });
 
     if (activeWorkspaceId === workspaceId) {
       if (remaining.length > 0) {
@@ -2856,7 +3151,15 @@ export default function App() {
         return;
       }
 
-      const isCrossRoot = srcRoot !== dstRoot;
+      let isSameRootPhysical = srcRoot === dstRoot;
+      if (!isSameRootPhysical) {
+        try {
+          isSameRootPhysical = await srcRoot.isSameEntry(dstRoot);
+        } catch {
+          isSameRootPhysical = false;
+        }
+      }
+      const isCrossRoot = !isSameRootPhysical;
       const srcWorkspaceId =
         transferCtx?.sourceWorkspaceId !== undefined
           ? transferCtx.sourceWorkspaceId
@@ -2963,15 +3266,56 @@ export default function App() {
         );
 
         try {
+          // Physical directory guard: prevent duplicating a folder onto itself or inside itself across HDs
+          if (resolvedDestDirForCheck && entry.kind === 'directory') {
+            try {
+              const sourceDirHandle = await resolveDirectoryByPath(
+                srcRoot,
+                entry.path
+              );
+              const isSelfDir = await sourceDirHandle.isSameEntry(
+                resolvedDestDirForCheck
+              );
+              let isDescendantDir = false;
+              if (!isSelfDir && typeof sourceDirHandle.resolve === 'function') {
+                const rel = await sourceDirHandle.resolve(
+                  resolvedDestDirForCheck
+                );
+                isDescendantDir = Array.isArray(rel) && rel.length > 0;
+              }
+              if (isSelfDir || isDescendantDir) {
+                firstError =
+                  firstError ??
+                  `Não é possível ${operation === 'copy' ? 'copiar' : 'mover'} a pasta "${entry.name}" para dentro dela mesma.`;
+                continue;
+              }
+            } catch {
+              // ignore handle check error and proceed safely
+            }
+          }
+
+          let physicallySameParent =
+            !isCrossRoot && entry.parentPath === normalizedDestPath;
+          if (!physicallySameParent && resolvedDestDirForCheck) {
+            try {
+              const srcParentHandle = await resolveDirectoryByPath(
+                srcRoot,
+                entry.parentPath
+              );
+              physicallySameParent = await srcParentHandle.isSameEntry(
+                resolvedDestDirForCheck
+              );
+            } catch {
+              physicallySameParent = false;
+            }
+          }
+
           let conflictResolution: 'replace' | 'keep-both' | undefined;
-          const isSameDirCopy =
-            !isCrossRoot &&
-            operation === 'copy' &&
-            entry.parentPath === normalizedDestPath;
-          const isSameDirMove =
-            !isCrossRoot &&
-            operation === 'move' &&
-            entry.parentPath === normalizedDestPath;
+          const isSameDirCopy = operation === 'copy' && physicallySameParent;
+          const isSameDirMove = operation === 'move' && physicallySameParent;
+          if (isSameDirMove) {
+            continue;
+          }
 
           if (
             resolvedDestDirForCheck &&
@@ -3447,13 +3791,16 @@ export default function App() {
     return map;
   }, [currentEntries, indexedEntries]);
 
-  // All folder paths for batch move/copy picker
+  // All folder paths for batch move/copy picker & HD subfolder tree (merged live from indexed + current dir)
   const allFolderPaths = useMemo(() => {
-    const pool = indexedEntries.length > 0 ? indexedEntries : currentEntries;
-    return pool
-      .filter((e) => e.kind === 'directory')
-      .map((e) => e.path)
-      .sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    const dirSet = new Set<string>();
+    for (const item of indexedEntries) {
+      if (item.kind === 'directory') dirSet.add(item.path);
+    }
+    for (const item of currentEntries) {
+      if (item.kind === 'directory') dirSet.add(item.path);
+    }
+    return Array.from(dirSet).sort((a, b) => a.localeCompare(b, 'pt-BR'));
   }, [currentEntries, indexedEntries]);
 
   // Compute live counts for sidebar categories
@@ -6762,24 +7109,87 @@ export default function App() {
   );
 
   useEffect(() => {
+    const normCurrentPath = normalizeFolderPath(currentPath);
     const loc: NavLocation = {
       section: activeSection,
-      path: currentPath,
+      path: normCurrentPath,
       filter: activeFilter,
       tagId: activeTagId,
     };
     const title = computeTabTitle(loc);
+    const currentWorkspaceId = fallbackTree ? null : activeWorkspaceId;
     const currentWorkspaceName = rootHandle?.name || fallbackTree?.rootName || null;
-    setTabs((prev) =>
-      prev.map((tab) =>
+
+    setTabs((prev) => {
+      const activeTab = prev.find((tab) => tab.id === activeTabId);
+      if (!activeTab) return prev;
+
+      // Protect pinned/attached folder tabs: never overwrite a pinned tab when navigating away!
+      if (activeTab.pinned) {
+        const sameLocation =
+          activeTab.section === activeSection &&
+          normalizeFolderPath(activeTab.path) === normCurrentPath &&
+          activeTab.filter === activeFilter &&
+          activeTab.tagId === activeTagId &&
+          (activeTab.workspaceId ?? null) === (currentWorkspaceId ?? null);
+
+        if (sameLocation) {
+          if (
+            activeTab.title === title &&
+            activeTab.workspaceName === currentWorkspaceName
+          ) {
+            return prev;
+          }
+          return prev.map((tab) =>
+            tab.id === activeTabId
+              ? { ...tab, title, workspaceName: currentWorkspaceName }
+              : tab
+          );
+        }
+
+        // User navigated away from a pinned tab -> focus matching tab if it exists, otherwise spawn a browsing tab
+        const existingMatch = prev.find(
+          (tab) =>
+            tab.id !== activeTabId &&
+            tab.section === activeSection &&
+            normalizeFolderPath(tab.path) === normCurrentPath &&
+            tab.filter === activeFilter &&
+            tab.tagId === activeTagId &&
+            (tab.workspaceId ?? null) === (currentWorkspaceId ?? null)
+        );
+        if (existingMatch) {
+          setActiveTabId(existingMatch.id);
+          return prev;
+        }
+
+        const detachedId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+        const detachedTab: ExplorerTab = {
+          id: detachedId,
+          title,
+          workspaceId: currentWorkspaceId,
+          workspaceName: currentWorkspaceName,
+          fallbackTree: fallbackTree ?? null,
+          path: normCurrentPath,
+          section: activeSection,
+          filter: activeFilter,
+          tagId: activeTagId,
+          history: [...navHistoryRef.current],
+          historyIdx: navIdxRef.current,
+          pinned: false,
+        };
+        setActiveTabId(detachedId);
+        return deduplicateAndOrderTabs([...prev, detachedTab]);
+      }
+
+      return prev.map((tab) =>
         tab.id === activeTabId
           ? {
               ...tab,
               title,
-              workspaceId: fallbackTree ? null : activeWorkspaceId,
+              workspaceId: currentWorkspaceId,
               workspaceName: currentWorkspaceName,
               fallbackTree: fallbackTree ?? null,
-              path: currentPath,
+              path: normCurrentPath,
               section: activeSection,
               filter: activeFilter,
               tagId: activeTagId,
@@ -6787,8 +7197,8 @@ export default function App() {
               historyIdx: navIdxRef.current,
             }
           : tab
-      )
-    );
+      );
+    });
   }, [
     activeFilter,
     activeSection,
@@ -6797,11 +7207,150 @@ export default function App() {
     activeWorkspaceId,
     computeTabTitle,
     currentPath,
+    deduplicateAndOrderTabs,
     fallbackTree,
     navHistoryIdxState,
     navHistoryState,
     rootHandle,
   ]);
+
+  // Pinned folder tab paths for the active workspace
+  const pinnedTabPaths = useMemo(() => {
+    const set = new Set<string>();
+    for (const tab of tabs) {
+      if (!tab.pinned || tab.section !== 'drive') continue;
+      if (fallbackTree) {
+        if (tab.fallbackTree) set.add(normalizeFolderPath(tab.path));
+      } else if (
+        tab.workspaceId === activeWorkspaceId ||
+        (!tab.workspaceId && !activeWorkspaceId)
+      ) {
+        set.add(normalizeFolderPath(tab.path));
+      }
+    }
+    return set;
+  }, [activeWorkspaceId, fallbackTree, tabs]);
+
+  const isCurrentFolderPinnedAsTab = useMemo(
+    () =>
+      activeSection === 'drive' &&
+      pinnedTabPaths.has(normalizeFolderPath(currentPath)),
+    [activeSection, currentPath, pinnedTabPaths]
+  );
+
+  const handleTogglePinTab = useCallback(
+    (tabId: string) => {
+      let toggledLabel = '';
+      let nowPinned = false;
+      setTabs((prev) => {
+        const target = prev.find((t) => t.id === tabId);
+        if (!target) return prev;
+        nowPinned = !target.pinned;
+        toggledLabel = target.title || target.workspaceName || 'Pasta';
+        const updated = prev.map((t) =>
+          t.id === tabId ? { ...t, pinned: nowPinned } : t
+        );
+        return deduplicateAndOrderTabs(updated);
+      });
+      if (toggledLabel) {
+        addToast({
+          type: 'info',
+          title: nowPinned
+            ? 'Pasta anexada na barra de abas'
+            : 'Pasta desanexada da barra de abas',
+          description: nowPinned
+            ? `"${toggledLabel}" ficará fixa no topo das abas.`
+            : `"${toggledLabel}" voltou a ser uma aba normal.`,
+        });
+      }
+    },
+    [addToast, deduplicateAndOrderTabs]
+  );
+
+  const handlePinFolderToTab = useCallback(
+    (folderPath: string) => {
+      const normPath = normalizeFolderPath(folderPath);
+      const currentWsId = fallbackTree ? null : activeWorkspaceId;
+      const currentWsName = rootHandle?.name || fallbackTree?.rootName || null;
+      const folderTitle = normPath
+        ? normPath.split('/').filter(Boolean).pop() || normPath
+        : currentWsName || 'Raiz';
+
+      let action: 'pinned' | 'unpinned' = 'pinned';
+      setTabs((prev) => {
+        const existingIdx = prev.findIndex(
+          (t) =>
+            t.section === 'drive' &&
+            normalizeFolderPath(t.path) === normPath &&
+            (fallbackTree
+              ? Boolean(t.fallbackTree)
+              : (t.workspaceId ?? null) === (currentWsId ?? null))
+        );
+
+        if (existingIdx !== -1) {
+          const existing = prev[existingIdx];
+          if (existing.pinned) {
+            action = 'unpinned';
+            const updated = prev.map((t, i) =>
+              i === existingIdx ? { ...t, pinned: false } : t
+            );
+            return deduplicateAndOrderTabs(updated);
+          }
+          action = 'pinned';
+          const updated = prev.map((t, i) =>
+            i === existingIdx ? { ...t, pinned: true, title: folderTitle } : t
+          );
+          return deduplicateAndOrderTabs(updated);
+        }
+
+        const newLoc: NavLocation = {
+          section: 'drive',
+          path: normPath,
+          filter: 'all',
+          tagId: null,
+        };
+        const newTab: ExplorerTab = {
+          id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          title: folderTitle,
+          workspaceId: currentWsId,
+          workspaceName: currentWsName,
+          fallbackTree: fallbackTree ?? null,
+          path: normPath,
+          section: 'drive',
+          filter: 'all',
+          tagId: null,
+          history: [newLoc],
+          historyIdx: 0,
+          pinned: true,
+        };
+        action = 'pinned';
+        return deduplicateAndOrderTabs([newTab, ...prev]);
+      });
+
+      addToast({
+        type: action === 'pinned' ? 'success' : 'info',
+        title:
+          action === 'pinned'
+            ? 'Pasta anexada na barra de abas'
+            : 'Pasta desanexada da barra de abas',
+        description:
+          action === 'pinned'
+            ? `"${folderTitle}" foi fixada na barra superior de abas.`
+            : `"${folderTitle}" foi removida das abas anexadas.`,
+      });
+    },
+    [
+      activeWorkspaceId,
+      addToast,
+      deduplicateAndOrderTabs,
+      fallbackTree,
+      rootHandle,
+    ]
+  );
+
+  const handleTogglePinCurrentFolderTab = useCallback(() => {
+    handlePinFolderToTab(currentPath);
+  }, [currentPath, handlePinFolderToTab]);
 
   const activateTabWorkspaceAndLocation = useCallback(
     async (target: ExplorerTab) => {
@@ -6934,7 +7483,26 @@ export default function App() {
 
   const handleAddTab = useCallback(
     (initialPath?: string) => {
-      const targetPath = initialPath !== undefined ? initialPath : currentPath;
+      const targetPath = normalizeFolderPath(
+        initialPath !== undefined ? initialPath : currentPath
+      );
+      const currentWsId = fallbackTree ? null : activeWorkspaceId;
+      // Avoid duplicate tab when opening a specific folder that is already open in a tab
+      if (initialPath !== undefined) {
+        const existing = tabsRef.current.find(
+          (t) =>
+            t.section === 'drive' &&
+            normalizeFolderPath(t.path) === targetPath &&
+            (fallbackTree
+              ? Boolean(t.fallbackTree)
+              : (t.workspaceId ?? null) === (currentWsId ?? null))
+        );
+        if (existing) {
+          handleSelectTab(existing.id);
+          return;
+        }
+      }
+
       const newLoc: NavLocation = {
         section: 'drive',
         path: targetPath,
@@ -6946,7 +7514,7 @@ export default function App() {
       const newTab: ExplorerTab = {
         id: newId,
         title: computeTabTitle(newLoc),
-        workspaceId: fallbackTree ? null : activeWorkspaceId,
+        workspaceId: currentWsId,
         workspaceName: currentWorkspaceName,
         fallbackTree: fallbackTree ?? null,
         path: targetPath,
@@ -6968,12 +7536,26 @@ export default function App() {
       computeTabTitle,
       currentPath,
       fallbackTree,
+      handleSelectTab,
       rootHandle,
     ]
   );
 
   const handleOpenWorkspaceInNewTab = useCallback(
     async (ws: WorkspaceRecord) => {
+      // Focus existing tab for this HD instead of creating a duplicate tab
+      const existing = tabsRef.current.find(
+        (t) =>
+          !t.fallbackTree &&
+          t.workspaceId === ws.id &&
+          t.section === 'drive' &&
+          normalizeFolderPath(t.path) === ''
+      );
+      if (existing) {
+        handleSelectTab(existing.id);
+        return;
+      }
+
       const newLoc: NavLocation = {
         section: 'drive',
         path: '',
@@ -6994,13 +7576,13 @@ export default function App() {
         history: [newLoc],
         historyIdx: 0,
       };
-      setTabs((prev) => [...prev, newTab]);
+      setTabs((prev) => deduplicateAndOrderTabs([...prev, newTab]));
       setActiveTabId(newId);
       navHistoryRef.current = [newLoc];
       navIdxRef.current = 0;
       await activateTabWorkspaceAndLocation(newTab);
     },
-    [activateTabWorkspaceAndLocation]
+    [activateTabWorkspaceAndLocation, deduplicateAndOrderTabs, handleSelectTab]
   );
 
   const handleOpenFolderInNewTab = useCallback(async () => {
@@ -7017,46 +7599,75 @@ export default function App() {
 
     try {
       const { handle, permission } = await pickLocalDirectory();
-      const wsRecord = await upsertWorkspace(handle);
-      const updatedWorkspaces = await loadWorkspaces();
-      await saveActiveWorkspaceId(wsRecord.id);
-      await saveRootDirectoryHandle(handle);
+      const existingWorkspaces = await deduplicateSavedWorkspaces();
+      const overlap = await resolveWorkspaceOverlap(handle, existingWorkspaces);
 
-      const newLoc: NavLocation = {
-        section: 'drive',
-        path: '',
-        filter: 'all',
-        tagId: null,
-      };
-      const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
-      const newTab: ExplorerTab = {
-        id: newId,
-        title: handle.name,
-        workspaceId: wsRecord.id,
-        workspaceName: handle.name,
-        fallbackTree: null,
-        path: '',
-        section: 'drive',
-        filter: 'all',
-        tagId: null,
-        history: [newLoc],
-        historyIdx: 0,
-      };
+      let targetWs: WorkspaceRecord;
+      let targetPath = '';
+      let noticeToast: { title: string; description: string } | null = null;
+
+      if (overlap.kind === 'same') {
+        targetWs = await upsertWorkspace(handle);
+        noticeToast = {
+          title: 'Pasta já conectada',
+          description: `Alternando para "${targetWs.name}" sem duplicar HDs ou abas.`,
+        };
+      } else if (overlap.kind === 'child-of-existing') {
+        targetWs = overlap.workspace;
+        targetPath = normalizeFolderPath(overlap.relativePath);
+        noticeToast = {
+          title: 'Subpasta aberta no HD existente',
+          description: `"${targetPath}" já pertence ao HD "${targetWs.name}" — aberta em aba sem duplicar HDs.`,
+        };
+      } else if (overlap.kind === 'parent-of-existing') {
+        targetWs = await upsertWorkspace(handle);
+        const childMap = new Map(
+          overlap.children.map((c) => [c.workspace.id, c.relativePath])
+        );
+        for (const child of overlap.children) {
+          await removeWorkspace(child.workspace.id);
+        }
+        setTabs((prev) =>
+          deduplicateAndOrderTabs(
+            prev.map((tab) => {
+              if (!tab.workspaceId || !childMap.has(tab.workspaceId)) return tab;
+              const prefix = normalizeFolderPath(
+                childMap.get(tab.workspaceId) || ''
+              );
+              const sub = normalizeFolderPath(tab.path);
+              const combined = prefix && sub ? `${prefix}/${sub}` : prefix || sub;
+              const leaf =
+                combined.split('/').filter(Boolean).pop() || targetWs.name;
+              return {
+                ...tab,
+                workspaceId: targetWs.id,
+                workspaceName: targetWs.name,
+                path: combined,
+                title: leaf,
+              };
+            })
+          )
+        );
+        noticeToast = {
+          title: 'Pastas unificadas sem duplicação',
+          description: `"${targetWs.name}" agora agrupa ${overlap.children.length} ${overlap.children.length === 1 ? 'pasta filha' : 'pastas filhas'}.`,
+        };
+      } else {
+        targetWs = await upsertWorkspace(handle);
+      }
+
+      const updatedWorkspaces = await deduplicateSavedWorkspaces();
+      await saveActiveWorkspaceId(targetWs.id);
+      await saveRootDirectoryHandle(targetWs.handle);
 
       const prevWorkspaceId = activeWorkspaceIdRef.current;
       const prevRootHandle = rootHandleRef.current;
       const prevFallbackTree = fallbackTreeRef.current;
       const prevTabId = activeTabIdRef.current;
 
-      setWorkspaces(updatedWorkspaces);
-      publishFsSyncEvent({
-        type: 'workspace-connected',
-        sourceTabId: newId,
-        workspaceId: wsRecord.id,
-        workspaceName: handle.name,
-      });
-      setTabs((prev) => [
-        ...prev.map((tab) =>
+      // Save current tab metadata before switching/adding
+      setTabs((prev) =>
+        prev.map((tab) =>
           tab.id === prevTabId
             ? {
                 ...tab,
@@ -7073,46 +7684,58 @@ export default function App() {
                 historyIdx: navIdxRef.current,
               }
             : tab
-        ),
-        newTab,
-      ]);
-      setActiveTabId(newId);
-      setActiveWorkspaceId(wsRecord.id);
+        )
+      );
+
+      setWorkspaces(updatedWorkspaces);
+      const tabId = focusOrOpenWorkspaceTab(
+        targetWs.id,
+        targetWs.name,
+        targetPath,
+        { preferNewTab: true }
+      );
+      publishFsSyncEvent({
+        type: 'workspace-connected',
+        sourceTabId: tabId,
+        workspaceId: targetWs.id,
+        workspaceName: targetWs.name,
+      });
+
+      setActiveWorkspaceId(targetWs.id);
       setFallbackTree(null);
-      setRootHandle(handle);
-      setCurrentPath('');
+      setRootHandle(targetWs.handle);
+      setCurrentPath(targetPath);
       setActiveSection('drive');
       setActiveFilter('all');
       setActiveTagId(null);
       setSearchQuery('');
       setSelectedPaths(new Set());
       setFocusedEntryPath(null);
-      navHistoryRef.current = [newLoc];
-      navIdxRef.current = 0;
-      setNavHistoryState([newLoc]);
-      setNavHistoryIdxState(0);
 
-      if (permission === 'granted') {
+      let activePerm =
+        overlap.kind === 'child-of-existing'
+          ? await checkHandlePermission(targetWs.handle, 'readwrite')
+          : permission;
+      if (activePerm !== 'granted') {
+        activePerm = await requestHandlePermission(targetWs.handle, 'readwrite');
+      }
+
+      if (activePerm === 'granted') {
         setPermissionMode('granted');
-        await loadDirectoryContents('', handle, null);
-        void refreshRecursiveIndex(handle);
-        void refreshTrashItems(handle);
+        await loadDirectoryContents(targetPath, targetWs.handle, null);
+        void refreshRecursiveIndex(targetWs.handle);
+        void refreshTrashItems(targetWs.handle);
         addToast({
-          type: 'success',
-          title: `Nova aba aberta: "${handle.name}"`,
-          description:
-            'Você pode alternar livremente entre suas pastas pelas abas no topo.',
+          type: noticeToast ? 'info' : 'success',
+          title: noticeToast
+            ? noticeToast.title
+            : `Nova aba aberta: "${targetWs.name}"`,
+          description: noticeToast
+            ? noticeToast.description
+            : 'Você pode alternar livremente entre suas pastas pelas abas no topo.',
         });
       } else {
-        const requested = await requestHandlePermission(handle, 'readwrite');
-        if (requested === 'granted') {
-          setPermissionMode('granted');
-          await loadDirectoryContents('', handle, null);
-          void refreshRecursiveIndex(handle);
-          void refreshTrashItems(handle);
-        } else {
-          setPermissionMode(requested === 'denied' ? 'denied' : 'prompt');
-        }
+        setPermissionMode(activePerm === 'denied' ? 'denied' : 'prompt');
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
@@ -7137,6 +7760,8 @@ export default function App() {
     }
   }, [
     addToast,
+    deduplicateAndOrderTabs,
+    focusOrOpenWorkspaceTab,
     fsApiSupported,
     loadDirectoryContents,
     refreshRecursiveIndex,
@@ -7168,22 +7793,40 @@ export default function App() {
           return;
         }
       }
-      const wsRecord = await upsertWorkspace(handle);
-      const updatedWorkspaces = await loadWorkspaces();
+      const existingWorkspaces = await deduplicateSavedWorkspaces();
+      const overlap = await resolveWorkspaceOverlap(handle, existingWorkspaces);
+      let wsRecord: WorkspaceRecord;
+      let splitTargetPath = '';
+
+      if (overlap.kind === 'child-of-existing') {
+        wsRecord = overlap.workspace;
+        splitTargetPath = normalizeFolderPath(overlap.relativePath);
+      } else if (overlap.kind === 'same') {
+        wsRecord = await upsertWorkspace(handle);
+      } else if (overlap.kind === 'parent-of-existing') {
+        wsRecord = await upsertWorkspace(handle);
+        for (const child of overlap.children) {
+          await removeWorkspace(child.workspace.id);
+        }
+      } else {
+        wsRecord = await upsertWorkspace(handle);
+      }
+
+      const updatedWorkspaces = await deduplicateSavedWorkspaces();
       setWorkspaces(updatedWorkspaces);
       publishFsSyncEvent({
         type: 'workspace-connected',
         sourceTabId: activeTabIdRef.current,
         workspaceId: wsRecord.id,
-        workspaceName: handle.name,
+        workspaceName: wsRecord.name,
       });
       setSplitPaneWorkspaceId(wsRecord.id);
-      setSplitPanePath('');
+      setSplitPanePath(splitTargetPath);
       setSplitViewOpen(true);
       addToast({
         type: 'success',
         title: 'Pasta aberta no painel duplo',
-        description: `"${handle.name}" pronta para mover ou copiar arquivos lado a lado.`,
+        description: `"${splitTargetPath || wsRecord.name}" pronta para mover ou copiar arquivos lado a lado.`,
       });
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -7221,7 +7864,14 @@ export default function App() {
       const destRootHandle = destWs?.handle ?? rootHandle;
       const destWorkspaceId = destWs?.id ?? activeWorkspaceId;
 
-      const sameRoot = destRootHandle === rootHandle;
+      let sameRoot = destRootHandle === rootHandle;
+      if (!sameRoot) {
+        try {
+          sameRoot = await destRootHandle.isSameEntry(rootHandle);
+        } catch {
+          sameRoot = false;
+        }
+      }
       if (sameRoot && operation === 'move' && targetTab.path === currentPath) {
         return;
       }
@@ -7276,6 +7926,7 @@ export default function App() {
               Math.max(0, t.historyIdx),
               slicedHistory.length - 1
             ),
+            pinned: Boolean(t.pinned),
           };
         });
       if (persistableTabs.length === 0) {
@@ -7313,17 +7964,17 @@ export default function App() {
   const handleLoadSessionProfile = useCallback(
     async (profile: SavedSessionProfile) => {
       const wsById = new Map(workspaces.map((w) => [w.id, w]));
-      const rebuilt: ExplorerTab[] = [];
+      const rawRebuilt: ExplorerTab[] = [];
       for (const rec of profile.tabs) {
         const ws = rec.workspaceId ? wsById.get(rec.workspaceId) : workspaces[0];
         if (!ws) continue;
         const loc: NavLocation = {
           section: rec.section || 'drive',
-          path: rec.path || '',
+          path: normalizeFolderPath(rec.path || ''),
           filter: rec.filter || 'all',
           tagId: rec.tagId ?? null,
         };
-        rebuilt.push({
+        rawRebuilt.push({
           id: rec.id,
           title: rec.title || ws.name,
           workspaceId: ws.id,
@@ -7335,8 +7986,10 @@ export default function App() {
           tagId: loc.tagId,
           history: [loc],
           historyIdx: 0,
+          pinned: Boolean(rec.pinned),
         });
       }
+      const rebuilt = deduplicateAndOrderTabs(rawRebuilt);
       if (rebuilt.length === 0) {
         addToast({
           type: 'warning',
@@ -7369,7 +8022,7 @@ export default function App() {
         description: `Perfil "${profile.name}" carregado (${rebuilt.length} ${rebuilt.length === 1 ? 'aba' : 'abas'}).`,
       });
     },
-    [activateTabWorkspaceAndLocation, addToast, workspaces]
+    [activateTabWorkspaceAndLocation, addToast, deduplicateAndOrderTabs, workspaces]
   );
 
   const handleDeleteSessionProfile = useCallback((profileId: string) => {
@@ -7782,6 +8435,7 @@ export default function App() {
         if (prev.length <= 1) return prev;
         const idx = prev.findIndex((t) => t.id === tabId);
         if (idx === -1) return prev;
+        if (prev[idx].pinned) return prev;
         const nextTabs = prev.filter((t) => t.id !== tabId);
         if (tabId === activeTabId) {
           const fallback = nextTabs[Math.max(0, idx - 1)] ?? nextTabs[0];
@@ -8809,7 +9463,11 @@ export default function App() {
         onDeleteSmartFolder={handleDeleteSmartFolder}
         pinnedFolders={pinnedFolders}
         currentPath={currentPath}
+        folderPaths={allFolderPaths}
+        pinnedTabPaths={pinnedTabPaths}
+        lockedFolderPaths={lockedFolderPathSet}
         onSelectPinnedFolder={handleSelectPinnedFolder}
+        onPinFolderToTab={handlePinFolderToTab}
         onUnpinFolder={(path) => handleTogglePinFolder(path)}
         onOpenStorageAnalyzer={() => setStorageAnalyzerOpen(true)}
         onConnectFolder={() => void handleConnectLocalFolder()}
@@ -8844,7 +9502,6 @@ export default function App() {
           }}
           onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onOpenYouTubeMp3={() => setYoutubeMp3Open(true)}
           onQuickSearchChip={(chip) => {
             setActiveSection('drive');
             setActiveTagId(null);
@@ -8896,6 +9553,8 @@ export default function App() {
               });
             }
           }}
+          operationHistory={operationHistory}
+          onClearOperationHistory={handleClearOperationHistory}
         />
 
         <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
@@ -9049,6 +9708,11 @@ export default function App() {
                 onOpenFolderInNewTab={() => void handleOpenFolderInNewTab()}
                 onOpenWorkspaceInNewTab={(ws) => void handleOpenWorkspaceInNewTab(ws)}
                 onCloseTab={handleCloseTab}
+                onTogglePinTab={handleTogglePinTab}
+                onPinFolderToTab={handlePinFolderToTab}
+                onTogglePinCurrentFolderTab={handleTogglePinCurrentFolderTab}
+                isCurrentFolderPinnedAsTab={isCurrentFolderPinnedAsTab}
+                pinnedTabPaths={pinnedTabPaths}
                 onDropEntriesOnTab={handleDropEntriesOnTab}
                 sessionProfiles={sessionProfiles}
                 onSaveSessionProfile={handleSaveSessionProfile}
@@ -9134,7 +9798,6 @@ export default function App() {
                 onOpenCalendarTimeline={() => setCalendarOpen(true)}
                 onOpenSpatialBoard={() => setSpatialBoardOpen(true)}
                 onOpenDiskTreemap={() => setDiskTreemapOpen(true)}
-                onOpenYouTubeMp3={() => setYoutubeMp3Open(true)}
                 pinnedFolderPaths={pinnedFolderPathSet}
                 onTogglePinFolder={handleTogglePinFolder}
                 lockedFolderPaths={lockedFolderPathSet}
@@ -9705,32 +10368,6 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* YouTube -> MP3 / MP4 Direct Folder Downloader & Converter */}
-      {youtubeMp3Open && (
-        <Suspense fallback={null}>
-          <YouTubeToMp3Modal
-            rootName={rootName}
-            currentPath={currentPath}
-            availableFolders={allFolderPaths}
-            canWriteDirectly={Boolean(rootHandle && permissionMode === 'granted')}
-            onSaveToFolder={async (fileName, data, mimeType, targetDirPath) => {
-              await handleSaveCompanionFile(
-                fileName,
-                data,
-                mimeType,
-                targetDirPath
-              );
-              addToast({
-                type: 'success',
-                title: 'Arquivo do YouTube salvo na pasta!',
-                description: `"${fileName}" foi gravado em /${targetDirPath || rootName || 'Raiz'}.`,
-              });
-            }}
-            onClose={() => setYoutubeMp3Open(false)}
-          />
-        </Suspense>
-      )}
-
       {/* Create New Folder Dialog */}
       {creatingFolder && (
         <NamePromptDialog
@@ -10118,6 +10755,7 @@ export default function App() {
         onCancelTask={handleCancelTask}
         onDismissTask={handleDismissTask}
         onClearFinished={handleClearFinishedTasks}
+        onAutoArchiveFinished={handleClearFinishedTasks}
         bottomOffsetClass={isMusicDockVisible ? 'bottom-20' : 'bottom-4'}
       />
 

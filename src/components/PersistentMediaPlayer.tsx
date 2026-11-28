@@ -32,6 +32,11 @@ import {
 import { readEntryFile } from '../services/fileSystem';
 import { readMp3Tags } from '../services/mp3Tags';
 import {
+  parseOpusMetadata,
+  prepareOpusPlaybackBlob,
+} from '../services/opusAudio';
+import { decodeAudioToWavWithBrowserWasm } from '../services/videoPlayerEngine';
+import {
   releaseUniversalVideoStream,
   requestUniversalVideoStream,
 } from '../services/serverApi';
@@ -247,6 +252,8 @@ export function usePersistentMusicPlayer({
   const [resumedFromSec, setResumedFromSec] = useState<number | null>(null);
   const [activeTrackMeta, setActiveTrackMeta] = useState<Mp3Id3Metadata | null>(null);
   const [metaRefreshSeq, setMetaRefreshSeq] = useState(0);
+  const opusDurationFallbackRef = useRef<number | null>(null);
+  const opusWavFallbackAttemptedRef = useRef<string | null>(null);
 
   const mediaResumeMapRef = useRef(mediaResumeMap);
   mediaResumeMapRef.current = mediaResumeMap;
@@ -397,11 +404,18 @@ export function usePersistentMusicPlayer({
     setError(null);
     setCurrentTime(0);
     setDuration(0);
+    opusDurationFallbackRef.current = null;
+    opusWavFallbackAttemptedRef.current = null;
 
     void readEntryFile(activeTrack)
-      .then((file) => {
+      .then(async (file) => {
+        const ext = activeTrack.extension.toLowerCase();
+        const playableBlob =
+          ext === 'opus' || ext === 'oga' || ext === 'weba'
+            ? (await prepareOpusPlaybackBlob(file)).blob
+            : file;
         if (cancelled) return;
-        const url = URL.createObjectURL(file);
+        const url = URL.createObjectURL(playableBlob);
         if (activeUrlRef.current) {
           URL.revokeObjectURL(activeUrlRef.current);
         }
@@ -430,15 +444,50 @@ export function usePersistentMusicPlayer({
     };
   }, [activeTrack, onNotify]);
 
-  // Hydrate embedded ID3v2 cover & tags for active MP3 track
+  // Hydrate embedded ID3v2 (MP3) or OpusTags (RFC 7845 Opus) cover & tags for active track
   useEffect(() => {
-    if (!activeTrack || activeTrack.extension.toLowerCase() !== 'mp3') {
+    if (!activeTrack) {
+      setActiveTrackMeta(null);
+      return;
+    }
+    const ext = activeTrack.extension.toLowerCase();
+    if (ext !== 'mp3' && ext !== 'opus') {
       setActiveTrackMeta(null);
       return;
     }
     let cancelled = false;
     void readEntryFile(activeTrack)
-      .then((file) => readMp3Tags(file))
+      .then(async (file) => {
+        if (ext === 'mp3') {
+          return await readMp3Tags(file);
+        }
+        const opusInfo = await parseOpusMetadata(file);
+        if (!opusInfo) return null;
+        if (opusInfo.durationSec && opusInfo.durationSec > 0) {
+          opusDurationFallbackRef.current = opusInfo.durationSec;
+          setDuration((prev) => (prev > 0 ? prev : opusInfo.durationSec!));
+        }
+        if (
+          !opusInfo.title &&
+          !opusInfo.artist &&
+          !opusInfo.album &&
+          !opusInfo.coverDataUrl
+        ) {
+          return null;
+        }
+        const mapped: Mp3Id3Metadata = {
+          title: opusInfo.title ?? '',
+          artist: opusInfo.artist ?? '',
+          album: opusInfo.album ?? '',
+          year: opusInfo.date ?? '',
+          track: opusInfo.tags.TRACKNUMBER ?? '',
+          lyrics: opusInfo.tags.LYRICS ?? '',
+          coverDataUrl: opusInfo.coverDataUrl ?? null,
+          coverMime: null,
+          coverBytes: null,
+        };
+        return mapped;
+      })
       .then((meta) => {
         if (!cancelled) setActiveTrackMeta(meta);
       })
@@ -1186,7 +1235,10 @@ export function usePersistentMusicPlayer({
       preload="metadata"
       onLoadedMetadata={(e) => {
         const audio = e.currentTarget;
-        const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+        const dur =
+          Number.isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
+            : opusDurationFallbackRef.current ?? 0;
         setDuration(dur);
         audio.volume = volume;
         audio.muted = muted;
@@ -1254,6 +1306,36 @@ export function usePersistentMusicPlayer({
         if (!snap.loopTrack && snap.autoPlayNext && snap.queue.length > 1) {
           stepQueue(1, true);
         }
+      }}
+      onError={() => {
+        const track = stateSnapshotRef.current.activeTrack;
+        if (
+          !track ||
+          !['opus', 'oga', 'weba'].includes(track.extension.toLowerCase()) ||
+          opusWavFallbackAttemptedRef.current === track.path
+        ) {
+          return;
+        }
+        opusWavFallbackAttemptedRef.current = track.path;
+        setLoading(true);
+        void readEntryFile(track)
+          .then((file) => decodeAudioToWavWithBrowserWasm(file))
+          .then((res) => {
+            if (stateSnapshotRef.current.activeTrack?.path !== track.path) return;
+            const wavUrl = URL.createObjectURL(res.blob);
+            if (activeUrlRef.current) {
+              URL.revokeObjectURL(activeUrlRef.current);
+            }
+            activeUrlRef.current = wavUrl;
+            setAudioSrc(wavUrl);
+            setError(null);
+            setLoading(false);
+          })
+          .catch(() => {
+            if (stateSnapshotRef.current.activeTrack?.path !== track.path) return;
+            setLoading(false);
+            setError('Este navegador não conseguiu decodificar o áudio Opus.');
+          });
       }}
       className="hidden"
     />

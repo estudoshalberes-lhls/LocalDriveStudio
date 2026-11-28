@@ -121,9 +121,11 @@ import {
   formatDate,
   isAudioExtension,
   isImageExtension,
+  isOpusExtension,
   isTranscodeRecommendedVideoExtension,
   isVideoExtension,
 } from '../../utils/fileHelpers';
+import { prepareOpusPlaybackBlob } from '../../services/opusAudio';
 import {
   findActiveLrcIndex,
   formatLrcTimestamp,
@@ -165,6 +167,7 @@ import {
 } from './mediaViewerHelpers';
 import { VideoQueuePanel } from './VideoQueuePanel';
 import { MediaTrimPanel, VideoStoryboardStrip } from './MediaTrimPanel';
+import { OpusAudioReaderPanel } from './OpusAudioReaderPanel';
 
 
 
@@ -597,6 +600,8 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       isAudio && musicState?.activeTrack ? musicState.activeTrack : entry;
     const isActiveAudioMp3 =
       isAudio && activeAudioEntry.extension.toLowerCase() === 'mp3';
+    const isActiveAudioOpus =
+      isAudio && isOpusExtension(activeAudioEntry.extension);
 
     useEffect(() => {
       if (!isAudio) {
@@ -1241,7 +1246,12 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
             return;
           }
 
-          activeUrl = URL.createObjectURL(file);
+          const playableBlob =
+            isAudio && (ext === 'opus' || ext === 'oga' || ext === 'weba')
+              ? (await prepareOpusPlaybackBlob(file)).blob
+              : file;
+          if (cancelled) return;
+          activeUrl = URL.createObjectURL(playableBlob);
           setSourceUrl(activeUrl);
 
           if (ext === 'jpg' || ext === 'jpeg') {
@@ -5260,11 +5270,18 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         </div>
                       )}
                       <div className="min-w-0 flex-1">
-                        <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
-                          {musicState.activeTrackMeta?.title ||
-                            musicState.activeTrack?.name ||
-                            entry.name}
-                        </h3>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {musicState.activeTrackMeta?.title ||
+                              musicState.activeTrack?.name ||
+                              entry.name}
+                          </h3>
+                          {isActiveAudioOpus && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold uppercase tracking-wider shrink-0">
+                              OPUS
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums truncate">
                           {musicState.activeTrackMeta?.artist
                             ? `${musicState.activeTrackMeta.artist}${
@@ -5466,6 +5483,20 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       aria-label="Espectro de frequências em tempo real"
                     />
                   </div>
+
+                  {/* Dedicated Opus Audio Reader (waveform scrubber, voice speed/skip, codec inspector, MP3/WAV export) */}
+                  {isActiveAudioOpus && (
+                    <OpusAudioReaderPanel
+                      entry={activeAudioEntry}
+                      currentTime={musicState.currentTime}
+                      duration={musicState.duration}
+                      playbackRate={musicState.playbackRate}
+                      onSeek={musicControls.seekTo}
+                      onSetPlaybackRate={musicControls.setPlaybackRate}
+                      onSaveCompanionFile={onSaveCompanionFile}
+                      onError={onError}
+                    />
+                  )}
 
                   {/* Auto-Resume Banner + Secondary Tool Bar (Equalizer, Sleep Timer, Playlists) */}
                   {musicState.resumedFromSec !== null && (
@@ -6260,8 +6291,30 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   ref={audioRef}
                   src={sourceUrl ?? undefined}
                   controls
+                  onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+                  onLoadedMetadata={(e) => {
+                    const dur = e.currentTarget.duration;
+                    if (Number.isFinite(dur) && dur > 0) setDuration(dur);
+                  }}
                   className="w-full"
                 />
+                {isActiveAudioOpus && (
+                  <OpusAudioReaderPanel
+                    entry={entry}
+                    currentTime={currentTime}
+                    duration={duration}
+                    playbackRate={playbackRate}
+                    onSeek={(sec) => {
+                      if (audioRef.current) {
+                        audioRef.current.currentTime = sec;
+                        setCurrentTime(sec);
+                      }
+                    }}
+                    onSetPlaybackRate={setPlaybackRate}
+                    onSaveCompanionFile={onSaveCompanionFile}
+                    onError={onError}
+                  />
+                )}
                 <div className="flex items-center justify-end gap-2 text-xs">
                   <span className="text-slate-500 dark:text-slate-400">
                     Velocidade:

@@ -66,6 +66,7 @@ import {
   PictureInPicture2,
   PieChart,
   Pin,
+  PinOff,
   Play,
   Plus,
   RefreshCw,
@@ -240,6 +241,11 @@ export interface FileExplorerProps {
   onOpenFolderInNewTab?: () => void;
   onOpenWorkspaceInNewTab?: (workspace: WorkspaceRecord) => void;
   onCloseTab?: (tabId: string) => void;
+  onTogglePinTab?: (tabId: string) => void;
+  onPinFolderToTab?: (folderPath: string) => void;
+  onTogglePinCurrentFolderTab?: () => void;
+  isCurrentFolderPinnedAsTab?: boolean;
+  pinnedTabPaths?: Set<string>;
   onDropEntriesOnTab?: (
     entries: LocalEntry[],
     targetTab: ExplorerTab,
@@ -297,7 +303,6 @@ export interface FileExplorerProps {
   onOpenCalendarTimeline?: () => void;
   onOpenSpatialBoard?: () => void;
   onOpenDiskTreemap?: () => void;
-  onOpenYouTubeMp3?: () => void;
   pinnedFolderPaths?: Set<string>;
   onTogglePinFolder?: (entry: LocalEntry) => void;
   lockedFolderPaths?: Set<string>;
@@ -800,6 +805,11 @@ export const FileExplorer = memo(function FileExplorer({
   onOpenFolderInNewTab,
   onOpenWorkspaceInNewTab,
   onCloseTab,
+  onTogglePinTab,
+  onPinFolderToTab,
+  onTogglePinCurrentFolderTab,
+  isCurrentFolderPinnedAsTab = false,
+  pinnedTabPaths,
   onDropEntriesOnTab,
   sessionProfiles = [],
   onSaveSessionProfile,
@@ -849,7 +859,6 @@ export const FileExplorer = memo(function FileExplorer({
   onOpenCalendarTimeline,
   onOpenSpatialBoard,
   onOpenDiskTreemap,
-  onOpenYouTubeMp3,
   pinnedFolderPaths,
   onTogglePinFolder,
   lockedFolderPaths,
@@ -2010,6 +2019,7 @@ export const FileExplorer = memo(function FileExplorer({
             >
               {tabs.map((tab) => {
                 const isActive = tab.id === activeTabId;
+                const isPinned = Boolean(tab.pinned);
                 const isTabDropHovered = dropTargetTabId === tab.id;
                 const tabRootLabel = tab.workspaceName || rootName || 'Raiz';
                 const tooltipPath = tab.path
@@ -2089,26 +2099,34 @@ export const FileExplorer = memo(function FileExplorer({
                         );
                       }
                     }}
-                    className={`group flex items-center gap-1.5 pl-3 pr-2 py-1.5 text-xs font-medium rounded-t-lg border-t border-x cursor-pointer max-w-[230px] shrink-0 transition-colors ${
+                    className={`group flex items-center gap-1.5 pl-2.5 pr-2 py-1.5 text-xs font-medium rounded-t-lg border-t border-x cursor-pointer max-w-[240px] shrink-0 transition-colors ${
                       isTabDropHovered
                         ? 'bg-blue-100 dark:bg-blue-950/90 border-blue-500 text-blue-800 dark:text-blue-200 ring-2 ring-blue-500/40'
                         : isActive
-                          ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 -mb-px pb-[7px]'
-                          : 'bg-transparent border-transparent text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 hover:text-slate-800 dark:hover:text-slate-200'
+                          ? isPinned
+                            ? 'bg-amber-50/70 dark:bg-slate-900 border-amber-300/90 dark:border-amber-700/70 text-slate-900 dark:text-slate-100 -mb-px pb-[7px]'
+                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 -mb-px pb-[7px]'
+                          : isPinned
+                            ? 'bg-amber-50/40 dark:bg-amber-950/20 border-amber-200/70 dark:border-amber-800/40 text-slate-700 dark:text-slate-200 hover:bg-amber-100/60 dark:hover:bg-amber-950/40'
+                            : 'bg-transparent border-transparent text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
                     title={
                       canAcceptDropOnTab
-                        ? `${tooltipPath} — Arraste arquivos aqui para mover (Ctrl para copiar)`
-                        : tooltipPath
+                        ? `${tooltipPath}${isPinned ? ' (Aba anexada)' : ''} — Arraste arquivos aqui para mover (Ctrl para copiar)`
+                        : `${tooltipPath}${isPinned ? ' (Aba anexada)' : ''}`
                     }
                   >
-                    <FolderOpen
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        isTabDropHovered || isActive
-                          ? 'text-blue-600 dark:text-blue-400'
-                          : 'text-slate-400'
-                      }`}
-                    />
+                    {isPinned ? (
+                      <Pin className="w-3.5 h-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+                    ) : (
+                      <FolderOpen
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isTabDropHovered || isActive
+                            ? 'text-blue-600 dark:text-blue-400'
+                            : 'text-slate-400'
+                        }`}
+                      />
+                    )}
                     {showRootTag && (
                       <span className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-500 dark:text-slate-400 max-w-[72px] truncate shrink-0">
                         {tab.workspaceName}
@@ -2120,7 +2138,37 @@ export const FileExplorer = memo(function FileExplorer({
                         {dropTabIsCopy ? 'Copiar' : 'Mover'}
                       </span>
                     )}
-                    {tabs.length > 1 && onCloseTab && !isTabDropHovered && (
+                    {onTogglePinTab && !isTabDropHovered && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onTogglePinTab(tab.id);
+                        }}
+                        className={`p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 transition-opacity ${
+                          isPinned
+                            ? 'text-amber-600 dark:text-amber-400 opacity-75 group-hover:opacity-100'
+                            : 'text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 opacity-0 group-hover:opacity-100'
+                        }`}
+                        title={
+                          isPinned
+                            ? 'Desanexar pasta da barra de abas'
+                            : 'Anexar pasta na barra de abas'
+                        }
+                        aria-label={
+                          isPinned
+                            ? `Desanexar aba ${tab.title}`
+                            : `Anexar aba ${tab.title}`
+                        }
+                      >
+                        {isPinned ? (
+                          <PinOff className="w-3 h-3" />
+                        ) : (
+                          <Pin className="w-3 h-3" />
+                        )}
+                      </button>
+                    )}
+                    {!isPinned && tabs.length > 1 && onCloseTab && !isTabDropHovered && (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -2683,6 +2731,31 @@ export const FileExplorer = memo(function FileExplorer({
               <span className="hidden lg:inline text-xs text-slate-400 dark:text-slate-500 tabular-nums whitespace-nowrap shrink-0">
                 · {entries.length} {entries.length === 1 ? 'item' : 'itens'}
               </span>
+              {onTogglePinCurrentFolderTab && (
+                <button
+                  type="button"
+                  onClick={onTogglePinCurrentFolderTab}
+                  className={`h-7 px-2 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 border transition-colors shrink-0 whitespace-nowrap ${
+                    isCurrentFolderPinnedAsTab
+                      ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:border-blue-300 dark:hover:border-blue-700 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-50/70 dark:hover:bg-blue-950/40'
+                  }`}
+                  title={
+                    isCurrentFolderPinnedAsTab
+                      ? 'Desanexar esta pasta da barra de abas'
+                      : 'Anexar esta pasta na barra de abas para acesso rápido'
+                  }
+                >
+                  {isCurrentFolderPinnedAsTab ? (
+                    <PinOff className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <Pin className="w-3 h-3 shrink-0" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {isCurrentFolderPinnedAsTab ? 'Anexada' : 'Anexar na aba'}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -2812,17 +2885,6 @@ export const FileExplorer = memo(function FileExplorer({
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 ),
                 onClick: () => onOpenIntegrityChecker(files),
-              });
-            }
-            if (activeSection !== 'trash' && onOpenYouTubeMp3) {
-              availableTools.push({
-                id: 'youtube-mp3',
-                label: 'YouTube → MP3 / MP4',
-                desc: 'Baixar e converter vídeo do YouTube direto nesta pasta',
-                icon: (
-                  <Music2 className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
-                ),
-                onClick: onOpenYouTubeMp3,
               });
             }
             if (activeSection !== 'trash' && rootName && onOpenWhiteboard) {
@@ -4414,6 +4476,28 @@ export const FileExplorer = memo(function FileExplorer({
               </button>
             )}
 
+            {entry.kind === 'directory' && onPinFolderToTab && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onPinFolderToTab(entry.path);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+              >
+                {pinnedTabPaths?.has(entry.path) ? (
+                  <PinOff className="w-3.5 h-3.5 text-amber-500" />
+                ) : (
+                  <Pin className="w-3.5 h-3.5 text-blue-500" />
+                )}
+                <span>
+                  {pinnedTabPaths?.has(entry.path)
+                    ? 'Desanexar da barra de abas'
+                    : 'Anexar na barra de abas'}
+                </span>
+              </button>
+            )}
+
             {entry.kind === 'directory' && onTogglePinFolder && (
               <button
                 type="button"
@@ -4969,26 +5053,6 @@ export const FileExplorer = memo(function FileExplorer({
                 Estrutura completa
               </span>
             </button>
-
-            {onOpenYouTubeMp3 && (
-              <button
-                type="button"
-                onMouseEnter={() => setSub(null)}
-                onClick={() => {
-                  setFloatingMenu(null);
-                  onOpenYouTubeMp3();
-                }}
-                className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-[13px] font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
-              >
-                <span className="flex items-center gap-3">
-                  <Music2 className="w-4 h-4 text-red-600 dark:text-red-400" />
-                  <span>Baixar YouTube em MP3 nesta pasta</span>
-                </span>
-                <span className="text-[10px] text-red-600 dark:text-red-400 font-semibold">
-                  .mp3 / .mp4
-                </span>
-              </button>
-            )}
 
             <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
 

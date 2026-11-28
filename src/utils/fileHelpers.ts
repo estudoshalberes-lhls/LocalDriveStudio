@@ -88,7 +88,17 @@ const TRANSCODE_VIDEO_EXTENSIONS = new Set([
   'wtv',
   'mxf',
 ]);
-const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'm4a', 'flac', 'aac']);
+const AUDIO_EXTENSIONS = new Set([
+  'mp3',
+  'wav',
+  'm4a',
+  'flac',
+  'aac',
+  'opus',
+  'oga',
+  'weba',
+  'spx',
+]);
 
 export function getExtension(fileName: string): string {
   const lastDot = fileName.lastIndexOf('.');
@@ -152,6 +162,10 @@ export function isAudioExtension(ext: string): boolean {
   return AUDIO_EXTENSIONS.has(ext.toLowerCase());
 }
 
+export function isOpusExtension(ext: string): boolean {
+  return ext.toLowerCase() === 'opus';
+}
+
 export function isFontExtension(ext: string): boolean {
   return FONT_EXTENSIONS.has(ext.toLowerCase());
 }
@@ -176,6 +190,7 @@ export function getCategoryLabel(category: FileCategory, extension?: string): st
       return extension ? `Texto (${extension.toUpperCase()})` : 'Texto';
     case 'media':
       if (extension && isVideoExtension(extension)) return 'Vídeo';
+      if (extension && isOpusExtension(extension)) return 'Áudio Opus';
       if (extension && isAudioExtension(extension)) return 'Áudio';
       return 'Imagem';
     default:
@@ -366,6 +381,13 @@ export function guessMimeType(fileName: string): string {
     '3gp': 'video/3gpp',
     mp3: 'audio/mpeg',
     wav: 'audio/wav',
+    opus: 'audio/ogg; codecs=opus',
+    oga: 'audio/ogg',
+    weba: 'audio/webm',
+    spx: 'audio/ogg',
+    m4a: 'audio/mp4',
+    flac: 'audio/flac',
+    aac: 'audio/aac',
     epub: 'application/epub+zip',
     ttf: 'font/ttf',
     otf: 'font/otf',

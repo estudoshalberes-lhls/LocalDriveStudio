@@ -278,6 +278,7 @@ export interface ExplorerTab {
   tagId: string | null;
   history: NavLocation[];
   historyIdx: number;
+  pinned?: boolean;
 }
 
 export interface PersistedTabRecord {
@@ -291,6 +292,7 @@ export interface PersistedTabRecord {
   tagId: string | null;
   history: NavLocation[];
   historyIdx: number;
+  pinned?: boolean;
 }
 
 export interface WorkspaceSessionState {
@@ -355,6 +357,17 @@ export interface BackgroundTask {
   completedItems?: number;
   totalItems?: number;
   currentItemName?: string;
+}
+
+export interface OperationHistoryItem {
+  id: string;
+  title: string;
+  status: 'done' | 'error' | 'cancelled';
+  detail?: string;
+  totalBytes?: number;
+  totalItems?: number;
+  createdAt: number;
+  finishedAt: number;
 }
 
 export interface ServerCapabilities {

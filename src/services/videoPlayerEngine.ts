@@ -1007,6 +1007,81 @@ export async function extractAudioWithBrowserWasm(
   return job;
 }
 
+export async function decodeAudioToWavWithBrowserWasm(
+  file: File,
+  options: {
+    signal?: AbortSignal;
+    onProgress?: (p: { progress: number; message: string }) => void;
+  } = {}
+): Promise<{ blob: Blob; fileName: string; mimeType: string }> {
+  const { signal, onProgress } = options;
+  if (signal?.aborted) {
+    throw new DOMException('Operação cancelada', 'AbortError');
+  }
+
+  const job = ffmpegQueue.then(async () => {
+    const ffmpeg = await getBrowserFfmpeg((pct, msg) =>
+      onProgress?.({ progress: pct, message: msg })
+    );
+    const { fetchFile } = await import('@ffmpeg/util');
+    const safeExt =
+      (file.name.split('.').pop() || 'opus')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '') || 'opus';
+    const uid = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const inputName = `wav_in_${uid}.${safeExt}`;
+    const outputName = `wav_out_${uid}.wav`;
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'audio';
+
+    const progressListener = ({ progress }: { progress: number }) => {
+      if (signal?.aborted) return;
+      const pct = Math.max(10, Math.min(96, Math.round(15 + progress * 80)));
+      onProgress?.({ progress: pct, message: `Decodificando áudio (${pct}%)...` });
+    };
+
+    ffmpeg.on('progress', progressListener);
+    try {
+      onProgress?.({ progress: 12, message: 'Lendo arquivo de áudio Opus...' });
+      await ffmpeg.writeFile(inputName, await fetchFile(file));
+
+      const code = await ffmpeg.exec([
+        '-y',
+        '-i',
+        inputName,
+        '-vn',
+        '-c:a',
+        'pcm_s16le',
+        '-ar',
+        '48000',
+        outputName,
+      ]);
+
+      if (signal?.aborted) {
+        throw new DOMException('Operação cancelada', 'AbortError');
+      }
+      if (code !== 0) {
+        throw new Error('FFmpeg.wasm não conseguiu decodificar este arquivo de áudio.');
+      }
+
+      const raw = (await ffmpeg.readFile(outputName)) as Uint8Array;
+      const copy = new Uint8Array(raw.byteLength);
+      copy.set(raw);
+      return {
+        blob: new Blob([copy.buffer], { type: 'audio/wav' }),
+        fileName: `${baseName}.wav`,
+        mimeType: 'audio/wav',
+      };
+    } finally {
+      ffmpeg.off('progress', progressListener);
+      await ffmpeg.deleteFile(inputName).catch(() => {});
+      await ffmpeg.deleteFile(outputName).catch(() => {});
+    }
+  });
+
+  ffmpegQueue = job.catch(() => {});
+  return job;
+}
+
 export async function trimVideoWithBrowserWasm(
   file: File,
   options: {

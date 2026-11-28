@@ -1,19 +1,29 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  CheckCircle2,
   Command,
   FileCode2,
   FileSpreadsheet,
   FileText,
   FolderPlus,
+  History,
   Menu,
   Moon,
-  Music,
   Plus,
   Search,
   Sun,
+  Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
-import type { NewFileType, SearchMode, ThemeMode } from '../types/files';
+import type {
+  NewFileType,
+  OperationHistoryItem,
+  SearchMode,
+  ThemeMode,
+} from '../types/files';
+import { formatBytes } from '../utils/fileHelpers';
 import { PWAInstallButton } from './PWAControls';
 
 interface TopBarProps {
@@ -41,7 +51,8 @@ interface TopBarProps {
       | 'docx'
       | 'sheets'
   ) => void;
-  onOpenYouTubeMp3?: () => void;
+  operationHistory?: OperationHistoryItem[];
+  onClearOperationHistory?: () => void;
 }
 
 const QUICK_SEARCH_CHIPS: Array<{
@@ -80,23 +91,54 @@ export function TopBar({
   onOpenMobileMenu,
   searchInputRef,
   onQuickSearchChip,
-  onOpenYouTubeMp3,
+  operationHistory = [],
+  onClearOperationHistory,
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const historyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (menuRef.current && !menuRef.current.contains(target)) {
         setMenuOpen(false);
       }
+      if (historyRef.current && !historyRef.current.contains(target)) {
+        setHistoryOpen(false);
+      }
     };
-    if (menuOpen) {
+    if (menuOpen || historyOpen) {
       document.addEventListener('mousedown', handleOutside);
     }
     return () => document.removeEventListener('mousedown', handleOutside);
-  }, [menuOpen]);
+  }, [menuOpen, historyOpen]);
+
+  const formatHistoryTime = (ts: number) => {
+    try {
+      const date = new Date(ts);
+      const now = new Date();
+      const sameDay =
+        date.getDate() === now.getDate() &&
+        date.getMonth() === now.getMonth() &&
+        date.getFullYear() === now.getFullYear();
+      return sameDay
+        ? date.toLocaleTimeString('pt-BR', {
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : date.toLocaleDateString('pt-BR', {
+            day: '2-digit',
+            month: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+          });
+    } catch {
+      return '';
+    }
+  };
 
   return (
     <header className="h-16 px-4 sm:px-6 border-b border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-3 sm:gap-4 shrink-0">
@@ -224,18 +266,114 @@ export function TopBar({
 
         <PWAInstallButton />
 
-        {onOpenYouTubeMp3 && (
+        {/* Completed Operations History Popover */}
+        <div className="relative" ref={historyRef}>
           <button
             type="button"
-            onClick={onOpenYouTubeMp3}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50/90 dark:bg-red-950/50 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/60 transition-colors whitespace-nowrap shrink-0"
-            title="Baixar e converter vídeo do YouTube em MP3 diretamente na pasta selecionada"
+            onClick={() => setHistoryOpen((o) => !o)}
+            className={`relative p-2.5 rounded-lg border transition-colors ${
+              historyOpen
+                ? 'border-blue-400 dark:border-blue-600 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title={`Histórico de operações (${operationHistory.length})`}
+            aria-label="Histórico de operações"
           >
-            <Music className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
-            <span className="hidden sm:inline">YouTube → MP3</span>
-            <span className="sm:hidden">YT MP3</span>
+            <History className="w-4 h-4" />
+            {operationHistory.length > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-blue-600 text-white text-[10px] font-semibold flex items-center justify-center tabular-nums">
+                {operationHistory.length > 99 ? '99+' : operationHistory.length}
+              </span>
+            )}
           </button>
-        )}
+
+          {historyOpen && (
+            <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl z-40 overflow-hidden">
+              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800">
+                <div className="flex items-center gap-2 min-w-0">
+                  <History className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    Histórico de operações ({operationHistory.length})
+                  </span>
+                </div>
+                {operationHistory.length > 0 && onClearOperationHistory && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClearOperationHistory();
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 hover:bg-slate-200/60 dark:hover:bg-slate-700 transition-colors"
+                    title="Limpar histórico de operações"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Limpar</span>
+                  </button>
+                )}
+              </div>
+
+              {operationHistory.length === 0 ? (
+                <div className="px-4 py-8 text-center">
+                  <History className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
+                  <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Nenhuma operação registrada ainda
+                  </p>
+                  <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1">
+                    Cópias, movimentações, compressões e tarefas concluídas aparecerão aqui automaticamente.
+                  </p>
+                </div>
+              ) : (
+                <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                  {operationHistory.map((item) => (
+                    <div
+                      key={item.id}
+                      className="px-3.5 py-2.5 flex items-start gap-2.5 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
+                    >
+                      {item.status === 'done' ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                      ) : item.status === 'error' ? (
+                        <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                      ) : (
+                        <XCircle className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                            {item.title}
+                          </p>
+                          <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                            {formatHistoryTime(item.finishedAt)}
+                          </span>
+                        </div>
+                        {item.detail && (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            {item.detail}
+                          </p>
+                        )}
+                        {((typeof item.totalBytes === 'number' && item.totalBytes > 0) ||
+                          (typeof item.totalItems === 'number' && item.totalItems > 0)) && (
+                          <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums">
+                            {typeof item.totalItems === 'number' && item.totalItems > 0
+                              ? `${item.totalItems} ${item.totalItems === 1 ? 'item' : 'itens'}`
+                              : ''}
+                            {typeof item.totalItems === 'number' &&
+                            item.totalItems > 0 &&
+                            typeof item.totalBytes === 'number' &&
+                            item.totalBytes > 0
+                              ? ' · '
+                              : ''}
+                            {typeof item.totalBytes === 'number' && item.totalBytes > 0
+                              ? formatBytes(item.totalBytes)
+                              : ''}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Create new file/folder dropdown */}
         <div className="relative" ref={menuRef}>

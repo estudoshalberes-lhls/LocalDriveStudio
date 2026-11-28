@@ -11,6 +11,7 @@ import type {
   FolderOrganizeRoutine,
   MediaResumeRecord,
   MusicPlaylist,
+  OperationHistoryItem,
   PinnedFolderShortcut,
   RecentFileMeta,
   SavedSessionProfile,
@@ -196,31 +197,174 @@ export async function loadWorkspaces(): Promise<WorkspaceRecord[]> {
   }
 }
 
+export type WorkspaceOverlapResult =
+  | { kind: 'same'; workspace: WorkspaceRecord }
+  | { kind: 'child-of-existing'; workspace: WorkspaceRecord; relativePath: string }
+  | {
+      kind: 'parent-of-existing';
+      children: { workspace: WorkspaceRecord; relativePath: string }[];
+    }
+  | { kind: 'distinct' };
+
+/**
+ * Checks whether `handle` is identical to, nested inside, or a parent of any
+ * already-connected HD workspace so folders are never duplicated across HDs.
+ */
+export async function resolveWorkspaceOverlap(
+  handle: ExtendedFileSystemDirectoryHandle,
+  existingList?: WorkspaceRecord[]
+): Promise<WorkspaceOverlapResult> {
+  const existing = existingList ?? (await loadWorkspaces());
+
+  // 1. Exact same folder on disk
+  for (const ws of existing) {
+    try {
+      if (await ws.handle.isSameEntry(handle)) {
+        return { kind: 'same', workspace: ws };
+      }
+    } catch {
+      // ignore stale handle comparison errors
+    }
+  }
+
+  // 2. Newly picked folder is already a subfolder inside an existing connected HD
+  let deepestParent: { workspace: WorkspaceRecord; relativePath: string } | null =
+    null;
+  for (const ws of existing) {
+    try {
+      if (typeof ws.handle.resolve === 'function') {
+        const rel = await ws.handle.resolve(handle);
+        if (Array.isArray(rel) && rel.length > 0) {
+          const relPath = rel.join('/');
+          if (
+            !deepestParent ||
+            relPath.length < deepestParent.relativePath.length
+          ) {
+            deepestParent = { workspace: ws, relativePath: relPath };
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  if (deepestParent) {
+    return {
+      kind: 'child-of-existing',
+      workspace: deepestParent.workspace,
+      relativePath: deepestParent.relativePath,
+    };
+  }
+
+  // 3. Newly picked folder is a parent folder containing one or more existing workspaces
+  const containedChildren: {
+    workspace: WorkspaceRecord;
+    relativePath: string;
+  }[] = [];
+  if (typeof handle.resolve === 'function') {
+    for (const ws of existing) {
+      try {
+        const rel = await handle.resolve(ws.handle);
+        if (Array.isArray(rel) && rel.length > 0) {
+          containedChildren.push({
+            workspace: ws,
+            relativePath: rel.join('/'),
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  if (containedChildren.length > 0) {
+    return { kind: 'parent-of-existing', children: containedChildren };
+  }
+
+  return { kind: 'distinct' };
+}
+
+/**
+ * Removes duplicate WorkspaceRecords in IndexedDB that point to the exact same
+ * physical directory on disk (`isSameEntry === true`).
+ */
+export async function deduplicateSavedWorkspaces(): Promise<WorkspaceRecord[]> {
+  const existing = await loadWorkspaces();
+  if (existing.length <= 1) return existing;
+
+  const kept: WorkspaceRecord[] = [];
+  const duplicateIds: string[] = [];
+
+  for (const candidate of existing) {
+    let isDup = false;
+    for (const unique of kept) {
+      try {
+        if (await unique.handle.isSameEntry(candidate.handle)) {
+          isDup = true;
+          break;
+        }
+      } catch {
+        // ignore stale comparison error
+      }
+    }
+    if (isDup) {
+      duplicateIds.push(candidate.id);
+    } else {
+      kept.push(candidate);
+    }
+  }
+
+  if (duplicateIds.length > 0) {
+    for (const dupId of duplicateIds) {
+      await removeWorkspace(dupId);
+    }
+  }
+  return kept;
+}
+
 export async function upsertWorkspace(
   handle: ExtendedFileSystemDirectoryHandle
 ): Promise<WorkspaceRecord> {
   const existing = await loadWorkspaces();
+  let matched: WorkspaceRecord | null = null;
+  const extraDuplicateIds: string[] = [];
+
   for (const ws of existing) {
     try {
       if (await ws.handle.isSameEntry(handle)) {
-        const updated: WorkspaceRecord = {
-          ...ws,
-          name: handle.name,
-          handle,
-          lastUsed: Date.now(),
-        };
-        const db = await openDatabase();
-        await new Promise<void>((resolve, reject) => {
-          const tx = db.transaction(STORE_WORKSPACES, 'readwrite');
-          tx.objectStore(STORE_WORKSPACES).put(updated);
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-        });
-        return updated;
+        if (!matched) {
+          matched = ws;
+        } else {
+          extraDuplicateIds.push(ws.id);
+        }
       }
     } catch {
       // Ignore comparison error on stale handle
     }
+  }
+
+  if (matched) {
+    const updated: WorkspaceRecord = {
+      ...matched,
+      name: handle.name,
+      handle,
+      lastUsed: Date.now(),
+    };
+    try {
+      const db = await openDatabase();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_WORKSPACES, 'readwrite');
+        const store = tx.objectStore(STORE_WORKSPACES);
+        store.put(updated);
+        for (const dupId of extraDuplicateIds) {
+          store.delete(dupId);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch {
+      // Ignore IDB write error
+    }
+    return updated;
   }
 
   const created: WorkspaceRecord = {
@@ -879,6 +1023,22 @@ export async function saveFolderLocks(
 ): Promise<void> {
   if (!workspaceKey) return;
   await idbSet(STORE_META, `folderLocks:${workspaceKey}`, locks);
+}
+
+// --- Operation History (Auto-archived completed background tasks) ---
+
+export async function loadOperationHistory(): Promise<OperationHistoryItem[]> {
+  const stored = await idbGet<OperationHistoryItem[]>(
+    STORE_META,
+    'operationHistory'
+  );
+  return Array.isArray(stored) ? stored.slice(0, 100) : [];
+}
+
+export async function saveOperationHistory(
+  items: OperationHistoryItem[]
+): Promise<void> {
+  await idbSet(STORE_META, 'operationHistory', items.slice(0, 100));
 }
 
 
