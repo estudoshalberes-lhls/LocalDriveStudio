@@ -229,6 +229,10 @@ export interface PersistentMusicControls {
   playPrev: () => void;
   playNext: () => void;
   reorderQueue: (fromIndex: number, toIndex: number) => void;
+  enqueueTracks: (
+    tracks: LocalEntry[],
+    opts?: { position?: 'next' | 'end' }
+  ) => void;
   removeTrackByPath: (path: string) => void;
   remapMovedTracks: (remaps: Array<{ oldPath: string; newEntry: LocalEntry }>) => void;
   refreshActiveTrackMeta: () => void;
@@ -863,6 +867,72 @@ export function usePersistentMusicPlayer({
     });
   }, []);
 
+  const enqueueTracks = useCallback(
+    (
+      tracks: LocalEntry[],
+      opts?: { position?: 'next' | 'end' }
+    ) => {
+      if (tracks.length === 0) return;
+      const position = opts?.position ?? 'end';
+      let addedCount = 0;
+
+      setQueue((prev) => {
+        const existingPaths = new Set(prev.map((q) => q.path));
+        const uniqueNew = tracks.filter((t) => {
+          if (existingPaths.has(t.path)) return false;
+          existingPaths.add(t.path);
+          return true;
+        });
+        addedCount = uniqueNew.length;
+        if (uniqueNew.length === 0) return prev;
+
+        if (position === 'next') {
+          const activePath = stateSnapshotRef.current.activeTrack?.path;
+          const activeIdx = activePath
+            ? prev.findIndex((q) => q.path === activePath)
+            : -1;
+          if (activeIdx >= 0) {
+            return [
+              ...prev.slice(0, activeIdx + 1),
+              ...uniqueNew,
+              ...prev.slice(activeIdx + 1),
+            ];
+          }
+        }
+        return [...prev, ...uniqueNew];
+      });
+
+      if (addedCount > 0) {
+        onNotify({
+          type: 'success',
+          title:
+            addedCount === 1
+              ? 'Adicionada à fila de reprodução'
+              : `${addedCount} músicas adicionadas à fila`,
+          description:
+            tracks.length === 1
+              ? `"${tracks[0].name}"`
+              : position === 'next'
+                ? 'Inseridas para tocar a seguir.'
+                : 'Adicionadas ao final da fila.',
+        });
+      } else {
+        onNotify({
+          type: 'info',
+          title:
+            tracks.length === 1
+              ? 'Faixa já está na fila'
+              : 'Faixas já estão na fila',
+          description:
+            tracks.length === 1
+              ? `"${tracks[0].name}" já consta na fila atual.`
+              : 'Todas as músicas desta seleção já constam na fila.',
+        });
+      }
+    },
+    [onNotify]
+  );
+
   const setVolume = useCallback((nextVolume: number) => {
     const clamped = Math.max(0, Math.min(1, nextVolume));
     setVolumeState(clamped);
@@ -1494,6 +1564,7 @@ export function usePersistentMusicPlayer({
       playPrev,
       playNext,
       reorderQueue,
+      enqueueTracks,
       removeTrackByPath,
       remapMovedTracks,
       refreshActiveTrackMeta,
@@ -1526,6 +1597,7 @@ export function usePersistentMusicPlayer({
       closePlayer,
       deletePlaylist,
       dismissResumedHint,
+      enqueueTracks,
       getFrequencyBins,
       loadPlaylist,
       openInEditor,

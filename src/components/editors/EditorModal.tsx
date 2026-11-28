@@ -55,7 +55,12 @@ import type {
   ServerCapabilities,
   StudyNote,
 } from '../../types/files';
-import { formatBytes, formatDate, isVideoExtension } from '../../utils/fileHelpers';
+import {
+  formatBytes,
+  formatDate,
+  isAudioExtension,
+  isVideoExtension,
+} from '../../utils/fileHelpers';
 import { isLrcExtension } from '../../utils/lrc';
 import { isSubtitleExtension } from '../../utils/subtitles';
 import { FileTypeIcon } from '../FileTypeIcon';
@@ -163,6 +168,9 @@ interface EditorModalProps {
   onUpdateStudyNote?: (note: StudyNote, previousFileName?: string) => Promise<void>;
   onDeleteStudyNotePermanently?: (note: StudyNote) => Promise<void>;
   onConnectFolder?: () => void;
+  browseFolderPaths?: string[];
+  allAudioEntries?: LocalEntry[];
+  onBrowseAudioDirectory?: (dirPath: string) => Promise<LocalEntry[]>;
 }
 
 const EDITABLE_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
@@ -203,6 +211,9 @@ export function EditorModal({
   onUpdateStudyNote,
   onDeleteStudyNotePermanently,
   onConnectFolder,
+  browseFolderPaths = [],
+  allAudioEntries = [],
+  onBrowseAudioDirectory,
 }: EditorModalProps) {
   const editorRef = useRef<EditorHandle>(null);
   const splitContainerRef = useRef<HTMLDivElement>(null);
@@ -918,12 +929,17 @@ export function EditorModal({
     }
   };
 
+  const isAudioEntry =
+    entry.editorKind === 'media' && isAudioExtension(entry.extension);
+  const activeHeaderEntry =
+    isAudioEntry && musicState?.activeTrack ? musicState.activeTrack : entry;
+
   return (
     <div
       className="fixed inset-0 z-50 flex flex-col bg-white dark:bg-slate-950"
       role="dialog"
       aria-modal="true"
-      aria-label={`Editor de ${entry.name}`}
+      aria-label={`Editor de ${activeHeaderEntry.name}`}
     >
       {/* Multi-file open tabs bar */}
       {openTabs && openTabs.length > 1 && (
@@ -955,7 +971,11 @@ export function EditorModal({
                     extension={tab.extension}
                     className="w-3.5 h-3.5 shrink-0"
                   />
-                  <span className="truncate">{tab.name}</span>
+                  <span className="truncate">
+                    {isActive && isAudioEntry
+                      ? activeHeaderEntry.name
+                      : tab.name}
+                  </span>
                   {isActive && isDirty && (
                     <span
                       className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
@@ -1097,7 +1117,7 @@ export function EditorModal({
           <div className="min-w-0">
             <div className="flex items-center gap-2 min-w-0">
               <h2 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
-                {entry.name}
+                {activeHeaderEntry.name}
               </h2>
               {isDirty && (
                 <span className="text-xs font-medium text-amber-700 dark:text-amber-400 whitespace-nowrap shrink-0">
@@ -1106,13 +1126,15 @@ export function EditorModal({
               )}
             </div>
             <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              <span className="truncate max-w-[340px]">{entry.path}</span>
+              <span className="truncate max-w-[340px]">
+                {activeHeaderEntry.path}
+              </span>
               <span aria-hidden="true">·</span>
-              <span>{formatBytes(entry.size)}</span>
-              {entry.lastModified > 0 && (
+              <span>{formatBytes(activeHeaderEntry.size)}</span>
+              {activeHeaderEntry.lastModified > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span>{formatDate(entry.lastModified)}</span>
+                  <span>{formatDate(activeHeaderEntry.lastModified)}</span>
                 </>
               )}
             </div>
@@ -1613,6 +1635,10 @@ export function EditorModal({
                   onRequestMoveEntry={onRequestMoveEntry}
                   onRequestDeleteEntry={onRequestDeleteEntry}
                   onEntryModified={onSaved}
+                  rootName={rootName}
+                  browseFolderPaths={browseFolderPaths}
+                  allAudioEntries={allAudioEntries}
+                  onBrowseAudioDirectory={onBrowseAudioDirectory}
                 />
               ) : entry.editorKind === 'zip' ? (
                 <ZipViewer

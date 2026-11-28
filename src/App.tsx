@@ -2749,6 +2749,16 @@ export default function App() {
             t.path === resolvedEntry.path ? resolvedEntry : t
           );
         }
+        if (isAudioExtension(resolvedEntry.extension)) {
+          const existingAudioIdx = prev.findIndex((t) =>
+            isAudioExtension(t.extension)
+          );
+          if (existingAudioIdx >= 0) {
+            return prev.map((t, idx) =>
+              idx === existingAudioIdx ? resolvedEntry : t
+            );
+          }
+        }
         return [...prev, resolvedEntry].slice(-12);
       });
 
@@ -10439,6 +10449,48 @@ export default function App() {
       !isEditorOpenOnAudio
   );
 
+  const allWorkspaceAudioEntries = useMemo(() => {
+    const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
+    return source
+      .filter((item) => item.kind === 'file' && isAudioExtension(item.extension))
+      .sort((a, b) =>
+        a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
+      );
+  }, [currentEntries, indexedEntries]);
+
+  const handleBrowseAudioDirectory = useCallback(
+    async (dirPath: string): Promise<LocalEntry[]> => {
+      const cleaned = dirPath
+        .trim()
+        .replace(/\\/g, '/')
+        .replace(/^\/+|\/+$/g, '');
+      const fallback = fallbackTreeRef.current;
+      const handle = rootHandleRef.current;
+
+      if (fallback && !handle) {
+        const list = [...(fallback.directories.get(cleaned) ?? [])];
+        list.sort((a, b) => {
+          if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
+          return a.name.localeCompare(b.name, 'pt-BR', { numeric: true });
+        });
+        return list;
+      }
+
+      if (handle) {
+        const targetDir = await resolveDirectoryByPath(handle, cleaned);
+        const list = await listDirectoryEntries(targetDir, cleaned);
+        list.sort((a, b) => {
+          if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
+          return a.name.localeCompare(b.name, 'pt-BR', { numeric: true });
+        });
+        return list;
+      }
+
+      return [];
+    },
+    []
+  );
+
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
@@ -11164,6 +11216,9 @@ export default function App() {
           onUpdateStudyNote={handleUpdateStudyNote}
           onDeleteStudyNotePermanently={handleDeleteStudyNotePermanently}
           onConnectFolder={handleConnectFolderStable}
+          browseFolderPaths={allFolderPaths}
+          allAudioEntries={allWorkspaceAudioEntries}
+          onBrowseAudioDirectory={handleBrowseAudioDirectory}
         />
       )}
 
