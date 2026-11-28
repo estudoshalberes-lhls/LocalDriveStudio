@@ -52,6 +52,7 @@ import {
   Save,
   Scaling,
   Scissors,
+  Search,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -141,6 +142,8 @@ import {
 import {
   EQ_BANDS,
   EQ_PRESETS,
+  SpotifyEqBars,
+  SpotifySlider,
   formatPlayerTime,
 } from '../PersistentMediaPlayer';
 import {
@@ -502,7 +505,9 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     const universalSessionIdRef = useRef<string | null>(null);
     const wasmBlobUrlRef = useRef<string | null>(null);
 
-    // Music Studio: Synchronized .lrc Lyrics + MP3 ID3v2 Cover & Tags
+    // Music Studio: Synchronized .lrc Lyrics + MP3 ID3v2 Cover & Tags + Spotify Right Sidebar
+    const [spotifyRightTab, setSpotifyRightTab] = useState<'queue' | 'lyrics'>('queue');
+    const [audioQueueSearch, setAudioQueueSearch] = useState('');
     const [showLyricsPanel, setShowLyricsPanel] = useState(false);
     const [lrcLines, setLrcLines] = useState<LrcLine[]>([]);
     const [lrcSourceName, setLrcSourceName] = useState<string | null>(null);
@@ -699,17 +704,23 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         const w = canvas.width;
         const h = canvas.height;
         ctx.clearRect(0, 0, w, h);
-        const barCount = 28;
+        const barCount = 40;
         const gap = 3;
         const barW = Math.max(2, (w - gap * (barCount - 1)) / barCount);
 
+        const activeGrad = ctx.createLinearGradient(0, h, 0, 0);
+        activeGrad.addColorStop(0, 'rgba(29, 185, 84, 0.55)');
+        activeGrad.addColorStop(0.65, '#1DB954');
+        activeGrad.addColorStop(1, '#1ed760');
+
         for (let i = 0; i < barCount; i++) {
-          const val = bins && bins.length > i ? bins[i] / 255 : 0;
+          const binIdx = bins && bins.length > 0 ? Math.min(bins.length - 1, Math.floor((i / barCount) * Math.min(bins.length, 48))) : i;
+          const val = bins && bins.length > binIdx ? bins[binIdx] / 255 : 0;
           const barH = Math.max(3, Math.round(val * (h - 6)));
           const x = i * (barW + gap);
           const y = h - barH;
           ctx.fillStyle =
-            bins && val > 0.04 ? 'rgba(37, 99, 235, 0.85)' : 'rgba(148, 163, 184, 0.35)';
+            bins && val > 0.04 ? activeGrad : 'rgba(255, 255, 255, 0.12)';
           ctx.beginPath();
           ctx.roundRect(x, y, barW, barH, 2);
           ctx.fill();
@@ -749,13 +760,13 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     );
 
     useEffect(() => {
-      if (showLyricsPanel && !lrcEditMode && activeLrcIndex >= 0) {
+      if ((showLyricsPanel || spotifyRightTab === 'lyrics') && !lrcEditMode && activeLrcIndex >= 0) {
         lrcActiveLineRef.current?.scrollIntoView({
-          block: 'nearest',
+          block: 'center',
           behavior: 'smooth',
         });
       }
-    }, [activeLrcIndex, lrcEditMode, showLyricsPanel]);
+    }, [activeLrcIndex, lrcEditMode, showLyricsPanel, spotifyRightTab]);
 
     const handleLoadSubtitleEntry = async (subEntry: LocalEntry) => {
       try {
@@ -3486,9 +3497,13 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         {/* Viewport */}
         <div
           ref={isImage ? imageStageRef : undefined}
-          className={`flex-1 overflow-auto flex ${
-            isVideo ? 'items-start' : 'items-center'
-          } justify-center p-4 sm:p-6 ${
+          className={`flex-1 flex ${
+            isAudio
+              ? hasPersistentMusic
+                ? 'overflow-hidden items-stretch justify-stretch p-0 bg-[#121212]'
+                : 'overflow-auto items-center justify-center p-4 sm:p-6 bg-[#121212]'
+              : `overflow-auto ${isVideo ? 'items-start' : 'items-center'} justify-center p-4 sm:p-6`
+          } ${
             isImage && isFullscreen ? 'bg-black' : ''
           }`}
           onWheel={(e) => {
@@ -5249,1040 +5264,1302 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
               )}
             </div>
           ) : isAudio ? (
-            musicState && musicControls ? (
-              <div className="w-full max-w-2xl space-y-4">
-                {/* Persistent Music Studio Card */}
-                <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm space-y-5">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                      {musicState.activeTrackMeta?.coverDataUrl ? (
+            musicState && musicControls ? (() => {
+              const activeTrackItem = musicState.activeTrack ?? entry;
+              const coverUrl = musicState.activeTrackMeta?.coverDataUrl;
+              const trackTitle =
+                musicState.activeTrackMeta?.title ||
+                musicState.activeTrack?.name ||
+                entry.name;
+              const trackArtist = musicState.activeTrackMeta?.artist;
+              const trackAlbum = musicState.activeTrackMeta?.album;
+              const currentTrackIdx = musicState.queue.findIndex(
+                (q) => q.path === activeTrackItem.path
+              );
+              const normalizedSearch = audioQueueSearch.trim().toLowerCase();
+              const filteredQueue = normalizedSearch
+                ? musicState.queue.filter(
+                    (item) =>
+                      item.name.toLowerCase().includes(normalizedSearch) ||
+                      (item.parentPath ?? '').toLowerCase().includes(normalizedSearch)
+                  )
+                : musicState.queue;
+
+              return (
+                <div className="w-full h-full flex flex-col lg:flex-row bg-[#121212] text-white overflow-hidden">
+                  {/* Hidden file inputs for .lrc lyrics and MP3 cover art */}
+                  <input
+                    ref={lrcFileInputRef}
+                    type="file"
+                    accept=".lrc,.txt"
+                    className="hidden"
+                    onChange={(e) => void handleUploadLrcFile(e)}
+                  />
+                  <input
+                    ref={coverImageInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => void handlePickCoverImage(e)}
+                  />
+
+                  {/* LEFT STAGE: Spotify Now Playing Studio */}
+                  <div className="flex-1 min-w-0 overflow-y-auto relative">
+                    {/* Ambient Cover Wash */}
+                    <div
+                      className="pointer-events-none absolute inset-x-0 top-0 h-72 overflow-hidden"
+                      aria-hidden="true"
+                    >
+                      {coverUrl ? (
                         <img
-                          src={musicState.activeTrackMeta.coverDataUrl}
+                          src={coverUrl}
                           alt=""
-                          className="w-14 h-14 rounded-2xl object-cover border border-slate-200 dark:border-slate-700 shadow-sm shrink-0"
+                          className="w-full h-full object-cover scale-110 blur-3xl opacity-30 saturate-150"
                         />
                       ) : (
-                        <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-sm shrink-0">
-                          <Disc3
-                            className={`w-7 h-7 ${musicState.isPlaying ? 'animate-spin' : ''}`}
-                            style={musicState.isPlaying ? { animationDuration: '5s' } : undefined}
-                          />
-                        </div>
+                        <div className="w-full h-full bg-gradient-to-b from-[#1DB954]/20 via-emerald-950/25 to-transparent" />
                       )}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
-                            {musicState.activeTrackMeta?.title ||
-                              musicState.activeTrack?.name ||
-                              entry.name}
-                          </h3>
-                          {isActiveAudioOpus && (
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold uppercase tracking-wider shrink-0">
-                              OPUS
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums truncate">
-                          {musicState.activeTrackMeta?.artist
-                            ? `${musicState.activeTrackMeta.artist}${
-                                musicState.activeTrackMeta.album
-                                  ? ` · ${musicState.activeTrackMeta.album}`
-                                  : ''
-                              } · `
-                            : ''}
-                          {(musicState.activeTrack ?? entry).parentPath || 'Pasta raiz'} ·{' '}
-                          {formatBytes((musicState.activeTrack ?? entry).size)}
-                        </p>
-                      </div>
+                      <div className="absolute inset-0 bg-gradient-to-b from-[#121212]/25 via-[#121212]/80 to-[#121212]" />
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          musicControls.setSurfaceMode('pip');
-                          onMinimizeMusicEditor?.();
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
-                        title="Abrir como janela flutuante Picture-in-Picture"
-                      >
-                        <PictureInPicture2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                        <span>Picture-in-Picture</span>
-                      </button>
-                      {canMutate && onRequestDeleteEntry && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onRequestDeleteEntry(musicState.activeTrack ?? entry)
-                          }
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-red-200 dark:border-red-900/70 bg-white dark:bg-slate-800 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors whitespace-nowrap shrink-0"
-                          title="Excluir esta música do HD"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Excluir</span>
-                        </button>
-                      )}
-                      {onMinimizeMusicEditor && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            musicControls.setSurfaceMode('dock');
-                            onMinimizeMusicEditor();
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium transition-colors whitespace-nowrap shrink-0"
-                          title="Continuar tocando na barra inferior enquanto navega ou troca de aba"
-                        >
-                          <Minimize2 className="w-3.5 h-3.5" />
-                          <span>Segundo plano</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Interactive Progress Bar */}
-                  <div className="space-y-1.5">
-                    <input
-                      type="range"
-                      min={0}
-                      max={Math.max(0.1, musicState.duration)}
-                      step={0.25}
-                      value={Math.min(musicState.currentTime, musicState.duration || 0)}
-                      onChange={(e) => musicControls.seekTo(Number(e.target.value))}
-                      aria-label="Progresso da faixa"
-                      className="w-full h-2 rounded-full accent-blue-600 cursor-pointer"
-                    />
-                    <div className="flex items-center justify-between text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                      <span>{formatPlayerTime(musicState.currentTime)}</span>
-                      <span>{formatPlayerTime(musicState.duration)}</span>
-                    </div>
-                  </div>
-
-                  {/* Primary Transport Controls */}
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={musicControls.toggleShuffle}
-                        className={`p-2 rounded-lg transition-colors ${
-                          musicState.shuffle
-                            ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
-                            : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                        title="Ordem aleatória"
-                      >
-                        <Shuffle className="w-4 h-4" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={musicControls.toggleLoopTrack}
-                        className={`p-2 rounded-lg transition-colors ${
-                          musicState.loopTrack
-                            ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
-                            : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                        title="Repetir faixa atual"
-                      >
-                        <Repeat className="w-4 h-4" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={musicControls.toggleAutoPlayNext}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
-                          musicState.autoPlayNext
-                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                        title="Continuar reproduzindo fila automaticamente"
-                      >
-                        <ListMusic className="w-3.5 h-3.5" />
-                        <span>Auto</span>
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={musicControls.playPrev}
-                        className="p-2.5 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                        title="Música anterior"
-                        aria-label="Música anterior"
-                      >
-                        <SkipBack className="w-5 h-5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={musicControls.togglePlay}
-                        className="w-12 h-12 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow-md transition-colors"
-                        title={musicState.isPlaying ? 'Pausar' : 'Reproduzir'}
-                        aria-label={musicState.isPlaying ? 'Pausar' : 'Reproduzir'}
-                      >
-                        {musicState.isPlaying ? (
-                          <Pause className="w-5 h-5 fill-current" />
-                        ) : (
-                          <Play className="w-5 h-5 fill-current ml-0.5" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={musicControls.playNext}
-                        className="p-2.5 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                        title="Próxima música"
-                        aria-label="Próxima música"
-                      >
-                        <SkipForward className="w-5 h-5" />
-                      </button>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={musicControls.toggleMute}
-                        className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                        title={musicState.muted ? 'Ativar som' : 'Silenciar'}
-                      >
-                        {musicState.muted || musicState.volume === 0 ? (
-                          <VolumeX className="w-4 h-4 text-red-500" />
-                        ) : (
-                          <Volume2 className="w-4 h-4" />
-                        )}
-                      </button>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={musicState.muted ? 0 : musicState.volume}
-                        onChange={(e) => musicControls.setVolume(Number(e.target.value))}
-                        aria-label="Volume"
-                        className="w-20 accent-blue-600 cursor-pointer"
-                      />
-                      <select
-                        value={musicState.playbackRate}
-                        onChange={(e) => musicControls.setPlaybackRate(Number(e.target.value))}
-                        aria-label="Velocidade"
-                        className="h-7 px-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono text-slate-700 dark:text-slate-200"
-                      >
-                        {[0.75, 1, 1.25, 1.5, 2].map((r) => (
-                          <option key={r} value={r}>
-                            {r}x
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-
-                  {/* Live Frequency Spectrum Visualizer Canvas */}
-                  <div className="pt-1">
-                    <canvas
-                      ref={spectrumCanvasRef}
-                      width={520}
-                      height={48}
-                      className="w-full h-12 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800"
-                      aria-label="Espectro de frequências em tempo real"
-                    />
-                  </div>
-
-                  {/* Dedicated Opus Audio Reader (waveform scrubber, voice speed/skip, codec inspector, MP3/WAV export) */}
-                  {isActiveAudioOpus && (
-                    <OpusAudioReaderPanel
-                      entry={activeAudioEntry}
-                      currentTime={musicState.currentTime}
-                      duration={musicState.duration}
-                      playbackRate={musicState.playbackRate}
-                      onSeek={musicControls.seekTo}
-                      onSetPlaybackRate={musicControls.setPlaybackRate}
-                      onSaveCompanionFile={onSaveCompanionFile}
-                      onError={onError}
-                    />
-                  )}
-
-                  {/* Auto-Resume Banner + Secondary Tool Bar (Equalizer, Sleep Timer, Playlists) */}
-                  {musicState.resumedFromSec !== null && (
-                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 text-xs text-blue-800 dark:text-blue-200">
-                      <span className="tabular-nums">
-                        Retomado de {formatPlayerTime(musicState.resumedFromSec)}
-                      </span>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            musicControls.seekTo(0);
-                            musicControls.dismissResumedHint();
-                          }}
-                          className="font-semibold hover:underline"
-                        >
-                          Do início
-                        </button>
-                        <button
-                          type="button"
-                          onClick={musicControls.dismissResumedHint}
-                          className="text-blue-600 dark:text-blue-300"
-                          aria-label="Fechar aviso"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowPlaylistsPanel(false);
-                          setShowEqPanel((s) => !s);
-                        }}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
-                          showEqPanel || musicState.eq.enabled
-                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <Sliders className="w-3.5 h-3.5" />
-                        <span>Equalizador</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowEqPanel(false);
-                          setShowPlaylistsPanel((s) => !s);
-                        }}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
-                          showPlaylistsPanel
-                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <BookmarkPlus className="w-3.5 h-3.5" />
-                        <span>Playlists ({musicState.playlists.length})</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowEqPanel(false);
-                          setShowPlaylistsPanel(false);
-                          setShowMediaTrimPanel(false);
-                          setShowTagEditorPanel(false);
-                          setShowLyricsPanel((s) => !s);
-                        }}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
-                          showLyricsPanel || lrcLines.length > 0
-                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <Mic className="w-3.5 h-3.5" />
-                        <span>Letras (.lrc)</span>
-                      </button>
-
-                      {isActiveAudioMp3 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowEqPanel(false);
-                            setShowPlaylistsPanel(false);
-                            setShowMediaTrimPanel(false);
-                            setShowLyricsPanel(false);
-                            setShowTagEditorPanel((s) => !s);
-                          }}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
-                            showTagEditorPanel
-                              ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          <Tag className="w-3.5 h-3.5" />
-                          <span>Capa &amp; Tags (.mp3)</span>
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowEqPanel(false);
-                          setShowPlaylistsPanel(false);
-                          setShowLyricsPanel(false);
-                          setShowTagEditorPanel(false);
-                          if (trimEndSec <= 0 && musicState.duration > 0) {
-                            setTrimEndSec(Math.round(musicState.duration * 10) / 10);
-                          }
-                          setShowMediaTrimPanel((s) => !s);
-                        }}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
-                          showMediaTrimPanel
-                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <Scissors className="w-3.5 h-3.5" />
-                        <span>Recortar / MP3</span>
-                      </button>
-                    </div>
-
-                    {/* Sleep Timer Selector */}
-                    <div className="inline-flex items-center gap-1.5 text-xs">
-                      <Clock
-                        className={`w-3.5 h-3.5 ${
-                          musicState.sleepRemainingSec !== null
-                            ? 'text-blue-600 dark:text-blue-400'
-                            : 'text-slate-400'
-                        }`}
-                      />
-                      <select
-                        value=""
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          if (v === 'off') {
-                            musicControls.setSleepTimerMinutes(null);
-                          } else if (v) {
-                            musicControls.setSleepTimerMinutes(Number(v));
-                          }
-                        }}
-                        aria-label="Sleep timer"
-                        className="h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 tabular-nums"
-                      >
-                        <option value="">
-                          {musicState.sleepRemainingSec !== null
-                            ? `Timer: ${formatPlayerTime(musicState.sleepRemainingSec)}`
-                            : 'Timer: Desligado'}
-                        </option>
-                        {musicState.sleepRemainingSec !== null && (
-                          <option value="off">Desativar timer</option>
-                        )}
-                        <option value="5">Pausar em 5 min</option>
-                        <option value="15">Pausar em 15 min</option>
-                        <option value="30">Pausar em 30 min</option>
-                        <option value="45">Pausar em 45 min</option>
-                        <option value="60">Pausar em 60 min</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  {/* Collapsible Audio Trim & MP3/WAV Export Drawer */}
-                  {(showMediaTrimPanel || mediaExportBusy || mediaExportDoneMsg) && (
-                    <MediaTrimPanel
-                      variant="audio"
-                      showPanel={showMediaTrimPanel}
-                      maxDuration={musicState.duration}
-                      currentTime={musicState.currentTime}
-                      trimStartSec={trimStartSec}
-                      trimEndSec={trimEndSec}
-                      trimBitrate={trimBitrate}
-                      exportBusy={mediaExportBusy}
-                      exportPct={mediaExportPct}
-                      exportLabel={mediaExportLabel}
-                      exportDoneMsg={mediaExportDoneMsg}
-                      onChangeTrimStart={setTrimStartSec}
-                      onChangeTrimEnd={setTrimEndSec}
-                      onChangeTrimBitrate={setTrimBitrate}
-                      onRunAction={(mode) => void runMediaConversionOrTrim(mode)}
-                      onCancelExport={() => mediaExportAbortRef.current?.abort()}
-                      onDismissDoneMsg={() => setMediaExportDoneMsg(null)}
-                    />
-                  )}
-
-                  {/* Collapsible 5-Band Equalizer Panel */}
-                  {showEqPanel && (
-                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={musicState.eq.enabled}
-                            onChange={(e) => musicControls.setEqEnabled(e.target.checked)}
-                            className="w-3.5 h-3.5 rounded accent-blue-600"
-                          />
-                          <span>Ativar Equalizador (5 bandas)</span>
-                        </label>
-                        <div className="flex flex-wrap items-center gap-1">
-                          {(Object.keys(EQ_PRESETS) as (keyof typeof EQ_PRESETS)[]).map(
-                            (presetKey) => (
-                              <button
-                                key={presetKey}
-                                type="button"
-                                onClick={() => musicControls.setEqPreset(presetKey)}
-                                className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
-                                  musicState.eq.preset === presetKey
-                                    ? 'border-blue-500 bg-blue-600 text-white'
-                                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                                }`}
-                              >
-                                {EQ_PRESETS[presetKey].label}
-                              </button>
-                            )
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-5 gap-2">
-                        {EQ_BANDS.map((band, idx) => {
-                          const gain = musicState.eq.bands[idx] ?? 0;
-                          return (
-                            <label
-                              key={band.freq}
-                              className="flex flex-col items-center gap-1.5 text-[11px]"
-                            >
-                              <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                                {gain > 0 ? `+${gain}` : gain}dB
-                              </span>
-                              <input
-                                type="range"
-                                min={-12}
-                                max={12}
-                                step={1}
-                                value={gain}
-                                disabled={!musicState.eq.enabled}
-                                onChange={(e) =>
-                                  musicControls.setEqBandGain(idx, Number(e.target.value))
-                                }
-                                className="w-full accent-blue-600 disabled:opacity-45 cursor-pointer"
-                                aria-label={`Banda ${band.label}`}
-                              />
-                              <span className="font-mono text-[10px] font-medium text-slate-700 dark:text-slate-300">
-                                {band.label}
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Collapsible Saved Playlists Drawer */}
-                  {showPlaylistsPanel && (
-                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-3">
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const trimmed = newPlaylistName.trim();
-                          if (!trimmed) return;
-                          void musicControls.saveCurrentQueueAsPlaylist(trimmed);
-                          setNewPlaylistName('');
-                        }}
-                        className="flex items-center gap-2"
-                      >
-                        <input
-                          type="text"
-                          value={newPlaylistName}
-                          onChange={(e) => setNewPlaylistName(e.target.value)}
-                          placeholder="Nome da playlist para salvar a fila atual..."
-                          maxLength={48}
-                          className="flex-1 h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                        />
-                        <button
-                          type="submit"
-                          disabled={!newPlaylistName.trim() || musicState.queue.length === 0}
-                          className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-medium whitespace-nowrap shrink-0"
-                        >
-                          Salvar fila
-                        </button>
-                      </form>
-
-                      {musicState.playlists.length === 0 ? (
-                        <p className="text-xs text-slate-500 dark:text-slate-400 text-center py-2">
-                          Nenhuma playlist salva neste espaço de trabalho.
-                        </p>
-                      ) : (
-                        <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                          {musicState.playlists.map((pl) => (
-                            <div
-                              key={pl.id}
-                              className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => void musicControls.loadPlaylist(pl)}
-                                className="flex-1 min-w-0 text-left flex items-center gap-2 hover:text-blue-600 dark:hover:text-blue-400"
-                              >
-                                <Play className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                                <span className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
-                                  {pl.name}
-                                </span>
-                                <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
-                                  ({pl.trackPaths.length})
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void musicControls.deletePlaylist(pl.id)}
-                                className="p-1 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
-                                title="Excluir playlist"
-                                aria-label={`Excluir playlist ${pl.name}`}
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Synchronized .lrc Lyrics Panel */}
-                  {showLyricsPanel && (
-                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
-                      <input
-                        ref={lrcFileInputRef}
-                        type="file"
-                        accept=".lrc,.txt"
-                        className="hidden"
-                        onChange={(e) => void handleUploadLrcFile(e)}
-                      />
-
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Mic className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                          <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
-                            {lrcSourceName
-                              ? `Letra sincronizada (${lrcSourceName})`
-                              : 'Letras sincronizadas (.lrc)'}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => lrcFileInputRef.current?.click()}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 font-medium"
-                          >
-                            <Upload className="w-3 h-3" />
-                            <span>Importar .lrc</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!lrcEditMode && !lrcDraftText && lrcLines.length > 0) {
-                                setLrcDraftText(serializeLrcText(lrcLines));
-                              }
-                              setLrcEditMode((m) => !m);
-                            }}
-                            className={`px-2.5 py-1 rounded-md border font-medium ${
-                              lrcEditMode
-                                ? 'border-blue-500 bg-blue-600 text-white'
-                                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
-                            }`}
-                          >
-                            {lrcEditMode ? 'Visualizar karaokê' : 'Editar / Sincronizar'}
-                          </button>
-                        </div>
-                      </div>
-
-                      {lrcEditMode ? (
-                        <div className="space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={handleStampCurrentLrcTime}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-medium tabular-nums"
-                            >
-                              <Clock className="w-3.5 h-3.5" />
-                              <span>
-                                + Marcar tempo atual ({formatLrcTimestamp(activeAudioTime)})
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={lrcSaving || !lrcDraftText.trim()}
-                              onClick={() => void handleSaveLrcFile()}
-                              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-medium"
-                            >
-                              {lrcSaving ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Save className="w-3.5 h-3.5" />
-                              )}
-                              <span>
-                                {lrcSaving ? 'Salvando...' : 'Salvar .lrc na pasta'}
-                              </span>
-                            </button>
-                          </div>
-                          <textarea
-                            ref={lrcDraftTextareaRef}
-                            rows={6}
-                            value={lrcDraftText}
-                            onChange={(e) => {
-                              setLrcDraftText(e.target.value);
-                              setLrcLines(parseLrcText(e.target.value).lines);
-                            }}
-                            placeholder="[00:12.40] Primeira linha da letra..."
-                            className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-mono text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-500"
-                          />
-                        </div>
-                      ) : lrcLines.length === 0 ? (
-                        <div className="py-4 text-center text-slate-500 dark:text-slate-400 space-y-2">
-                          <p>
-                            Nenhuma letra .lrc encontrada com o mesmo nome desta música.
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => setLrcEditMode(true)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>Criar ou colar letra .lrc</span>
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="max-h-52 overflow-y-auto space-y-1 pr-1">
-                          {lrcLines.map((line, idx) => {
-                            const isActive = idx === activeLrcIndex;
-                            return (
-                              <button
-                                key={`${line.timeSec}-${idx}`}
-                                ref={isActive ? lrcActiveLineRef : undefined}
-                                type="button"
-                                onClick={() => musicControls.seekTo(line.timeSec)}
-                                className={`w-full flex items-baseline gap-2.5 px-2.5 py-1.5 rounded-lg text-left transition-colors ${
-                                  isActive
-                                    ? 'bg-blue-600 text-white font-semibold shadow-xs'
-                                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                                }`}
-                              >
-                                <span
-                                  className={`text-[10px] font-mono tabular-nums shrink-0 ${
-                                    isActive
-                                      ? 'text-blue-100'
-                                      : 'text-slate-400 dark:text-slate-500'
-                                  }`}
-                                >
-                                  {formatLrcTimestamp(line.timeSec)}
-                                </span>
-                                <span className="leading-snug">
-                                  {line.text || '♪'}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {lrcStatusMsg && (
-                        <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                          {lrcStatusMsg}
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  {/* MP3 ID3v2 Cover Art & Tags Editor */}
-                  {showTagEditorPanel && isActiveAudioMp3 && (
-                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
-                      <input
-                        ref={coverImageInputRef}
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => void handlePickCoverImage(e)}
-                      />
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5">
-                          <Tag className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                          <span>Capa do Álbum e Metadados ID3 (.mp3)</span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setShowTagEditorPanel(false)}
-                          className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                          aria-label="Fechar editor de tags MP3"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-
-                      <div className="flex flex-col sm:flex-row gap-3.5">
-                        <div className="flex flex-col items-center gap-2 shrink-0">
-                          {tagCoverPreviewUrl ? (
+                    <div className="relative z-10 p-5 sm:p-7 xl:p-8 max-w-4xl mx-auto space-y-6">
+                      {/* Hero Track Header */}
+                      <div className="flex flex-col sm:flex-row items-center sm:items-end gap-5 sm:gap-6">
+                        <div className="relative w-40 h-40 sm:w-48 sm:h-48 rounded-lg overflow-hidden shadow-[0_16px_48px_rgba(0,0,0,0.65)] shrink-0 bg-[#282828] border border-white/10">
+                          {coverUrl ? (
                             <img
-                              src={tagCoverPreviewUrl}
-                              alt="Capa do MP3"
-                              className="w-24 h-24 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shadow-xs"
+                              src={coverUrl}
+                              alt=""
+                              className="w-full h-full object-cover"
                             />
                           ) : (
-                            <div className="w-24 h-24 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 flex flex-col items-center justify-center text-slate-400 gap-1">
-                              <Disc3 className="w-6 h-6" />
-                              <span className="text-[10px]">Sem capa</span>
+                            <div className="w-full h-full bg-gradient-to-br from-[#282828] via-[#1c1c1c] to-[#121212] flex items-center justify-center">
+                              <Disc3
+                                className={`w-20 h-20 text-[#1DB954] ${
+                                  musicState.isPlaying ? 'animate-spin' : ''
+                                }`}
+                                style={
+                                  musicState.isPlaying
+                                    ? { animationDuration: '8s' }
+                                    : undefined
+                                }
+                              />
                             </div>
                           )}
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => coverImageInputRef.current?.click()}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
-                            >
-                              <ImagePlus className="w-3 h-3" />
-                              <span>Alterar</span>
-                            </button>
-                            {tagCoverPreviewUrl && (
+                        </div>
+
+                        <div className="min-w-0 flex-1 text-center sm:text-left space-y-2.5 w-full">
+                          <div className="flex items-center justify-center sm:justify-start gap-2 text-[11px] font-bold uppercase tracking-[0.14em] text-[#b3b3b3]">
+                            <SpotifyEqBars isPlaying={musicState.isPlaying} />
+                            <span>
+                              {isActiveAudioOpus
+                                ? 'Áudio Opus Local'
+                                : musicState.isPlaying
+                                  ? 'Tocando agora'
+                                  : 'Pausado'}
+                            </span>
+                            {musicState.queue.length > 1 && currentTrackIdx >= 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono tabular-nums text-white/80">
+                                  Faixa {currentTrackIdx + 1}/{musicState.queue.length}
+                                </span>
+                              </>
+                            )}
+                          </div>
+
+                          <h3
+                            className="text-2xl sm:text-3xl xl:text-4xl font-extrabold tracking-tight text-white leading-tight line-clamp-2"
+                            title={trackTitle}
+                          >
+                            {trackTitle}
+                          </h3>
+
+                          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-2 gap-y-1 text-xs sm:text-sm text-[#b3b3b3] tabular-nums">
+                            {trackArtist && (
+                              <span className="font-semibold text-white">
+                                {trackArtist}
+                              </span>
+                            )}
+                            {trackAlbum && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{trackAlbum}</span>
+                              </>
+                            )}
+                            {trackArtist && <span aria-hidden="true">·</span>}
+                            <span className="truncate max-w-[240px]">
+                              {activeTrackItem.parentPath || 'Pasta raiz'}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{formatBytes(activeTrackItem.size)}</span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1.5">
+                            {onMinimizeMusicEditor && (
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setTagCoverPreviewUrl(null);
-                                  setTagCoverDraft('remove');
+                                  musicControls.setSurfaceMode('dock');
+                                  onMinimizeMusicEditor();
                                 }}
-                                className="p-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
-                                title="Remover capa do MP3"
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#1DB954] hover:bg-[#1ed760] active:scale-[0.98] text-black text-xs font-bold transition-all whitespace-nowrap shrink-0 shadow-md"
+                                title="Continuar tocando na barra inferior enquanto navega ou troca de aba"
                               >
-                                <Trash2 className="w-3 h-3" />
+                                <Minimize2 className="w-3.5 h-3.5" />
+                                <span>Segundo plano</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                musicControls.setSurfaceMode('pip');
+                                onMinimizeMusicEditor?.();
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+                              title="Abrir como miniplayer flutuante Picture-in-Picture"
+                            >
+                              <PictureInPicture2 className="w-3.5 h-3.5 text-[#1DB954]" />
+                              <span>Miniplayer PiP</span>
+                            </button>
+                            {canMutate && onRequestDeleteEntry && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onRequestDeleteEntry(activeTrackItem)
+                                }
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full bg-white/5 hover:bg-red-500/20 border border-white/10 hover:border-red-500/40 text-xs font-medium text-[#b3b3b3] hover:text-red-300 transition-colors whitespace-nowrap shrink-0"
+                                title="Excluir esta música do HD"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Excluir</span>
                               </button>
                             )}
                           </div>
                         </div>
+                      </div>
 
-                        <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          <label className="space-y-1">
-                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                              Título da faixa
-                            </span>
-                            <input
-                              type="text"
-                              value={tagTitle}
-                              onChange={(e) => setTagTitle(e.target.value)}
-                              placeholder="Título"
-                              className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                              Artista
-                            </span>
-                            <input
-                              type="text"
-                              value={tagArtist}
-                              onChange={(e) => setTagArtist(e.target.value)}
-                              placeholder="Artista"
-                              className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                              Álbum
-                            </span>
-                            <input
-                              type="text"
-                              value={tagAlbum}
-                              onChange={(e) => setTagAlbum(e.target.value)}
-                              placeholder="Álbum"
-                              className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                            />
-                          </label>
-                          <div className="grid grid-cols-2 gap-2">
-                            <label className="space-y-1">
-                              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                                Ano
-                              </span>
-                              <input
-                                type="text"
-                                value={tagYear}
-                                onChange={(e) => setTagYear(e.target.value)}
-                                placeholder="2025"
-                                className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
-                              />
-                            </label>
-                            <label className="space-y-1">
-                              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                                Faixa Nº
-                              </span>
-                              <input
-                                type="text"
-                                value={tagTrackNum}
-                                onChange={(e) => setTagTrackNum(e.target.value)}
-                                placeholder="1"
-                                className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
-                              />
-                            </label>
+                      {/* Spotify Primary Transport & Scrubber Console */}
+                      <div className="rounded-2xl bg-[#181818]/90 border border-white/10 p-4 sm:p-5 space-y-4 shadow-xl">
+                        {/* Scrubber */}
+                        <div className="space-y-1">
+                          <SpotifySlider
+                            value={Math.min(
+                              musicState.currentTime,
+                              musicState.duration || 0
+                            )}
+                            min={0}
+                            max={Math.max(0.1, musicState.duration)}
+                            step={0.25}
+                            onChange={(val) => musicControls.seekTo(val)}
+                            ariaLabel="Progresso da faixa"
+                          />
+                          <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-[#a7a7a7]">
+                            <span>{formatPlayerTime(musicState.currentTime)}</span>
+                            <span>{formatPlayerTime(musicState.duration)}</span>
                           </div>
+                        </div>
+
+                        {/* Transport Row */}
+                        <div className="flex flex-wrap items-center justify-between gap-4">
+                          {/* Left: Shuffle / Repeat / Auto */}
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={musicControls.toggleShuffle}
+                              className={`relative p-2 rounded-full transition-colors ${
+                                musicState.shuffle
+                                  ? 'text-[#1DB954] hover:text-[#1ed760]'
+                                  : 'text-[#b3b3b3] hover:text-white hover:bg-white/5'
+                              }`}
+                              title="Ordem aleatória"
+                              aria-label="Ordem aleatória"
+                            >
+                              <Shuffle className="w-4 h-4" />
+                              {musicState.shuffle && (
+                                <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1DB954]" />
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={musicControls.toggleLoopTrack}
+                              className={`relative p-2 rounded-full transition-colors ${
+                                musicState.loopTrack
+                                  ? 'text-[#1DB954] hover:text-[#1ed760]'
+                                  : 'text-[#b3b3b3] hover:text-white hover:bg-white/5'
+                              }`}
+                              title="Repetir faixa atual"
+                              aria-label="Repetir faixa atual"
+                            >
+                              <Repeat className="w-4 h-4" />
+                              {musicState.loopTrack && (
+                                <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1DB954]" />
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={musicControls.toggleAutoPlayNext}
+                              className={`relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                                musicState.autoPlayNext
+                                  ? 'bg-[#1DB954]/15 text-[#1DB954]'
+                                  : 'text-[#b3b3b3] hover:text-white hover:bg-white/5'
+                              }`}
+                              title="Continuar reproduzindo fila automaticamente"
+                            >
+                              <ListMusic className="w-3.5 h-3.5" />
+                              <span>Auto</span>
+                            </button>
+                          </div>
+
+                          {/* Center: Prev / Iconic White Play-Pause / Next */}
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={musicControls.playPrev}
+                              className="p-2.5 rounded-full text-[#b3b3b3] hover:text-white transition-colors"
+                              title="Música anterior"
+                              aria-label="Música anterior"
+                            >
+                              <SkipBack className="w-5 h-5 fill-current" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={musicControls.togglePlay}
+                              className="w-14 h-14 rounded-full bg-white hover:scale-105 active:scale-95 text-black flex items-center justify-center shadow-[0_8px_24px_rgba(0,0,0,0.45)] transition-transform"
+                              title={musicState.isPlaying ? 'Pausar' : 'Reproduzir'}
+                              aria-label={musicState.isPlaying ? 'Pausar' : 'Reproduzir'}
+                            >
+                              {musicState.isPlaying ? (
+                                <Pause className="w-6 h-6 fill-current" />
+                              ) : (
+                                <Play className="w-6 h-6 fill-current ml-0.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={musicControls.playNext}
+                              className="p-2.5 rounded-full text-[#b3b3b3] hover:text-white transition-colors"
+                              title="Próxima música"
+                              aria-label="Próxima música"
+                            >
+                              <SkipForward className="w-5 h-5 fill-current" />
+                            </button>
+                          </div>
+
+                          {/* Right: Volume + Speed */}
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={musicControls.toggleMute}
+                              className="p-1.5 rounded-full text-[#b3b3b3] hover:text-white transition-colors"
+                              title={musicState.muted ? 'Ativar som' : 'Silenciar'}
+                              aria-label={musicState.muted ? 'Ativar som' : 'Silenciar'}
+                            >
+                              {musicState.muted || musicState.volume === 0 ? (
+                                <VolumeX className="w-4 h-4 text-[#a7a7a7]" />
+                              ) : (
+                                <Volume2 className="w-4 h-4" />
+                              )}
+                            </button>
+                            <SpotifySlider
+                              value={musicState.muted ? 0 : musicState.volume}
+                              min={0}
+                              max={1}
+                              step={0.02}
+                              onChange={(val) => musicControls.setVolume(val)}
+                              ariaLabel="Volume"
+                              className="w-24"
+                            />
+                            <select
+                              value={musicState.playbackRate}
+                              onChange={(e) =>
+                                musicControls.setPlaybackRate(Number(e.target.value))
+                              }
+                              aria-label="Velocidade"
+                              className="h-7 px-2 rounded-full border border-white/10 bg-[#242424] text-xs font-mono text-white/90 focus:outline-none focus:ring-1 focus:ring-[#1DB954]"
+                            >
+                              {[0.75, 1, 1.25, 1.5, 2].map((r) => (
+                                <option key={r} value={r} className="bg-[#181818]">
+                                  {r}x
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Live Spotify-Green Spectrum Visualizer */}
+                        <div className="pt-1">
+                          <canvas
+                            ref={spectrumCanvasRef}
+                            width={640}
+                            height={52}
+                            className="w-full h-12 rounded-xl bg-[#121212] border border-white/5"
+                            aria-label="Espectro de frequências em tempo real"
+                          />
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        {tagStatusMsg ? (
-                          <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                            {tagStatusMsg}
-                          </span>
-                        ) : (
-                          <span className="text-[11px] text-slate-400">
-                            As tags e a imagem são gravadas diretamente no arquivo .mp3 no disco.
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          disabled={tagSaving}
-                          onClick={() => void handleSaveMp3Tags()}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-medium"
-                        >
-                          {tagSaving ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Save className="w-3.5 h-3.5" />
-                          )}
-                          <span>
-                            {tagSaving
-                              ? 'Gravando...'
-                              : canMutate && activeAudioEntry.handle?.kind === 'file'
-                                ? 'Gravar capa e tags no MP3'
-                                : 'Baixar MP3 atualizado'}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
+                      {/* Dedicated Opus Audio Reader */}
+                      {isActiveAudioOpus && (
+                        <OpusAudioReaderPanel
+                          entry={activeAudioEntry}
+                          currentTime={musicState.currentTime}
+                          duration={musicState.duration}
+                          playbackRate={musicState.playbackRate}
+                          onSeek={musicControls.seekTo}
+                          onSetPlaybackRate={musicControls.setPlaybackRate}
+                          onSaveCompanionFile={onSaveCompanionFile}
+                          onError={onError}
+                        />
+                      )}
 
-                {/* Queue Track List */}
-                {musicState.queue.length > 0 && (
-                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
-                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
-                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                        Fila de reprodução ({musicState.queue.length})
-                      </span>
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {musicState.queue.length > 1
-                          ? 'Arraste para reordenar · Continua tocando ao fechar ou trocar de aba'
-                          : 'Continua tocando ao fechar ou trocar de aba'}
-                      </span>
-                    </div>
-                    <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                      {musicState.queue.map((trackItem, qIdx) => {
-                        const isActive = musicState.activeTrack?.path === trackItem.path;
-                        const isDragging = draggedQueueIdx === qIdx;
-                        const indicatorBefore =
-                          queueDropTarget?.index === qIdx &&
-                          queueDropTarget.position === 'before';
-                        const indicatorAfter =
-                          queueDropTarget?.index === qIdx &&
-                          queueDropTarget.position === 'after';
+                      {/* Auto-Resume Banner */}
+                      {musicState.resumedFromSec !== null && (
+                        <div className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-[#1DB954]/10 border border-[#1DB954]/30 text-xs text-[#d8ffe5]">
+                          <span className="tabular-nums">
+                            Retomado de {formatPlayerTime(musicState.resumedFromSec)}
+                          </span>
+                          <div className="flex items-center gap-3 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                musicControls.seekTo(0);
+                                musicControls.dismissResumedHint();
+                              }}
+                              className="font-bold text-[#1DB954] hover:underline"
+                            >
+                              Do início
+                            </button>
+                            <button
+                              type="button"
+                              onClick={musicControls.dismissResumedHint}
+                              className="text-white/60 hover:text-white"
+                              aria-label="Fechar aviso"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
-                        return (
-                          <div
-                            key={trackItem.path}
-                            role="button"
-                            tabIndex={0}
-                            draggable={musicState.queue.length > 1}
-                            onDragStart={(e) => {
-                              setDraggedQueueIdx(qIdx);
-                              e.dataTransfer.effectAllowed = 'move';
-                              e.dataTransfer.setData('text/plain', String(qIdx));
-                            }}
-                            onDragOver={(e) => {
-                              if (draggedQueueIdx === null || draggedQueueIdx === qIdx) {
-                                return;
-                              }
-                              e.preventDefault();
-                              e.dataTransfer.dropEffect = 'move';
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              const position =
-                                e.clientY - rect.top < rect.height / 2
-                                  ? 'before'
-                                  : 'after';
-                              setQueueDropTarget((prev) =>
-                                prev?.index === qIdx && prev.position === position
-                                  ? prev
-                                  : { index: qIdx, position }
-                              );
-                            }}
-                            onDragLeave={(e) => {
-                              if (
-                                !e.currentTarget.contains(
-                                  e.relatedTarget as Node | null
-                                )
-                              ) {
-                                setQueueDropTarget((prev) =>
-                                  prev?.index === qIdx ? null : prev
+                      {/* Studio Tools Segmented Strip */}
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowPlaylistsPanel(false);
+                                setShowMediaTrimPanel(false);
+                                setShowTagEditorPanel(false);
+                                setShowEqPanel((s) => !s);
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                                showEqPanel || musicState.eq.enabled
+                                  ? 'bg-[#1DB954] text-black'
+                                  : 'bg-[#242424] text-white/85 hover:bg-[#2e2e2e]'
+                              }`}
+                            >
+                              <Sliders className="w-3.5 h-3.5" />
+                              <span>Equalizador</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowEqPanel(false);
+                                setShowMediaTrimPanel(false);
+                                setShowTagEditorPanel(false);
+                                setShowPlaylistsPanel((s) => !s);
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                                showPlaylistsPanel
+                                  ? 'bg-white text-black'
+                                  : 'bg-[#242424] text-white/85 hover:bg-[#2e2e2e]'
+                              }`}
+                            >
+                              <BookmarkPlus className="w-3.5 h-3.5" />
+                              <span>Playlists ({musicState.playlists.length})</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSpotifyRightTab((t) =>
+                                  t === 'lyrics' ? 'queue' : 'lyrics'
                                 );
+                                setShowLyricsPanel(true);
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                                spotifyRightTab === 'lyrics'
+                                  ? 'bg-[#1DB954] text-black'
+                                  : lrcLines.length > 0
+                                    ? 'bg-[#242424] text-[#1DB954] hover:bg-[#2e2e2e]'
+                                    : 'bg-[#242424] text-white/85 hover:bg-[#2e2e2e]'
+                              }`}
+                            >
+                              <Mic className="w-3.5 h-3.5" />
+                              <span>Letras (.lrc)</span>
+                            </button>
+
+                            {isActiveAudioMp3 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setShowEqPanel(false);
+                                  setShowPlaylistsPanel(false);
+                                  setShowMediaTrimPanel(false);
+                                  setShowTagEditorPanel((s) => !s);
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                                  showTagEditorPanel
+                                    ? 'bg-white text-black'
+                                    : 'bg-[#242424] text-white/85 hover:bg-[#2e2e2e]'
+                                }`}
+                              >
+                                <Tag className="w-3.5 h-3.5" />
+                                <span>Capa &amp; Tags (.mp3)</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowEqPanel(false);
+                                setShowPlaylistsPanel(false);
+                                setShowTagEditorPanel(false);
+                                if (trimEndSec <= 0 && musicState.duration > 0) {
+                                  setTrimEndSec(
+                                    Math.round(musicState.duration * 10) / 10
+                                  );
+                                }
+                                setShowMediaTrimPanel((s) => !s);
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                                showMediaTrimPanel
+                                  ? 'bg-white text-black'
+                                  : 'bg-[#242424] text-white/85 hover:bg-[#2e2e2e]'
+                              }`}
+                            >
+                              <Scissors className="w-3.5 h-3.5" />
+                              <span>Recortar / MP3</span>
+                            </button>
+                          </div>
+
+                          {/* Sleep Timer Selector */}
+                          <div className="inline-flex items-center gap-1.5 text-xs">
+                            <Clock
+                              className={`w-3.5 h-3.5 ${
+                                musicState.sleepRemainingSec !== null
+                                  ? 'text-[#1DB954]'
+                                  : 'text-[#a7a7a7]'
+                              }`}
+                            />
+                            <select
+                              value=""
+                              onChange={(e) => {
+                                const v = e.target.value;
+                                if (v === 'off') {
+                                  musicControls.setSleepTimerMinutes(null);
+                                } else if (v) {
+                                  musicControls.setSleepTimerMinutes(Number(v));
+                                }
+                              }}
+                              aria-label="Sleep timer"
+                              className="h-8 px-2.5 rounded-full border border-white/10 bg-[#242424] text-xs font-medium text-white/90 tabular-nums focus:outline-none focus:ring-1 focus:ring-[#1DB954]"
+                            >
+                              <option value="" className="bg-[#181818]">
+                                {musicState.sleepRemainingSec !== null
+                                  ? `Timer: ${formatPlayerTime(musicState.sleepRemainingSec)}`
+                                  : 'Timer: Desligado'}
+                              </option>
+                              {musicState.sleepRemainingSec !== null && (
+                                <option value="off" className="bg-[#181818]">
+                                  Desativar timer
+                                </option>
+                              )}
+                              <option value="5" className="bg-[#181818]">
+                                Pausar em 5 min
+                              </option>
+                              <option value="15" className="bg-[#181818]">
+                                Pausar em 15 min
+                              </option>
+                              <option value="30" className="bg-[#181818]">
+                                Pausar em 30 min
+                              </option>
+                              <option value="45" className="bg-[#181818]">
+                                Pausar em 45 min
+                              </option>
+                              <option value="60" className="bg-[#181818]">
+                                Pausar em 60 min
+                              </option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Collapsible Audio Trim & MP3/WAV Export Drawer */}
+                        {(showMediaTrimPanel || mediaExportBusy || mediaExportDoneMsg) && (
+                          <div className="rounded-xl overflow-hidden">
+                            <MediaTrimPanel
+                              variant="audio"
+                              showPanel={showMediaTrimPanel}
+                              maxDuration={musicState.duration}
+                              currentTime={musicState.currentTime}
+                              trimStartSec={trimStartSec}
+                              trimEndSec={trimEndSec}
+                              trimBitrate={trimBitrate}
+                              exportBusy={mediaExportBusy}
+                              exportPct={mediaExportPct}
+                              exportLabel={mediaExportLabel}
+                              exportDoneMsg={mediaExportDoneMsg}
+                              onChangeTrimStart={setTrimStartSec}
+                              onChangeTrimEnd={setTrimEndSec}
+                              onChangeTrimBitrate={setTrimBitrate}
+                              onRunAction={(mode) =>
+                                void runMediaConversionOrTrim(mode)
                               }
-                            }}
-                            onDrop={(e) => {
-                              e.preventDefault();
-                              const rawFrom =
-                                draggedQueueIdx ??
-                                Number(e.dataTransfer.getData('text/plain'));
-                              const pos = queueDropTarget?.position ?? 'before';
-                              setDraggedQueueIdx(null);
-                              setQueueDropTarget(null);
-                              if (!Number.isInteger(rawFrom) || rawFrom === qIdx) {
-                                return;
+                              onCancelExport={() =>
+                                mediaExportAbortRef.current?.abort()
                               }
-                              const rawTarget = pos === 'after' ? qIdx + 1 : qIdx;
-                              const finalTarget =
-                                rawFrom < rawTarget ? rawTarget - 1 : rawTarget;
-                              musicControls.reorderQueue(rawFrom, finalTarget);
-                            }}
-                            onDragEnd={() => {
-                              setDraggedQueueIdx(null);
-                              setQueueDropTarget(null);
-                            }}
-                            onClick={() =>
-                              musicControls.playTrack(trackItem, musicState.queue, {
-                                autoPlay: true,
-                              })
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
+                              onDismissDoneMsg={() => setMediaExportDoneMsg(null)}
+                            />
+                          </div>
+                        )}
+
+                        {/* Collapsible 5-Band Equalizer Panel */}
+                        {showEqPanel && (
+                          <div className="p-4 rounded-xl bg-[#181818] border border-white/10 space-y-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label className="inline-flex items-center gap-2 text-xs font-bold text-white cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={musicState.eq.enabled}
+                                  onChange={(e) =>
+                                    musicControls.setEqEnabled(e.target.checked)
+                                  }
+                                  className="w-4 h-4 rounded accent-[#1DB954]"
+                                />
+                                <span>Equalizador de 5 bandas</span>
+                              </label>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {(
+                                  Object.keys(EQ_PRESETS) as (keyof typeof EQ_PRESETS)[]
+                                ).map((presetKey) => (
+                                  <button
+                                    key={presetKey}
+                                    type="button"
+                                    onClick={() =>
+                                      musicControls.setEqPreset(presetKey)
+                                    }
+                                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                                      musicState.eq.preset === presetKey
+                                        ? 'bg-[#1DB954] text-black'
+                                        : 'bg-[#282828] text-[#b3b3b3] hover:text-white'
+                                    }`}
+                                  >
+                                    {EQ_PRESETS[presetKey].label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-5 gap-3">
+                              {EQ_BANDS.map((band, idx) => {
+                                const gain = musicState.eq.bands[idx] ?? 0;
+                                return (
+                                  <label
+                                    key={band.freq}
+                                    className="flex flex-col items-center gap-2 text-[11px]"
+                                  >
+                                    <span className="font-mono tabular-nums text-[#1DB954] font-semibold">
+                                      {gain > 0 ? `+${gain}` : gain}dB
+                                    </span>
+                                    <input
+                                      type="range"
+                                      min={-12}
+                                      max={12}
+                                      step={1}
+                                      value={gain}
+                                      disabled={!musicState.eq.enabled}
+                                      onChange={(e) =>
+                                        musicControls.setEqBandGain(
+                                          idx,
+                                          Number(e.target.value)
+                                        )
+                                      }
+                                      className="w-full accent-[#1DB954] disabled:opacity-35 cursor-pointer"
+                                      aria-label={`Banda ${band.label}`}
+                                    />
+                                    <span className="font-mono text-[10px] font-medium text-[#b3b3b3]">
+                                      {band.label}
+                                    </span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Collapsible Saved Playlists Drawer */}
+                        {showPlaylistsPanel && (
+                          <div className="p-4 rounded-xl bg-[#181818] border border-white/10 space-y-3">
+                            <form
+                              onSubmit={(e) => {
                                 e.preventDefault();
-                                musicControls.playTrack(trackItem, musicState.queue, {
-                                  autoPlay: true,
-                                });
-                              }
-                            }}
-                            className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left cursor-pointer transition-colors ${
-                              isDragging
-                                ? 'opacity-45 bg-slate-100 dark:bg-slate-800'
-                                : ''
-                            } ${
-                              indicatorBefore ? 'border-t-2 border-t-blue-500' : ''
-                            } ${
-                              indicatorAfter ? 'border-b-2 border-b-blue-500' : ''
-                            } ${
-                              isActive
-                                ? 'bg-blue-50/80 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300'
-                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-200'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              {musicState.queue.length > 1 && (
-                                <span
-                                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 cursor-grab active:cursor-grabbing shrink-0"
-                                  title="Arraste para alterar a ordem"
-                                >
-                                  <GripVertical className="w-3.5 h-3.5" />
+                                const trimmed = newPlaylistName.trim();
+                                if (!trimmed) return;
+                                void musicControls.saveCurrentQueueAsPlaylist(trimmed);
+                                setNewPlaylistName('');
+                              }}
+                              className="flex items-center gap-2"
+                            >
+                              <input
+                                type="text"
+                                value={newPlaylistName}
+                                onChange={(e) => setNewPlaylistName(e.target.value)}
+                                placeholder="Nome da playlist para salvar a fila atual..."
+                                maxLength={48}
+                                className="flex-1 h-9 px-3 text-xs rounded-full border border-white/10 bg-[#242424] text-white placeholder:text-[#a7a7a7] focus:outline-none focus:ring-1 focus:ring-[#1DB954]"
+                              />
+                              <button
+                                type="submit"
+                                disabled={
+                                  !newPlaylistName.trim() ||
+                                  musicState.queue.length === 0
+                                }
+                                className="h-9 px-4 rounded-full bg-[#1DB954] hover:bg-[#1ed760] disabled:opacity-45 text-black text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
+                              >
+                                Salvar fila
+                              </button>
+                            </form>
+
+                            {musicState.playlists.length === 0 ? (
+                              <p className="text-xs text-[#a7a7a7] text-center py-3">
+                                Nenhuma playlist salva neste espaço de trabalho.
+                              </p>
+                            ) : (
+                              <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                                {musicState.playlists.map((pl) => (
+                                  <div
+                                    key={pl.id}
+                                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#242424] hover:bg-[#2a2a2a] transition-colors"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => void musicControls.loadPlaylist(pl)}
+                                      className="flex-1 min-w-0 text-left flex items-center gap-2.5 group/pl"
+                                    >
+                                      <span className="w-7 h-7 rounded-full bg-[#1DB954] text-black flex items-center justify-center shrink-0 group-hover/pl:scale-105 transition-transform">
+                                        <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                                      </span>
+                                      <span className="text-xs font-semibold text-white truncate">
+                                        {pl.name}
+                                      </span>
+                                      <span className="text-[11px] font-mono tabular-nums text-[#a7a7a7] shrink-0">
+                                        {pl.trackPaths.length} faixas
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void musicControls.deletePlaylist(pl.id)
+                                      }
+                                      className="p-1.5 rounded-full text-[#a7a7a7] hover:text-red-400 hover:bg-white/10 transition-colors"
+                                      title="Excluir playlist"
+                                      aria-label={`Excluir playlist ${pl.name}`}
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* MP3 ID3v2 Cover Art & Tags Editor */}
+                        {showTagEditorPanel && isActiveAudioMp3 && (
+                          <div className="p-4 rounded-xl bg-[#181818] border border-white/10 space-y-3 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-white inline-flex items-center gap-1.5">
+                                <Tag className="w-3.5 h-3.5 text-[#1DB954]" />
+                                <span>Capa do Álbum e Metadados ID3 (.mp3)</span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setShowTagEditorPanel(false)}
+                                className="p-1 rounded-full text-[#a7a7a7] hover:text-white hover:bg-white/10"
+                                aria-label="Fechar editor de tags MP3"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            <div className="flex flex-col sm:flex-row gap-4">
+                              <div className="flex flex-col items-center gap-2 shrink-0">
+                                {tagCoverPreviewUrl ? (
+                                  <img
+                                    src={tagCoverPreviewUrl}
+                                    alt="Capa do MP3"
+                                    className="w-24 h-24 rounded-lg object-cover border border-white/10 shadow-md"
+                                  />
+                                ) : (
+                                  <div className="w-24 h-24 rounded-lg border border-dashed border-white/20 bg-[#242424] flex flex-col items-center justify-center text-[#a7a7a7] gap-1">
+                                    <Disc3 className="w-6 h-6" />
+                                    <span className="text-[10px]">Sem capa</span>
+                                  </div>
+                                )}
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      coverImageInputRef.current?.click()
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#282828] hover:bg-[#333333] text-[11px] font-semibold text-white"
+                                  >
+                                    <ImagePlus className="w-3 h-3" />
+                                    <span>Alterar</span>
+                                  </button>
+                                  {tagCoverPreviewUrl && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setTagCoverPreviewUrl(null);
+                                        setTagCoverDraft('remove');
+                                      }}
+                                      className="p-1.5 rounded-full bg-[#282828] hover:bg-red-500/20 text-red-400"
+                                      title="Remover capa do MP3"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                <label className="space-y-1">
+                                  <span className="text-[11px] text-[#b3b3b3]">
+                                    Título da faixa
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={tagTitle}
+                                    onChange={(e) => setTagTitle(e.target.value)}
+                                    placeholder="Título"
+                                    className="w-full h-8 px-2.5 rounded-md border border-white/10 bg-[#242424] text-white focus:outline-none focus:ring-1 focus:ring-[#1DB954]"
+                                  />
+                                </label>
+                                <label className="space-y-1">
+                                  <span className="text-[11px] text-[#b3b3b3]">
+                                    Artista
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={tagArtist}
+                                    onChange={(e) => setTagArtist(e.target.value)}
+                                    placeholder="Artista"
+                                    className="w-full h-8 px-2.5 rounded-md border border-white/10 bg-[#242424] text-white focus:outline-none focus:ring-1 focus:ring-[#1DB954]"
+                                  />
+                                </label>
+                                <label className="space-y-1">
+                                  <span className="text-[11px] text-[#b3b3b3]">
+                                    Álbum
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={tagAlbum}
+                                    onChange={(e) => setTagAlbum(e.target.value)}
+                                    placeholder="Álbum"
+                                    className="w-full h-8 px-2.5 rounded-md border border-white/10 bg-[#242424] text-white focus:outline-none focus:ring-1 focus:ring-[#1DB954]"
+                                  />
+                                </label>
+                                <div className="grid grid-cols-2 gap-2">
+                                  <label className="space-y-1">
+                                    <span className="text-[11px] text-[#b3b3b3]">
+                                      Ano
+                                    </span>
+                                    <input
+                                      type="text"
+                                      value={tagYear}
+                                      onChange={(e) => setTagYear(e.target.value)}
+                                      placeholder="2025"
+                                      className="w-full h-8 px-2.5 rounded-md border border-white/10 bg-[#242424] text-white font-mono tabular-nums focus:outline-none focus:ring-1 focus:ring-[#1DB954]"
+                                    />
+                                  </label>
+                                  <label className="space-y-1">
+                                    <span className="text-[11px] text-[#b3b3b3]">
+                                      Faixa Nº
+                                    </span>
+                                    <input
+                                      type="text"
+                                      value={tagTrackNum}
+                                      onChange={(e) =>
+                                        setTagTrackNum(e.target.value)
+                                      }
+                                      placeholder="1"
+                                      className="w-full h-8 px-2.5 rounded-md border border-white/10 bg-[#242424] text-white font-mono tabular-nums focus:outline-none focus:ring-1 focus:ring-[#1DB954]"
+                                    />
+                                  </label>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                              {tagStatusMsg ? (
+                                <span className="text-[11px] font-semibold text-[#1DB954]">
+                                  {tagStatusMsg}
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-[#a7a7a7]">
+                                  Gravado diretamente no arquivo .mp3 no disco.
                                 </span>
                               )}
-                              <span className="w-5 text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
-                                {qIdx + 1}
-                              </span>
-                              <Music2
-                                className={`w-3.5 h-3.5 shrink-0 ${
-                                  isActive
-                                    ? 'text-blue-600 dark:text-blue-400'
-                                    : 'text-slate-400'
-                                }`}
-                              />
-                              <span className="text-xs font-medium truncate">
-                                {trackItem.name}
-                              </span>
+                              <button
+                                type="button"
+                                disabled={tagSaving}
+                                onClick={() => void handleSaveMp3Tags()}
+                                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#1DB954] hover:bg-[#1ed760] disabled:opacity-45 text-black font-bold transition-colors"
+                              >
+                                {tagSaving ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Save className="w-3.5 h-3.5" />
+                                )}
+                                <span>
+                                  {tagSaving
+                                    ? 'Gravando...'
+                                    : canMutate &&
+                                        activeAudioEntry.handle?.kind === 'file'
+                                      ? 'Gravar capa e tags'
+                                      : 'Baixar MP3 atualizado'}
+                                </span>
+                              </button>
                             </div>
-                            <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
-                              {isActive && musicState.isPlaying
-                                ? 'Tocando'
-                                : formatBytes(trackItem.size)}
-                            </span>
                           </div>
-                        );
-                      })}
+                        )}
+                      </div>
                     </div>
                   </div>
-                )}
-              </div>
-            ) : (
-              <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
+
+                  {/* RIGHT SIDEBAR: Spotify Queue & Synchronized Karaoke Lyrics */}
+                  <aside className="w-full lg:w-[360px] xl:w-[400px] shrink-0 bg-[#181818] border-t lg:border-t-0 lg:border-l border-white/10 flex flex-col max-h-[380px] lg:max-h-none min-h-0">
+                    {/* Sidebar Segmented Header */}
+                    <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-white/10 shrink-0">
+                      <div className="flex items-center gap-1 bg-[#121212] p-1 rounded-full">
+                        <button
+                          type="button"
+                          onClick={() => setSpotifyRightTab('queue')}
+                          className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors whitespace-nowrap ${
+                            spotifyRightTab === 'queue'
+                              ? 'bg-[#282828] text-white shadow-xs'
+                              : 'text-[#b3b3b3] hover:text-white'
+                          }`}
+                        >
+                          Fila ({musicState.queue.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSpotifyRightTab('lyrics');
+                            setShowLyricsPanel(true);
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors whitespace-nowrap ${
+                            spotifyRightTab === 'lyrics'
+                              ? 'bg-[#282828] text-white shadow-xs'
+                              : 'text-[#b3b3b3] hover:text-white'
+                          }`}
+                        >
+                          <span>Letras</span>
+                          {lrcLines.length > 0 && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#1DB954]" />
+                          )}
+                        </button>
+                      </div>
+
+                      {spotifyRightTab === 'queue' && musicState.queue.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowEqPanel(false);
+                            setShowMediaTrimPanel(false);
+                            setShowTagEditorPanel(false);
+                            setShowPlaylistsPanel(true);
+                          }}
+                          className="text-[11px] font-semibold text-[#b3b3b3] hover:text-[#1DB954] transition-colors whitespace-nowrap"
+                          title="Salvar esta fila como playlist"
+                        >
+                          Salvar fila
+                        </button>
+                      )}
+                    </div>
+
+                    {spotifyRightTab === 'queue' ? (
+                      <div className="flex-1 flex flex-col min-h-0">
+                        {/* Queue Filter Input */}
+                        {musicState.queue.length > 4 && (
+                          <div className="px-3.5 pt-3 pb-2 shrink-0">
+                            <div className="relative">
+                              <Search className="w-3.5 h-3.5 text-[#a7a7a7] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <input
+                                type="text"
+                                value={audioQueueSearch}
+                                onChange={(e) => setAudioQueueSearch(e.target.value)}
+                                placeholder="Buscar na fila..."
+                                className="w-full h-8 pl-8 pr-7 rounded-full bg-[#242424] border border-transparent focus:border-white/20 text-xs text-white placeholder:text-[#a7a7a7] focus:outline-none"
+                              />
+                              {audioQueueSearch && (
+                                <button
+                                  type="button"
+                                  onClick={() => setAudioQueueSearch('')}
+                                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#a7a7a7] hover:text-white"
+                                  aria-label="Limpar busca"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {musicState.queue.length > 1 && !normalizedSearch && (
+                          <div className="px-4 py-1.5 text-[10px] font-medium text-[#a7a7a7] flex items-center justify-between shrink-0">
+                            <span>PRÓXIMAS NA FILA</span>
+                            <span>Arraste para reordenar</span>
+                          </div>
+                        )}
+
+                        <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-0.5">
+                          {filteredQueue.length === 0 ? (
+                            <div className="py-10 text-center text-xs text-[#a7a7a7]">
+                              Nenhuma faixa encontrada na fila.
+                            </div>
+                          ) : (
+                            filteredQueue.map((trackItem) => {
+                              const qIdx = musicState.queue.findIndex(
+                                (q) => q.path === trackItem.path
+                              );
+                              const isActive =
+                                musicState.activeTrack?.path === trackItem.path;
+                              const isDragging = draggedQueueIdx === qIdx;
+                              const canDrag =
+                                musicState.queue.length > 1 && !normalizedSearch;
+                              const indicatorBefore =
+                                queueDropTarget?.index === qIdx &&
+                                queueDropTarget.position === 'before';
+                              const indicatorAfter =
+                                queueDropTarget?.index === qIdx &&
+                                queueDropTarget.position === 'after';
+
+                              return (
+                                <div
+                                  key={trackItem.path}
+                                  role="button"
+                                  tabIndex={0}
+                                  draggable={canDrag}
+                                  onDragStart={(e) => {
+                                    if (!canDrag) return;
+                                    setDraggedQueueIdx(qIdx);
+                                    e.dataTransfer.effectAllowed = 'move';
+                                    e.dataTransfer.setData('text/plain', String(qIdx));
+                                  }}
+                                  onDragOver={(e) => {
+                                    if (
+                                      !canDrag ||
+                                      draggedQueueIdx === null ||
+                                      draggedQueueIdx === qIdx
+                                    ) {
+                                      return;
+                                    }
+                                    e.preventDefault();
+                                    e.dataTransfer.dropEffect = 'move';
+                                    const rect =
+                                      e.currentTarget.getBoundingClientRect();
+                                    const position =
+                                      e.clientY - rect.top < rect.height / 2
+                                        ? 'before'
+                                        : 'after';
+                                    setQueueDropTarget((prev) =>
+                                      prev?.index === qIdx &&
+                                      prev.position === position
+                                        ? prev
+                                        : { index: qIdx, position }
+                                    );
+                                  }}
+                                  onDragLeave={(e) => {
+                                    if (
+                                      !e.currentTarget.contains(
+                                        e.relatedTarget as Node | null
+                                      )
+                                    ) {
+                                      setQueueDropTarget((prev) =>
+                                        prev?.index === qIdx ? null : prev
+                                      );
+                                    }
+                                  }}
+                                  onDrop={(e) => {
+                                    if (!canDrag) return;
+                                    e.preventDefault();
+                                    const rawFrom =
+                                      draggedQueueIdx ??
+                                      Number(e.dataTransfer.getData('text/plain'));
+                                    const pos =
+                                      queueDropTarget?.position ?? 'before';
+                                    setDraggedQueueIdx(null);
+                                    setQueueDropTarget(null);
+                                    if (
+                                      !Number.isInteger(rawFrom) ||
+                                      rawFrom === qIdx
+                                    ) {
+                                      return;
+                                    }
+                                    const rawTarget =
+                                      pos === 'after' ? qIdx + 1 : qIdx;
+                                    const finalTarget =
+                                      rawFrom < rawTarget
+                                        ? rawTarget - 1
+                                        : rawTarget;
+                                    musicControls.reorderQueue(
+                                      rawFrom,
+                                      finalTarget
+                                    );
+                                  }}
+                                  onDragEnd={() => {
+                                    setDraggedQueueIdx(null);
+                                    setQueueDropTarget(null);
+                                  }}
+                                  onClick={() =>
+                                    musicControls.playTrack(
+                                      trackItem,
+                                      musicState.queue,
+                                      { autoPlay: true }
+                                    )
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      musicControls.playTrack(
+                                        trackItem,
+                                        musicState.queue,
+                                        { autoPlay: true }
+                                      );
+                                    }
+                                  }}
+                                  className={`group/row w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left cursor-pointer transition-colors ${
+                                    isDragging ? 'opacity-40 bg-white/10' : ''
+                                  } ${
+                                    indicatorBefore
+                                      ? 'border-t-2 border-t-[#1DB954]'
+                                      : ''
+                                  } ${
+                                    indicatorAfter
+                                      ? 'border-b-2 border-b-[#1DB954]'
+                                      : ''
+                                  } ${
+                                    isActive
+                                      ? 'bg-white/10'
+                                      : 'hover:bg-white/[0.07]'
+                                  }`}
+                                >
+                                  {canDrag && (
+                                    <span
+                                      className="text-white/20 group-hover/row:text-white/60 cursor-grab active:cursor-grabbing shrink-0"
+                                      title="Arraste para alterar a ordem"
+                                    >
+                                      <GripVertical className="w-3.5 h-3.5" />
+                                    </span>
+                                  )}
+
+                                  <span className="w-5 flex items-center justify-center shrink-0">
+                                    {isActive ? (
+                                      <SpotifyEqBars
+                                        isPlaying={musicState.isPlaying}
+                                      />
+                                    ) : (
+                                      <>
+                                        <span className="text-xs font-mono tabular-nums text-[#a7a7a7] group-hover/row:hidden">
+                                          {qIdx + 1}
+                                        </span>
+                                        <Play className="w-3.5 h-3.5 text-white fill-current hidden group-hover/row:block" />
+                                      </>
+                                    )}
+                                  </span>
+
+                                  <div className="min-w-0 flex-1">
+                                    <p
+                                      className={`text-[13px] truncate leading-snug ${
+                                        isActive
+                                          ? 'font-bold text-[#1DB954]'
+                                          : 'font-medium text-white'
+                                      }`}
+                                    >
+                                      {trackItem.name}
+                                    </p>
+                                    <p className="text-[11px] text-[#a7a7a7] truncate">
+                                      {trackItem.parentPath || 'Pasta raiz'}
+                                    </p>
+                                  </div>
+
+                                  <span className="text-[11px] font-mono tabular-nums text-[#a7a7a7] shrink-0">
+                                    {formatBytes(trackItem.size)}
+                                  </span>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      /* Spotify Sing-Along Karaoke Lyrics View */
+                      <div className="flex-1 flex flex-col min-h-0 p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+                          <span className="text-[11px] font-semibold text-[#b3b3b3] truncate">
+                            {lrcSourceName
+                              ? lrcSourceName
+                              : 'Letras sincronizadas (.lrc)'}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => lrcFileInputRef.current?.click()}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#242424] hover:bg-[#303030] text-[11px] font-semibold text-white transition-colors"
+                            >
+                              <Upload className="w-3 h-3" />
+                              <span>Importar</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (
+                                  !lrcEditMode &&
+                                  !lrcDraftText &&
+                                  lrcLines.length > 0
+                                ) {
+                                  setLrcDraftText(serializeLrcText(lrcLines));
+                                }
+                                setLrcEditMode((m) => !m);
+                              }}
+                              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                                lrcEditMode
+                                  ? 'bg-[#1DB954] text-black'
+                                  : 'bg-[#242424] hover:bg-[#303030] text-white'
+                              }`}
+                            >
+                              {lrcEditMode ? 'Karaokê' : 'Editar'}
+                            </button>
+                          </div>
+                        </div>
+
+                        {lrcEditMode ? (
+                          <div className="flex-1 flex flex-col gap-2 min-h-0">
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={handleStampCurrentLrcTime}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#282828] hover:bg-[#343434] text-white text-[11px] font-semibold tabular-nums"
+                              >
+                                <Clock className="w-3 h-3 text-[#1DB954]" />
+                                <span>
+                                  + {formatLrcTimestamp(activeAudioTime)}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={lrcSaving || !lrcDraftText.trim()}
+                                onClick={() => void handleSaveLrcFile()}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#1DB954] hover:bg-[#1ed760] disabled:opacity-45 text-black text-[11px] font-bold"
+                              >
+                                {lrcSaving ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Save className="w-3 h-3" />
+                                )}
+                                <span>{lrcSaving ? 'Salvando...' : 'Salvar .lrc'}</span>
+                              </button>
+                            </div>
+                            <textarea
+                              ref={lrcDraftTextareaRef}
+                              value={lrcDraftText}
+                              onChange={(e) => {
+                                setLrcDraftText(e.target.value);
+                                setLrcLines(parseLrcText(e.target.value).lines);
+                              }}
+                              placeholder="[00:12.40] Primeira linha da letra..."
+                              className="flex-1 min-h-[200px] w-full px-3 py-2.5 rounded-xl border border-white/10 bg-[#121212] text-white font-mono text-xs leading-relaxed focus:outline-none focus:ring-1 focus:ring-[#1DB954] resize-none"
+                            />
+                          </div>
+                        ) : lrcLines.length === 0 ? (
+                          <div className="flex-1 flex flex-col items-center justify-center text-center px-4 space-y-3">
+                            <div className="w-12 h-12 rounded-full bg-[#242424] flex items-center justify-center text-[#1DB954]">
+                              <Mic className="w-5 h-5" />
+                            </div>
+                            <div className="space-y-1">
+                              <p className="text-sm font-bold text-white">
+                                Sem letra carregada
+                              </p>
+                              <p className="text-xs text-[#a7a7a7]">
+                                Coloque um arquivo .lrc na mesma pasta ou crie a letra sincronizada agora.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setLrcEditMode(true)}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#1DB954] hover:bg-[#1ed760] text-black text-xs font-bold transition-colors"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Criar letra .lrc</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 py-2">
+                            {lrcLines.map((line, idx) => {
+                              const isActive = idx === activeLrcIndex;
+                              const isPast =
+                                activeLrcIndex >= 0 && idx < activeLrcIndex;
+                              return (
+                                <button
+                                  key={`${line.timeSec}-${idx}`}
+                                  ref={isActive ? lrcActiveLineRef : undefined}
+                                  type="button"
+                                  onClick={() => musicControls.seekTo(line.timeSec)}
+                                  className={`w-full text-left px-2.5 py-1.5 rounded-lg transition-all duration-200 ${
+                                    isActive
+                                      ? 'text-white text-lg font-extrabold leading-snug bg-white/[0.06]'
+                                      : isPast
+                                        ? 'text-white/35 hover:text-white/75 text-base font-bold leading-snug'
+                                        : 'text-white/65 hover:text-white text-base font-bold leading-snug'
+                                  }`}
+                                >
+                                  <span className="block">{line.text || '♪'}</span>
+                                  {isActive && (
+                                    <span className="text-[10px] font-mono tabular-nums text-[#1DB954] mt-0.5 block">
+                                      {formatLrcTimestamp(line.timeSec)}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {lrcStatusMsg && (
+                          <p className="text-[11px] font-semibold text-[#1DB954] shrink-0">
+                            {lrcStatusMsg}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </aside>
+                </div>
+              );
+            })() : (
+              <div className="w-full max-w-lg bg-[#181818] border border-white/10 text-white rounded-2xl p-6 space-y-4 shadow-2xl">
                 <div>
-                  <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  <h3 className="text-lg font-bold text-white truncate">
                     {entry.name}
                   </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                  <p className="text-xs text-[#b3b3b3] mt-1 tabular-nums">
                     {entry.mimeType || 'Áudio'} · {formatBytes(entry.size)} ·{' '}
                     {formatDate(entry.lastModified)}
                   </p>
@@ -6316,18 +6593,16 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   />
                 )}
                 <div className="flex items-center justify-end gap-2 text-xs">
-                  <span className="text-slate-500 dark:text-slate-400">
-                    Velocidade:
-                  </span>
+                  <span className="text-[#b3b3b3]">Velocidade:</span>
                   {[0.75, 1, 1.25, 1.5, 2].map((r) => (
                     <button
                       key={r}
                       type="button"
                       onClick={() => setPlaybackRate(r)}
-                      className={`px-2 py-1 rounded font-mono text-[11px] border ${
+                      className={`px-2.5 py-1 rounded-full font-mono text-[11px] font-semibold transition-colors ${
                         playbackRate === r
-                          ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                          ? 'bg-[#1DB954] text-black'
+                          : 'bg-[#242424] text-[#b3b3b3] hover:text-white'
                       }`}
                     >
                       {r}x
@@ -6336,10 +6611,10 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   <button
                     type="button"
                     onClick={() => setLoopMedia((l) => !l)}
-                    className={`p-1.5 rounded border ${
+                    className={`p-1.5 rounded-full transition-colors ${
                       loopMedia
-                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-500'
+                        ? 'text-[#1DB954] bg-[#1DB954]/15'
+                        : 'text-[#b3b3b3] hover:text-white bg-[#242424]'
                     }`}
                     title="Repetir áudio"
                   >

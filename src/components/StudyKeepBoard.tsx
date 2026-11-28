@@ -29,6 +29,7 @@ import {
   List,
   Loader2,
   Palette,
+  PenTool,
   Pin,
   PinOff,
   Plus,
@@ -44,6 +45,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  KeepDrawingPage,
   LocalEntry,
   PermissionMode,
   StudyChecklistItem,
@@ -63,6 +65,11 @@ import {
   KeepNotesSidePanel,
   type IncomingPdfQuote,
 } from './KeepNotesSidePanel';
+import {
+  createBlankDrawingPage,
+  KeepDrawingCanvas,
+  KeepDrawingThumbnail,
+} from './KeepDrawingCanvas';
 import type { EditorHandle } from './editors/types';
 
 const PdfEditor = lazy(() =>
@@ -243,6 +250,128 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const pdfEditorRef = useRef<EditorHandle>(null);
   const localPdfInputRef = useRef<HTMLInputElement>(null);
+
+  // Fullscreen Google Keep Handwriting / Drawing Studio session (from full board)
+  const [boardDrawingSession, setBoardDrawingSession] = useState<{
+    note: StudyNote;
+    originalFileName: string;
+    isNew: boolean;
+  } | null>(null);
+  const boardDrawingSaveTimerRef = useRef<number | null>(null);
+
+  const persistBoardDrawing = useCallback(
+    async (
+      session: { note: StudyNote; originalFileName: string; isNew: boolean },
+      nextPages: KeepDrawingPage[]
+    ) => {
+      const hasAnyStrokes = nextPages.some((p) => p.strokes.length > 0);
+      const updatedNote: StudyNote = {
+        ...session.note,
+        drawings: nextPages,
+        updatedAt: Date.now(),
+      };
+      if (session.isNew) {
+        if (!hasAnyStrokes) return;
+        await onCreateNote(updatedNote);
+        setBoardDrawingSession((curr) =>
+          curr && curr.note.id === updatedNote.id
+            ? { ...curr, note: updatedNote, isNew: false }
+            : curr
+        );
+      } else {
+        await onUpdateNote(updatedNote, session.originalFileName);
+        setBoardDrawingSession((curr) =>
+          curr && curr.note.id === updatedNote.id
+            ? { ...curr, note: updatedNote }
+            : curr
+        );
+      }
+      setEditingNote((curr) =>
+        curr && curr.id === updatedNote.id
+          ? { ...curr, drawings: nextPages, updatedAt: updatedNote.updatedAt }
+          : curr
+      );
+    },
+    [onCreateNote, onUpdateNote]
+  );
+
+  const handleStartNewBoardDrawing = useCallback(() => {
+    const now = Date.now();
+    const id = `study-${now}-${Math.random().toString(36).slice(2, 7)}`;
+    const draft: StudyNote = {
+      id,
+      fileName: buildStudyNoteFileName('anotacao-manuscrita', id),
+      title: 'Anotação manuscrita',
+      content: '',
+      mode: 'note',
+      checklist: [],
+      drawings: [createBlankDrawingPage('ruled')],
+      color: 'default',
+      pinned: false,
+      archived: false,
+      trashed: false,
+      subject: selectedSubject ?? '',
+      labels: [],
+      mastery: 'learning',
+      linkedPaths: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    setComposerOpen(false);
+    setBoardDrawingSession({
+      note: draft,
+      originalFileName: draft.fileName,
+      isNew: true,
+    });
+  }, [selectedSubject]);
+
+  const handleOpenBoardDrawingForNote = useCallback((note: StudyNote) => {
+    const pages =
+      note.drawings && note.drawings.length > 0
+        ? note.drawings
+        : [createBlankDrawingPage('ruled')];
+    setBoardDrawingSession({
+      note: { ...note, drawings: pages },
+      originalFileName: note.fileName,
+      isNew: false,
+    });
+  }, []);
+
+  const handleBoardDrawingChange = useCallback(
+    (nextPages: KeepDrawingPage[]) => {
+      setBoardDrawingSession((curr) => {
+        if (!curr) return curr;
+        const nextSession = {
+          ...curr,
+          note: { ...curr.note, drawings: nextPages, updatedAt: Date.now() },
+        };
+        if (boardDrawingSaveTimerRef.current !== null) {
+          window.clearTimeout(boardDrawingSaveTimerRef.current);
+        }
+        boardDrawingSaveTimerRef.current = window.setTimeout(() => {
+          boardDrawingSaveTimerRef.current = null;
+          void persistBoardDrawing(nextSession, nextPages);
+        }, 700);
+        return nextSession;
+      });
+    },
+    [persistBoardDrawing]
+  );
+
+  const handleCloseBoardDrawing = useCallback(
+    (finalPages: KeepDrawingPage[]) => {
+      if (boardDrawingSaveTimerRef.current !== null) {
+        window.clearTimeout(boardDrawingSaveTimerRef.current);
+        boardDrawingSaveTimerRef.current = null;
+      }
+      const current = boardDrawingSession;
+      setBoardDrawingSession(null);
+      if (current) {
+        void persistBoardDrawing(current, finalPages);
+      }
+    },
+    [boardDrawingSession, persistBoardDrawing]
+  );
 
   const availablePdfEntries = useMemo(
     () =>
@@ -813,6 +942,19 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
             </button>
           )}
         </div>
+
+        {/* Handwritten Drawing Preview Thumbnail on Keep Card */}
+        {note.drawings && note.drawings.length > 0 && (
+          <div className="mt-2">
+            <KeepDrawingThumbnail
+              pages={note.drawings}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleOpenBoardDrawingForNote(note);
+              }}
+            />
+          </div>
+        )}
 
         {/* Note Body (Click to open modal editor) */}
         <div
@@ -1566,6 +1708,15 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                 >
                   <CheckSquare className="w-4 h-4" />
                 </button>
+                <button
+                  type="button"
+                  onClick={handleStartNewBoardDrawing}
+                  className="p-2 rounded-lg text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors"
+                  title="Nova nota com desenho / mesa digitalizadora"
+                  aria-label="Nova nota com desenho"
+                >
+                  <PenTool className="w-4 h-4" />
+                </button>
               </div>
             ) : (
               <div
@@ -2230,6 +2381,14 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                 </div>
               </div>
 
+              {/* Handwritten drawing preview inside modal */}
+              {editingNote.drawings && editingNote.drawings.length > 0 && (
+                <KeepDrawingThumbnail
+                  pages={editingNote.drawings}
+                  onClick={() => handleOpenBoardDrawingForNote(editingNote)}
+                />
+              )}
+
               {/* Note Content */}
               <div>
                 <textarea
@@ -2505,6 +2664,16 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
 
                 <button
                   type="button"
+                  onClick={() => handleOpenBoardDrawingForNote(editingNote)}
+                  className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-black/5 dark:hover:bg-white/10"
+                  title="Desenhar / escrever à mão com mesa digitalizadora"
+                  aria-label="Desenhar com mesa digitalizadora"
+                >
+                  <PenTool className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setEditShowColorPicker((v) => !v)}
                   className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-black/5 dark:hover:bg-white/10"
                   title="Alterar cor"
@@ -2580,6 +2749,18 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Fullscreen Google Keep Drawing Studio overlay (from full board) */}
+      {boardDrawingSession && (
+        <KeepDrawingCanvas
+          key={`board-draw-${boardDrawingSession.note.id}`}
+          pages={boardDrawingSession.note.drawings ?? []}
+          noteTitle={boardDrawingSession.note.title}
+          startFullscreen
+          onChangePages={handleBoardDrawingChange}
+          onClose={handleCloseBoardDrawing}
+        />
       )}
     </div>
   );

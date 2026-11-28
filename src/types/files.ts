@@ -514,6 +514,34 @@ export interface StudyChecklistItem {
   checked: boolean;
 }
 
+export type KeepDrawingPaperPattern = 'none' | 'ruled' | 'grid' | 'dots';
+
+export type KeepDrawingToolKind = 'pen' | 'marker' | 'highlighter';
+
+export interface KeepDrawingPoint {
+  x: number;
+  y: number;
+  /** Normalized stylus pressure in [0.05..1] */
+  p: number;
+}
+
+export interface KeepDrawingStroke {
+  id: string;
+  tool: KeepDrawingToolKind;
+  color: string;
+  size: number;
+  opacity: number;
+  points: KeepDrawingPoint[];
+}
+
+export interface KeepDrawingPage {
+  id: string;
+  paper: KeepDrawingPaperPattern;
+  width: number;
+  height: number;
+  strokes: KeepDrawingStroke[];
+}
+
 export interface StudyNote {
   id: string;
   /** Real Markdown filename stored inside "<root>/Notas de Estudo/" */
@@ -522,6 +550,8 @@ export interface StudyNote {
   content: string;
   mode: 'note' | 'checklist';
   checklist: StudyChecklistItem[];
+  /** Multi-page vector handwriting/drawing pages (Google Keep drawing mode) */
+  drawings?: KeepDrawingPage[];
   color: StudyNoteColor;
   pinned: boolean;
   archived: boolean;
@@ -536,5 +566,6 @@ export interface StudyNote {
   createdAt: number;
   updatedAt: number;
 }
+
 
 

@@ -2,6 +2,10 @@ import JSZip from 'jszip';
 import type {
   ExtendedFileSystemDirectoryHandle,
   FallbackTree,
+  KeepDrawingPage,
+  KeepDrawingPaperPattern,
+  KeepDrawingStroke,
+  KeepDrawingToolKind,
   StudyChecklistItem,
   StudyMasteryLevel,
   StudyNote,
@@ -29,6 +33,122 @@ const VALID_MASTERY = new Set<StudyMasteryLevel>([
   'learning',
   'mastered',
 ]);
+
+const VALID_PAPERS = new Set<KeepDrawingPaperPattern>([
+  'none',
+  'ruled',
+  'grid',
+  'dots',
+]);
+
+const VALID_DRAW_TOOLS = new Set<KeepDrawingToolKind>([
+  'pen',
+  'marker',
+  'highlighter',
+]);
+
+const DRAWINGS_BLOCK_START = '<!-- keep-drawings-v1';
+const DRAWINGS_BLOCK_END = '-->';
+
+function compactDrawingsForDisk(pages: KeepDrawingPage[]): unknown[] {
+  return pages.map((page) => ({
+    id: page.id,
+    paper: page.paper,
+    w: Math.round(page.width),
+    h: Math.round(page.height),
+    s: page.strokes.map((st) => ({
+      id: st.id,
+      t: st.tool,
+      c: st.color,
+      sz: Number(st.size.toFixed(2)),
+      o: Number(st.opacity.toFixed(2)),
+      // Compact flat [x, y, p, x, y, p, ...] rounded for fast disk I/O and small file size
+      pts: st.points.flatMap((pt) => [
+        Math.round(pt.x * 10) / 10,
+        Math.round(pt.y * 10) / 10,
+        Math.round(pt.p * 100) / 100,
+      ]),
+    })),
+  }));
+}
+
+function hydrateDrawingsFromRaw(raw: unknown): KeepDrawingPage[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const pages: KeepDrawingPage[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i] as Record<string, unknown> | null;
+    if (!item || typeof item !== 'object') continue;
+    const rawPaper = typeof item.paper === 'string' ? item.paper : 'ruled';
+    const paper: KeepDrawingPaperPattern = VALID_PAPERS.has(
+      rawPaper as KeepDrawingPaperPattern
+    )
+      ? (rawPaper as KeepDrawingPaperPattern)
+      : 'ruled';
+    const width =
+      typeof item.w === 'number' && Number.isFinite(item.w) && item.w >= 200
+        ? item.w
+        : 1600;
+    const height =
+      typeof item.h === 'number' && Number.isFinite(item.h) && item.h >= 200
+        ? item.h
+        : 1050;
+    const rawStrokes = Array.isArray(item.s) ? item.s : [];
+    const strokes: KeepDrawingStroke[] = [];
+    for (let j = 0; j < rawStrokes.length; j++) {
+      const rs = rawStrokes[j] as Record<string, unknown> | null;
+      if (!rs || typeof rs !== 'object') continue;
+      const rawTool = typeof rs.t === 'string' ? rs.t : 'pen';
+      const tool: KeepDrawingToolKind = VALID_DRAW_TOOLS.has(
+        rawTool as KeepDrawingToolKind
+      )
+        ? (rawTool as KeepDrawingToolKind)
+        : 'pen';
+      const color = typeof rs.c === 'string' && rs.c ? rs.c : '#111827';
+      const size =
+        typeof rs.sz === 'number' && Number.isFinite(rs.sz) ? rs.sz : 3;
+      const opacity =
+        typeof rs.o === 'number' && Number.isFinite(rs.o) ? rs.o : 1;
+      const flat = Array.isArray(rs.pts) ? rs.pts : [];
+      const points: KeepDrawingStroke['points'] = [];
+      for (let k = 0; k + 2 < flat.length; k += 3) {
+        const x = Number(flat[k]);
+        const y = Number(flat[k + 1]);
+        const p = Number(flat[k + 2]);
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          points.push({
+            x,
+            y,
+            p: Number.isFinite(p) ? Math.max(0.05, Math.min(1, p)) : 0.5,
+          });
+        }
+      }
+      if (points.length > 0) {
+        strokes.push({
+          id:
+            typeof rs.id === 'string' && rs.id
+              ? rs.id
+              : `st-${i}-${j}-${Date.now()}`,
+          tool,
+          color,
+          size,
+          opacity,
+          points,
+        });
+      }
+    }
+    pages.push({
+      id:
+        typeof item.id === 'string' && item.id
+          ? item.id
+          : `page-${i}-${Date.now()}`,
+      paper,
+      width,
+      height,
+      strokes,
+    });
+  }
+  return pages.length > 0 ? pages : undefined;
+}
 
 function slugifyFileName(title: string, id: string): string {
   const shortId = id.replace(/[^a-z0-9]/gi, '').slice(-6) || 'nota';
@@ -121,7 +241,13 @@ export function serializeStudyNoteToMarkdown(note: StudyNote): string {
     }
   }
 
-  return `${frontmatterLines.join('\n')}${bodyParts.join('\n').trimEnd()}\n`;
+  let bodyOutput = bodyParts.join('\n').trimEnd();
+  if (note.drawings && note.drawings.length > 0) {
+    const encoded = JSON.stringify(compactDrawingsForDisk(note.drawings));
+    bodyOutput = `${bodyOutput ? `${bodyOutput}\n\n` : ''}${DRAWINGS_BLOCK_START}\n${encoded}\n${DRAWINGS_BLOCK_END}`;
+  }
+
+  return `${frontmatterLines.join('\n')}${bodyOutput}\n`;
 }
 
 /**
@@ -149,6 +275,30 @@ export function parseStudyNoteFromMarkdown(
         const val = line.slice(colonIdx + 1);
         meta[key] = parseYamlValue(val);
       }
+    }
+  }
+
+  // Extract optional embedded vector drawing pages comment block before parsing text/checklist
+  let drawings: KeepDrawingPage[] | undefined;
+  const drawStartIdx = body.lastIndexOf(DRAWINGS_BLOCK_START);
+  if (drawStartIdx !== -1) {
+    const drawEndIdx = body.indexOf(
+      DRAWINGS_BLOCK_END,
+      drawStartIdx + DRAWINGS_BLOCK_START.length
+    );
+    if (drawEndIdx !== -1) {
+      const jsonPayload = body
+        .slice(drawStartIdx + DRAWINGS_BLOCK_START.length, drawEndIdx)
+        .trim();
+      try {
+        drawings = hydrateDrawingsFromRaw(JSON.parse(jsonPayload));
+      } catch {
+        // Ignore malformed drawing block gracefully
+      }
+      body = (
+        body.slice(0, drawStartIdx).trimEnd() +
+        body.slice(drawEndIdx + DRAWINGS_BLOCK_END.length)
+      ).trimEnd();
     }
   }
 
@@ -233,6 +383,7 @@ export function parseStudyNoteFromMarkdown(
     content,
     mode,
     checklist,
+    drawings,
     color,
     pinned: Boolean(meta.pinned),
     archived: Boolean(meta.archived),

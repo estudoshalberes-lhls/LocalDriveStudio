@@ -15,6 +15,7 @@ import {
   Link2,
   List,
   Palette,
+  PenTool,
   Pin,
   PinOff,
   Plus,
@@ -28,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  KeepDrawingPage,
   LocalEntry,
   PermissionMode,
   StudyChecklistItem,
@@ -35,6 +37,11 @@ import type {
   StudyNote,
   StudyNoteColor,
 } from '../types/files';
+import {
+  createBlankDrawingPage,
+  KeepDrawingCanvas,
+  KeepDrawingThumbnail,
+} from './KeepDrawingCanvas';
 import {
   buildStudyNoteFileName,
   createStudyNoteMarkdownBlob,
@@ -219,6 +226,131 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
   const editDirtyRef = useRef(false);
   const editAutoSaveTimerRef = useRef<number | null>(null);
   const lastHandledQuoteIdRef = useRef<number | null>(null);
+
+  // Active Google Keep handwriting/drawing session inside right panel (or fullscreen)
+  const [drawingSession, setDrawingSession] = useState<{
+    note: StudyNote;
+    originalFileName: string;
+    isNew: boolean;
+  } | null>(null);
+  const drawingSaveTimerRef = useRef<number | null>(null);
+
+  const persistDrawingSession = useCallback(
+    async (
+      session: { note: StudyNote; originalFileName: string; isNew: boolean },
+      nextPages: KeepDrawingPage[]
+    ) => {
+      const hasAnyStrokes = nextPages.some((p) => p.strokes.length > 0);
+      const updatedNote: StudyNote = {
+        ...session.note,
+        drawings: nextPages,
+        updatedAt: Date.now(),
+      };
+      if (session.isNew) {
+        if (!hasAnyStrokes) return;
+        await onCreateNote(updatedNote);
+        setDrawingSession((curr) =>
+          curr && curr.note.id === updatedNote.id
+            ? { ...curr, note: updatedNote, isNew: false }
+            : curr
+        );
+      } else {
+        await onUpdateNote(updatedNote, session.originalFileName);
+        setDrawingSession((curr) =>
+          curr && curr.note.id === updatedNote.id
+            ? { ...curr, note: updatedNote }
+            : curr
+        );
+      }
+      setEditingNote((curr) =>
+        curr && curr.id === updatedNote.id
+          ? { ...curr, drawings: nextPages, updatedAt: updatedNote.updatedAt }
+          : curr
+      );
+    },
+    [onCreateNote, onUpdateNote]
+  );
+
+  const handleOpenDrawingForNewNote = useCallback(() => {
+    const now = Date.now();
+    const id = `note-${now}-${Math.random().toString(36).slice(2, 7)}`;
+    const defaultTitle = activePdfEntry
+      ? `Desenho — ${activePdfEntry.name.replace(/\.pdf$/i, '')}`
+      : 'Anotação manuscrita';
+    const draftNote: StudyNote = {
+      id,
+      fileName: buildStudyNoteFileName(defaultTitle, id),
+      title: defaultTitle,
+      content: '',
+      mode: 'note',
+      checklist: [],
+      drawings: [createBlankDrawingPage('ruled')],
+      color: 'default',
+      pinned: false,
+      archived: false,
+      trashed: false,
+      subject: '',
+      labels: [],
+      mastery: 'learning',
+      linkedPaths: activePdfPath ? [activePdfPath] : [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    setComposerOpen(false);
+    setDrawingSession({
+      note: draftNote,
+      originalFileName: draftNote.fileName,
+      isNew: true,
+    });
+  }, [activePdfEntry, activePdfPath]);
+
+  const handleOpenDrawingForExistingNote = useCallback((note: StudyNote) => {
+    const existingPages =
+      note.drawings && note.drawings.length > 0
+        ? note.drawings
+        : [createBlankDrawingPage('ruled')];
+    setDrawingSession({
+      note: { ...note, drawings: existingPages },
+      originalFileName: note.fileName,
+      isNew: false,
+    });
+  }, []);
+
+  const handleDrawingPagesChange = useCallback(
+    (nextPages: KeepDrawingPage[]) => {
+      setDrawingSession((curr) => {
+        if (!curr) return curr;
+        const nextSession = {
+          ...curr,
+          note: { ...curr.note, drawings: nextPages, updatedAt: Date.now() },
+        };
+        if (drawingSaveTimerRef.current !== null) {
+          window.clearTimeout(drawingSaveTimerRef.current);
+        }
+        drawingSaveTimerRef.current = window.setTimeout(() => {
+          drawingSaveTimerRef.current = null;
+          void persistDrawingSession(nextSession, nextPages);
+        }, 700);
+        return nextSession;
+      });
+    },
+    [persistDrawingSession]
+  );
+
+  const handleCloseDrawingSession = useCallback(
+    (finalPages: KeepDrawingPage[]) => {
+      if (drawingSaveTimerRef.current !== null) {
+        window.clearTimeout(drawingSaveTimerRef.current);
+        drawingSaveTimerRef.current = null;
+      }
+      const current = drawingSession;
+      setDrawingSession(null);
+      if (current) {
+        void persistDrawingSession(current, finalPages);
+      }
+    },
+    [drawingSession, persistDrawingSession]
+  );
 
   // When activePdfPath changes, keep scope aligned cleanly
   useEffect(() => {
@@ -680,6 +812,20 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
           </h3>
         )}
 
+        {/* Handwritten Drawing Preview Thumbnail */}
+        {note.drawings && note.drawings.length > 0 && (
+          <div className="mt-2">
+            <KeepDrawingThumbnail
+              pages={note.drawings}
+              compact
+              onClick={(e) => {
+                e.stopPropagation();
+                handleOpenDrawingForExistingNote(note);
+              }}
+            />
+          </div>
+        )}
+
         {/* Body */}
         {note.content && (
           <p className="mt-1.5 text-xs leading-relaxed text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words line-clamp-6">
@@ -1010,7 +1156,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
         </div>
 
         {/* Scope switcher when a PDF is active */}
-        {activePdfEntry && !editingNote && (
+        {activePdfEntry && !editingNote && !drawingSession && (
           <div className="flex items-center justify-between gap-2">
             <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-0.5 text-[11px]">
               <button
@@ -1053,8 +1199,16 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
         )}
       </div>
 
-      {/* Inline Focused Note Editor (keeps PDF 100% visible on the left!) */}
-      {editingNote ? (
+      {/* Active Handwriting / Drawing Canvas (replaces Keep panel cleanly beside the PDF, or expands fullscreen!) */}
+      {drawingSession ? (
+        <KeepDrawingCanvas
+          key={`keep-draw-${drawingSession.note.id}`}
+          pages={drawingSession.note.drawings ?? []}
+          noteTitle={drawingSession.note.title}
+          onChangePages={handleDrawingPagesChange}
+          onClose={handleCloseDrawingSession}
+        />
+      ) : editingNote ? (
         <div
           className={`flex-1 flex flex-col min-h-0 ${editStyle.cardBg} transition-colors`}
         >
@@ -1158,6 +1312,14 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
                 title="Data de revisão"
               />
             </div>
+
+            {/* Handwritten drawing preview inside inline editor */}
+            {editingNote.drawings && editingNote.drawings.length > 0 && (
+              <KeepDrawingThumbnail
+                pages={editingNote.drawings}
+                onClick={() => handleOpenDrawingForExistingNote(editingNote)}
+              />
+            )}
 
             {/* Body or Checklist */}
             {editingNote.mode === 'note' ? (
@@ -1364,6 +1526,16 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
                 <CheckSquare className="w-4 h-4" />
               </button>
 
+              {/* Handwriting / Drawing tablet button */}
+              <button
+                type="button"
+                onClick={() => handleOpenDrawingForExistingNote(editingNote)}
+                className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/10"
+                title="Adicionar ou editar desenho com mesa digitalizadora"
+              >
+                <PenTool className="w-4 h-4" />
+              </button>
+
               {/* Color picker */}
               <div className="relative">
                 <button
@@ -1493,6 +1665,15 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
                     aria-label="Nova lista"
                   >
                     <CheckSquare className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenDrawingForNewNote}
+                    className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors"
+                    title="Nova nota com desenho / escrita à mão (mesa digitalizadora)"
+                    aria-label="Nova nota com desenho"
+                  >
+                    <PenTool className="w-4 h-4" />
                   </button>
                 </div>
               ) : (
