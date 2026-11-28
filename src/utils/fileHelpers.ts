@@ -2,9 +2,11 @@ import DOMPurify from 'dompurify';
 import type { EditorKind, FileCategory } from '../types/files';
 
 const DOC_EXTENSIONS = new Set(['docx']);
+const RICH_READ_EXTENSIONS = new Set(['rtf', 'odt']);
 const SHEET_EXTENSIONS = new Set(['xlsx', 'xls', 'ods']);
 const PDF_EXTENSIONS = new Set(['pdf']);
 const EPUB_EXTENSIONS = new Set(['epub']);
+const SQLITE_EXTENSIONS = new Set(['sqlite', 'sqlite3', 'db']);
 const FONT_EXTENSIONS = new Set(['ttf', 'otf', 'woff', 'woff2']);
 const TEXT_EXTENSIONS = new Set([
   'txt',
@@ -40,6 +42,8 @@ const IMAGE_EXTENSIONS = new Set([
   'bmp',
   'ico',
   'avif',
+  'heic',
+  'heif',
 ]);
 const VIDEO_EXTENSIONS = new Set([
   'mp4',
@@ -121,6 +125,9 @@ export function classifyFile(
   if (DOC_EXTENSIONS.has(ext)) {
     return { category: 'document', editorKind: 'docx' };
   }
+  if (RICH_READ_EXTENSIONS.has(ext)) {
+    return { category: 'document', editorKind: 'rich-read' };
+  }
   if (EPUB_EXTENSIONS.has(ext)) {
     return { category: 'document', editorKind: 'epub' };
   }
@@ -139,6 +146,9 @@ export function classifyFile(
   if (FONT_EXTENSIONS.has(ext)) {
     return { category: 'other', editorKind: 'font' };
   }
+  if (SQLITE_EXTENSIONS.has(ext)) {
+    return { category: 'other', editorKind: 'sqlite' };
+  }
   if (ext === 'zip') {
     return { category: 'other', editorKind: 'zip' };
   }
@@ -148,6 +158,11 @@ export function classifyFile(
 
 export function isImageExtension(ext: string): boolean {
   return IMAGE_EXTENSIONS.has(ext.toLowerCase()) || ext.toLowerCase() === 'svg';
+}
+
+export function isHeicExtension(ext: string): boolean {
+  const lower = ext.toLowerCase();
+  return lower === 'heic' || lower === 'heif';
 }
 
 export function isVideoExtension(ext: string): boolean {
@@ -174,6 +189,10 @@ export function isEpubExtension(ext: string): boolean {
   return EPUB_EXTENSIONS.has(ext.toLowerCase());
 }
 
+export function isSqliteExtension(ext: string): boolean {
+  return SQLITE_EXTENSIONS.has(ext.toLowerCase());
+}
+
 export function getCategoryLabel(category: FileCategory, extension?: string): string {
   const extLower = extension?.toLowerCase() ?? '';
   switch (category) {
@@ -181,6 +200,8 @@ export function getCategoryLabel(category: FileCategory, extension?: string): st
       return 'Pasta';
     case 'document':
       if (extLower === 'epub') return 'Livro EPUB';
+      if (extLower === 'rtf') return 'Documento RTF';
+      if (extLower === 'odt') return 'Documento ODT';
       return 'Documento Word';
     case 'spreadsheet':
       return extension === 'csv' ? 'Planilha CSV' : 'Planilha Excel';
@@ -192,10 +213,11 @@ export function getCategoryLabel(category: FileCategory, extension?: string): st
       if (extension && isVideoExtension(extension)) return 'Vídeo';
       if (extension && isOpusExtension(extension)) return 'Áudio Opus';
       if (extension && isAudioExtension(extension)) return 'Áudio';
-      return 'Imagem';
+      return isHeicExtension(extLower) ? 'Imagem HEIC' : 'Imagem';
     default:
       if (extLower === 'ldenc') return 'Cofre Criptografado';
       if (extLower === 'zip') return 'Arquivo ZIP';
+      if (SQLITE_EXTENSIONS.has(extLower)) return 'Banco SQLite';
       if (isFontExtension(extLower)) return `Fonte (${extLower.toUpperCase()})`;
       return extension ? `Arquivo ${extension.toUpperCase()}` : 'Arquivo';
   }
@@ -346,6 +368,8 @@ export function guessMimeType(fileName: string): string {
   const ext = getExtension(fileName);
   const map: Record<string, string> = {
     docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    rtf: 'application/rtf',
+    odt: 'application/vnd.oasis.opendocument.text',
     xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     xls: 'application/vnd.ms-excel',
     csv: 'text/csv;charset=utf-8',
@@ -362,6 +386,8 @@ export function guessMimeType(fileName: string): string {
     jpeg: 'image/jpeg',
     webp: 'image/webp',
     avif: 'image/avif',
+    heic: 'image/heic',
+    heif: 'image/heif',
     gif: 'image/gif',
     svg: 'image/svg+xml',
     mp4: 'video/mp4',
@@ -393,6 +419,9 @@ export function guessMimeType(fileName: string): string {
     otf: 'font/otf',
     woff: 'font/woff',
     woff2: 'font/woff2',
+    sqlite: 'application/vnd.sqlite3',
+    sqlite3: 'application/vnd.sqlite3',
+    db: 'application/vnd.sqlite3',
     zip: 'application/zip',
     ldenc: 'application/octet-stream',
   };

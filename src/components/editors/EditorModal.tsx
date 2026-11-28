@@ -2,12 +2,14 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import {
   AlertTriangle,
   Archive,
+  ArrowRight,
   ArrowRightLeft,
   BookOpen,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Database,
   Download,
   FileCode2,
   FileSpreadsheet,
@@ -39,6 +41,7 @@ import {
   loadFileSnapshots,
   saveFileSnapshot,
 } from '../../services/storage';
+import { tryLocalConvert } from '../../services/localConverter';
 import {
   fetchServerCapabilities,
   getAvailableConversionsForExt,
@@ -55,6 +58,7 @@ import type {
 import { formatBytes, formatDate, isVideoExtension } from '../../utils/fileHelpers';
 import { isLrcExtension } from '../../utils/lrc';
 import { isSubtitleExtension } from '../../utils/subtitles';
+import { FileTypeIcon } from '../FileTypeIcon';
 import {
   KeepNotesSidePanel,
   type IncomingPdfQuote,
@@ -89,11 +93,20 @@ const EpubViewer = lazy(() =>
 const FontViewer = lazy(() =>
   import('./FontViewer').then((m) => ({ default: m.FontViewer }))
 );
+const RichDocViewer = lazy(() =>
+  import('./RichDocViewer').then((m) => ({ default: m.RichDocViewer }))
+);
+const SqliteViewer = lazy(() =>
+  import('./SqliteViewer').then((m) => ({ default: m.SqliteViewer }))
+);
 
 interface EditorModalProps {
   entry: LocalEntry;
   openTabs?: LocalEntry[];
   onCloseTabEntry?: (path: string) => void;
+  onCloseOtherTabs?: (keepPath: string) => void;
+  onCloseTabsToRight?: (tabPath: string) => void;
+  onCloseAllTabs?: () => void;
   siblings?: LocalEntry[];
   initialShowHistory?: boolean;
   onNavigateEntry?: (entry: LocalEntry, opts?: { autoPlay?: boolean }) => void;
@@ -158,6 +171,9 @@ export function EditorModal({
   entry,
   openTabs,
   onCloseTabEntry,
+  onCloseOtherTabs,
+  onCloseTabsToRight,
+  onCloseAllTabs,
   siblings,
   initialShowHistory = false,
   onNavigateEntry,
@@ -246,6 +262,25 @@ export function EditorModal({
     x: number;
     y: number;
   } | null>(null);
+  const [tabCtxMenu, setTabCtxMenu] = useState<{
+    tab: LocalEntry;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!tabCtxMenu) return;
+    const close = () => setTabCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTabCtxMenu(null);
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [tabCtxMenu]);
 
   // Side-by-side Google Keep study notes panel for PDFs
   const hasKeepIntegration = Boolean(
@@ -711,25 +746,34 @@ export function EditorModal({
           sourceBlob = await readEntryFile(entry);
         }
 
-        const result = await runServerConvertJob({
+        const localResult = await tryLocalConvert({
           file: sourceBlob,
           fileName: entry.name,
           targetFormat,
           onProgress: (p) => setConvertProgress(p),
         });
 
+        const result =
+          localResult ??
+          (await runServerConvertJob({
+            file: sourceBlob,
+            fileName: entry.name,
+            targetFormat,
+            onProgress: (p) => setConvertProgress(p),
+          }));
+
         if (onSaveCompanionFile) {
           await onSaveCompanionFile(result.fileName, result.blob, result.mimeType);
           onNotify({
             type: 'success',
-            title: 'Conversão concluída',
+            title: localResult ? 'Conversão offline concluída' : 'Conversão concluída',
             description: `Arquivo "${result.fileName}" salvo na pasta atual.`,
           });
         } else {
           downloadBlobAsFile(result.blob, result.fileName, result.mimeType);
           onNotify({
             type: 'info',
-            title: 'Conversão concluída',
+            title: localResult ? 'Conversão offline concluída' : 'Conversão concluída',
             description: `Arquivo "${result.fileName}" baixado no navegador.`,
           });
         }
@@ -859,6 +903,14 @@ export function EditorModal({
         return (
           <Type className="w-5 h-5 text-violet-600 dark:text-violet-400 shrink-0" />
         );
+      case 'rich-read':
+        return (
+          <FileText className="w-5 h-5 text-sky-600 dark:text-sky-400 shrink-0" />
+        );
+      case 'sqlite':
+        return (
+          <Database className="w-5 h-5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+        );
       default:
         return (
           <FileCode2 className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
@@ -881,7 +933,12 @@ export function EditorModal({
             return (
               <div
                 key={tab.path}
-                className={`group inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-t-lg border-t border-x text-xs font-medium transition-colors shrink-0 max-w-[220px] ${
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setTabCtxMenu({ tab, x: e.clientX, y: e.clientY });
+                }}
+                className={`group inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-t-lg border-t border-x text-xs font-medium transition-colors shrink-0 max-w-[230px] ${
                   isActive
                     ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-blue-600 dark:text-blue-400 shadow-2xs'
                     : 'bg-slate-200/60 dark:bg-slate-900/40 border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800/70'
@@ -893,6 +950,11 @@ export function EditorModal({
                   className="flex items-center gap-1.5 truncate text-left flex-1 min-w-0"
                   title={tab.path}
                 >
+                  <FileTypeIcon
+                    category={tab.category}
+                    extension={tab.extension}
+                    className="w-3.5 h-3.5 shrink-0"
+                  />
                   <span className="truncate">{tab.name}</span>
                   {isActive && isDirty && (
                     <span
@@ -924,6 +986,109 @@ export function EditorModal({
           })}
         </div>
       )}
+
+      {tabCtxMenu && openTabs && (() => {
+        const targetTab = tabCtxMenu.tab;
+        const targetIdx = openTabs.findIndex((t) => t.path === targetTab.path);
+        const activeIdx = openTabs.findIndex((t) => t.path === entry.path);
+        const hasRight = targetIdx >= 0 && targetIdx < openTabs.length - 1;
+        return (
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{
+              left: Math.min(tabCtxMenu.x, Math.max(12, window.innerWidth - 224)),
+              top: Math.min(tabCtxMenu.y, Math.max(12, window.innerHeight - 190)),
+            }}
+            className="fixed z-[70] w-52 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl py-1 text-xs"
+            role="menu"
+          >
+            <div className="px-3 py-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500 truncate border-b border-slate-100 dark:border-slate-800 mb-0.5">
+              {targetTab.name}
+            </div>
+            {onCloseTabEntry && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTabCtxMenu(null);
+                  if (targetTab.path === entry.path && isDirty) {
+                    requestClose();
+                    return;
+                  }
+                  onCloseTabEntry(targetTab.path);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-3.5 h-3.5 text-slate-400" />
+                <span>Fechar esta guia</span>
+              </button>
+            )}
+            {onCloseOtherTabs && (
+              <button
+                type="button"
+                disabled={openTabs.length <= 1}
+                onClick={() => {
+                  setTabCtxMenu(null);
+                  if (targetTab.path !== entry.path && isDirty) {
+                    onNotify({
+                      type: 'warning',
+                      title: 'Alterações não salvas',
+                      description: 'Salve ou descarte as alterações na guia atual antes de fechá-la.',
+                    });
+                    return;
+                  }
+                  onCloseOtherTabs(targetTab.path);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <X className="w-3.5 h-3.5 text-slate-400" />
+                <span>Fechar outras guias</span>
+              </button>
+            )}
+            {onCloseTabsToRight && (
+              <button
+                type="button"
+                disabled={!hasRight}
+                onClick={() => {
+                  setTabCtxMenu(null);
+                  if (activeIdx > targetIdx && isDirty) {
+                    onNotify({
+                      type: 'warning',
+                      title: 'Alterações não salvas',
+                      description: 'Salve ou descarte as alterações na guia atual antes de fechá-la.',
+                    });
+                    return;
+                  }
+                  onCloseTabsToRight(targetTab.path);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                <span>Fechar guias à direita</span>
+              </button>
+            )}
+            {onCloseAllTabs && (
+              <>
+                <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTabCtxMenu(null);
+                    if (isDirty) {
+                      requestClose();
+                      return;
+                    }
+                    onCloseAllTabs();
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 font-medium"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Fechar todas as guias</span>
+                </button>
+              </>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Top editor header */}
       <header className="flex items-center justify-between gap-4 px-4 sm:px-6 h-14 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
@@ -1468,6 +1633,22 @@ export function EditorModal({
                 <FontViewer
                   key={`font-${entry.path}-${editorMountKey}`}
                   entry={entry}
+                  onError={setEditorError}
+                />
+              ) : entry.editorKind === 'rich-read' ? (
+                <RichDocViewer
+                  key={`rich-read-${entry.path}-${editorMountKey}`}
+                  ref={editorRef}
+                  entry={entry}
+                  onDirtyChange={setIsDirty}
+                  onError={setEditorError}
+                />
+              ) : entry.editorKind === 'sqlite' ? (
+                <SqliteViewer
+                  key={`sqlite-${entry.path}-${editorMountKey}`}
+                  ref={editorRef}
+                  entry={entry}
+                  onDirtyChange={setIsDirty}
                   onError={setEditorError}
                 />
               ) : (

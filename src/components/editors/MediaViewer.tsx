@@ -127,6 +127,7 @@ import {
   isTranscodeRecommendedVideoExtension,
   isVideoExtension,
 } from '../../utils/fileHelpers';
+import { resolveRenderableImageBlob } from '../../utils/heicHelper';
 import { prepareOpusPlaybackBlob } from '../../services/opusAudio';
 import {
   findActiveLrcIndex,
@@ -1280,10 +1281,12 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
             return;
           }
 
-          const playableBlob =
-            isAudio && (ext === 'opus' || ext === 'oga' || ext === 'weba')
-              ? (await prepareOpusPlaybackBlob(file)).blob
-              : file;
+          let playableBlob: Blob = file;
+          if (isAudio && (ext === 'opus' || ext === 'oga' || ext === 'weba')) {
+            playableBlob = (await prepareOpusPlaybackBlob(file)).blob;
+          } else if (isImage) {
+            playableBlob = (await resolveRenderableImageBlob(entry)).blob;
+          }
           if (cancelled) return;
           activeUrl = URL.createObjectURL(playableBlob);
           setSourceUrl(activeUrl);

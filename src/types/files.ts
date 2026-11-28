@@ -33,6 +33,8 @@ export type SortDirection = 'asc' | 'desc';
 
 export type ThemeMode = 'light' | 'dark' | 'black-blue';
 
+export type UiProfileMode = 'essential' | 'studio';
+
 export type PermissionMode =
   | 'disconnected'
   | 'granted'
@@ -49,6 +51,8 @@ export type EditorKind =
   | 'zip'
   | 'epub'
   | 'font'
+  | 'rich-read'
+  | 'sqlite'
   | 'unsupported';
 
 export type NewFileType = 'txt' | 'md' | 'csv' | 'xlsx' | 'docx';
@@ -121,6 +125,7 @@ export interface RecentFileMeta {
 
 export interface WorkspacePreferences {
   theme: ThemeMode;
+  uiProfile?: UiProfileMode;
   viewMode: ViewMode;
   sortField: SortField;
   sortDirection: SortDirection;
@@ -434,13 +439,57 @@ export interface CachedThumbnailRecord {
   updatedAt: number;
 }
 
+export type OrganizeRuleMode =
+  | 'type'
+  | 'category'
+  | 'extension'
+  | 'date'
+  | 'size'
+  | 'custom';
+
+export type OrganizeScope = 'current' | 'selected' | 'recursive';
+
+export type OrganizeConflictMode = 'keep-both' | 'skip' | 'replace';
+
+export type OrganizeOperationMode = 'move' | 'copy';
+
+export type ExtensionFolderFormat = 'upper' | 'dot' | 'descriptive';
+
+export interface CustomOrganizeRule {
+  id: string;
+  extensions: string[];
+  targetFolder: string;
+}
+
 export interface FolderOrganizeRoutine {
   id: string;
   name: string;
-  mode: 'category' | 'extension' | 'date';
+  mode: OrganizeRuleMode;
   minAgeDays: number;
+  customRules?: CustomOrganizeRule[];
+  baseSubfolder?: string;
+  extensionFormat?: ExtensionFolderFormat;
   createdAt: number;
   lastRunAt?: number;
+}
+
+export interface CachedWorkspaceEntryMeta {
+  path: string;
+  parentPath: string;
+  name: string;
+  kind: 'file' | 'directory';
+  extension: string;
+  category: FileCategory;
+  editorKind: EditorKind;
+  size: number;
+  lastModified: number;
+  mimeType: string;
+}
+
+export interface CachedWorkspaceIndexRecord {
+  workspaceKey: string;
+  updatedAt: number;
+  entries: CachedWorkspaceEntryMeta[];
 }
 
 export interface SavedSignature {

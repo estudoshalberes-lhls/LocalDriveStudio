@@ -40,6 +40,7 @@ import type {
   QuickAccessFolder,
   SidebarSection,
   SmartFolder,
+  UiProfileMode,
   WorkspaceRecord,
 } from '../types/files';
 import { StorageUsageChart } from './StorageUsageChart';
@@ -96,6 +97,13 @@ interface SidebarProps {
   onConnectFolder: () => void;
   onFallbackFolder: () => void;
   onReauthorize: () => void;
+  uiProfile?: UiProfileMode;
+  canMutate?: boolean;
+  onDropEntriesOnFolder?: (
+    paths: string[],
+    targetDirPath: string,
+    operation: 'move' | 'copy'
+  ) => void;
 }
 
 interface HdFolderTreeNode {
@@ -206,6 +214,9 @@ export const Sidebar = memo(function Sidebar({
   onConnectFolder,
   onFallbackFolder,
   onReauthorize,
+  uiProfile = 'studio',
+  canMutate = false,
+  onDropEntriesOnFolder,
 }: SidebarProps) {
   const [openQuickAccess, setOpenQuickAccess] = useState(true);
   const [openWorkspaces, setOpenWorkspaces] = useState(false);
@@ -218,6 +229,53 @@ export const Sidebar = memo(function Sidebar({
   const [openSmartFolders, setOpenSmartFolders] = useState(false);
   const [openPinned, setOpenPinned] = useState(false);
   const [openStorage, setOpenStorage] = useState(false);
+  const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
+
+  const parseDraggedPaths = (e: React.DragEvent): string[] => {
+    try {
+      const raw = e.dataTransfer.getData('application/x-localdrive-paths');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((x): x is string => typeof x === 'string')
+        : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const handleFolderDragOver = (
+    e: React.DragEvent,
+    targetDirPath: string
+  ) => {
+    if (!canMutate || !onDropEntriesOnFolder) return;
+    if (!e.dataTransfer.types.includes('application/x-localdrive-paths')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = e.altKey || e.ctrlKey ? 'copy' : 'move';
+    if (dropTargetPath !== targetDirPath) {
+      setDropTargetPath(targetDirPath);
+    }
+  };
+
+  const handleFolderDragLeave = (targetDirPath: string) => {
+    if (dropTargetPath === targetDirPath) {
+      setDropTargetPath(null);
+    }
+  };
+
+  const handleFolderDrop = (e: React.DragEvent, targetDirPath: string) => {
+    setDropTargetPath(null);
+    if (!canMutate || !onDropEntriesOnFolder) return;
+    const paths = parseDraggedPaths(e);
+    if (paths.length === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onDropEntriesOnFolder(
+      paths,
+      targetDirPath,
+      e.altKey || e.ctrlKey ? 'copy' : 'move'
+    );
+  };
 
   const hdFolderTree = useMemo(
     () => buildHdFolderTree(folderPaths),
@@ -269,14 +327,20 @@ export const Sidebar = memo(function Sidebar({
         activeSection === 'drive' && currentPath === node.path;
       const isTabPinned = pinnedTabPaths?.has(node.path) ?? false;
       const isLocked = lockedFolderPaths?.has(node.path) ?? false;
+      const isDropHover = dropTargetPath === node.path;
 
       return (
         <div key={node.path}>
           <div
+            onDragOver={(e) => handleFolderDragOver(e, node.path)}
+            onDragLeave={() => handleFolderDragLeave(node.path)}
+            onDrop={(e) => handleFolderDrop(e, node.path)}
             className={`group flex items-center gap-1 pr-1.5 py-1 rounded-md text-xs transition-colors ${
-              isCurrent
-                ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 font-medium'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
+              isDropHover
+                ? 'bg-blue-100 dark:bg-blue-900/70 text-blue-800 dark:text-blue-200 ring-1 ring-blue-500 font-medium'
+                : isCurrent
+                  ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 font-medium'
+                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
             }`}
             style={{ paddingLeft: `${8 + depth * 12}px` }}
           >
@@ -356,19 +420,25 @@ export const Sidebar = memo(function Sidebar({
     });
   };
 
-  const navItems: {
-    id: SidebarSection;
-    label: string;
-    icon: typeof HardDrive;
-    count?: number;
-  }[] = [
-    { id: 'dashboard', label: 'Painel', icon: LayoutDashboard },
-    { id: 'drive', label: 'Meu HD Conectado', icon: HardDrive },
-    { id: 'notes', label: 'Notas de Estudo', icon: StickyNote, count: studyNotesCount },
-    { id: 'recent', label: 'Recentes', icon: Clock, count: recentCount },
-    { id: 'favorites', label: 'Favoritos', icon: Star, count: favoritesCount },
-    { id: 'trash', label: 'Lixeira', icon: Trash2, count: trashCount },
-  ];
+  const navItems = useMemo(() => {
+    const base: {
+      id: SidebarSection;
+      label: string;
+      icon: typeof HardDrive;
+      count?: number;
+    }[] = [
+      { id: 'dashboard', label: 'Painel', icon: LayoutDashboard },
+      { id: 'drive', label: 'Meu HD Conectado', icon: HardDrive },
+      { id: 'notes', label: 'Notas de Estudo', icon: StickyNote, count: studyNotesCount },
+      { id: 'recent', label: 'Recentes', icon: Clock, count: recentCount },
+      { id: 'favorites', label: 'Favoritos', icon: Star, count: favoritesCount },
+      { id: 'trash', label: 'Lixeira', icon: Trash2, count: trashCount },
+    ];
+    if (uiProfile === 'essential') {
+      return base.filter((i) => i.id !== 'dashboard' && i.id !== 'notes');
+    }
+    return base;
+  }, [favoritesCount, recentCount, studyNotesCount, trashCount, uiProfile]);
 
   const filterItems: {
     id: FilterCategory;
@@ -878,17 +948,28 @@ export const Sidebar = memo(function Sidebar({
                 <div className="flex items-center gap-0.5">
                   <button
                     type="button"
+                    onDragOver={
+                      isDriveItem ? (e) => handleFolderDragOver(e, '') : undefined
+                    }
+                    onDragLeave={
+                      isDriveItem ? () => handleFolderDragLeave('') : undefined
+                    }
+                    onDrop={
+                      isDriveItem ? (e) => handleFolderDrop(e, '') : undefined
+                    }
                     onClick={() => {
                       onSelectTag(null);
                       onSelectSection(item.id);
                       onCloseMobile();
                     }}
                     className={`flex-1 flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors min-w-0 ${
-                      active && (!isDriveItem || !currentPath)
-                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                        : active
-                          ? 'bg-blue-50/50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300'
-                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                      isDriveItem && dropTargetPath === ''
+                        ? 'bg-blue-100 dark:bg-blue-900/70 text-blue-800 dark:text-blue-200 ring-1 ring-blue-500'
+                        : active && (!isDriveItem || !currentPath)
+                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                          : active
+                            ? 'bg-blue-50/50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300'
+                            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
                     }`}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
@@ -1226,13 +1307,19 @@ export const Sidebar = memo(function Sidebar({
                 {pinnedFolders.slice(0, 9).map((pf, idx) => {
                   const active =
                     activeSection === 'drive' && currentPath === pf.path;
+                  const isDropHover = dropTargetPath === pf.path;
                   return (
                     <div
                       key={pf.path}
+                      onDragOver={(e) => handleFolderDragOver(e, pf.path)}
+                      onDragLeave={() => handleFolderDragLeave(pf.path)}
+                      onDrop={(e) => handleFolderDrop(e, pf.path)}
                       className={`group flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
-                        active
-                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium'
-                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                        isDropHover
+                          ? 'bg-blue-100 dark:bg-blue-900/70 text-blue-800 dark:text-blue-200 ring-1 ring-blue-500 font-medium'
+                          : active
+                            ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium'
+                            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
                       }`}
                     >
                       <button
@@ -1273,8 +1360,8 @@ export const Sidebar = memo(function Sidebar({
         )}
       </nav>
 
-      {/* Collapsible storage usage section */}
-      {rootName && (
+      {/* Collapsible storage usage section (Studio profile) */}
+      {rootName && uiProfile !== 'essential' && (
         <div className="border-t border-slate-200 dark:border-slate-800 shrink-0">
           {!openStorage ? (
             <button

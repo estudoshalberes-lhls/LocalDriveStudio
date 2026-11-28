@@ -16,10 +16,12 @@ import {
   Maximize2,
   Minimize2,
   MonitorUp,
+  MoreHorizontal,
   Music2,
   Pause,
   PictureInPicture2,
   Play,
+  Plus,
   Repeat,
   Shuffle,
   SkipBack,
@@ -248,6 +250,7 @@ export interface PersistentMusicControls {
   resetEq: () => void;
   setSleepTimerMinutes: (minutes: number | null) => void;
   saveCurrentQueueAsPlaylist: (name: string) => Promise<void>;
+  addTrackToPlaylist: (playlistId: string, track: LocalEntry) => Promise<void>;
   loadPlaylist: (playlist: MusicPlaylist) => Promise<void>;
   deletePlaylist: (playlistId: string) => Promise<void>;
   dismissResumedHint: () => void;
@@ -1381,6 +1384,38 @@ export function usePersistentMusicPlayer({
     [onNotify, playTrack, resolveTrackByPath]
   );
 
+  const addTrackToPlaylist = useCallback(
+    async (playlistId: string, track: LocalEntry) => {
+      let targetName = '';
+      let added = false;
+      setPlaylists((prev) => {
+        const next = prev.map((pl) => {
+          if (pl.id !== playlistId) return pl;
+          targetName = pl.name;
+          if (pl.trackPaths.includes(track.path)) return pl;
+          added = true;
+          return {
+            ...pl,
+            trackPaths: [...pl.trackPaths, track.path],
+            updatedAt: Date.now(),
+          };
+        });
+        if (added) {
+          void saveMusicPlaylists(workspaceKey, next);
+        }
+        return next;
+      });
+      if (targetName) {
+        onNotify({
+          type: added ? 'success' : 'info',
+          title: added ? 'Adicionada à playlist' : 'Faixa já está na playlist',
+          description: `"${track.name}" → "${targetName}".`,
+        });
+      }
+    },
+    [onNotify, workspaceKey]
+  );
+
   const deletePlaylist = useCallback(
     async (playlistId: string) => {
       setPlaylists((prev) => {
@@ -1480,12 +1515,14 @@ export function usePersistentMusicPlayer({
       resetEq,
       setSleepTimerMinutes,
       saveCurrentQueueAsPlaylist,
+      addTrackToPlaylist,
       loadPlaylist,
       deletePlaylist,
       dismissResumedHint,
       getFrequencyBins,
     }),
     [
+      addTrackToPlaylist,
       closePlayer,
       deletePlaylist,
       dismissResumedHint,
@@ -1629,12 +1666,34 @@ export function MusicDock({
   onDeleteTrack,
 }: MusicDockProps) {
   const [queueOpen, setQueueOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<'queue' | 'playlists'>('queue');
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  const overflowRef = useRef<HTMLDivElement>(null);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [dropTarget, setDropTarget] = useState<{
     index: number;
     position: 'before' | 'after';
   } | null>(null);
   const [dockCtxMenu, setDockCtxMenu] = useState<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!overflowOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (overflowRef.current && !overflowRef.current.contains(e.target as Node)) {
+        setOverflowOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOverflowOpen(false);
+    };
+    window.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [overflowOpen]);
 
   useEffect(() => {
     if (!dockCtxMenu) return;
@@ -1668,37 +1727,54 @@ export function MusicDock({
       }}
       className="relative shrink-0 z-30 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white px-4 py-2.5 select-none shadow-[0_-8px_24px_rgba(15,23,42,0.08)] dark:shadow-[0_-8px_28px_rgba(0,0,0,0.45)]"
     >
-      {/* Floating Queue Popover */}
-      {queueOpen && musicState.queue.length > 0 && (
+      {/* Floating Queue & Playlists Popover */}
+      {queueOpen && (musicState.queue.length > 0 || musicState.playlists.length > 0) && (
         <div
-          className="absolute right-4 bottom-full mb-3 w-[350px] max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-[0_20px_50px_rgba(15,23,42,0.18)] dark:shadow-[0_20px_50px_rgba(0,0,0,0.75)] overflow-hidden z-40"
+          className="absolute right-4 bottom-full mb-3 w-[360px] max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-[0_20px_50px_rgba(15,23,42,0.18)] dark:shadow-[0_20px_50px_rgba(0,0,0,0.75)] overflow-hidden z-40"
           role="region"
-          aria-label="Fila de reprodução"
+          aria-label="Fila de reprodução e Playlists"
         >
-          <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-            <div className="min-w-0">
-              <span className="text-sm font-bold text-slate-900 dark:text-white tracking-tight">
-                Fila
-              </span>
-              <span className="ml-2 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                {musicState.queue.length}
-              </span>
-              {musicState.queue.length > 1 && (
-                <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
-                  Arraste as faixas para reordenar
-                </p>
-              )}
+          <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+            <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 p-0.5">
+              <button
+                type="button"
+                onClick={() => setDrawerTab('queue')}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                  drawerTab === 'queue'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                Fila ({musicState.queue.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawerTab('playlists')}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                  drawerTab === 'playlists'
+                    ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-[var(--ld-player-accent)] shadow-2xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                Playlists ({musicState.playlists.length})
+              </button>
             </div>
             <button
               type="button"
               onClick={() => setQueueOpen(false)}
               className="p-1.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors"
-              aria-label="Fechar fila"
+              aria-label="Fechar painel de música"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="max-h-72 overflow-y-auto py-1.5">
+          {drawerTab === 'queue' ? (
+            <div className="max-h-72 overflow-y-auto py-1.5">
+              {musicState.queue.length > 1 && (
+                <p className="px-4 pb-1 text-[10px] text-slate-400 dark:text-slate-500">
+                  Arraste as faixas para reordenar
+                </p>
+              )}
             {musicState.queue.map((qItem, qIdx) => {
               const isActive = qItem.path === track.path;
               const isDragging = dragIdx === qIdx;
@@ -1802,7 +1878,88 @@ export function MusicDock({
                 </div>
               );
             })}
-          </div>
+            </div>
+          ) : (
+            <div className="max-h-72 overflow-y-auto p-3 space-y-2.5">
+              {musicState.queue.length > 0 && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = newPlaylistName.trim();
+                    if (!trimmed) return;
+                    void musicControls.saveCurrentQueueAsPlaylist(trimmed);
+                    setNewPlaylistName('');
+                  }}
+                  className="flex items-center gap-1.5"
+                >
+                  <input
+                    type="text"
+                    value={newPlaylistName}
+                    onChange={(e) => setNewPlaylistName(e.target.value)}
+                    placeholder="Nome da nova playlist..."
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newPlaylistName.trim()}
+                    className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-medium shrink-0"
+                  >
+                    Salvar fila
+                  </button>
+                </form>
+              )}
+
+              {musicState.playlists.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400 text-center py-6">
+                  Nenhuma playlist salva neste espaço ainda.
+                </p>
+              ) : (
+                <div className="space-y-1">
+                  {musicState.playlists.map((pl) => (
+                    <div
+                      key={pl.id}
+                      className="flex items-center gap-2 px-2.5 py-2 rounded-lg border border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void musicControls.loadPlaylist(pl)}
+                        className="flex items-center gap-2.5 flex-1 min-w-0 text-left"
+                        title={`Tocar playlist "${pl.name}"`}
+                      >
+                        <Play className="w-3.5 h-3.5 text-emerald-600 dark:text-[var(--ld-player-accent)] shrink-0" />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                            {pl.name}
+                          </p>
+                          <p className="text-[10px] text-slate-400 dark:text-slate-500 tabular-nums">
+                            {pl.trackPaths.length} {pl.trackPaths.length === 1 ? 'faixa' : 'faixas'}
+                          </p>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void musicControls.addTrackToPlaylist(pl.id, track)}
+                        className="p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-[var(--ld-player-accent)] hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors shrink-0"
+                        title={`Adicionar "${displayTitle}" a esta playlist`}
+                        aria-label={`Adicionar faixa atual à playlist ${pl.name}`}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void musicControls.deletePlaylist(pl.id)}
+                        className="p-1.5 rounded-md text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-white/10 transition-colors shrink-0"
+                        title="Excluir playlist"
+                        aria-label={`Excluir playlist ${pl.name}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -2028,7 +2185,7 @@ export function MusicDock({
           <button
             type="button"
             onClick={() => musicControls.setSurfaceMode('pip')}
-            className="p-1.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors shrink-0"
+            className="hidden md:inline-flex p-1.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors shrink-0"
             title="Miniplayer flutuante (Picture-in-Picture)"
             aria-label="Picture-in-Picture"
           >
@@ -2074,7 +2231,7 @@ export function MusicDock({
             <button
               type="button"
               onClick={() => onMoveTrack(track)}
-              className="p-1.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-300 transition-colors shrink-0"
+              className="hidden sm:inline-flex p-1.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-300 transition-colors shrink-0"
               title="Mover música para outra pasta ou criar nova pasta"
               aria-label="Mover música para outra pasta"
             >
@@ -2086,13 +2243,103 @@ export function MusicDock({
             <button
               type="button"
               onClick={() => onDeleteTrack(track)}
-              className="p-1.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-red-500 dark:hover:text-red-400 transition-colors shrink-0"
+              className="hidden sm:inline-flex p-1.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-red-500 dark:hover:text-red-400 transition-colors shrink-0"
               title="Excluir esta música do HD"
               aria-label="Excluir música atual"
             >
               <Trash2 className="w-4 h-4" />
             </button>
           )}
+
+          {/* Compact overflow menu on narrow viewports */}
+          <div className="relative md:hidden" ref={overflowRef}>
+            <button
+              type="button"
+              onClick={() => setOverflowOpen((v) => !v)}
+              className="p-1.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition-colors shrink-0"
+              title="Mais opções do player"
+              aria-label="Mais opções do player"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+            {overflowOpen && (
+              <div className="absolute right-0 bottom-full mb-2 w-52 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-1 text-xs z-50">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOverflowOpen(false);
+                    musicControls.toggleAutoPlayNext();
+                  }}
+                  className="w-full flex items-center justify-between px-3 py-2 rounded-lg text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10"
+                >
+                  <span>Auto-próxima</span>
+                  <span className="font-semibold text-emerald-600 dark:text-[var(--ld-player-accent)]">
+                    {musicState.autoPlayNext ? 'On' : 'Off'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOverflowOpen(false);
+                    musicControls.toggleMute();
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10"
+                >
+                  {musicState.muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                  <span>{musicState.muted ? 'Ativar som' : 'Silenciar'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOverflowOpen(false);
+                    musicControls.setSurfaceMode('pip');
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10"
+                >
+                  <PictureInPicture2 className="w-3.5 h-3.5" />
+                  <span>Miniplayer PiP</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOverflowOpen(false);
+                    setDrawerTab('playlists');
+                    setQueueOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10"
+                >
+                  <ListMusic className="w-3.5 h-3.5" />
+                  <span>Playlists ({musicState.playlists.length})</span>
+                </button>
+                {canMutate && onMoveTrack && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOverflowOpen(false);
+                      onMoveTrack(track);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10"
+                  >
+                    <FolderInput className="w-3.5 h-3.5 text-blue-500" />
+                    <span>Mover para pasta</span>
+                  </button>
+                )}
+                {canMutate && onDeleteTrack && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOverflowOpen(false);
+                      onDeleteTrack(track);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-white/10"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Excluir música</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
 
           <button
             type="button"

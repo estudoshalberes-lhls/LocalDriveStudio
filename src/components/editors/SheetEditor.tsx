@@ -54,8 +54,16 @@ import {
 import {
   downloadBlobAsFile,
   readEntryAsArrayBuffer,
-  readEntryAsText,
+  readEntryFile,
 } from '../../services/fileSystem';
+import {
+  parseCsvInWorker,
+  parseXlsxInWorker,
+} from '../../services/workerParser';
+import {
+  ENCODING_LABELS,
+  type SupportedTextEncoding,
+} from '../../utils/encoding';
 import type { BaseEditorProps, EditorHandle } from './types';
 
 interface SheetData {
@@ -915,61 +923,72 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
       startX: number;
       startWidth: number;
     } | null>(null);
+    const loadAbortRef = useRef<AbortController | null>(null);
+    const [loadProgress, setLoadProgress] = useState<{
+      percent: number;
+      label: string;
+    }>({ percent: 0, label: 'Lendo arquivo do disco...' });
+    const [csvEncoding, setCsvEncoding] = useState<SupportedTextEncoding>('utf-8');
+    const [csvDetectedEncoding, setCsvDetectedEncoding] =
+      useState<SupportedTextEncoding>('utf-8');
+    const [csvEncodingOverride, setCsvEncodingOverride] = useState<
+      SupportedTextEncoding | undefined
+    >(undefined);
+    const [csvTruncated, setCsvTruncated] = useState(false);
+    const [forceFullCsv, setForceFullCsv] = useState(false);
 
     const isCsv = entry.extension.toLowerCase() === 'csv';
 
     useEffect(() => {
+      setCsvEncodingOverride(undefined);
+      setForceFullCsv(false);
+    }, [entry.path]);
+
+    useEffect(() => {
       let cancelled = false;
+      const ac = new AbortController();
+      loadAbortRef.current = ac;
 
       async function loadSpreadsheet() {
         setLoading(true);
+        setLoadProgress({ percent: 5, label: 'Lendo arquivo do disco...' });
         try {
           if (isCsv) {
-            const text = await readEntryAsText(entry);
+            const file = await readEntryFile(entry);
+            const buffer = await file.arrayBuffer();
             if (cancelled) return;
-            const detected = detectCsvDelimiter(text);
-            setCsvDelimiter(detected);
-            const rawRows = parseCsvWithDelimiter(text, detected);
-            setSheets([{ name: 'CSV', rows: normalizeGrid(rawRows) }]);
+            const maxRows =
+              !forceFullCsv && file.size > 8 * 1024 * 1024 ? 50000 : undefined;
+            const res = await parseCsvInWorker(buffer, {
+              encodingOverride: csvEncodingOverride,
+              maxRows,
+              signal: ac.signal,
+              onProgress: (p) => {
+                if (!cancelled) setLoadProgress(p);
+              },
+            });
+            if (cancelled) return;
+            setCsvDelimiter(res.delimiter);
+            setCsvEncoding(res.encoding);
+            setCsvDetectedEncoding(res.detectedEncoding);
+            setCsvTruncated(res.truncated);
+            setSheets([{ name: 'CSV', rows: res.rows }]);
           } else {
             const buffer = await readEntryAsArrayBuffer(entry);
             if (cancelled) return;
-            const workbook = XLSX.read(buffer, {
-              type: 'array',
-              cellHTML: false,
+            const parsedSheets = await parseXlsxInWorker(buffer, {
+              signal: ac.signal,
+              onProgress: (p) => {
+                if (!cancelled) setLoadProgress(p);
+              },
             });
-            const parsedSheets: SheetData[] = workbook.SheetNames.map((name) => {
-              const sheet = workbook.Sheets[name];
-              const rangeRef = sheet['!ref'];
-              if (!rangeRef) {
-                return { name, rows: normalizeGrid([]) };
-              }
-              const range = XLSX.utils.decode_range(rangeRef);
-              const rawRows: string[][] = [];
-              for (let r = range.s.r; r <= range.e.r; r++) {
-                const rowVals: string[] = [];
-                for (let c = range.s.c; c <= range.e.c; c++) {
-                  const addr = XLSX.utils.encode_cell({ r, c });
-                  const cell = sheet[addr];
-                  if (!cell) {
-                    rowVals.push('');
-                  } else if (cell.f) {
-                    rowVals.push(`=${cell.f}`);
-                  } else if (cell.v !== undefined && cell.v !== null) {
-                    rowVals.push(String(cell.v));
-                  } else {
-                    rowVals.push('');
-                  }
-                }
-                rawRows.push(rowVals);
-              }
-              return { name, rows: normalizeGrid(rawRows) };
-            });
-
-            if (parsedSheets.length === 0) {
-              parsedSheets.push({ name: 'Planilha1', rows: normalizeGrid([]) });
-            }
-            setSheets(parsedSheets);
+            if (cancelled) return;
+            setCsvTruncated(false);
+            setSheets(
+              parsedSheets.length > 0
+                ? parsedSheets
+                : [{ name: 'Planilha1', rows: normalizeGrid([]) }]
+            );
           }
           setActiveSheetIdx(0);
           setSelectedCell({ row: 0, col: 0 });
@@ -984,6 +1003,12 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
           setColFilterDraft(null);
           onDirtyChange(false);
         } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            if (!cancelled) {
+              onError('Carregamento da planilha cancelado pelo usuário.');
+            }
+            return;
+          }
           if (!cancelled) {
             onError(
               err instanceof Error
@@ -999,8 +1024,16 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
       void loadSpreadsheet();
       return () => {
         cancelled = true;
+        ac.abort();
       };
-    }, [entry, isCsv, onDirtyChange, onError]);
+    }, [
+      csvEncodingOverride,
+      entry,
+      forceFullCsv,
+      isCsv,
+      onDirtyChange,
+      onError,
+    ]);
 
     // Column width resizing & drag-selection pointerup
     useEffect(() => {
@@ -1950,9 +1983,24 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
     if (loading) {
       return (
-        <div className="flex flex-col items-center justify-center h-full gap-2 bg-white dark:bg-slate-900 text-sm text-slate-500 dark:text-slate-400">
-          <Loader2 className="w-5 h-5 animate-spin text-emerald-600" />
-          <span>Carregando planilha...</span>
+        <div className="flex flex-col items-center justify-center h-full gap-3 bg-white dark:bg-slate-900 text-sm text-slate-600 dark:text-slate-300 px-6">
+          <Loader2 className="w-6 h-6 animate-spin text-emerald-600" />
+          <div className="text-center space-y-1.5 max-w-sm w-full">
+            <p className="text-xs font-medium">{loadProgress.label}</p>
+            <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+              <div
+                className="h-full bg-emerald-600 transition-all duration-150"
+                style={{ width: `${Math.max(8, loadProgress.percent)}%` }}
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => loadAbortRef.current?.abort()}
+            className="px-3 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            Cancelar carregamento
+          </button>
         </div>
       );
     }
@@ -2304,7 +2352,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             </button>
 
             {isCsv && (
-              <div className="inline-flex items-center gap-1 ml-1 text-xs text-slate-500 dark:text-slate-400">
+              <div className="inline-flex items-center gap-1.5 ml-1 text-xs text-slate-500 dark:text-slate-400">
                 <div className="flex items-center rounded-md border border-slate-200 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-800">
                   <button
                     type="button"
@@ -2337,6 +2385,26 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                     ;
                   </button>
                 </div>
+                <select
+                  value={csvEncoding}
+                  onChange={(e) =>
+                    setCsvEncodingOverride(e.target.value as SupportedTextEncoding)
+                  }
+                  aria-label="Codificação do CSV"
+                  title="Alterar codificação do CSV"
+                  className="px-1.5 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] text-slate-700 dark:text-slate-200 focus:outline-none"
+                >
+                  {(Object.keys(ENCODING_LABELS) as SupportedTextEncoding[]).map(
+                    (enc) => (
+                      <option key={enc} value={enc}>
+                        {ENCODING_LABELS[enc]}
+                        {enc === csvDetectedEncoding && !csvEncodingOverride
+                          ? ' (auto)'
+                          : ''}
+                      </option>
+                    )
+                  )}
+                </select>
               </div>
             )}
           </div>
@@ -2364,6 +2432,21 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             )}
           </div>
         </div>
+
+        {csvTruncated && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-amber-200 dark:border-amber-900/60 bg-amber-50/90 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200 shrink-0">
+            <span>
+              CSV grande — exibindo as primeiras 50.000 linhas em leitura rápida.
+            </span>
+            <button
+              type="button"
+              onClick={() => setForceFullCsv(true)}
+              className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-medium"
+            >
+              Carregar todas as linhas
+            </button>
+          </div>
+        )}
 
         {/* Formula Bar */}
         <div className="flex items-center gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">

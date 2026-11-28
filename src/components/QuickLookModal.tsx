@@ -1,51 +1,103 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import JSZip from 'jszip';
+import mammoth from 'mammoth';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import initSqlJs from 'sql.js';
+import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
+import * as XLSX from 'xlsx';
 import {
   ChevronLeft,
   ChevronRight,
+  Download,
   ExternalLink,
   FileCode2,
-  FileText,
-  Film,
-  Image as ImageIcon,
   Loader2,
-  Music,
   X,
 } from 'lucide-react';
+import {
+  readEntryAsArrayBuffer,
+  readEntryFile,
+  readEntryTextSlice,
+} from '../services/fileSystem';
 import type { LocalEntry } from '../types/files';
-import { readEntryFile } from '../services/fileSystem';
-import { formatBytes, formatDate, getExtension } from '../utils/fileHelpers';
+import { ENCODING_LABELS } from '../utils/encoding';
+import {
+  formatBytes,
+  formatDate,
+  getCategoryLabel,
+  isAudioExtension,
+  isImageExtension,
+  isVideoExtension,
+  sanitizeDocxHtml,
+} from '../utils/fileHelpers';
+import { resolveRenderableImageBlob } from '../utils/heicHelper';
+import { parseOdtToSafeHtml } from '../utils/odtParser';
+import { parseRtfToSafeHtml } from '../utils/rtfParser';
+import { FileTypeIcon } from './FileTypeIcon';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 interface QuickLookModalProps {
   entry: LocalEntry;
   siblings: LocalEntry[];
-  onNavigate: (nextEntry: LocalEntry) => void;
-  onOpenFullEditor: (entry: LocalEntry) => void;
   onClose: () => void;
+  onNavigate: (entry: LocalEntry) => void;
+  onOpenEditor: (entry: LocalEntry) => void;
+  onDownload: (entry: LocalEntry) => void;
 }
 
-const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif']);
-const VIDEO_EXTS = new Set(['mp4', 'webm', 'ogg', 'ogv', 'mov', 'm4v']);
-const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus']);
-const TEXT_EXTS = new Set([
-  'txt', 'md', 'markdown', 'json', 'ts', 'tsx', 'js', 'jsx', 'css', 'html', 'htm',
-  'xml', 'yml', 'yaml', 'csv', 'sql', 'py', 'sh', 'env', 'ini', 'log', 'toml', 'srt', 'vtt',
-]);
+type QuickLookPreviewState =
+  | { kind: 'loading' }
+  | { kind: 'error'; message: string }
+  | {
+      kind: 'text';
+      text: string;
+      encodingLabel: string;
+      truncated: boolean;
+    }
+  | { kind: 'image'; url: string; convertedFromHeic: boolean }
+  | { kind: 'audio'; url: string }
+  | { kind: 'video'; url: string }
+  | { kind: 'pdf'; pageCount: number; width: number; height: number }
+  | { kind: 'html'; html: string; subtitle: string }
+  | {
+      kind: 'sheet';
+      sheetNames: string[];
+      rows: string[][];
+      truncated: boolean;
+    }
+  | {
+      kind: 'zip';
+      items: { name: string; size: number; dir: boolean }[];
+      totalCount: number;
+    }
+  | {
+      kind: 'sqlite';
+      tables: { name: string; rowCount: number }[];
+    }
+  | { kind: 'metadata-only' };
 
 export function QuickLookModal({
   entry,
   siblings,
-  onNavigate,
-  onOpenFullEditor,
   onClose,
+  onNavigate,
+  onOpenEditor,
+  onDownload,
 }: QuickLookModalProps) {
-  const [loading, setLoading] = useState(true);
-  const [mediaUrl, setMediaUrl] = useState<string | null>(null);
-  const [textSnippet, setTextSnippet] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [preview, setPreview] = useState<QuickLookPreviewState>({ kind: 'loading' });
+  const pdfCanvasRef = useRef<HTMLCanvasElement>(null);
+  const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
 
-  const ext = getExtension(entry.name);
-  const fileSiblings = siblings.filter((s) => s.kind === 'file');
-  const currentIdx = fileSiblings.findIndex((s) => s.path === entry.path);
+  const fileSiblings = useMemo(
+    () => siblings.filter((s) => s.kind === 'file'),
+    [siblings]
+  );
+  const currentIdx = useMemo(
+    () => fileSiblings.findIndex((s) => s.path === entry.path),
+    [entry.path, fileSiblings]
+  );
   const prevEntry = currentIdx > 0 ? fileSiblings[currentIdx - 1] : null;
   const nextEntry =
     currentIdx >= 0 && currentIdx < fileSiblings.length - 1
@@ -53,240 +105,566 @@ export function QuickLookModal({
       : null;
 
   useEffect(() => {
-    let active = true;
-    let createdUrl: string | null = null;
-
-    setLoading(true);
-    setMediaUrl(null);
-    setTextSnippet(null);
-    setErrorMsg(null);
-
-    const load = async () => {
-      try {
-        const file = await readEntryFile(entry);
-
-        if (IMAGE_EXTS.has(ext) || VIDEO_EXTS.has(ext) || AUDIO_EXTS.has(ext) || ext === 'pdf') {
-          createdUrl = URL.createObjectURL(file);
-          if (active) setMediaUrl(createdUrl);
-        } else if (TEXT_EXTS.has(ext) || file.type.startsWith('text/')) {
-          const slice = file.slice(0, 120_000);
-          const text = await slice.text();
-          if (active) {
-            setTextSnippet(
-              file.size > 120_000
-                ? `${text}\n\n… (prévia limitada aos primeiros 120 KB — pressione Enter para abrir completo)`
-                : text
-            );
-          }
-        }
-      } catch (err) {
-        if (active) {
-          setErrorMsg(
-            err instanceof Error ? err.message : 'Não foi possível carregar a prévia.'
-          );
-        }
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-
-    void load();
-
-    return () => {
-      active = false;
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
-    };
-  }, [entry, ext]);
-
-  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
       if (e.key === 'Escape' || e.key === ' ') {
         e.preventDefault();
-        e.stopPropagation();
         onClose();
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        e.stopPropagation();
-        onOpenFullEditor(entry);
-      } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowUp') && prevEntry) {
+        onOpenEditor(entry);
+      } else if (e.key === 'ArrowLeft' && prevEntry) {
         e.preventDefault();
         onNavigate(prevEntry);
-      } else if ((e.key === 'ArrowRight' || e.key === 'ArrowDown') && nextEntry) {
+      } else if (e.key === 'ArrowRight' && nextEntry) {
         e.preventDefault();
         onNavigate(nextEntry);
       }
     };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [entry, nextEntry, onClose, onNavigate, onOpenFullEditor, prevEntry]);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [entry, nextEntry, onClose, onNavigate, onOpenEditor, prevEntry]);
 
-  const isImg = IMAGE_EXTS.has(ext);
-  const isVid = VIDEO_EXTS.has(ext);
-  const isAud = AUDIO_EXTS.has(ext);
-  const isPdf = ext === 'pdf';
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl: string | null = null;
+
+    async function loadQuickPreview() {
+      setPreview({ kind: 'loading' });
+      try {
+        const ext = entry.extension.toLowerCase();
+
+        // 1. Text / Code / Logs: read only first 64 KB with encoding auto-detection
+        if (entry.editorKind === 'text') {
+          const slice = await readEntryTextSlice(entry, 64 * 1024);
+          if (cancelled) return;
+          setPreview({
+            kind: 'text',
+            text: slice.text,
+            encodingLabel: ENCODING_LABELS[slice.encoding],
+            truncated: slice.truncated,
+          });
+          return;
+        }
+
+        // 2. Media (Images + HEIC, Audio, Video)
+        if (entry.editorKind === 'media') {
+          if (isImageExtension(ext) || entry.mimeType.startsWith('image/')) {
+            const { blob, convertedFromHeic } =
+              await resolveRenderableImageBlob(entry);
+            if (cancelled) return;
+            objectUrl = URL.createObjectURL(blob);
+            setPreview({
+              kind: 'image',
+              url: objectUrl,
+              convertedFromHeic,
+            });
+            return;
+          }
+          const file = await readEntryFile(entry);
+          if (cancelled) return;
+          objectUrl = URL.createObjectURL(file);
+          if (isAudioExtension(ext) || entry.mimeType.startsWith('audio/')) {
+            setPreview({ kind: 'audio', url: objectUrl });
+            return;
+          }
+          if (isVideoExtension(ext) || entry.mimeType.startsWith('video/')) {
+            setPreview({ kind: 'video', url: objectUrl });
+            return;
+          }
+        }
+
+        // 3. PDF: stream via object URL and render page 1 only
+        if (entry.editorKind === 'pdf') {
+          const file = await readEntryFile(entry);
+          if (cancelled) return;
+          objectUrl = URL.createObjectURL(file);
+          const task = pdfjsLib.getDocument({
+            url: objectUrl,
+            rangeChunkSize: 65536,
+          });
+          const pdfDoc = await task.promise;
+          if (cancelled) {
+            await pdfDoc.cleanup();
+            return;
+          }
+          pdfDocRef.current = pdfDoc;
+          const page1 = await pdfDoc.getPage(1);
+          const viewport = page1.getViewport({ scale: 1.35 });
+          setPreview({
+            kind: 'pdf',
+            pageCount: pdfDoc.numPages,
+            width: viewport.width,
+            height: viewport.height,
+          });
+          window.requestAnimationFrame(async () => {
+            const canvas = pdfCanvasRef.current;
+            if (!canvas || cancelled) return;
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            canvas.width = Math.floor(viewport.width * dpr);
+            canvas.height = Math.floor(viewport.height * dpr);
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return;
+            await page1.render({
+              canvasContext: ctx,
+              canvas,
+              viewport,
+              transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+            }).promise;
+          });
+          return;
+        }
+
+        // 4. Word .docx quick preview
+        if (entry.editorKind === 'docx') {
+          const buf = await readEntryAsArrayBuffer(entry);
+          const res = await mammoth.convertToHtml({ arrayBuffer: buf });
+          if (cancelled) return;
+          setPreview({
+            kind: 'html',
+            html: sanitizeDocxHtml(res.value || '<p>Documento vazio.</p>'),
+            subtitle: 'Prévia rápida de documento Word (.docx)',
+          });
+          return;
+        }
+
+        // 5. RTF / ODT quick preview
+        if (entry.editorKind === 'rich-read') {
+          if (ext === 'odt') {
+            const buf = await readEntryAsArrayBuffer(entry);
+            const res = await parseOdtToSafeHtml(buf);
+            if (cancelled) return;
+            setPreview({
+              kind: 'html',
+              html: res.html,
+              subtitle: 'Documento OpenDocument (.odt)',
+            });
+          } else {
+            const slice = await readEntryTextSlice(entry, 256 * 1024, 'windows-1252');
+            const res = parseRtfToSafeHtml(slice.text);
+            if (cancelled) return;
+            setPreview({
+              kind: 'html',
+              html: res.html,
+              subtitle: 'Documento RTF',
+            });
+          }
+          return;
+        }
+
+        // 6. Spreadsheets / CSV: preview first 30 rows
+        if (entry.editorKind === 'spreadsheet') {
+          if (ext === 'csv') {
+            const slice = await readEntryTextSlice(entry, 128 * 1024);
+            if (cancelled) return;
+            const lines = slice.text.split(/\r?\n/).filter(Boolean).slice(0, 30);
+            const sep =
+              (lines[0]?.match(/;/g)?.length ?? 0) >
+              (lines[0]?.match(/,/g)?.length ?? 0)
+                ? ';'
+                : ',';
+            const rows = lines.map((l) => l.split(sep).slice(0, 12));
+            setPreview({
+              kind: 'sheet',
+              sheetNames: ['CSV'],
+              rows,
+              truncated: slice.truncated || lines.length >= 30,
+            });
+            return;
+          }
+          const buf = await readEntryAsArrayBuffer(entry);
+          if (cancelled) return;
+          const wb = XLSX.read(buf, { type: 'array', sheetRows: 30 });
+          const first = wb.SheetNames[0];
+          const rawRows = first
+            ? XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[first], {
+                header: 1,
+                defval: '',
+              })
+            : [];
+          setPreview({
+            kind: 'sheet',
+            sheetNames: wb.SheetNames,
+            rows: rawRows.slice(0, 30).map((r) =>
+              Array.isArray(r) ? r.slice(0, 12).map((v) => String(v ?? '')) : []
+            ),
+            truncated: rawRows.length >= 30,
+          });
+          return;
+        }
+
+        // 7. ZIP contents preview
+        if (entry.editorKind === 'zip') {
+          const buf = await readEntryAsArrayBuffer(entry);
+          const zip = await JSZip.loadAsync(buf);
+          if (cancelled) return;
+          const all = Object.values(zip.files);
+          setPreview({
+            kind: 'zip',
+            totalCount: all.length,
+            items: all.slice(0, 40).map((f) => ({
+              name: f.name,
+              size: (f as unknown as { _data?: { uncompressedSize?: number } })._data
+                ?.uncompressedSize ?? 0,
+              dir: f.dir,
+            })),
+          });
+          return;
+        }
+
+        // 8. SQLite schema summary
+        if (entry.editorKind === 'sqlite') {
+          const [SQL, buf] = await Promise.all([
+            initSqlJs({ locateFile: () => sqlWasmUrl }),
+            readEntryAsArrayBuffer(entry),
+          ]);
+          if (cancelled) return;
+          const db = new SQL.Database(new Uint8Array(buf));
+          const tables: { name: string; rowCount: number }[] = [];
+          try {
+            const res = db.exec(
+              `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name;`
+            );
+            for (const row of res[0]?.values ?? []) {
+              const tName = String(row[0] ?? '');
+              let count = 0;
+              try {
+                const cRes = db.exec(
+                  `SELECT COUNT(*) FROM "${tName.replace(/"/g, '""')}";`
+                );
+                count = Number(cRes[0]?.values[0]?.[0] ?? 0);
+              } catch {
+                count = 0;
+              }
+              tables.push({ name: tName, rowCount: count });
+            }
+          } finally {
+            db.close();
+          }
+          setPreview({ kind: 'sqlite', tables });
+          return;
+        }
+
+        setPreview({ kind: 'metadata-only' });
+      } catch (err) {
+        if (!cancelled) {
+          setPreview({
+            kind: 'error',
+            message:
+              err instanceof Error
+                ? err.message
+                : 'Não foi possível gerar pré-visualização rápida.',
+          });
+        }
+      }
+    }
+
+    void loadQuickPreview();
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+      if (pdfDocRef.current) {
+        void pdfDocRef.current.cleanup().catch(() => {});
+        pdfDocRef.current = null;
+      }
+    };
+  }, [entry]);
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4"
-      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4 sm:p-8"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       role="dialog"
       aria-modal="true"
       aria-label={`Quick Look: ${entry.name}`}
     >
-      <div
-        className="w-full max-w-4xl max-h-[88vh] rounded-2xl border border-slate-200/80 dark:border-slate-700/80 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden flex flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Top Bar */}
-        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70">
+      <div className="w-full max-w-4xl max-h-[88vh] flex flex-col rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+        {/* Header */}
+        <header className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            {isImg ? (
-              <ImageIcon className="w-4 h-4 text-blue-500 shrink-0" />
-            ) : isVid ? (
-              <Film className="w-4 h-4 text-violet-500 shrink-0" />
-            ) : isAud ? (
-              <Music className="w-4 h-4 text-rose-500 shrink-0" />
-            ) : textSnippet !== null ? (
-              <FileCode2 className="w-4 h-4 text-emerald-500 shrink-0" />
-            ) : (
-              <FileText className="w-4 h-4 text-slate-500 shrink-0" />
-            )}
+            <FileTypeIcon
+              category={entry.category}
+              extension={entry.extension}
+              className="w-5 h-5"
+            />
             <div className="min-w-0">
-              <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {entry.name}
-              </div>
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {getCategoryLabel(entry.category, entry.extension)} ·{' '}
                 {formatBytes(entry.size)} · {formatDate(entry.lastModified)}
-                {fileSiblings.length > 1 && currentIdx >= 0
-                  ? ` · ${currentIdx + 1} de ${fileSiblings.length}`
-                  : ''}
-              </div>
+              </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {prevEntry && (
-              <button
-                type="button"
-                onClick={() => onNavigate(prevEntry)}
-                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                title="Arquivo anterior (← / ↑)"
-              >
-                <ChevronLeft className="w-4 h-4" />
-              </button>
-            )}
-            {nextEntry && (
-              <button
-                type="button"
-                onClick={() => onNavigate(nextEntry)}
-                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                title="Próximo arquivo (→ / ↓)"
-              >
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            )}
             <button
               type="button"
-              onClick={() => onOpenFullEditor(entry)}
-              className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-              title="Abrir no editor completo (Enter)"
+              disabled={!prevEntry}
+              onClick={() => prevEntry && onNavigate(prevEntry)}
+              className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+              title="Anterior (Seta esquerda)"
+              aria-label="Arquivo anterior"
             >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>Abrir completo</span>
+              <ChevronLeft className="w-4 h-4" />
             </button>
             <button
               type="button"
+              disabled={!nextEntry}
+              onClick={() => nextEntry && onNavigate(nextEntry)}
+              className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35"
+              title="Próximo (Seta direita)"
+              aria-label="Próximo arquivo"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onDownload(entry)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Baixar
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenEditor(entry)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-700 text-white"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Abrir no Editor
+            </button>
+
+            <button
+              type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-              title="Fechar (Espaço / Esc)"
+              className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              title="Fechar (Espaço ou Esc)"
+              aria-label="Fechar pré-visualização"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
-        </div>
+        </header>
 
-        {/* Preview Stage */}
-        <div className="flex-1 min-h-[340px] max-h-[72vh] overflow-auto flex items-center justify-center bg-slate-100/70 dark:bg-slate-950/90 p-4">
-          {loading ? (
-            <div className="flex items-center gap-2 text-xs text-slate-500">
-              <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
-              <span>Carregando Quick Look...</span>
+        {/* Preview Body */}
+        <div className="flex-1 overflow-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 flex items-center justify-center min-h-[320px]">
+          {preview.kind === 'loading' && (
+            <div className="flex flex-col items-center gap-2 text-slate-500">
+              <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
+              <span className="text-xs">Carregando prévia instantânea...</span>
             </div>
-          ) : errorMsg ? (
-            <div className="text-center space-y-2 max-w-md">
-              <p className="text-sm text-red-600 dark:text-red-400 font-medium">{errorMsg}</p>
-              <button
-                type="button"
-                onClick={() => onOpenFullEditor(entry)}
-                className="px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold"
-              >
-                Abrir no editor completo
-              </button>
-            </div>
-          ) : isImg && mediaUrl ? (
-            <img
-              src={mediaUrl}
-              alt={entry.name}
-              className="max-w-full max-h-[66vh] object-contain rounded-lg shadow-md"
-            />
-          ) : isVid && mediaUrl ? (
-            <video
-              src={mediaUrl}
-              controls
-              autoPlay
-              className="max-w-full max-h-[66vh] rounded-lg shadow-lg bg-black"
-            />
-          ) : isAud && mediaUrl ? (
-            <div className="w-full max-w-md p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg text-center space-y-4">
-              <div className="w-16 h-16 mx-auto rounded-2xl bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-center justify-center">
-                <Music className="w-8 h-8" />
-              </div>
-              <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                {entry.name}
-              </div>
-              <audio src={mediaUrl} controls autoPlay className="w-full" />
-            </div>
-          ) : isPdf && mediaUrl ? (
-            <iframe
-              src={mediaUrl}
-              title={entry.name}
-              className="w-full h-[66vh] rounded-lg border border-slate-200 dark:border-slate-800 bg-white"
-            />
-          ) : textSnippet !== null ? (
-            <pre className="w-full h-full max-h-[66vh] overflow-auto p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words">
-              {textSnippet}
-            </pre>
-          ) : (
-            <div className="text-center space-y-3 p-6 max-w-sm">
-              <div className="w-14 h-14 mx-auto rounded-2xl bg-slate-200/80 dark:bg-slate-800 flex items-center justify-center text-slate-500 font-mono text-sm font-bold uppercase">
-                .{ext || 'bin'}
-              </div>
-              <div className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-                {entry.name}
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Pressione <kbd className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 font-mono text-[10px]">Enter</kbd> para abrir no leitor/editor dedicado (Word, Excel, FLV/FFmpeg.wasm, ZIP, EPUB).
+          )}
+
+          {preview.kind === 'error' && (
+            <div className="text-center max-w-md space-y-2">
+              <p className="text-sm font-medium text-red-600 dark:text-red-400">
+                {preview.message}
               </p>
               <button
                 type="button"
-                onClick={() => onOpenFullEditor(entry)}
-                className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
+                onClick={() => onOpenEditor(entry)}
+                className="px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 text-white"
               >
                 Abrir no editor completo
               </button>
             </div>
           )}
+
+          {preview.kind === 'text' && (
+            <div className="w-full h-full flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden self-stretch">
+              <div className="px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between">
+                <span>Codificação: {preview.encodingLabel}</span>
+                {preview.truncated && (
+                  <span>Exibindo primeiros 64 KB para leitura instantânea</span>
+                )}
+              </div>
+              <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words leading-relaxed">
+                {preview.text || '(Arquivo vazio)'}
+              </pre>
+            </div>
+          )}
+
+          {preview.kind === 'image' && (
+            <div className="flex flex-col items-center gap-2 max-h-full">
+              <img
+                src={preview.url}
+                alt={entry.name}
+                className="max-w-full max-h-[68vh] object-contain rounded-lg shadow-sm"
+              />
+              {preview.convertedFromHeic && (
+                <p className="text-[11px] text-slate-500">
+                  Convertida localmente de HEIC para pré-visualização
+                </p>
+              )}
+            </div>
+          )}
+
+          {preview.kind === 'audio' && (
+            <div className="w-full max-w-md p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 text-center">
+              <FileTypeIcon
+                category={entry.category}
+                extension={entry.extension}
+                className="w-12 h-12 mx-auto"
+              />
+              <p className="text-sm font-medium text-slate-800 dark:text-slate-100 truncate">
+                {entry.name}
+              </p>
+              <audio src={preview.url} controls autoPlay className="w-full" />
+            </div>
+          )}
+
+          {preview.kind === 'video' && (
+            <video
+              src={preview.url}
+              controls
+              autoPlay
+              className="max-w-full max-h-[68vh] rounded-lg bg-black shadow-md"
+            />
+          )}
+
+          {preview.kind === 'pdf' && (
+            <div className="flex flex-col items-center gap-2">
+              <canvas
+                ref={pdfCanvasRef}
+                style={{
+                  width: Math.min(preview.width, 720),
+                  height: 'auto',
+                }}
+                className="rounded shadow-md bg-white border border-slate-200 dark:border-slate-800"
+              />
+              <p className="text-xs text-slate-500 tabular-nums">
+                Página 1 de {preview.pageCount} · Pressione Enter para abrir no leitor completo
+              </p>
+            </div>
+          )}
+
+          {preview.kind === 'html' && (
+            <div className="w-full self-stretch flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+              <div className="px-4 py-2 border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                {preview.subtitle}
+              </div>
+              <div
+                className="flex-1 overflow-auto p-6 prose prose-sm dark:prose-invert max-w-none"
+                dangerouslySetInnerHTML={{ __html: preview.html }}
+              />
+            </div>
+          )}
+
+          {preview.kind === 'sheet' && (
+            <div className="w-full self-stretch flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+              <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 flex items-center justify-between">
+                <span>Abas: {preview.sheetNames.join(', ')}</span>
+                {preview.truncated && <span>Primeiras 30 linhas</span>}
+              </div>
+              <div className="flex-1 overflow-auto">
+                <table className="w-full border-collapse text-xs">
+                  <tbody>
+                    {preview.rows.map((r, rIdx) => (
+                      <tr
+                        key={rIdx}
+                        className={
+                          rIdx === 0
+                            ? 'bg-slate-100 dark:bg-slate-800 font-semibold'
+                            : 'border-t border-slate-200 dark:border-slate-800'
+                        }
+                      >
+                        {r.map((cell, cIdx) => (
+                          <td
+                            key={cIdx}
+                            className="px-2.5 py-1.5 border-r border-slate-200 dark:border-slate-800 max-w-[180px] truncate text-slate-800 dark:text-slate-200"
+                          >
+                            {cell}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {preview.kind === 'zip' && (
+            <div className="w-full self-stretch flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+              <div className="px-4 py-2 border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                {preview.totalCount} item(ns) no arquivo ZIP
+              </div>
+              <div className="flex-1 overflow-auto divide-y divide-slate-100 dark:divide-slate-800">
+                {preview.items.map((item) => (
+                  <div
+                    key={item.name}
+                    className="flex items-center justify-between px-4 py-2 text-xs"
+                  >
+                    <span className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                      {item.name}
+                    </span>
+                    <span className="text-slate-400 tabular-nums shrink-0 ml-4">
+                      {item.dir ? 'Pasta' : formatBytes(item.size)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {preview.kind === 'sqlite' && (
+            <div className="w-full max-w-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200">
+                Banco SQLite · {preview.tables.length} tabela(s)
+              </div>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {preview.tables.map((t) => (
+                  <div
+                    key={t.name}
+                    className="flex items-center justify-between px-4 py-2 text-xs"
+                  >
+                    <span className="font-mono text-slate-800 dark:text-slate-200">
+                      {t.name}
+                    </span>
+                    <span className="text-slate-500 tabular-nums">
+                      {t.rowCount} registro(s)
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {preview.kind === 'metadata-only' && (
+            <div className="text-center space-y-2 max-w-sm">
+              <FileCode2 className="w-10 h-10 text-slate-400 mx-auto" />
+              <p className="text-sm font-medium text-slate-800 dark:text-slate-100">
+                Prévia rápida indisponível para este formato
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Tamanho: {formatBytes(entry.size)} · Modificado em{' '}
+                {formatDate(entry.lastModified)}
+              </p>
+            </div>
+          )}
         </div>
 
-        {/* Hint Footer */}
-        <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-          <span>Quick Look instantâneo</span>
-          <span>
-            <kbd className="px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-800 font-mono text-[10px]">←/→</kbd> navegar ·{' '}
-            <kbd className="px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-800 font-mono text-[10px]">Enter</kbd> editar ·{' '}
-            <kbd className="px-1 py-0.5 rounded bg-slate-200 dark:bg-slate-800 font-mono text-[10px]">Espaço</kbd> fechar
-          </span>
-        </div>
+        {/* Footer keyboard hint */}
+        <footer className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between">
+          <span>Espaço / Esc para fechar · Setas para navegar · Enter para abrir</span>
+          {fileSiblings.length > 0 && currentIdx >= 0 && (
+            <span className="tabular-nums">
+              {currentIdx + 1} de {fileSiblings.length}
+            </span>
+          )}
+        </footer>
       </div>
     </div>
   );

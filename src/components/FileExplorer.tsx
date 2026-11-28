@@ -31,6 +31,7 @@ import {
   ExternalLink,
   Eye,
   FileCode2,
+  FileImage,
   FilePlus2,
   FileSpreadsheet,
   FileStack,
@@ -49,6 +50,7 @@ import {
   HardDrive,
   History,
   ImageDown,
+  Info,
   Layers,
   LayoutDashboard,
   LayoutGrid,
@@ -76,9 +78,11 @@ import {
   Rows3,
   ScanText,
   Scissors,
+  Search,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Star,
   Tag,
   TextCursorInput,
@@ -115,6 +119,7 @@ import type {
   SortDirection,
   SortField,
   TrashItemMeta,
+  UiProfileMode,
   ViewMode,
   WorkspaceRecord,
 } from '../types/files';
@@ -241,6 +246,8 @@ export interface FileExplorerProps {
   onOpenFolderInNewTab?: () => void;
   onOpenWorkspaceInNewTab?: (workspace: WorkspaceRecord) => void;
   onCloseTab?: (tabId: string) => void;
+  onCloseOtherTabs?: (tabId: string) => void;
+  onCloseTabsToRight?: (tabId: string) => void;
   onTogglePinTab?: (tabId: string) => void;
   onReorderTabs?: (
     draggedTabId: string,
@@ -283,11 +290,14 @@ export interface FileExplorerProps {
   // Server conversion / optimization & batch PDF/Image tools
   serverCaps?: ServerCapabilities | null;
   canMergePdfs?: boolean;
+  canBatchImagesToPdf?: boolean;
   canBatchProcessImages?: boolean;
   canBatchProcessVideos?: boolean;
   onBatchMergePdfs?: () => void;
+  onBatchImagesToPdf?: () => void;
   onOpenBatchImageModal?: () => void;
   onOpenBatchVideoModal?: () => void;
+  onSwitchToContentSearch?: () => void;
   onQuickLookEntry?: (entry: LocalEntry) => void;
   onConvertEntry?: (entry: LocalEntry, targetExt: string) => void;
   onOptimizeEntry?: (entry: LocalEntry) => void;
@@ -320,6 +330,7 @@ export interface FileExplorerProps {
   onBatchCutSelected?: () => void;
   onMoveAllCurrentEntries?: () => void;
   onSelectFilesOnly?: () => void;
+  uiProfile?: UiProfileMode;
 }
 
 const FILTER_TITLES: Record<FilterCategory, string> = {
@@ -360,6 +371,7 @@ interface SharedVirtualRowData {
   isCopyDrag: boolean;
   canMutate: boolean;
   isGlobalQuery: boolean;
+  searchQuery: string;
   searchMode: SearchMode;
   contentHitMap: Map<string, ContentSearchHit>;
   openMenuPath: string | null;
@@ -449,6 +461,7 @@ function VirtualizedListRow({
   isCopyDrag,
   canMutate,
   isGlobalQuery,
+  searchQuery,
   searchMode,
   contentHitMap,
   openMenuPath,
@@ -519,6 +532,7 @@ function VirtualizedListRow({
           entryMeta={annotationsMap[entry.path]}
           tagById={tagById}
           contentHit={contentHit}
+          searchQuery={searchQuery}
           onItemClick={onItemClick}
           onContextMenu={onContextMenu}
           onOpenEntry={onOpenEntry}
@@ -557,6 +571,7 @@ function VirtualizedGridRow({
   isCopyDrag,
   canMutate,
   isGlobalQuery,
+  searchQuery,
   searchMode,
   contentHitMap,
   openMenuPath,
@@ -706,6 +721,7 @@ function VirtualizedGridRow({
                 entryMeta={annotationsMap[file.path]}
                 tagById={tagById}
                 contentHit={contentHit}
+                searchQuery={searchQuery}
                 onItemClick={onItemClick}
                 onContextMenu={onContextMenu}
                 onOpenEntry={onOpenEntry}
@@ -836,6 +852,8 @@ export const FileExplorer = memo(function FileExplorer({
   onOpenFolderInNewTab,
   onOpenWorkspaceInNewTab,
   onCloseTab,
+  onCloseOtherTabs,
+  onCloseTabsToRight,
   onTogglePinTab,
   onReorderTabs,
   onPinFolderToTab,
@@ -866,11 +884,14 @@ export const FileExplorer = memo(function FileExplorer({
   onSaveSmartFolder,
   serverCaps = null,
   canMergePdfs = false,
+  canBatchImagesToPdf = false,
   canBatchProcessImages = false,
   canBatchProcessVideos = false,
   onBatchMergePdfs,
+  onBatchImagesToPdf,
   onOpenBatchImageModal,
   onOpenBatchVideoModal,
+  onSwitchToContentSearch,
   onQuickLookEntry,
   onConvertEntry,
   onOptimizeEntry,
@@ -903,6 +924,7 @@ export const FileExplorer = memo(function FileExplorer({
   onBatchCutSelected,
   onMoveAllCurrentEntries,
   onSelectFilesOnly,
+  uiProfile = 'studio',
 }: FileExplorerProps) {
   const [floatingMenu, setFloatingMenu] = useState<ContextMenuState | null>(
     null
@@ -923,6 +945,11 @@ export const FileExplorer = memo(function FileExplorer({
   const [tabReorderTarget, setTabReorderTarget] = useState<{
     tabId: string;
     position: 'before' | 'after';
+  } | null>(null);
+  const [tabCtxMenu, setTabCtxMenu] = useState<{
+    tab: ExplorerTab;
+    x: number;
+    y: number;
   } | null>(null);
   const [pinnedToolIds, setPinnedToolIds] = useState<string[]>(() => {
     try {
@@ -1025,6 +1052,20 @@ export const FileExplorer = memo(function FileExplorer({
       window.removeEventListener('keydown', handleEsc);
     };
   }, [historyMenuOpen, osSyncMenuOpen, sessionsMenuOpen, toolsMenuOpen]);
+
+  useEffect(() => {
+    if (!tabCtxMenu) return;
+    const close = () => setTabCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTabCtxMenu(null);
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [tabCtxMenu]);
   void availableDirectoryPaths;
 
   useEffect(() => {
@@ -1779,6 +1820,7 @@ export const FileExplorer = memo(function FileExplorer({
       isCopyDrag,
       canMutate,
       isGlobalQuery,
+      searchQuery,
       searchMode,
       contentHitMap,
       openMenuPath:
@@ -1824,6 +1866,7 @@ export const FileExplorer = memo(function FileExplorer({
       onToggleFavorite,
       onToggleSelectEntry,
       searchMode,
+      searchQuery,
       selectedPaths,
       tagById,
       transferringPath,
@@ -2197,6 +2240,11 @@ export const FileExplorer = memo(function FileExplorer({
                     aria-selected={isActive}
                     draggable={Boolean(onReorderTabs) && tabs.length > 1}
                     onClick={() => onSelectTab?.(tab.id)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setTabCtxMenu({ tab, x: e.clientX, y: e.clientY });
+                    }}
                     onDragStart={(e) => {
                       if (!onReorderTabs || tabs.length <= 1) {
                         e.preventDefault();
@@ -2449,6 +2497,105 @@ export const FileExplorer = memo(function FileExplorer({
                   <Plus className="w-3.5 h-3.5" />
                 </button>
               )}
+
+              {tabCtxMenu && (() => {
+                const targetTab = tabCtxMenu.tab;
+                const targetIdx = tabs.findIndex((t) => t.id === targetTab.id);
+                const hasClosableOthers = tabs.some(
+                  (t) => t.id !== targetTab.id && !t.pinned
+                );
+                const hasClosableRight =
+                  targetIdx >= 0 &&
+                  tabs.slice(targetIdx + 1).some((t) => !t.pinned);
+                return (
+                  <div
+                    onMouseDown={(e) => e.stopPropagation()}
+                    style={{
+                      left: Math.min(tabCtxMenu.x, Math.max(12, window.innerWidth - 224)),
+                      top: Math.min(tabCtxMenu.y, Math.max(12, window.innerHeight - 210)),
+                    }}
+                    className="fixed z-50 w-52 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl py-1 text-xs"
+                    role="menu"
+                  >
+                    <div className="px-3 py-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500 truncate border-b border-slate-100 dark:border-slate-800 mb-0.5">
+                      {targetTab.title}
+                    </div>
+                    {onTogglePinTab && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTabCtxMenu(null);
+                          onTogglePinTab(targetTab.id);
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        {targetTab.pinned ? (
+                          <PinOff className="w-3.5 h-3.5 text-amber-500" />
+                        ) : (
+                          <Pin className="w-3.5 h-3.5 text-amber-500" />
+                        )}
+                        <span>{targetTab.pinned ? 'Desafixar aba' : 'Fixar aba'}</span>
+                      </button>
+                    )}
+                    {onAddTab && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTabCtxMenu(null);
+                          onAddTab(targetTab.path);
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <CopyPlus className="w-3.5 h-3.5 text-blue-500" />
+                        <span>Duplicar aba</span>
+                      </button>
+                    )}
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                    {onCloseTab && (
+                      <button
+                        type="button"
+                        disabled={Boolean(targetTab.pinned) || tabs.length <= 1}
+                        onClick={() => {
+                          setTabCtxMenu(null);
+                          onCloseTab(targetTab.id);
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <X className="w-3.5 h-3.5 text-slate-400" />
+                        <span>Fechar esta aba</span>
+                      </button>
+                    )}
+                    {onCloseOtherTabs && (
+                      <button
+                        type="button"
+                        disabled={!hasClosableOthers}
+                        onClick={() => {
+                          setTabCtxMenu(null);
+                          onCloseOtherTabs(targetTab.id);
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <X className="w-3.5 h-3.5 text-slate-400" />
+                        <span>Fechar outras abas</span>
+                      </button>
+                    )}
+                    {onCloseTabsToRight && (
+                      <button
+                        type="button"
+                        disabled={!hasClosableRight}
+                        onClick={() => {
+                          setTabCtxMenu(null);
+                          onCloseTabsToRight(targetTab.id);
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                        <span>Fechar abas à direita</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
 
               {onOpenFolderInNewTab && (
                 <button
@@ -3068,8 +3215,13 @@ export const FileExplorer = memo(function FileExplorer({
         {/* Right: Pinned Tools + Compact "Ferramentas & Estúdios" Dropdown + Filters + Sort + View & Details controls */}
         <div className="flex items-center gap-1.5 shrink-0">
           {(() => {
+            type ToolCategory =
+              | 'Organização & Disco'
+              | 'Documentos & OCR'
+              | 'Estúdios & Visual';
             const availableTools: {
               id: string;
+              category: ToolCategory;
               label: string;
               desc: string;
               icon: React.ReactNode;
@@ -3080,13 +3232,14 @@ export const FileExplorer = memo(function FileExplorer({
               canMutate &&
               activeSection === 'drive' &&
               !isGlobalQuery &&
-              files.length > 0 &&
+              entries.length > 0 &&
               onOpenFolderOrganizer
             ) {
               availableTools.push({
                 id: 'organizer',
-                label: 'Arrumar pasta',
-                desc: 'Organizar arquivos automaticamente em subpastas',
+                category: 'Organização & Disco',
+                label: 'Organizar arquivos',
+                desc: 'Criar pastas por tipo/extensão e mover automaticamente',
                 icon: (
                   <FolderTree className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
                 ),
@@ -3094,6 +3247,7 @@ export const FileExplorer = memo(function FileExplorer({
               });
             }
             if (
+              uiProfile !== 'essential' &&
               canMutate &&
               activeSection === 'drive' &&
               !isGlobalQuery &&
@@ -3101,6 +3255,7 @@ export const FileExplorer = memo(function FileExplorer({
             ) {
               availableTools.push({
                 id: 'sync',
+                category: 'Organização & Disco',
                 label: 'Sync & Backup',
                 desc: 'Espelhamento incremental entre pastas locais',
                 icon: (
@@ -3109,19 +3264,16 @@ export const FileExplorer = memo(function FileExplorer({
                 onClick: onOpenFolderSync,
               });
             }
-            if (
-              activeSection !== 'trash' &&
-              files.length > 0 &&
-              onOpenBatchFindReplace
-            ) {
+            if (activeSection !== 'trash' && rootName && onOpenDiskTreemap) {
               availableTools.push({
-                id: 'replace',
-                label: 'Substituir em lote',
-                desc: 'Busca e substituição em lote (Regex)',
+                id: 'treemap',
+                category: 'Organização & Disco',
+                label: 'Mapa de Espaço (Treemap)',
+                desc: 'Mapeador visual interativo por tamanho em disco',
                 icon: (
-                  <Replace className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <PieChart className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
                 ),
-                onClick: onOpenBatchFindReplace,
+                onClick: onOpenDiskTreemap,
               });
             }
             if (
@@ -3131,6 +3283,7 @@ export const FileExplorer = memo(function FileExplorer({
             ) {
               availableTools.push({
                 id: 'sha256',
+                category: 'Organização & Disco',
                 label: 'Auditoria SHA-256',
                 desc: 'Gerar ou conferir manifesto de integridade',
                 icon: (
@@ -3139,26 +3292,44 @@ export const FileExplorer = memo(function FileExplorer({
                 onClick: () => onOpenIntegrityChecker(files),
               });
             }
-            if (activeSection !== 'trash' && rootName && onOpenWhiteboard) {
+            if (
+              activeSection !== 'trash' &&
+              files.length > 0 &&
+              onOpenBatchFindReplace
+            ) {
               availableTools.push({
-                id: 'whiteboard',
-                label: 'Quadro SVG',
-                desc: 'Quadro branco vetorial local (.svg)',
+                id: 'replace',
+                category: 'Documentos & OCR',
+                label: 'Substituir em lote',
+                desc: 'Busca e substituição em lote (Regex)',
                 icon: (
-                  <PenTool className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0" />
+                  <Replace className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                 ),
-                onClick: onOpenWhiteboard,
+                onClick: onOpenBatchFindReplace,
               });
             }
             if (activeSection !== 'trash' && files.length > 0 && onOpenOcr) {
               availableTools.push({
                 id: 'ocr',
+                category: 'Documentos & OCR',
                 label: 'OCR Local',
                 desc: 'Extrair texto de imagens e PDFs escaneados',
                 icon: (
                   <ScanText className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
                 ),
                 onClick: () => onOpenOcr(),
+              });
+            }
+            if (activeSection !== 'trash' && rootName && onOpenWhiteboard) {
+              availableTools.push({
+                id: 'whiteboard',
+                category: 'Estúdios & Visual',
+                label: 'Quadro SVG',
+                desc: 'Quadro branco vetorial local (.svg)',
+                icon: (
+                  <PenTool className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400 shrink-0" />
+                ),
+                onClick: onOpenWhiteboard,
               });
             }
             if (
@@ -3168,6 +3339,7 @@ export const FileExplorer = memo(function FileExplorer({
             ) {
               availableTools.push({
                 id: 'calendar',
+                category: 'Estúdios & Visual',
                 label: 'Calendário & Linha do Tempo',
                 desc: 'Achar arquivos pelo dia em que foram editados',
                 icon: (
@@ -3179,6 +3351,7 @@ export const FileExplorer = memo(function FileExplorer({
             if (activeSection !== 'trash' && rootName && onOpenSpatialBoard) {
               availableTools.push({
                 id: 'spatial',
+                category: 'Estúdios & Visual',
                 label: 'Mesa Visual Infinita',
                 desc: 'Canvas livre de projetos com arquivos reais',
                 icon: (
@@ -3187,26 +3360,49 @@ export const FileExplorer = memo(function FileExplorer({
                 onClick: onOpenSpatialBoard,
               });
             }
-            if (activeSection !== 'trash' && rootName && onOpenDiskTreemap) {
-              availableTools.push({
-                id: 'treemap',
-                label: 'Mapa de Espaço (Treemap)',
-                desc: 'Mapeador visual interativo por tamanho em disco',
-                icon: (
-                  <PieChart className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-                ),
-                onClick: onOpenDiskTreemap,
-              });
+
+            if (uiProfile === 'essential') {
+              const allowedEssential = new Set(['organizer']);
+              for (let i = availableTools.length - 1; i >= 0; i--) {
+                if (!allowedEssential.has(availableTools[i].id)) {
+                  availableTools.splice(i, 1);
+                }
+              }
             }
 
-            if (availableTools.length === 0) return null;
+            const directOrganizerVisible =
+              canMutate &&
+              activeSection === 'drive' &&
+              !isGlobalQuery &&
+              entries.length > 0 &&
+              Boolean(onOpenFolderOrganizer);
 
-            const pinnedTools = availableTools.filter((t) =>
-              pinnedToolIds.includes(t.id)
+            if (availableTools.length === 0 && !directOrganizerVisible) return null;
+
+            const pinnedTools = availableTools.filter(
+              (t) =>
+                pinnedToolIds.includes(t.id) &&
+                !(t.id === 'organizer' && directOrganizerVisible)
             );
+            const categories: ToolCategory[] = [
+              'Organização & Disco',
+              'Documentos & OCR',
+              'Estúdios & Visual',
+            ];
 
             return (
               <>
+                {directOrganizerVisible && onOpenFolderOrganizer && (
+                  <button
+                    type="button"
+                    onClick={onOpenFolderOrganizer}
+                    className="inline-flex h-8 px-2.5 rounded-lg border border-blue-200 dark:border-blue-800/80 bg-blue-50/70 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-900/60 text-xs font-medium items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                    title="Organizar arquivos automaticamente criando pastas por tipo, extensão ou regra"
+                  >
+                    <FolderTree className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden sm:inline">Organizar</span>
+                  </button>
+                )}
                 {pinnedTools.map((tool) => (
                   <button
                     key={tool.id}
@@ -3220,6 +3416,7 @@ export const FileExplorer = memo(function FileExplorer({
                   </button>
                 ))}
 
+                {availableTools.length > 0 && (
                 <div ref={toolsDropdownRef} className="relative shrink-0">
                   <button
                     type="button"
@@ -3237,7 +3434,7 @@ export const FileExplorer = memo(function FileExplorer({
                   </button>
 
                   {toolsMenuOpen && (
-                    <div className="absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
+                    <div className="absolute right-0 top-full mt-1.5 w-76 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
                       <div className="px-3 py-1.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
                         <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                           Ferramentas & Estúdios ({availableTools.length})
@@ -3246,51 +3443,62 @@ export const FileExplorer = memo(function FileExplorer({
                           Fixar na barra
                         </span>
                       </div>
-                      <div className="max-h-80 overflow-y-auto py-1">
-                        {availableTools.map((tool) => {
-                          const isPinned = pinnedToolIds.includes(tool.id);
+                      <div className="max-h-96 overflow-y-auto py-1 space-y-1.5">
+                        {categories.map((cat) => {
+                          const items = availableTools.filter((t) => t.category === cat);
+                          if (items.length === 0) return null;
                           return (
-                            <div
-                              key={tool.id}
-                              className="flex items-center justify-between gap-1 px-2 py-1 hover:bg-slate-50 dark:hover:bg-slate-800/70"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setToolsMenuOpen(false);
-                                  tool.onClick();
-                                }}
-                                className="flex items-center gap-2.5 flex-1 min-w-0 text-left px-1.5 py-1 rounded-lg"
-                              >
-                                {tool.icon}
-                                <div className="min-w-0 flex-1">
-                                  <div className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
-                                    {tool.label}
+                            <div key={cat}>
+                              <div className="px-3 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                                {cat}
+                              </div>
+                              {items.map((tool) => {
+                                const isPinned = pinnedToolIds.includes(tool.id);
+                                return (
+                                  <div
+                                    key={tool.id}
+                                    className="flex items-center justify-between gap-1 px-2 py-0.5 hover:bg-slate-50 dark:hover:bg-slate-800/70"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setToolsMenuOpen(false);
+                                        tool.onClick();
+                                      }}
+                                      className="flex items-center gap-2.5 flex-1 min-w-0 text-left px-1.5 py-1 rounded-lg"
+                                    >
+                                      {tool.icon}
+                                      <div className="min-w-0 flex-1">
+                                        <div className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
+                                          {tool.label}
+                                        </div>
+                                        <div className="text-[10px] text-slate-400 dark:text-slate-500 truncate">
+                                          {tool.desc}
+                                        </div>
+                                      </div>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        togglePinTool(tool.id);
+                                      }}
+                                      className={`p-1.5 rounded-md transition-colors ${
+                                        isPinned
+                                          ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                                          : 'text-slate-300 dark:text-slate-600 hover:text-slate-600 dark:hover:text-slate-300'
+                                      }`}
+                                      title={
+                                        isPinned
+                                          ? 'Desafixar da barra superior'
+                                          : 'Fixar atalho na barra superior'
+                                      }
+                                    >
+                                      <Pin className="w-3.5 h-3.5" />
+                                    </button>
                                   </div>
-                                  <div className="text-[10px] text-slate-400 dark:text-slate-500 truncate">
-                                    {tool.desc}
-                                  </div>
-                                </div>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  togglePinTool(tool.id);
-                                }}
-                                className={`p-1.5 rounded-md transition-colors ${
-                                  isPinned
-                                    ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/40'
-                                    : 'text-slate-300 dark:text-slate-600 hover:text-slate-600 dark:hover:text-slate-300'
-                                }`}
-                                title={
-                                  isPinned
-                                    ? 'Desafixar da barra superior'
-                                    : 'Fixar atalho na barra superior'
-                                }
-                              >
-                                <Pin className="w-3.5 h-3.5" />
-                              </button>
+                                );
+                              })}
                             </div>
                           );
                         })}
@@ -3298,6 +3506,7 @@ export const FileExplorer = memo(function FileExplorer({
                     </div>
                   )}
                 </div>
+                )}
               </>
             );
           })()}
@@ -3731,7 +3940,7 @@ export const FileExplorer = memo(function FileExplorer({
               </button>
             )}
 
-            {selectedDossierEntries.length >= 2 && onOpenPdfDossier && (
+            {uiProfile !== 'essential' && selectedDossierEntries.length >= 2 && onOpenPdfDossier && (
               <button
                 type="button"
                 onClick={() => onOpenPdfDossier(selectedDossierEntries)}
@@ -3740,6 +3949,18 @@ export const FileExplorer = memo(function FileExplorer({
               >
                 <BookOpen className="w-3.5 h-3.5" />
                 <span>Dossiê PDF</span>
+              </button>
+            )}
+
+            {canBatchImagesToPdf && canMutate && onBatchImagesToPdf && (
+              <button
+                type="button"
+                onClick={onBatchImagesToPdf}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-sky-200 dark:border-sky-800 bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/60 whitespace-nowrap"
+                title="Gerar um PDF offline combinando as imagens selecionadas"
+              >
+                <FileImage className="w-3.5 h-3.5" />
+                <span>Imagens → PDF</span>
               </button>
             )}
 
@@ -3793,7 +4014,7 @@ export const FileExplorer = memo(function FileExplorer({
               </button>
             )}
 
-            {onOpenBatchMacro && (
+            {uiProfile !== 'essential' && onOpenBatchMacro && (
               <button
                 type="button"
                 onClick={onOpenBatchMacro}
@@ -3805,7 +4026,7 @@ export const FileExplorer = memo(function FileExplorer({
               </button>
             )}
 
-            {onOpenIntegrityChecker && (
+            {uiProfile !== 'essential' && onOpenIntegrityChecker && (
               <button
                 type="button"
                 onClick={() =>
@@ -3818,6 +4039,18 @@ export const FileExplorer = memo(function FileExplorer({
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
                 <span>SHA-256</span>
+              </button>
+            )}
+
+            {canMutate && onOpenFolderOrganizer && (
+              <button
+                type="button"
+                onClick={onOpenFolderOrganizer}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                title="Criar pastas por tipo e mover arquivos selecionados"
+              >
+                <FolderTree className="w-3.5 h-3.5" />
+                <span>Organizar por tipo</span>
               </button>
             )}
 
@@ -4097,47 +4330,134 @@ export const FileExplorer = memo(function FileExplorer({
             )}
           </div>
         ) : loading && entries.length === 0 ? (
-          <div className="flex-1 flex flex-col items-center justify-center py-20 text-center">
-            <Loader2 className="w-6 h-6 text-blue-600 dark:text-blue-400 animate-spin mb-3" />
-            <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-              Lendo pasta local...
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Carregando arquivos diretamente do disco.
-            </p>
+          <div className="flex-1 overflow-hidden py-3" aria-busy="true" aria-label="Carregando pasta local">
+            {viewMode === 'list' ? (
+              <div className="space-y-1.5">
+                {Array.from({ length: 10 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className={`flex items-center gap-3 px-3 rounded-lg border border-slate-100 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-800/35 animate-pulse ${
+                      density === 'compact' ? 'h-9' : 'h-11'
+                    }`}
+                  >
+                    <div className="w-4 h-4 rounded bg-slate-200 dark:bg-slate-700/70 shrink-0" />
+                    <div className="w-5 h-5 rounded bg-slate-200 dark:bg-slate-700/70 shrink-0" />
+                    <div
+                      className="h-3 rounded bg-slate-200 dark:bg-slate-700/70"
+                      style={{ width: `${32 + ((idx * 17) % 34)}%` }}
+                    />
+                    <div className="ml-auto hidden sm:block w-16 h-2.5 rounded bg-slate-200/80 dark:bg-slate-700/50" />
+                    <div className="hidden md:block w-24 h-2.5 rounded bg-slate-200/80 dark:bg-slate-700/50" />
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                {Array.from({ length: 8 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/35 p-3 animate-pulse space-y-3"
+                  >
+                    <div
+                      className={`w-full rounded-lg bg-slate-200/80 dark:bg-slate-700/60 ${
+                        density === 'compact' ? 'h-24' : 'h-32'
+                      }`}
+                    />
+                    <div className="space-y-1.5">
+                      <div className="h-3 w-3/4 rounded bg-slate-200 dark:bg-slate-700/70" />
+                      <div className="h-2.5 w-1/2 rounded bg-slate-200/80 dark:bg-slate-700/50" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         ) : entries.length === 0 ? (
-          <div className="flex-1 flex flex-col items-center justify-center py-20 text-center">
-            <FolderOpen className="w-10 h-10 text-slate-300 dark:text-slate-700 mb-3" />
+          <div className="flex-1 flex flex-col items-center justify-center py-16 text-center px-4">
+            <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center mb-3.5">
+              {isGlobalQuery ? (
+                <Search className="w-5 h-5 text-slate-400 dark:text-slate-500" />
+              ) : (
+                <FolderOpen className="w-6 h-6 text-slate-400 dark:text-slate-500" />
+              )}
+            </div>
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               {isGlobalQuery
                 ? 'Nenhum arquivo encontrado'
                 : 'Esta pasta está vazia'}
             </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm leading-relaxed">
               {isGlobalQuery
                 ? searchMode === 'content' && searchQuery.trim().length === 1
                   ? 'Digite pelo menos 2 caracteres para buscar dentro do conteúdo dos arquivos.'
                   : 'Nenhum item corresponde ao filtro ou termo de busca atual.'
-                : 'Arraste arquivos do computador para cá ou use o botão "+ Novo" na barra superior.'}
+                : 'Arraste arquivos do seu computador para cá ou comece criando um item diretamente no disco local.'}
             </p>
             {isGlobalQuery ? (
-              <button
-                type="button"
-                onClick={onClearSearchAndFilter}
-                className="mt-4 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                Limpar filtros
-              </button>
-            ) : (canGoBack || canGoUp) && (
-              <button
-                type="button"
-                onClick={() => (canGoBack ? onGoBack?.() : onGoUp?.())}
-                className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Voltar para pasta anterior</span>
-              </button>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                {searchMode === 'name' &&
+                  searchQuery.trim().length >= 2 &&
+                  onSwitchToContentSearch && (
+                    <button
+                      type="button"
+                      onClick={onSwitchToContentSearch}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Buscar dentro do conteúdo dos arquivos</span>
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={onClearSearchAndFilter}
+                  className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                >
+                  Limpar filtros
+                </button>
+              </div>
+            ) : (
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                {canMutate && onRequestNewFolder && (
+                  <button
+                    type="button"
+                    onClick={onRequestNewFolder}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <span>Nova pasta</span>
+                  </button>
+                )}
+                {canMutate && onRequestNewFile && (
+                  <button
+                    type="button"
+                    onClick={() => onRequestNewFile('docx', 'blank')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                  >
+                    <FilePlus2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>Novo documento</span>
+                  </button>
+                )}
+                {canMutate && onRequestUploadFiles && (
+                  <button
+                    type="button"
+                    onClick={onRequestUploadFiles}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90 transition-opacity"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Importar arquivos</span>
+                  </button>
+                )}
+                {(canGoBack || canGoUp) && (
+                  <button
+                    type="button"
+                    onClick={() => (canGoBack ? onGoBack?.() : onGoUp?.())}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Voltar</span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
         ) : viewMode === 'list' ? (
@@ -4344,6 +4664,7 @@ export const FileExplorer = memo(function FileExplorer({
                               entryMeta={annotationsMap[entry.path]}
                               tagById={tagById}
                               contentHit={contentHit}
+                              searchQuery={searchQuery}
                               onItemClick={handleItemClick}
                               onContextMenu={handleItemContextMenu}
                               onOpenEntry={onOpenEntry}
@@ -4586,6 +4907,7 @@ export const FileExplorer = memo(function FileExplorer({
                                   entryMeta={annotationsMap[file.path]}
                                   tagById={tagById}
                                   contentHit={contentHit}
+                                  searchQuery={searchQuery}
                                   onItemClick={handleItemClick}
                                   onContextMenu={handleItemContextMenu}
                                   onOpenEntry={onOpenEntry}
@@ -4920,6 +5242,23 @@ export const FileExplorer = memo(function FileExplorer({
                 </button>
               )}
 
+            {entry.kind === 'file' && onQuickLookEntry && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onQuickLookEntry(entry);
+                }}
+                className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/50 text-left"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Visualização rápida</span>
+                </span>
+                <span className="text-[10px] opacity-75">Espaço</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -4929,10 +5268,12 @@ export const FileExplorer = memo(function FileExplorer({
               className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
             >
               <span className="flex items-center gap-2.5">
-                <Eye className="w-3.5 h-3.5 text-slate-400" />
-                <span>Detalhes e prévia</span>
+                <Info className="w-3.5 h-3.5 text-slate-400" />
+                <span>Detalhes e metadados</span>
               </span>
-              <span className="text-[10px] text-slate-400">Espaço</span>
+              {entry.kind === 'directory' && (
+                <span className="text-[10px] text-slate-400">Espaço</span>
+              )}
             </button>
 
             {canViewHistory && onOpenEntryHistory && (
@@ -5614,6 +5955,21 @@ export const FileExplorer = memo(function FileExplorer({
                   : 'Visualizar em Lista'}
               </span>
             </button>
+
+            {canMutate && activeSection === 'drive' && entries.length > 0 && onOpenFolderOrganizer && (
+              <button
+                type="button"
+                onMouseEnter={() => setSub(null)}
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onOpenFolderOrganizer();
+                }}
+                className="w-full flex items-center gap-3 px-3.5 py-2 text-[13px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-left"
+              >
+                <FolderTree className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <span>Organizar arquivos por tipo...</span>
+              </button>
+            )}
 
             {onOpenStorageAnalyzer && (
               <button

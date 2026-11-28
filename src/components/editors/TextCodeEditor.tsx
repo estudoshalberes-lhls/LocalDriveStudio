@@ -8,7 +8,6 @@ import {
   useState,
 } from 'react';
 import DOMPurify from 'dompurify';
-import * as yaml from 'js-yaml';
 import { marked } from 'marked';
 import mermaid from 'mermaid';
 import {
@@ -28,75 +27,25 @@ import {
   WrapText,
   X,
 } from 'lucide-react';
-import { readEntryAsText } from '../../services/fileSystem';
-import { sanitizeHtmlContent } from '../../utils/fileHelpers';
+import {
+  readEntryAsDecodedText,
+  readEntryTextSlice,
+} from '../../services/fileSystem';
+import { parseStructuredTreeInWorker } from '../../services/workerParser';
+import {
+  ENCODING_LABELS,
+  type SupportedTextEncoding,
+} from '../../utils/encoding';
+import { formatBytes, sanitizeHtmlContent } from '../../utils/fileHelpers';
+import type { TreeNodeData } from '../../utils/structuredTree';
 import type { BaseEditorProps, EditorHandle } from './types';
 
 type MarkdownMode = 'edit' | 'split' | 'preview';
 
 const TREE_EXTENSIONS = new Set(['json', 'xml', 'html', 'htm', 'yaml', 'yml']);
-
-interface TreeNodeData {
-  id: string;
-  key: string;
-  path: string;
-  valueType: 'object' | 'array' | 'element' | 'string' | 'number' | 'boolean' | 'null';
-  displayValue?: string;
-  attributes?: [string, string][];
-  children?: TreeNodeData[];
-}
-
-function buildValueTreeNode(
-  key: string,
-  val: unknown,
-  path: string
-): TreeNodeData {
-  if (val === null || val === undefined) {
-    return {
-      id: path,
-      key,
-      path,
-      valueType: 'null',
-      displayValue: val === undefined ? 'undefined' : 'null',
-    };
-  }
-  if (Array.isArray(val)) {
-    return {
-      id: path,
-      key,
-      path,
-      valueType: 'array',
-      children: val.map((item, idx) =>
-        buildValueTreeNode(`[${idx}]`, item, `${path}[${idx}]`)
-      ),
-    };
-  }
-  if (typeof val === 'object') {
-    const entries = Object.entries(val as Record<string, unknown>);
-    return {
-      id: path,
-      key,
-      path,
-      valueType: 'object',
-      children: entries.map(([k, v]) =>
-        buildValueTreeNode(k, v, path ? `${path}.${k}` : k)
-      ),
-    };
-  }
-  const valueType =
-    typeof val === 'number'
-      ? 'number'
-      : typeof val === 'boolean'
-        ? 'boolean'
-        : 'string';
-  return {
-    id: path,
-    key,
-    path,
-    valueType,
-    displayValue: typeof val === 'string' ? val : String(val),
-  };
-}
+const STREAM_TEXT_THRESHOLD_BYTES = 4 * 1024 * 1024;
+const STREAM_INITIAL_BYTES = 1024 * 1024;
+const STREAM_STEP_BYTES = 2 * 1024 * 1024;
 
 function buildDomTreeNode(
   el: Element,
@@ -136,21 +85,13 @@ function buildDomTreeNode(
   };
 }
 
-function parseStructuredTree(
+function parseDomStructuredTree(
   raw: string,
   ext: string
 ): { root: TreeNodeData | null; error: string | null } {
   const trimmed = raw.trim();
   if (!trimmed) return { root: null, error: 'Documento vazio.' };
   try {
-    if (ext === 'json') {
-      const parsed = JSON.parse(trimmed);
-      return { root: buildValueTreeNode('root', parsed, '$'), error: null };
-    }
-    if (ext === 'yaml' || ext === 'yml') {
-      const parsed = yaml.load(trimmed);
-      return { root: buildValueTreeNode('root', parsed, '$'), error: null };
-    }
     if (ext === 'xml' || ext === 'html' || ext === 'htm') {
       const parser = new DOMParser();
       const mime = ext === 'xml' ? 'text/xml' : 'text/html';
@@ -601,6 +542,24 @@ export const TextCodeEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
     const [cursorPos, setCursorPos] = useState({ line: 1, col: 1 });
     const [formatError, setFormatError] = useState<string | null>(null);
+    const [activeEncoding, setActiveEncoding] =
+      useState<SupportedTextEncoding>('utf-8');
+    const [detectedEncoding, setDetectedEncoding] =
+      useState<SupportedTextEncoding>('utf-8');
+    const [encodingOverride, setEncodingOverride] = useState<
+      SupportedTextEncoding | undefined
+    >(undefined);
+    const [streamLimitBytes, setStreamLimitBytes] = useState<number>(
+      STREAM_INITIAL_BYTES
+    );
+    const [forceFullLoad, setForceFullLoad] = useState(false);
+    const [streamTruncated, setStreamTruncated] = useState(false);
+    const [loadedBytes, setLoadedBytes] = useState(0);
+    const [totalFileSize, setTotalFileSize] = useState(entry.size);
+    const [parsedTree, setParsedTree] = useState<{
+      root: TreeNodeData | null;
+      error: string | null;
+    }>({ root: null, error: null });
 
     // Find & Replace state
     const [findOpen, setFindOpen] = useState(false);
@@ -633,22 +592,37 @@ export const TextCodeEditor = forwardRef<EditorHandle, BaseEditorProps>(
     }, []);
 
     useEffect(() => {
+      setEncodingOverride(undefined);
+      setStreamLimitBytes(STREAM_INITIAL_BYTES);
+      setForceFullLoad(false);
+    }, [entry.path]);
+
+    useEffect(() => {
       let cancelled = false;
       async function loadText() {
         setLoading(true);
         setFormatError(null);
         try {
-          const text = await readEntryAsText(entry);
+          const useStreamSlice =
+            !forceFullLoad && entry.size > STREAM_TEXT_THRESHOLD_BYTES;
+          const res = useStreamSlice
+            ? await readEntryTextSlice(entry, streamLimitBytes, encodingOverride)
+            : await readEntryAsDecodedText(entry, encodingOverride);
           if (cancelled) return;
-          setOriginalContent(text);
-          setContent(text);
+          setOriginalContent(res.text);
+          setContent(res.text);
+          setActiveEncoding(res.encoding);
+          setDetectedEncoding(res.detectedEncoding);
+          setStreamTruncated(res.truncated);
+          setLoadedBytes(res.loadedBytes);
+          setTotalFileSize(res.totalSize);
           onDirtyChange(false);
         } catch (err) {
           if (!cancelled) {
             onError(
               err instanceof Error
                 ? `Não foi possível ler o arquivo de texto: ${err.message}`
-                : 'Erro ao ler arquivo UTF-8.'
+                : 'Erro ao ler arquivo de texto.'
             );
           }
         } finally {
@@ -659,7 +633,14 @@ export const TextCodeEditor = forwardRef<EditorHandle, BaseEditorProps>(
       return () => {
         cancelled = true;
       };
-    }, [entry, onDirtyChange, onError]);
+    }, [
+      encodingOverride,
+      entry,
+      forceFullLoad,
+      onDirtyChange,
+      onError,
+      streamLimitBytes,
+    ]);
 
     useImperativeHandle(
       ref,
@@ -805,9 +786,24 @@ export const TextCodeEditor = forwardRef<EditorHandle, BaseEditorProps>(
       };
     }, [isDarkTheme, isMarkdown, mdMode, renderedMarkdown, showDiff]);
 
-    const parsedTree = useMemo(() => {
-      if (!showTree || !supportsTree) return { root: null, error: null };
-      return parseStructuredTree(content, ext);
+    useEffect(() => {
+      if (!showTree || !supportsTree) {
+        setParsedTree({ root: null, error: null });
+        return;
+      }
+      if (ext === 'xml' || ext === 'html' || ext === 'htm') {
+        setParsedTree(parseDomStructuredTree(content, ext));
+        return;
+      }
+      const ac = new AbortController();
+      void parseStructuredTreeInWorker(ext, content, ac.signal)
+        .then((res) => {
+          if (!ac.signal.aborted) setParsedTree(res);
+        })
+        .catch(() => {
+          // ignored when aborted
+        });
+      return () => ac.abort();
     }, [content, ext, showTree, supportsTree]);
 
     const diffLines = useMemo(
@@ -1032,7 +1028,26 @@ export const TextCodeEditor = forwardRef<EditorHandle, BaseEditorProps>(
           </div>
 
           <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-            <span>UTF-8</span>
+            <select
+              value={activeEncoding}
+              onChange={(e) =>
+                setEncodingOverride(e.target.value as SupportedTextEncoding)
+              }
+              title="Codificação do arquivo (alterar reinterpreta os bytes do disco)"
+              aria-label="Codificação de caracteres"
+              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200 focus:outline-none"
+            >
+              {(Object.keys(ENCODING_LABELS) as SupportedTextEncoding[]).map(
+                (enc) => (
+                  <option key={enc} value={enc}>
+                    {ENCODING_LABELS[enc]}
+                    {enc === detectedEncoding && !encodingOverride
+                      ? ' (auto)'
+                      : ''}
+                  </option>
+                )
+              )}
+            </select>
             <span>·</span>
             <span>
               Ln {cursorPos.line}, Col {cursorPos.col}
@@ -1041,6 +1056,34 @@ export const TextCodeEditor = forwardRef<EditorHandle, BaseEditorProps>(
             <span>{lines.length} linhas</span>
           </div>
         </div>
+
+        {streamTruncated && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-amber-200 dark:border-amber-900/60 bg-amber-50/90 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200">
+            <span>
+              Arquivo grande ({formatBytes(totalFileSize)}) — exibindo{' '}
+              <strong className="tabular-nums">{formatBytes(loadedBytes)}</strong>{' '}
+              em leitura rápida (edição bloqueada para evitar truncamento).
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setStreamLimitBytes((prev) => prev + STREAM_STEP_BYTES)
+                }
+                className="px-2.5 py-1 rounded-md border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-amber-900 dark:text-amber-100 hover:bg-amber-100/60 font-medium"
+              >
+                Carregar +2 MB
+              </button>
+              <button
+                type="button"
+                onClick={() => setForceFullLoad(true)}
+                className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-medium"
+              >
+                Carregar completo para editar
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Find & Replace Bar */}
         {findOpen && !showDiff && (
@@ -1298,7 +1341,9 @@ export const TextCodeEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   <textarea
                     ref={textareaRef}
                     value={content}
+                    readOnly={streamTruncated}
                     onChange={(e) => {
+                      if (streamTruncated) return;
                       setContent(e.target.value);
                       setFormatError(null);
                       onDirtyChange(true);

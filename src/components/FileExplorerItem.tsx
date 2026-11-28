@@ -1,7 +1,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  BookOpen,
   Check,
+  Disc3,
   Eye,
   Film,
   Image as ImageIcon,
@@ -13,6 +15,7 @@ import {
   StickyNote,
 } from 'lucide-react';
 import { readEntryFile } from '../services/fileSystem';
+import { readMp3Tags } from '../services/mp3Tags';
 import {
   loadCachedThumbnail,
   saveCachedThumbnail,
@@ -28,6 +31,7 @@ import {
   formatBytes,
   formatDate,
   getCategoryLabel,
+  isAudioExtension,
   isImageExtension,
   isTranscodeRecommendedVideoExtension,
   isVideoExtension,
@@ -502,6 +506,292 @@ const GridPdfThumbnail = memo(function GridPdfThumbnail({
   );
 });
 
+const GridAudioThumbnail = memo(function GridAudioThumbnail({
+  entry,
+  workspaceKey,
+  compact,
+}: {
+  entry: LocalEntry;
+  workspaceKey?: string;
+  compact: boolean;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const entryRef = useRef(entry);
+  entryRef.current = entry;
+  const [coverUrl, setCoverUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const ac = new AbortController();
+    let cancelled = false;
+    let loaded = false;
+    setCoverUrl(null);
+
+    const loadAudioCover = async () => {
+      if (loaded || cancelled) return;
+      loaded = true;
+      const current = entryRef.current;
+      try {
+        if (workspaceKey) {
+          const cached = await loadCachedThumbnail(
+            workspaceKey,
+            `aud:${current.path}`,
+            current.size,
+            current.lastModified
+          );
+          if (cancelled) return;
+          if (cached) {
+            setCoverUrl(cached);
+            return;
+          }
+        }
+        if (current.extension.toLowerCase() !== 'mp3') return;
+        await enqueueThumbnailTask(async () => {
+          if (cancelled || ac.signal.aborted) return;
+          const file = await readEntryFile(current);
+          if (cancelled || ac.signal.aborted) return;
+          const tags = await readMp3Tags(file);
+          if (cancelled || ac.signal.aborted || !tags.coverBytes) return;
+          const coverBlob = new Blob([tags.coverBytes.slice()], {
+            type: tags.coverMime || 'image/jpeg',
+          });
+          const downscaled =
+            (await buildDownscaledThumbnailDataUrl(
+              new File([coverBlob], 'cover.jpg', { type: coverBlob.type }),
+              ac.signal
+            )) || tags.coverDataUrl;
+          if (!cancelled && downscaled) {
+            setCoverUrl(downscaled);
+            if (workspaceKey) {
+              void saveCachedThumbnail(
+                workspaceKey,
+                `aud:${current.path}`,
+                current.size,
+                current.lastModified,
+                downscaled
+              );
+            }
+          }
+        }, ac.signal);
+      } catch {
+        // fallback disc UI
+      }
+    };
+
+    const observer = new IntersectionObserver(
+      (obsEntries) => {
+        if (obsEntries.some((oe) => oe.isIntersecting)) {
+          void loadAudioCover();
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '120px' }
+    );
+    observer.observe(el);
+    return () => {
+      cancelled = true;
+      ac.abort();
+      observer.disconnect();
+    };
+  }, [entry.path, entry.size, entry.lastModified, workspaceKey]);
+
+  return (
+    <div
+      ref={containerRef}
+      className={`relative ${compact ? 'mt-2 h-24' : 'mt-2.5 h-28'} w-full rounded-lg overflow-hidden bg-gradient-to-br from-emerald-50 via-teal-50 to-slate-100 dark:from-emerald-950/60 dark:via-slate-900 dark:to-slate-800 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
+    >
+      {coverUrl ? (
+        <img
+          src={coverUrl}
+          alt={entry.name}
+          loading="lazy"
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <div className="flex flex-col items-center gap-1.5">
+          <div className="w-11 h-11 rounded-full bg-white/80 dark:bg-slate-800/90 border border-emerald-200/80 dark:border-emerald-800/50 flex items-center justify-center shadow-2xs">
+            <Disc3 className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
+          </div>
+          <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-700/80 dark:text-emerald-300/80">
+            {entry.extension || 'ÁUDIO'}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+});
+
+const GridEpubThumbnail = memo(function GridEpubThumbnail({
+  entry,
+  workspaceKey,
+  compact,
+}: {
+  entry: LocalEntry;
+  workspaceKey?: string;
+  compact: boolean;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const entryRef = useRef(entry);
+  entryRef.current = entry;
+  const [coverUrl, setCoverUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const ac = new AbortController();
+    let cancelled = false;
+    let loaded = false;
+    setCoverUrl(null);
+
+    const loadEpubCover = async () => {
+      if (loaded || cancelled) return;
+      loaded = true;
+      const current = entryRef.current;
+      try {
+        if (workspaceKey) {
+          const cached = await loadCachedThumbnail(
+            workspaceKey,
+            `epub:${current.path}`,
+            current.size,
+            current.lastModified
+          );
+          if (cancelled) return;
+          if (cached) {
+            setCoverUrl(cached);
+            return;
+          }
+        }
+        await enqueueThumbnailTask(async () => {
+          if (cancelled || ac.signal.aborted) return;
+          const file = await readEntryFile(current);
+          if (cancelled || ac.signal.aborted) return;
+          const JSZip = (await import('jszip')).default;
+          const zip = await JSZip.loadAsync(await file.arrayBuffer());
+          const containerXml = await zip
+            .file('META-INF/container.xml')
+            ?.async('text');
+          if (!containerXml) return;
+          const opfMatch = containerXml.match(/full-path=["']([^"']+)["']/i);
+          const opfPath = opfMatch?.[1];
+          if (!opfPath) return;
+          const opfText = await zip.file(opfPath)?.async('text');
+          if (!opfText) return;
+          const doc = new DOMParser().parseFromString(opfText, 'application/xml');
+          const opfDir = opfPath.includes('/')
+            ? opfPath.slice(0, opfPath.lastIndexOf('/') + 1)
+            : '';
+
+          let coverHref: string | null = null;
+          const items = Array.from(doc.getElementsByTagName('item'));
+          const propItem = items.find((item) =>
+            (item.getAttribute('properties') || '').split(/\s+/).includes('cover-image')
+          );
+          if (propItem) {
+            coverHref = propItem.getAttribute('href');
+          } else {
+            const metas = Array.from(doc.getElementsByTagName('meta'));
+            const coverMeta = metas.find(
+              (m) => m.getAttribute('name') === 'cover'
+            );
+            const coverId = coverMeta?.getAttribute('content');
+            if (coverId) {
+              const matched = items.find((i) => i.getAttribute('id') === coverId);
+              coverHref = matched?.getAttribute('href') ?? null;
+            }
+          }
+          if (!coverHref) return;
+          const cleanHref = decodeURIComponent(coverHref).replace(/^\.\//, '');
+          const zipEntry =
+            zip.file(`${opfDir}${cleanHref}`) || zip.file(cleanHref);
+          if (!zipEntry) return;
+          const coverBlob = await zipEntry.async('blob');
+          const downscaled = await buildDownscaledThumbnailDataUrl(
+            new File([coverBlob], 'cover.jpg', {
+              type: coverBlob.type || 'image/jpeg',
+            }),
+            ac.signal
+          );
+          if (!cancelled && downscaled) {
+            setCoverUrl(downscaled);
+            if (workspaceKey) {
+              void saveCachedThumbnail(
+                workspaceKey,
+                `epub:${current.path}`,
+                current.size,
+                current.lastModified,
+                downscaled
+              );
+            }
+          }
+        }, ac.signal);
+      } catch {
+        // fallback icon UI
+      }
+    };
+
+    const observer = new IntersectionObserver(
+      (obsEntries) => {
+        if (obsEntries.some((oe) => oe.isIntersecting)) {
+          void loadEpubCover();
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '120px' }
+    );
+    observer.observe(el);
+    return () => {
+      cancelled = true;
+      ac.abort();
+      observer.disconnect();
+    };
+  }, [entry.path, entry.size, entry.lastModified, workspaceKey]);
+
+  return (
+    <div
+      ref={containerRef}
+      className={`relative ${compact ? 'mt-2 h-24' : 'mt-2.5 h-28'} w-full rounded-lg overflow-hidden bg-gradient-to-br from-teal-50 to-slate-100 dark:from-teal-950/60 dark:to-slate-900 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
+    >
+      {coverUrl ? (
+        <img
+          src={coverUrl}
+          alt={entry.name}
+          loading="lazy"
+          className="w-full h-full object-contain bg-white dark:bg-slate-950"
+        />
+      ) : (
+        <div className="flex flex-col items-center gap-1">
+          <BookOpen className="w-7 h-7 text-teal-600 dark:text-teal-400 opacity-80" />
+          <span className="text-[10px] font-mono uppercase tracking-wider text-teal-700/80 dark:text-teal-300/80">
+            EPUB
+          </span>
+        </div>
+      )}
+    </div>
+  );
+});
+
+function renderHighlightedSnippet(snippet: string, query?: string) {
+  const q = query?.trim();
+  if (!q || q.length < 2) return snippet;
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(`(${escaped})`, 'gi');
+  const parts = snippet.split(regex);
+  if (parts.length <= 1) return snippet;
+  return parts.map((part, idx) =>
+    idx % 2 === 1 ? (
+      <mark
+        key={idx}
+        className="px-0.5 rounded bg-amber-200/80 dark:bg-amber-700/60 text-slate-900 dark:text-amber-100 font-medium"
+      >
+        {part}
+      </mark>
+    ) : (
+      part
+    )
+  );
+}
+
 const HOVER_PREVIEW_DELAY_MS = 280;
 const VIDEO_PREVIEW_MAX_SEC = 10;
 
@@ -736,6 +1026,7 @@ export interface FileExplorerItemProps {
   entryMeta?: FileAnnotationMeta;
   tagById: Map<string, FileTag>;
   contentHit?: ContentSearchHit;
+  searchQuery?: string;
   onItemClick: (e: React.MouseEvent, entry: LocalEntry) => void;
   onContextMenu: (e: React.MouseEvent, entry: LocalEntry) => void;
   onOpenEntry: (entry: LocalEntry) => void;
@@ -779,6 +1070,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   entryMeta,
   tagById,
   contentHit,
+  searchQuery,
   onItemClick,
   onContextMenu,
   onOpenEntry,
@@ -809,6 +1101,8 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   const isEncrypted = lowerExt === 'ldenc';
   const isImgFile = useMemo(() => isImageExtension(lowerExt), [lowerExt]);
   const isVidFile = useMemo(() => isVideoExtension(lowerExt), [lowerExt]);
+  const isAudFile = useMemo(() => isAudioExtension(lowerExt), [lowerExt]);
+  const isEpubFile = lowerExt === 'epub';
   const supportsHoverPreview =
     entry.kind === 'file' && (isImgFile || isVidFile) && !isMenuOpen && !isDragging;
 
@@ -1036,7 +1330,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
                   {contentHit.matchCount === 1 ? 'ocorrência' : 'ocorrências'}
                 </span>
                 {' · '}
-                <span>{contentHit.snippet}</span>
+                <span>{renderHighlightedSnippet(contentHit.snippet, searchQuery)}</span>
               </div>
             ) : (
               isGlobalQuery &&
@@ -1316,6 +1610,20 @@ export const FileExplorerItem = memo(function FileExplorerItem({
             compact={isCompact}
           />
         )}
+      {entry.kind === 'file' && isAudFile && !isEncrypted && (
+        <GridAudioThumbnail
+          entry={entry}
+          workspaceKey={workspaceKey}
+          compact={isCompact}
+        />
+      )}
+      {entry.kind === 'file' && isEpubFile && !isEncrypted && (
+        <GridEpubThumbnail
+          entry={entry}
+          workspaceKey={workspaceKey}
+          compact={isCompact}
+        />
+      )}
 
       <div className={`${isCompact ? 'mt-2' : 'mt-2.5'} min-w-0`}>
         <div className="flex items-center gap-1.5 min-w-0">
@@ -1357,7 +1665,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
             <span className="text-blue-600 dark:text-blue-400 font-medium tabular-nums">
               {contentHit.matchCount}x
             </span>{' '}
-            {contentHit.snippet}
+            {renderHighlightedSnippet(contentHit.snippet, searchQuery)}
           </p>
         )}
       </div>

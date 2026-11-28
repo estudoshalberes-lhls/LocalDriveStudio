@@ -64,11 +64,17 @@ export function getAvailableConversionsForExt(
   const ext = rawExt.toLowerCase().replace(/^\./, '');
   const list: ConversionOption[] = [];
 
-  // Native Node.js converters (always available)
+  // Native browser & Node.js converters (available 100% locally)
   if (ext === 'md' || ext === 'markdown') {
+    list.push({ ext: 'pdf', label: 'PDF (.pdf)' });
     list.push({ ext: 'html', label: 'HTML (.html)' });
     list.push({ ext: 'txt', label: 'Texto (.txt)' });
+  } else if (ext === 'txt') {
+    list.push({ ext: 'pdf', label: 'PDF (.pdf)' });
+    list.push({ ext: 'md', label: 'Markdown (.md)' });
+    list.push({ ext: 'html', label: 'HTML (.html)' });
   } else if (ext === 'html' || ext === 'htm') {
+    list.push({ ext: 'pdf', label: 'PDF (.pdf)' });
     list.push({ ext: 'md', label: 'Markdown (.md)' });
     list.push({ ext: 'txt', label: 'Texto (.txt)' });
   } else if (ext === 'csv') {
@@ -82,19 +88,21 @@ export function getAvailableConversionsForExt(
     list.push({ ext: 'json', label: 'JSON (.json)' });
     list.push({ ext: 'html', label: 'HTML (.html)' });
   } else if (ext === 'docx') {
+    list.push({ ext: 'pdf', label: 'PDF (.pdf)' });
     list.push({ ext: 'html', label: 'HTML (.html)' });
     list.push({ ext: 'md', label: 'Markdown (.md)' });
     list.push({ ext: 'txt', label: 'Texto (.txt)' });
   }
 
-  // Native Sharp image conversions
-  const imageExts = ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'tiff'];
-  if ((caps?.sharp ?? true) && imageExts.includes(ext)) {
+  // Native image conversions (browser Canvas + pdf-lib + optional Sharp)
+  const imageExts = ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'bmp', 'svg', 'tiff'];
+  if (imageExts.includes(ext)) {
     const targets: { ext: string; label: string }[] = [
+      { ext: 'pdf', label: 'PDF (.pdf)' },
       { ext: 'webp', label: 'WebP (.webp)' },
       { ext: 'jpg', label: 'JPEG (.jpg)' },
       { ext: 'png', label: 'PNG (.png)' },
-      { ext: 'avif', label: 'AVIF (.avif)' },
+      ...(caps?.sharp ? [{ ext: 'avif', label: 'AVIF (.avif)' }] : []),
     ];
     for (const t of targets) {
       if (t.ext !== ext && !(ext === 'jpeg' && t.ext === 'jpg')) {

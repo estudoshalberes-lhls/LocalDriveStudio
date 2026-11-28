@@ -105,6 +105,10 @@ import {
   type OsWatcherMode,
 } from './services/osFileWatcher';
 import {
+  buildImagesToPdf,
+  tryLocalConvert,
+} from './services/localConverter';
+import {
   fetchServerCapabilities,
   optimizeFileOnServer,
   runServerConvertJob,
@@ -129,6 +133,7 @@ import {
   loadSmartFolders,
   loadWorkspaceActivity,
   loadWorkspaceAnnotations,
+  loadWorkspaceIndexCache,
   loadWorkspaces,
   removeWorkspace,
   resolveWorkspaceOverlap,
@@ -150,8 +155,11 @@ import {
   saveSmartFolders,
   saveWorkspaceActivity,
   saveWorkspaceAnnotations,
+  saveWorkspaceIndexCache,
   upsertWorkspace,
 } from './services/storage';
+import { useTabKeyboardShortcuts } from './hooks/useTabKeyboardShortcuts';
+import { MODE_LABELS } from './services/folderOrganizer';
 import {
   createFolderLockRecord,
   findActiveProtectedAncestor,
@@ -199,6 +207,7 @@ import type {
   ThemeMode,
   ToastItem,
   TrashItemMeta,
+  UiProfileMode,
   UndoOperation,
   ViewMode,
   WorkspaceRecord,
@@ -206,8 +215,8 @@ import type {
 } from './types/files';
 import type { BatchMacroConfig } from './components/BatchMacroModal';
 import type {
+  OrganizeExecutionOptions,
   OrganizeFolderPlanGroup,
-  OrganizeRuleMode,
 } from './components/FolderOrganizerModal';
 import type { SyncDiffEntry } from './components/FolderSyncModal';
 import { buildSearchRegex } from './components/BatchFindReplaceModal';
@@ -317,9 +326,15 @@ const INITIAL_NAV_LOCATION: NavLocation = {
 export default function App() {
   // Preferences & UI state
   const [theme, setTheme] = useState<ThemeMode>('light');
+  const [uiProfile, setUiProfile] = useState<UiProfileMode>('studio');
   const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [density, setDensity] = useState<ListDensity>('comfortable');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
+  const focusPrevLayoutRef = useRef<{
+    sidebarCollapsed: boolean;
+    detailsOpen: boolean;
+  } | null>(null);
   const [sortField, setSortField] = useState<SortField>('name');
   const [sortDirection, setSortDirection] = useState<SortDirection>('asc');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -677,6 +692,7 @@ export default function App() {
   const [focusedEntryPath, setFocusedEntryPath] = useState<string | null>(null);
   const [exportingZip, setExportingZip] = useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
+  const [forcePermanentDelete, setForcePermanentDelete] = useState(false);
   const [batchMoveOpen, setBatchMoveOpen] = useState(false);
 
   // Metadata caches (IndexedDB)
@@ -1151,6 +1167,7 @@ export default function App() {
   const persistPrefs = useCallback(
     (next: {
       theme?: ThemeMode;
+      uiProfile?: UiProfileMode;
       viewMode?: ViewMode;
       density?: ListDensity;
       sidebarCollapsed?: boolean;
@@ -1159,6 +1176,7 @@ export default function App() {
     }) => {
       const merged = {
         theme: next.theme ?? theme,
+        uiProfile: next.uiProfile ?? uiProfile,
         viewMode: next.viewMode ?? viewMode,
         density: next.density ?? density,
         sidebarCollapsed: next.sidebarCollapsed ?? sidebarCollapsed,
@@ -1167,7 +1185,21 @@ export default function App() {
       };
       void savePreferences(merged);
     },
-    [density, sidebarCollapsed, sortDirection, sortField, theme, viewMode]
+    [density, sidebarCollapsed, sortDirection, sortField, theme, uiProfile, viewMode]
+  );
+
+  const handleChangeUiProfile = useCallback(
+    (nextProfile: UiProfileMode) => {
+      setUiProfile(nextProfile);
+      persistPrefs({ uiProfile: nextProfile });
+      if (
+        nextProfile === 'essential' &&
+        (activeSection === 'dashboard' || activeSection === 'notes')
+      ) {
+        setActiveSection('drive');
+      }
+    },
+    [activeSection, persistPrefs]
   );
 
   // Load current directory contents from real disk handle or fallback tree
@@ -1305,6 +1337,9 @@ export default function App() {
         const all = await indexDirectoryRecursive(handle);
         if (seq !== indexSeqRef.current) return;
         setIndexedEntries(all);
+        if (workspaceKeyRef.current && workspaceKeyRef.current !== 'default') {
+          void saveWorkspaceIndexCache(workspaceKeyRef.current, all);
+        }
         if (all.length <= 150) {
           contentIndexDirtyRef.current = false;
           void contentSearchRef.current?.indexEntries(all, workspaceKeyRef.current);
@@ -1374,7 +1409,10 @@ export default function App() {
       ]);
 
       if (cancelled) return;
+      const hydratedUiProfile: UiProfileMode =
+        prefs.uiProfile === 'essential' ? 'essential' : 'studio';
       setTheme(prefs.theme);
+      setUiProfile(hydratedUiProfile);
       setViewMode(prefs.viewMode);
       setDensity(prefs.density ?? 'comfortable');
       setSidebarCollapsed(Boolean(prefs.sidebarCollapsed));
@@ -1476,6 +1514,10 @@ export default function App() {
         if (cancelled) return;
         if (perm === 'granted') {
           setPermissionMode('granted');
+          const cachedIndex = await loadWorkspaceIndexCache(chosen.id);
+          if (!cancelled && cachedIndex.length > 0) {
+            setIndexedEntries(cachedIndex);
+          }
           await loadDirectoryContents(initialPath, chosen.handle, null);
           void refreshRecursiveIndex(chosen.handle);
           void refreshTrashItems(chosen.handle);
@@ -1960,6 +2002,10 @@ export default function App() {
     }
     if (perm === 'granted') {
       setPermissionMode('granted');
+      const cachedIndex = await loadWorkspaceIndexCache(ws.id);
+      if (cachedIndex.length > 0) {
+        setIndexedEntries(cachedIndex);
+      }
       await loadDirectoryContents(targetPath, ws.handle, null);
       void refreshRecursiveIndex(ws.handle);
       void refreshTrashItems(ws.handle);
@@ -5577,7 +5623,7 @@ export default function App() {
     [addToast, handleExtractZipFiles]
   );
 
-  // Server-side conversion via streaming multipart job + SSE progress
+  // Client-side offline conversion first, with server streaming fallback
   const handleConvertEntry = useCallback(
     async (entry: LocalEntry, targetExt: string) => {
       const { taskId, signal } = createTask(
@@ -5586,15 +5632,27 @@ export default function App() {
       );
       try {
         const file = await readEntryFile(entry);
-        const result = await runServerConvertJob({
+        const localResult = await tryLocalConvert({
           file,
           fileName: entry.name,
           targetFormat: targetExt,
-          signal,
           onProgress: (progress, stage) => {
             updateTask(taskId, { progress, detail: stage });
           },
         });
+        if (signal.aborted) return;
+
+        const result =
+          localResult ??
+          (await runServerConvertJob({
+            file,
+            fileName: entry.name,
+            targetFormat: targetExt,
+            signal,
+            onProgress: (progress, stage) => {
+              updateTask(taskId, { progress, detail: stage });
+            },
+          }));
         await handleSaveCompanionFile(
           result.fileName,
           result.blob,
@@ -5605,7 +5663,7 @@ export default function App() {
         recordFileActivity(
           entry.path,
           'converted',
-          `Convertido para .${targetExt.toUpperCase()} (${result.fileName})`
+          `Convertido ${localResult ? 'offline ' : ''}para .${targetExt.toUpperCase()} (${result.fileName})`
         );
         updateTask(taskId, {
           status: 'done',
@@ -5752,6 +5810,74 @@ export default function App() {
     updateTask,
   ]);
 
+  // Combine 1+ selected images into a single PDF directly in active folder (100% client-side)
+  const handleBatchImagesToPdf = useCallback(async () => {
+    if (selectedImageEntries.length === 0) return;
+    const targets = [...selectedImageEntries];
+    const { taskId, signal } = createTask(
+      `Gerando PDF com ${targets.length} ${targets.length === 1 ? 'imagem' : 'imagens'}`,
+      true
+    );
+    try {
+      const items: Array<{ blob: Blob; name: string }> = [];
+      for (let i = 0; i < targets.length; i++) {
+        if (signal.aborted) return;
+        const imgEntry = targets[i];
+        updateTask(taskId, {
+          progress: Math.round((i / targets.length) * 35),
+          completedItems: i,
+          totalItems: targets.length,
+          currentItemName: imgEntry.name,
+          detail: `Lendo ${imgEntry.name}...`,
+        });
+        const file = await readEntryFile(imgEntry);
+        items.push({ blob: file, name: imgEntry.name });
+      }
+      if (signal.aborted) return;
+      const pdfBytes = await buildImagesToPdf(items, (progress, stage) => {
+        updateTask(taskId, {
+          progress: 35 + Math.round((progress / 100) * 60),
+          detail: stage,
+        });
+      });
+      if (signal.aborted) return;
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+      const outName = `Imagens_PDF_${stamp}.pdf`;
+      await handleSaveCompanionFile(
+        outName,
+        pdfBytes,
+        'application/pdf',
+        currentPath,
+        { trackTask: false }
+      );
+      updateTask(taskId, {
+        status: 'done',
+        progress: 100,
+        completedItems: targets.length,
+        totalItems: targets.length,
+        currentItemName: undefined,
+        detail: `${outName} (${formatBytes(pdfBytes.byteLength)})`,
+      });
+      setSelectedPaths(new Set());
+    } catch (err) {
+      if (signal.aborted) return;
+      const msg = err instanceof Error ? err.message : 'Erro ao gerar PDF.';
+      updateTask(taskId, { status: 'error', detail: msg });
+      addToast({
+        type: 'error',
+        title: 'Falha ao gerar PDF das imagens',
+        description: msg,
+      });
+    }
+  }, [
+    addToast,
+    createTask,
+    currentPath,
+    handleSaveCompanionFile,
+    selectedImageEntries,
+    updateTask,
+  ]);
+
   // Batch convert / resize images modal execution
   const handleBatchImageProcess = useCallback(
     async (options: BatchImageOptions) => {
@@ -5814,23 +5940,24 @@ export default function App() {
     [batchImageEntries, createTask, handleSaveCompanionFile, updateTask]
   );
 
-  // Automatic Folder Organizer ("Arrumar Pasta")
+  // Automatic Folder Organizer ("Organizar arquivos")
   const handleOrganizeCurrentFolder = useCallback(
-    async (groups: OrganizeFolderPlanGroup[], mode: OrganizeRuleMode) => {
+    async (
+      groups: OrganizeFolderPlanGroup[],
+      options: OrganizeExecutionOptions
+    ) => {
       if (!rootHandle || permissionMode !== 'granted' || groups.length === 0) {
         return;
       }
       const totalFiles = groups.reduce((sum, g) => sum + g.files.length, 0);
       if (totalFiles === 0) return;
 
-      const modeLabel =
-        mode === 'category'
-          ? 'categoria'
-          : mode === 'extension'
-            ? 'extensão'
-            : 'ano/mês';
+      const modeLabel = (
+        MODE_LABELS[options.mode] ?? 'organização personalizada'
+      ).toLowerCase();
+      const isCopy = options.operation === 'copy';
       const { taskId, signal } = createTask(
-        `Organizando pasta por ${modeLabel}`,
+        `${isCopy ? 'Copiando e organizando' : 'Organizando'} arquivos por ${modeLabel}`,
         true
       );
       updateTask(taskId, {
@@ -5840,7 +5967,8 @@ export default function App() {
         currentItemName: groups[0].files[0]?.name,
       });
 
-      let movedCount = 0;
+      let doneCount = 0;
+      let skippedCount = 0;
       let processed = 0;
       let firstError: string | null = null;
       const movedRemaps: { oldPath: string; newPath: string; isDir: boolean }[] = [];
@@ -5873,31 +6001,55 @@ export default function App() {
               taskId,
               {
                 progress: Math.round((processed / totalFiles) * 100),
-                completedItems: movedCount,
+                completedItems: doneCount,
                 totalItems: totalFiles,
                 currentItemName: fileEntry.name,
               },
               processed === 1 || processed === totalFiles
             );
             try {
-              const movedEntry = await moveOrCopyEntryToDirectory(
+              if (!isCopy && fileEntry.parentPath === targetDirPath) {
+                skippedCount += 1;
+                continue;
+              }
+              if (options.conflictMode === 'skip') {
+                const exists = await entryExistsInDirectory(
+                  targetDirHandle,
+                  fileEntry.name
+                );
+                if (exists) {
+                  skippedCount += 1;
+                  continue;
+                }
+              }
+
+              const conflictResolution =
+                options.conflictMode === 'replace' ? 'replace' : 'keep-both';
+
+              const resultEntry = await moveOrCopyEntryToDirectory(
                 rootHandle,
                 fileEntry,
                 targetDirPath,
-                'move',
-                { signal }
+                options.operation,
+                { signal, conflictResolution }
               );
-              movedCount += 1;
-              if (movedEntry.path !== fileEntry.path) {
+              doneCount += 1;
+              if (!isCopy && resultEntry.path !== fileEntry.path) {
                 movedRemaps.push({
                   oldPath: fileEntry.path,
-                  newPath: movedEntry.path,
+                  newPath: resultEntry.path,
                   isDir: false,
                 });
                 movedUndoItems.push({
-                  entry: movedEntry,
+                  entry: resultEntry,
                   originalParentPath: fileEntry.parentPath,
                 });
+              } else if (isCopy) {
+                recordFileActivity(
+                  resultEntry.path,
+                  'copied',
+                  `Organizado por ${modeLabel}`
+                );
               }
             } catch (err) {
               if (err instanceof DOMException && err.name === 'AbortError') {
@@ -5907,7 +6059,7 @@ export default function App() {
                 firstError =
                   err instanceof Error
                     ? err.message
-                    : 'Erro ao mover arquivo durante organização.';
+                    : 'Erro ao processar arquivo durante organização.';
               }
             }
           }
@@ -5956,7 +6108,7 @@ export default function App() {
             movedUndoItems.length === 1
               ? 'arquivo organizado'
               : 'arquivos organizados'
-          } em subpastas`,
+          } em pastas`,
           movedEntries: movedUndoItems,
         });
       }
@@ -5969,32 +6121,46 @@ export default function App() {
       if (signal.aborted) {
         updateTask(taskId, {
           status: 'cancelled',
-          detail: `${movedCount}/${totalFiles} movido(s) antes do cancelamento`,
+          detail: `${doneCount}/${totalFiles} processado(s) antes do cancelamento`,
         });
         return;
       }
 
       updateTask(taskId, {
-        status: movedCount > 0 ? 'done' : 'error',
+        status: doneCount > 0 || skippedCount > 0 ? 'done' : 'error',
         progress: 100,
-        completedItems: movedCount,
+        completedItems: doneCount,
         totalItems: totalFiles,
         currentItemName: undefined,
         detail:
-          movedCount > 0
-            ? `${movedCount}/${totalFiles} organizado(s)`
-            : firstError || 'Nenhum arquivo movido',
+          doneCount > 0
+            ? `${doneCount}/${totalFiles} organizado(s)${
+                skippedCount > 0 ? ` · ${skippedCount} ignorado(s)` : ''
+              }`
+            : skippedCount > 0
+              ? `${skippedCount} já existente(s) na pasta destino`
+              : firstError || 'Nenhum arquivo processado',
       });
 
-      if (movedCount > 0) {
+      if (doneCount > 0) {
         addToast({
           type: firstError ? 'warning' : 'success',
-          title: 'Pasta organizada automaticamente',
+          title: isCopy
+            ? 'Arquivos copiados e organizados'
+            : 'Arquivos organizados em pastas',
           description: firstError
-            ? `${movedCount} arquivo(s) movido(s); alguns falharam: ${firstError}`
-            : `${movedCount} ${
-                movedCount === 1 ? 'arquivo organizado' : 'arquivos organizados'
-              } por ${modeLabel}.`,
+            ? `${doneCount} arquivo(s) organizados; alguns falharam: ${firstError}`
+            : `${doneCount} ${
+                doneCount === 1 ? 'arquivo organizado' : 'arquivos organizados'
+              } em ${groups.length} ${groups.length === 1 ? 'pasta' : 'pastas'}${
+                skippedCount > 0 ? ` (${skippedCount} pulados)` : ''
+              }.`,
+        });
+      } else if (skippedCount > 0 && !firstError) {
+        addToast({
+          type: 'info',
+          title: 'Nenhum arquivo movido',
+          description: `${skippedCount} arquivo(s) já estavam no destino ou com o mesmo nome.`,
         });
       } else if (firstError) {
         addToast({
@@ -7485,6 +7651,10 @@ export default function App() {
           }
           if (perm === 'granted') {
             setPermissionMode('granted');
+            const cachedIndex = await loadWorkspaceIndexCache(ws.id);
+            if (cachedIndex.length > 0) {
+              setIndexedEntries(cachedIndex);
+            }
             await loadDirectoryContents(targetLoc.path, ws.handle, null);
             void refreshRecursiveIndex(ws.handle);
             void refreshTrashItems(ws.handle);
@@ -8572,6 +8742,52 @@ export default function App() {
     [activateTabWorkspaceAndLocation, activeTabId]
   );
 
+  const handleCloseOtherTabs = useCallback(
+    (keepTabId: string) => {
+      let nextFallbackTab: ExplorerTab | null = null;
+      setTabs((prev) => {
+        const nextTabs = prev.filter((t) => t.id === keepTabId || Boolean(t.pinned));
+        if (nextTabs.length === 0 || nextTabs.length === prev.length) return prev;
+        if (!nextTabs.some((t) => t.id === activeTabId)) {
+          const fallback = nextTabs.find((t) => t.id === keepTabId) ?? nextTabs[0];
+          if (fallback) {
+            nextFallbackTab = fallback;
+            setActiveTabId(fallback.id);
+          }
+        }
+        return nextTabs;
+      });
+      if (nextFallbackTab) {
+        void activateTabWorkspaceAndLocation(nextFallbackTab);
+      }
+    },
+    [activateTabWorkspaceAndLocation, activeTabId]
+  );
+
+  const handleCloseTabsToRight = useCallback(
+    (tabId: string) => {
+      let nextFallbackTab: ExplorerTab | null = null;
+      setTabs((prev) => {
+        const idx = prev.findIndex((t) => t.id === tabId);
+        if (idx === -1) return prev;
+        const nextTabs = prev.filter((t, i) => i <= idx || Boolean(t.pinned));
+        if (nextTabs.length === 0 || nextTabs.length === prev.length) return prev;
+        if (!nextTabs.some((t) => t.id === activeTabId)) {
+          const fallback = nextTabs[idx] ?? nextTabs[nextTabs.length - 1];
+          if (fallback) {
+            nextFallbackTab = fallback;
+            setActiveTabId(fallback.id);
+          }
+        }
+        return nextTabs;
+      });
+      if (nextFallbackTab) {
+        void activateTabWorkspaceAndLocation(nextFallbackTab);
+      }
+    },
+    [activateTabWorkspaceAndLocation, activeTabId]
+  );
+
   const handleGoUp = useCallback(() => {
     if (searchQueryRef.current.trim().length > 0) {
       setSearchQuery('');
@@ -8607,6 +8823,31 @@ export default function App() {
     activeTagId !== null ||
     hasAdvancedFilters ||
     currentPath !== '';
+
+  const handleDropEntriesOnSidebarFolder = useCallback(
+    (paths: string[], targetDirPath: string, operation: 'move' | 'copy') => {
+      if (paths.length === 0) return;
+      const byPath = new Map<string, LocalEntry>();
+      for (const e of indexedEntries) byPath.set(e.path, e);
+      for (const e of currentEntries) byPath.set(e.path, e);
+      const items = paths
+        .map((p) => byPath.get(p))
+        .filter((e): e is LocalEntry => Boolean(e));
+      if (items.length > 0) {
+        void handleMoveOrCopyEntries(items, targetDirPath, operation);
+      }
+    },
+    [currentEntries, handleMoveOrCopyEntries, indexedEntries]
+  );
+
+  useTabKeyboardShortcuts({
+    enabled: Boolean(rootName && !openEntry && !commandPaletteOpen),
+    tabs,
+    activeTabId,
+    onAddTab: () => handleAddTab(),
+    onCloseTab: handleCloseTab,
+    onSelectTab: handleSelectTab,
+  });
 
   // Global keyboard shortcuts: Ctrl+K Command Palette, Alt+C chords, Alt+Left/Right/Up, Backspace, F2 Rename, Ctrl+V Paste, Space Details, Arrows/Enter/Delete
   useEffect(() => {
@@ -8650,6 +8891,48 @@ export default function App() {
         return;
       }
 
+      // Ctrl+Shift+F / Cmd+Shift+F toggles Modo Foco
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        e.key.toLowerCase() === 'f' &&
+        !openEntry
+      ) {
+        e.preventDefault();
+        setFocusMode((prev) => {
+          const next = !prev;
+          if (next) {
+            focusPrevLayoutRef.current = {
+              sidebarCollapsed: latestActionsRef.current.sidebarCollapsed,
+              detailsOpen: latestActionsRef.current.detailsOpen,
+            };
+            setSidebarCollapsed(true);
+            setDetailsOpen(false);
+          } else {
+            const saved = focusPrevLayoutRef.current;
+            focusPrevLayoutRef.current = null;
+            setSidebarCollapsed(saved?.sidebarCollapsed ?? false);
+            setDetailsOpen(saved?.detailsOpen ?? false);
+          }
+          return next;
+        });
+        return;
+      }
+
+      // Ctrl+F / Cmd+F focuses LocalDrive search bar when no modal/editor is open
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'f' &&
+        !openEntry
+      ) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
       if (commandPaletteOpen || anyModalOpen) return;
 
       const activeEl = document.activeElement as HTMLElement | null;
@@ -8661,6 +8944,138 @@ export default function App() {
           activeEl.isContentEditable)
       ) {
         return;
+      }
+
+      // F5 refreshes current local folder without reloading the whole browser page
+      if (
+        e.key === 'F5' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        permissionMode !== 'disconnected'
+      ) {
+        e.preventDefault();
+        void loadDirectoryContents(currentPathRef.current);
+        if (rootHandleRef.current) {
+          void refreshRecursiveIndex(rootHandleRef.current);
+          void refreshTrashItems(rootHandleRef.current);
+        }
+        return;
+      }
+
+      // Ctrl+Shift+N / Cmd+Shift+N creates a new folder (Windows Explorer standard)
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'n' &&
+        permissionMode === 'granted'
+      ) {
+        e.preventDefault();
+        setActiveSection('drive');
+        setCreatingFolder(true);
+        return;
+      }
+
+      // Ctrl+A / Cmd+A selects all visible files and folders
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'a' &&
+        activeSection !== 'dashboard' &&
+        activeSection !== 'notes' &&
+        displayedEntries.length > 0
+      ) {
+        e.preventDefault();
+        setSelectedPaths(new Set(displayedEntries.map((item) => item.path)));
+        return;
+      }
+
+      // Ctrl+C / Cmd+C copies selected or focused entries (preserves native copy if text is highlighted)
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'c' &&
+        permissionMode === 'granted' &&
+        activeSection !== 'dashboard' &&
+        activeSection !== 'notes'
+      ) {
+        const textSelection = window.getSelection()?.toString() ?? '';
+        if (!textSelection) {
+          const targets =
+            selectedEntries.length > 0
+              ? selectedEntries
+              : focusedEntryPath
+                ? displayedEntries.filter((item) => item.path === focusedEntryPath)
+                : [];
+          if (targets.length > 0) {
+            e.preventDefault();
+            setClipboard({ entries: targets, mode: 'copy' });
+            addToast({
+              type: 'info',
+              title:
+                targets.length === 1
+                  ? `"${targets[0].name}" copiado`
+                  : `${targets.length} itens copiados`,
+              description: 'Pressione Ctrl+V na pasta de destino para colar.',
+            });
+            return;
+          }
+        }
+      }
+
+      // Ctrl+X / Cmd+X cuts selected or focused entries
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'x' &&
+        permissionMode === 'granted' &&
+        activeSection !== 'dashboard' &&
+        activeSection !== 'notes'
+      ) {
+        const targets =
+          selectedEntries.length > 0
+            ? selectedEntries
+            : focusedEntryPath
+              ? displayedEntries.filter((item) => item.path === focusedEntryPath)
+              : [];
+        if (targets.length > 0) {
+          e.preventDefault();
+          setClipboard({ entries: targets, mode: 'cut' });
+          addToast({
+            type: 'info',
+            title:
+              targets.length === 1
+                ? `"${targets[0].name}" recortado`
+                : `${targets.length} itens recortados`,
+            description: 'Pressione Ctrl+V na pasta de destino para mover.',
+          });
+          return;
+        }
+      }
+
+      // Escape clears selection (or active search query when nothing is selected)
+      if (
+        e.key === 'Escape' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        if (selectedPaths.size > 0) {
+          e.preventDefault();
+          setSelectedPaths(new Set());
+          return;
+        }
+        if (searchQuery.trim().length > 0) {
+          e.preventDefault();
+          setSearchQuery('');
+          return;
+        }
       }
 
       // Alt+1..9 jumps to Pinned Folder Shortcuts
@@ -8777,15 +9192,18 @@ export default function App() {
 
       if (displayedEntries.length === 0) return;
 
-      // F2 renames focused entry
+      // F2 renames focused (or single selected) entry
       if (
         e.key === 'F2' &&
-        permissionMode === 'granted' &&
-        focusedEntryPath
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        permissionMode === 'granted'
       ) {
-        const target = displayedEntries.find(
-          (item) => item.path === focusedEntryPath
-        );
+        const target =
+          (focusedEntryPath
+            ? displayedEntries.find((item) => item.path === focusedEntryPath)
+            : null) ?? (selectedEntries.length === 1 ? selectedEntries[0] : null);
         if (target) {
           e.preventDefault();
           setRenamingEntry(target);
@@ -8812,26 +9230,89 @@ export default function App() {
         return;
       }
 
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      // Arrow key navigation (supports 1D List and spatial 2D Grid columns)
+      if (
+        (e.key === 'ArrowDown' ||
+          e.key === 'ArrowUp' ||
+          (viewMode === 'grid' &&
+            (e.key === 'ArrowLeft' || e.key === 'ArrowRight'))) &&
+        !e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey
+      ) {
         e.preventDefault();
         const currIdx = focusedEntryPath
           ? displayedEntries.findIndex((item) => item.path === focusedEntryPath)
           : -1;
-        const nextIdx =
-          e.key === 'ArrowDown'
-            ? Math.min(displayedEntries.length - 1, currIdx + 1)
-            : Math.max(0, currIdx <= 0 ? 0 : currIdx - 1);
-        const target = displayedEntries[nextIdx];
-        if (target) {
-          setFocusedEntryPath(target.path);
+        let nextTarget: LocalEntry | undefined;
+
+        if (
+          viewMode === 'grid' &&
+          (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+          focusedEntryPath
+        ) {
+          const allEls = Array.from(
+            document.querySelectorAll<HTMLElement>('[data-entry-path]')
+          );
+          const curEl = allEls.find(
+            (el) => el.dataset.entryPath === focusedEntryPath
+          );
+          if (curEl) {
+            const curRect = curEl.getBoundingClientRect();
+            const curCx = curRect.left + curRect.width / 2;
+            const candidates = allEls
+              .map((el) => ({ el, rect: el.getBoundingClientRect() }))
+              .filter(({ rect }) =>
+                e.key === 'ArrowDown'
+                  ? rect.top > curRect.bottom - 4
+                  : rect.bottom < curRect.top + 4
+              );
+            if (candidates.length > 0) {
+              const targetRowTop =
+                e.key === 'ArrowDown'
+                  ? Math.min(...candidates.map((c) => c.rect.top))
+                  : Math.max(...candidates.map((c) => c.rect.top));
+              const rowItems = candidates.filter(
+                (c) => Math.abs(c.rect.top - targetRowTop) < 16
+              );
+              rowItems.sort(
+                (a, b) =>
+                  Math.abs(a.rect.left + a.rect.width / 2 - curCx) -
+                  Math.abs(b.rect.left + b.rect.width / 2 - curCx)
+              );
+              const bestPath = rowItems[0]?.el.dataset.entryPath;
+              if (bestPath) {
+                nextTarget = displayedEntries.find((item) => item.path === bestPath);
+              }
+            }
+          }
+        }
+
+        if (!nextTarget) {
+          const delta =
+            e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1;
+          const nextIdx =
+            currIdx === -1
+              ? 0
+              : Math.max(0, Math.min(displayedEntries.length - 1, currIdx + delta));
+          nextTarget = displayedEntries[nextIdx];
+        }
+
+        if (nextTarget) {
+          setFocusedEntryPath(nextTarget.path);
+          const el = Array.from(
+            document.querySelectorAll<HTMLElement>('[data-entry-path]')
+          ).find((node) => node.dataset.entryPath === nextTarget!.path);
+          el?.scrollIntoView({ block: 'nearest' });
         }
         return;
       }
 
-      if (e.key === 'Enter' && focusedEntryPath) {
-        const target = displayedEntries.find(
-          (item) => item.path === focusedEntryPath
-        );
+      if (e.key === 'Enter' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        const target =
+          (focusedEntryPath
+            ? displayedEntries.find((item) => item.path === focusedEntryPath)
+            : null) ?? (selectedEntries.length === 1 ? selectedEntries[0] : null);
         if (target) {
           e.preventDefault();
           void handleOpenEntry(target);
@@ -8839,16 +9320,29 @@ export default function App() {
         return;
       }
 
+      // Delete (Trash or Permanent) & Shift+Delete (Force Permanent Delete) for selected or focused items
       if (
         e.key === 'Delete' &&
-        permissionMode === 'granted' &&
-        focusedEntryPath
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        permissionMode === 'granted'
       ) {
-        const target = displayedEntries.find(
-          (item) => item.path === focusedEntryPath
-        );
+        const isPermanent = e.shiftKey;
+        if (selectedEntries.length > 1) {
+          e.preventDefault();
+          setForcePermanentDelete(isPermanent);
+          setBatchDeleteOpen(true);
+          return;
+        }
+        const target =
+          selectedEntries[0] ??
+          (focusedEntryPath
+            ? displayedEntries.find((item) => item.path === focusedEntryPath)
+            : null);
         if (target) {
           e.preventDefault();
+          setForcePermanentDelete(isPermanent);
           setDeletingEntry(target);
         }
       }
@@ -8873,6 +9367,8 @@ export default function App() {
     };
   }, [
     activeConflict,
+    activeSection,
+    addToast,
     batchDeleteOpen,
     batchMacroEntries.length,
     batchMoveOpen,
@@ -8903,11 +9399,16 @@ export default function App() {
     permissionMode,
     pinnedFolders,
     quickLookEntry,
+    refreshRecursiveIndex,
+    refreshTrashItems,
     renamingEntry,
+    searchQuery,
     selectedEntries,
+    selectedPaths.size,
     singleMoveEntry,
     undoOp,
     undoStack.length,
+    viewMode,
     storageAnalyzerOpen,
     vaultModalState,
     whiteboardOpen,
@@ -8996,7 +9497,10 @@ export default function App() {
 
   const handleOpenBatchMove = useCallback(() => setBatchMoveOpen(true), []);
   const handleOpenBatchRename = useCallback(() => setBatchRenameOpen(true), []);
-  const handleOpenBatchDelete = useCallback(() => setBatchDeleteOpen(true), []);
+  const handleOpenBatchDelete = useCallback(() => {
+    setForcePermanentDelete(false);
+    setBatchDeleteOpen(true);
+  }, []);
 
   const handleCompareSelectedStable = useCallback(() => {
     const pair = latestActionsRef.current.comparablePair;
@@ -9017,13 +9521,24 @@ export default function App() {
     if (!isOpen && !focusedPath && list.length > 0) {
       setFocusedEntryPath(sel[0]?.path ?? list[0].path);
     }
-    setDetailsOpen((o) => !o);
+    setDetailsOpen((o) => {
+      const next = !o;
+      if (next && typeof window !== 'undefined' && window.innerWidth < 1280) {
+        setSplitViewOpen(false);
+      }
+      return next;
+    });
   }, []);
 
   const handleFocusEntryStable = useCallback(
     (entry: LocalEntry, openPanel?: boolean) => {
       setFocusedEntryPath(entry.path);
-      if (openPanel) setDetailsOpen(true);
+      if (openPanel) {
+        if (typeof window !== 'undefined' && window.innerWidth < 1280) {
+          setSplitViewOpen(false);
+        }
+        setDetailsOpen(true);
+      }
     },
     []
   );
@@ -9060,11 +9575,13 @@ export default function App() {
     (entry: LocalEntry) => {
       if (
         requestUnlockIfLocked(entry.path, () => {
+          setForcePermanentDelete(false);
           setDeletingEntry(entry);
         })
       ) {
         return;
       }
+      setForcePermanentDelete(false);
       setDeletingEntry(entry);
     },
     [requestUnlockIfLocked]
@@ -9686,7 +10203,28 @@ export default function App() {
   const handleToggleSidebarCollapse = useCallback(() => {
     const next = !latestActionsRef.current.sidebarCollapsed;
     setSidebarCollapsed(next);
+    if (!next) setFocusMode(false);
     latestActionsRef.current.persistPrefs({ sidebarCollapsed: next });
+  }, []);
+
+  const handleToggleFocusMode = useCallback(() => {
+    setFocusMode((prev) => {
+      const next = !prev;
+      if (next) {
+        focusPrevLayoutRef.current = {
+          sidebarCollapsed: latestActionsRef.current.sidebarCollapsed,
+          detailsOpen: latestActionsRef.current.detailsOpen,
+        };
+        setSidebarCollapsed(true);
+        setDetailsOpen(false);
+      } else {
+        const saved = focusPrevLayoutRef.current;
+        focusPrevLayoutRef.current = null;
+        setSidebarCollapsed(saved?.sidebarCollapsed ?? false);
+        setDetailsOpen(saved?.detailsOpen ?? false);
+      }
+      return next;
+    });
   }, []);
 
   const handleChangeSortFieldStable = useCallback((field: SortField) => {
@@ -10032,6 +10570,9 @@ export default function App() {
         onConnectFolder={() => void handleConnectLocalFolder()}
         onFallbackFolder={() => fallbackDirInputRef.current?.click()}
         onReauthorize={() => void handleReauthorize()}
+        uiProfile={uiProfile}
+        canMutate={permissionMode === 'granted'}
+        onDropEntriesOnFolder={handleDropEntriesOnSidebarFolder}
       />
 
       {/* Main Column */}
@@ -10123,6 +10664,10 @@ export default function App() {
           }}
           operationHistory={operationHistory}
           onClearOperationHistory={handleClearOperationHistory}
+          focusMode={focusMode}
+          onToggleFocusMode={handleToggleFocusMode}
+          uiProfile={uiProfile}
+          onChangeUiProfile={handleChangeUiProfile}
         />
 
         <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
@@ -10278,6 +10823,8 @@ export default function App() {
                 onOpenFolderInNewTab={() => void handleOpenFolderInNewTab()}
                 onOpenWorkspaceInNewTab={(ws) => void handleOpenWorkspaceInNewTab(ws)}
                 onCloseTab={handleCloseTab}
+                onCloseOtherTabs={handleCloseOtherTabs}
+                onCloseTabsToRight={handleCloseTabsToRight}
                 onTogglePinTab={handleTogglePinTab}
                 onReorderTabs={handleReorderTabs}
                 onPinFolderToTab={handlePinFolderToTab}
@@ -10328,11 +10875,14 @@ export default function App() {
                 onSaveSmartFolder={handleSaveSmartFolder}
                 serverCaps={serverCaps}
                 canMergePdfs={selectedPdfEntries.length >= 2}
+                canBatchImagesToPdf={selectedImageEntries.length >= 1}
                 canBatchProcessImages={selectedImageEntries.length >= 1}
                 canBatchProcessVideos={selectedVideoEntries.length >= 1}
                 onBatchMergePdfs={() => void handleBatchMergePdfs()}
+                onBatchImagesToPdf={() => void handleBatchImagesToPdf()}
                 onOpenBatchImageModal={handleOpenBatchImageModalStable}
                 onOpenBatchVideoModal={handleOpenBatchVideoModalStable}
+                onSwitchToContentSearch={() => setSearchMode('content')}
                 onQuickLookEntry={handleQuickLookEntryStable}
                 onConvertEntry={(entry, targetExt) =>
                   void handleConvertEntry(entry, targetExt)
@@ -10344,6 +10894,7 @@ export default function App() {
                   void handlePlayAudioBackgroundStable(entry, mode)
                 }
                 onPlayVideoPip={(entry) => void handlePlayVideoPipStable(entry)}
+                uiProfile={uiProfile}
                 onOpenFolderOrganizer={() => setFolderOrganizerOpen(true)}
                 onOpenBatchMacro={() => setBatchMacroEntries(selectedEntries)}
                 onOpenIntegrityChecker={(items) =>
@@ -10522,6 +11073,36 @@ export default function App() {
               return next;
             });
           }}
+          onCloseOtherTabs={(keepPath) => {
+            setOpenEditorTabs((prev) => {
+              const kept = prev.filter((t) => t.path === keepPath);
+              if (openEntry.path !== keepPath) {
+                setOpenHistoryOnMount(false);
+                setMediaLaunchOpts({});
+                setOpenEntry(kept[0] ?? null);
+              }
+              return kept;
+            });
+          }}
+          onCloseTabsToRight={(tabPath) => {
+            setOpenEditorTabs((prev) => {
+              const idx = prev.findIndex((t) => t.path === tabPath);
+              if (idx === -1) return prev;
+              const next = prev.slice(0, idx + 1);
+              if (!next.some((t) => t.path === openEntry.path)) {
+                setOpenHistoryOnMount(false);
+                setMediaLaunchOpts({});
+                setOpenEntry(next[next.length - 1] ?? null);
+              }
+              return next;
+            });
+          }}
+          onCloseAllTabs={() => {
+            setOpenEditorTabs([]);
+            setOpenHistoryOnMount(false);
+            setMediaLaunchOpts({});
+            setOpenEntry(null);
+          }}
           siblings={displayedEntries.filter((e) => e.kind === 'file')}
           initialShowHistory={openHistoryOnMount}
           onNavigateEntry={(next, opts) => {
@@ -10613,10 +11194,11 @@ export default function App() {
             setQuickLookEntry(next);
             setFocusedEntryPath(next.path);
           }}
-          onOpenFullEditor={(entry) => {
+          onOpenEditor={(entry) => {
             setQuickLookEntry(null);
             void handleOpenEntry(entry);
           }}
+          onDownload={(entry) => void handleDownloadEntry(entry)}
           onClose={() => setQuickLookEntry(null)}
         />
       )}
@@ -10633,6 +11215,8 @@ export default function App() {
           canMutate={permissionMode === 'granted'}
           theme={theme}
           viewMode={viewMode}
+          uiProfile={uiProfile}
+          onChangeUiProfile={handleChangeUiProfile}
           onClose={() => setCommandPaletteOpen(false)}
           onOpenEntry={(entry) => void handleOpenEntry(entry)}
           onSelectWorkspace={(ws) => void handleSelectWorkspace(ws)}
@@ -10697,6 +11281,8 @@ export default function App() {
             persistPrefs({ viewMode: next });
           }}
           onToggleDetails={() => setDetailsOpen((o) => !o)}
+          focusMode={focusMode}
+          onToggleFocusMode={handleToggleFocusMode}
         />
       )}
 
@@ -10777,8 +11363,11 @@ export default function App() {
         <Suspense fallback={null}>
           <FolderOrganizerModal
             workspaceKey={workspaceKey}
+            currentFolderPath={currentPath}
             currentFolderLabel={currentPath || rootName || 'Raiz'}
             entries={currentEntries}
+            allWorkspaceEntries={indexedEntries}
+            selectedEntries={selectedEntries}
             onClose={() => setFolderOrganizerOpen(false)}
             onOrganize={handleOrganizeCurrentFolder}
           />
@@ -11033,9 +11622,18 @@ export default function App() {
         <ConfirmDeleteDialog
           entryName={deletingEntry.name}
           isFolder={deletingEntry.kind === 'directory'}
-          canMoveToTrash={Boolean(rootHandle && permissionMode === 'granted')}
-          onConfirm={(mode) => void handleDeleteEntry(mode)}
-          onCancel={() => setDeletingEntry(null)}
+          canMoveToTrash={
+            !forcePermanentDelete &&
+            Boolean(rootHandle && permissionMode === 'granted')
+          }
+          onConfirm={(mode) => {
+            setForcePermanentDelete(false);
+            void handleDeleteEntry(mode);
+          }}
+          onCancel={() => {
+            setForcePermanentDelete(false);
+            setDeletingEntry(null);
+          }}
         />
       )}
 
@@ -11043,9 +11641,18 @@ export default function App() {
       {batchDeleteOpen && selectedEntries.length > 0 && (
         <ConfirmBatchDeleteDialog
           count={selectedEntries.length}
-          canMoveToTrash={Boolean(rootHandle && permissionMode === 'granted')}
-          onConfirm={(mode) => void handleBatchDelete(mode)}
-          onCancel={() => setBatchDeleteOpen(false)}
+          canMoveToTrash={
+            !forcePermanentDelete &&
+            Boolean(rootHandle && permissionMode === 'granted')
+          }
+          onConfirm={(mode) => {
+            setForcePermanentDelete(false);
+            void handleBatchDelete(mode);
+          }}
+          onCancel={() => {
+            setForcePermanentDelete(false);
+            setBatchDeleteOpen(false);
+          }}
         />
       )}
 

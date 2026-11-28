@@ -2,6 +2,8 @@ import type {
   AudioEqSettings,
   CachedFileHashRecord,
   CachedThumbnailRecord,
+  CachedWorkspaceEntryMeta,
+  CachedWorkspaceIndexRecord,
   EpubResumeRecord,
   ExtendedFileSystemDirectoryHandle,
   FileActivityEvent,
@@ -9,6 +11,7 @@ import type {
   FileSnapshot,
   FileTag,
   FolderOrganizeRoutine,
+  LocalEntry,
   MediaResumeRecord,
   MusicPlaylist,
   OperationHistoryItem,
@@ -39,6 +42,7 @@ const MAX_SNAPSHOT_BYTES = 15 * 1024 * 1024; // 15 MB safety cap per snapshot
 
 const DEFAULT_PREFS: WorkspacePreferences = {
   theme: 'light',
+  uiProfile: 'studio',
   viewMode: 'list',
   sortField: 'name',
   sortDirection: 'asc',
@@ -1086,4 +1090,45 @@ export async function saveOperationHistory(
   await idbSet(STORE_META, 'operationHistory', items.slice(0, 100));
 }
 
+// --- Incremental Workspace Directory Tree Cache (Instant Cold Start Hydration) ---
 
+const MAX_CACHED_INDEX_ENTRIES = 5000;
+
+export async function loadWorkspaceIndexCache(
+  workspaceKey: string
+): Promise<LocalEntry[]> {
+  if (!workspaceKey) return [];
+  const stored = await idbGet<CachedWorkspaceIndexRecord>(
+    STORE_META,
+    `workspaceIndex:${workspaceKey}`
+  );
+  if (!stored || !Array.isArray(stored.entries)) return [];
+  return stored.entries.map((meta) => ({ ...meta }));
+}
+
+export async function saveWorkspaceIndexCache(
+  workspaceKey: string,
+  entries: LocalEntry[]
+): Promise<void> {
+  if (!workspaceKey) return;
+  const serializable: CachedWorkspaceEntryMeta[] = entries
+    .slice(0, MAX_CACHED_INDEX_ENTRIES)
+    .map((e) => ({
+      path: e.path,
+      parentPath: e.parentPath,
+      name: e.name,
+      kind: e.kind,
+      extension: e.extension,
+      category: e.category,
+      editorKind: e.editorKind,
+      size: e.size,
+      lastModified: e.lastModified,
+      mimeType: e.mimeType,
+    }));
+  const record: CachedWorkspaceIndexRecord = {
+    workspaceKey,
+    updatedAt: Date.now(),
+    entries: serializable,
+  };
+  await idbSet(STORE_META, `workspaceIndex:${workspaceKey}`, record);
+}

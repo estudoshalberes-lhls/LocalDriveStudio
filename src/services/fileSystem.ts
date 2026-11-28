@@ -10,11 +10,17 @@ import type {
   TrashItemMeta,
 } from '../types/files';
 import {
+  decodeBytesWithEncoding,
+  findSafeUtf8SliceEnd,
+  type SupportedTextEncoding,
+} from '../utils/encoding';
+import {
   classifyFile,
   getExtension,
   guessMimeType,
   validateEntryName,
 } from '../utils/fileHelpers';
+import { detectFileSignature } from '../utils/magicBytes';
 
 export const TRASH_DIR_NAME = '.localdrive_trash';
 const TRASH_META_FILENAME = '.ld_meta.json';
@@ -302,6 +308,9 @@ async function buildEntryFromHandle(
 
   let size = 0;
   let lastModified = 0;
+  let extension = getExtension(handle.name);
+  let resolvedCategory = category;
+  let resolvedEditorKind = editorKind;
   let mimeType = guessMimeType(handle.name);
   try {
     const file = await readFileWithTimeout(handle, 2000);
@@ -309,6 +318,25 @@ async function buildEntryFromHandle(
     lastModified = file.lastModified;
     if (file.type) {
       mimeType = file.type;
+    }
+    // Inspect magic bytes (first 512B) when extension is missing or unsupported
+    if (
+      (!extension || resolvedEditorKind === 'unsupported') &&
+      size > 0 &&
+      extension !== 'ldenc'
+    ) {
+      try {
+        const headSlice = await file.slice(0, Math.min(size, 512)).arrayBuffer();
+        const sig = detectFileSignature(new Uint8Array(headSlice));
+        if (sig) {
+          if (!extension) extension = sig.extension;
+          resolvedCategory = sig.category;
+          resolvedEditorKind = sig.editorKind;
+          if (!file.type) mimeType = sig.mimeType;
+        }
+      } catch {
+        // Best-effort signature sniff
+      }
     }
   } catch {
     // Keep defaults if file metadata is locked by OS or times out
@@ -319,9 +347,9 @@ async function buildEntryFromHandle(
     parentPath,
     name: handle.name,
     kind: 'file',
-    extension: getExtension(handle.name),
-    category,
-    editorKind,
+    extension,
+    category: resolvedCategory,
+    editorKind: resolvedEditorKind,
     size,
     lastModified,
     mimeType,
@@ -552,9 +580,79 @@ export async function readEntryAsArrayBuffer(entry: LocalEntry): Promise<ArrayBu
   return await file.arrayBuffer();
 }
 
-export async function readEntryAsText(entry: LocalEntry): Promise<string> {
+export interface EntryDecodedTextResult {
+  text: string;
+  encoding: SupportedTextEncoding;
+  detectedEncoding: SupportedTextEncoding;
+  hasBom: boolean;
+  totalSize: number;
+  loadedBytes: number;
+  truncated: boolean;
+}
+
+export async function readEntryAsDecodedText(
+  entry: LocalEntry,
+  encodingOverride?: SupportedTextEncoding
+): Promise<EntryDecodedTextResult> {
   const file = await readEntryFile(entry);
-  return await file.text();
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  const decoded = decodeBytesWithEncoding(bytes, encodingOverride);
+  return {
+    text: decoded.text,
+    encoding: decoded.encoding,
+    detectedEncoding: decoded.detectedEncoding,
+    hasBom: decoded.hasBom,
+    totalSize: file.size,
+    loadedBytes: bytes.byteLength,
+    truncated: false,
+  };
+}
+
+export async function readEntryTextSlice(
+  entry: LocalEntry,
+  maxBytes: number,
+  encodingOverride?: SupportedTextEncoding
+): Promise<EntryDecodedTextResult> {
+  const file = await readEntryFile(entry);
+  const limit = Math.min(file.size, Math.max(1024, maxBytes));
+  const sliceBuf = await file.slice(0, limit).arrayBuffer();
+  const rawBytes = new Uint8Array(sliceBuf);
+  const truncated = limit < file.size;
+
+  const detected = decodeBytesWithEncoding(rawBytes, encodingOverride);
+  // Avoid broken trailing multi-byte glyph if truncated in UTF-8 mode
+  if (truncated && detected.encoding === 'utf-8') {
+    const safeEnd = findSafeUtf8SliceEnd(rawBytes);
+    const safeText = decodeBytesWithEncoding(
+      rawBytes.subarray(0, safeEnd),
+      encodingOverride
+    );
+    return {
+      text: safeText.text,
+      encoding: safeText.encoding,
+      detectedEncoding: safeText.detectedEncoding,
+      hasBom: safeText.hasBom,
+      totalSize: file.size,
+      loadedBytes: safeEnd,
+      truncated: true,
+    };
+  }
+
+  return {
+    text: detected.text,
+    encoding: detected.encoding,
+    detectedEncoding: detected.detectedEncoding,
+    hasBom: detected.hasBom,
+    totalSize: file.size,
+    loadedBytes: rawBytes.byteLength,
+    truncated,
+  };
+}
+
+export async function readEntryAsText(entry: LocalEntry): Promise<string> {
+  const decoded = await readEntryAsDecodedText(entry);
+  return decoded.text;
 }
 
 export async function writeEntryToDisk(

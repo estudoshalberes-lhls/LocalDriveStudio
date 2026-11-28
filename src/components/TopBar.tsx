@@ -9,7 +9,9 @@ import {
   FileText,
   FolderPlus,
   History,
+  Maximize2,
   Menu,
+  Minimize2,
   Moon,
   Palette,
   Plus,
@@ -24,6 +26,7 @@ import type {
   OperationHistoryItem,
   SearchMode,
   ThemeMode,
+  UiProfileMode,
 } from '../types/files';
 import { formatBytes } from '../utils/fileHelpers';
 import { PWAInstallButton } from './PWAControls';
@@ -56,6 +59,10 @@ interface TopBarProps {
   ) => void;
   operationHistory?: OperationHistoryItem[];
   onClearOperationHistory?: () => void;
+  focusMode?: boolean;
+  onToggleFocusMode?: () => void;
+  uiProfile?: UiProfileMode;
+  onChangeUiProfile?: (mode: UiProfileMode) => void;
 }
 
 const QUICK_SEARCH_CHIPS: Array<{
@@ -97,6 +104,10 @@ export function TopBar({
   onQuickSearchChip,
   operationHistory = [],
   onClearOperationHistory,
+  focusMode = false,
+  onToggleFocusMode,
+  uiProfile = 'studio',
+  onChangeUiProfile,
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -272,6 +283,34 @@ export function TopBar({
             Ctrl+K
           </kbd>
         </button>
+
+        {onToggleFocusMode && (
+          <button
+            type="button"
+            onClick={onToggleFocusMode}
+            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+              focusMode
+                ? 'border-blue-400 dark:border-blue-600 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+            }`}
+            title={
+              focusMode
+                ? 'Sair do Modo Foco (Ctrl+Shift+F)'
+                : 'Modo Foco: expandir área de arquivos (Ctrl+Shift+F)'
+            }
+            aria-label={focusMode ? 'Sair do Modo Foco' : 'Ativar Modo Foco'}
+            aria-pressed={focusMode}
+          >
+            {focusMode ? (
+              <Minimize2 className="w-3.5 h-3.5" />
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden xl:inline">
+              {focusMode ? 'Sair Foco' : 'Foco'}
+            </span>
+          </button>
+        )}
 
         <PWAInstallButton />
 
@@ -590,6 +629,50 @@ export function TopBar({
                   </button>
                 );
               })}
+
+              {onChangeUiProfile && (
+                <>
+                  <div className="my-1.5 border-t border-slate-200 dark:border-slate-800" />
+                  <div className="px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-400">
+                    Perfil de Interface
+                  </div>
+                  <div className="px-2.5 pb-1.5 space-y-1">
+                    <div
+                      className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800"
+                      role="group"
+                      aria-label="Perfil de Interface"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onChangeUiProfile('essential')}
+                        className={`px-2 py-1.5 text-[11px] font-semibold rounded-md transition-colors ${
+                          uiProfile === 'essential'
+                            ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        Essencial
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeUiProfile('studio')}
+                        className={`px-2 py-1.5 text-[11px] font-semibold rounded-md transition-colors ${
+                          uiProfile === 'studio'
+                            ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        Estúdio
+                      </button>
+                    </div>
+                    <p className="px-0.5 text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                      {uiProfile === 'essential'
+                        ? 'Visual limpo focado em pastas, busca, player e organização.'
+                        : 'Todas as ferramentas avançadas, notas e painéis ativos.'}
+                    </p>
+                  </div>
+                </>
+              )}
             </div>
           )}
         </div>

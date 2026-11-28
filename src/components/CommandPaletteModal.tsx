@@ -12,6 +12,8 @@ import {
   HardDrive,
   LayoutDashboard,
   LayoutGrid,
+  Maximize2,
+  Minimize2,
   Moon,
   Palette,
   PanelRight,
@@ -22,6 +24,7 @@ import {
   ScanText,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Sun,
   X,
 } from 'lucide-react';
@@ -30,6 +33,7 @@ import type {
   NewFileType,
   PinnedFolderShortcut,
   ThemeMode,
+  UiProfileMode,
   ViewMode,
   WorkspaceRecord,
 } from '../types/files';
@@ -75,6 +79,10 @@ interface CommandPaletteModalProps {
   onSelectTheme?: (mode: ThemeMode) => void;
   onToggleViewMode: () => void;
   onToggleDetails: () => void;
+  focusMode?: boolean;
+  onToggleFocusMode?: () => void;
+  uiProfile?: UiProfileMode;
+  onChangeUiProfile?: (mode: UiProfileMode) => void;
 }
 
 export function CommandPaletteModal({
@@ -107,6 +115,10 @@ export function CommandPaletteModal({
   onSelectTheme,
   onToggleViewMode,
   onToggleDetails,
+  focusMode = false,
+  onToggleFocusMode,
+  uiProfile = 'studio',
+  onChangeUiProfile,
 }: CommandPaletteModalProps) {
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
@@ -192,6 +204,24 @@ export function CommandPaletteModal({
         icon: <PanelRight className="w-4 h-4 text-slate-500" />,
         onRun: onToggleDetails,
       },
+      ...(onToggleFocusMode
+        ? [
+            {
+              id: 'act-focus-mode',
+              group: 'Ações rápidas' as const,
+              label: focusMode
+                ? 'Sair do Modo Foco (restaurar painéis)'
+                : 'Ativar Modo Foco (ocultar barra lateral e detalhes)',
+              subtitle: 'Atalho: Ctrl+Shift+F',
+              icon: focusMode ? (
+                <Minimize2 className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              ) : (
+                <Maximize2 className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              ),
+              onRun: onToggleFocusMode,
+            },
+          ]
+        : []),
     ];
 
     if (onOpenBatchFindReplace) {
@@ -306,12 +336,31 @@ export function CommandPaletteModal({
           onRun: onOpenFolderSync,
         });
       }
+      if (onChangeUiProfile) {
+        actions.push({
+          id: 'act-toggle-ui-profile',
+          group: 'Ações rápidas',
+          label:
+            uiProfile === 'essential'
+              ? 'Ativar perfil Estúdio Completo'
+              : 'Ativar perfil Essencial (visual limpo)',
+          subtitle:
+            uiProfile === 'essential'
+              ? 'Mostrar todas as ferramentas avançadas, notas e painéis'
+              : 'Ocultar estúdios avançados e manter apenas o explorador essencial',
+          icon: <SlidersHorizontal className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+          onRun: () =>
+            onChangeUiProfile(
+              uiProfile === 'essential' ? 'studio' : 'essential'
+            ),
+        });
+      }
       if (onOpenFolderOrganizer) {
         actions.unshift({
           id: 'act-organize-folder',
           group: 'Ações rápidas',
-          label: 'Arrumar pasta automaticamente em subpastas',
-          subtitle: 'Agrupar por categoria, extensão ou ano/mês',
+          label: 'Organizar arquivos automaticamente por tipo',
+          subtitle: 'Criar pastas por tipo, extensão, tamanho ou regras e mover direto',
           icon: <FolderTree className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
           onRun: onOpenFolderOrganizer,
         });
@@ -432,11 +481,15 @@ export function CommandPaletteModal({
     onSelectTheme,
     onSelectWorkspace,
     onToggleDetails,
+    onToggleFocusMode,
     onToggleTheme,
     onToggleViewMode,
+    onChangeUiProfile,
+    focusMode,
     pinnedFolders,
     query,
     theme,
+    uiProfile,
     viewMode,
     workspaces,
   ]);

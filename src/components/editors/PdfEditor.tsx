@@ -69,6 +69,7 @@ import {
 import {
   downloadBlobAsFile,
   readEntryAsArrayBuffer,
+  readEntryFile,
 } from '../../services/fileSystem';
 import { optimizeFileOnServer } from '../../services/serverApi';
 import {
@@ -1857,23 +1858,23 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
       async function loadPdf() {
         setLoading(true);
         try {
-          const buffer = await readEntryAsArrayBuffer(entry);
+          const file = await readEntryFile(entry);
           if (cancelled) return;
-          const bytes = new Uint8Array(buffer);
-          const loadingTask = pdfjsLib.getDocument({ data: bytes.slice() });
+          initialBlobUrl = URL.createObjectURL(file);
+          const loadingTask = pdfjsLib.getDocument({
+            url: initialBlobUrl,
+            rangeChunkSize: 65536,
+          });
           const proxy = await loadingTask.promise;
           if (cancelled) {
             await proxy.cleanup();
             return;
           }
 
-          sourcesRef.current = [bytes];
+          // Reserve slot 0 for primary PDF and lazy-load raw bytes only when editing/exporting/saving
+          sourcesRef.current = [null as unknown as Uint8Array];
           pdfProxiesRef.current = [proxy];
           setProxyVersion((v) => v + 1);
-
-          // Create initial native browser PDF blob URL
-          const pdfBlob = new Blob([bytes], { type: 'application/pdf' });
-          initialBlobUrl = URL.createObjectURL(pdfBlob);
           setBrowserPdfUrl(initialBlobUrl);
 
           // Read first page dimensions for crisp layout placeholders
@@ -2221,12 +2222,23 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
       return () => window.removeEventListener('pointermove', handleMove);
     }, []);
 
+    const ensurePrimaryPdfBytes = useCallback(async (): Promise<Uint8Array> => {
+      if (sourcesRef.current[0]) {
+        return sourcesRef.current[0];
+      }
+      const buffer = await readEntryAsArrayBuffer(entry);
+      const bytes = new Uint8Array(buffer);
+      sourcesRef.current[0] = bytes;
+      return bytes;
+    }, [entry]);
+
     const buildPdfBytesForPages = useCallback(
       async (targetPages: LogicalPdfPage[]): Promise<Uint8Array> => {
         const outPdf = await PDFDocument.create();
         const font = await outPdf.embedFont(StandardFonts.Helvetica);
         const boldFont = await outPdf.embedFont(StandardFonts.HelveticaBold);
 
+        await ensurePrimaryPdfBytes();
         const loadedSources: PDFDocument[] = [];
         for (const srcBytes of sourcesRef.current) {
           const doc = await PDFDocument.load(srcBytes, {
@@ -2413,7 +2425,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
           try {
             const bytes = isDirtyLocal
               ? await buildPdfBytesForPages(pages)
-              : sourcesRef.current[0];
+              : await ensurePrimaryPdfBytes();
             if (bytes) {
               const nextUrl = URL.createObjectURL(
                 new Blob([bytes.slice()], { type: 'application/pdf' })
@@ -2444,7 +2456,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
       try {
         const bytes = isDirtyLocal
           ? await buildPdfBytesForPages(pages)
-          : sourcesRef.current[0];
+          : await ensurePrimaryPdfBytes();
         if (!bytes) return;
         const blobUrl = URL.createObjectURL(
           new Blob([bytes.slice()], { type: 'application/pdf' })
@@ -2973,7 +2985,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
       try {
         const bytes = isDirtyLocal
           ? await buildPdfBytesForPages(pages)
-          : sourcesRef.current[0];
+          : await ensurePrimaryPdfBytes();
         if (!bytes) throw new Error('PDF não carregado.');
         const res = await optimizeFileOnServer({
           file: new Blob([bytes.slice()], { type: 'application/pdf' }),
