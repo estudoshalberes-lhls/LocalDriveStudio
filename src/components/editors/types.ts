@@ -23,6 +23,7 @@ export interface BaseEditorProps {
     mimeType: string
   ) => Promise<void>;
   onActivePdfToolChange?: (tool: string) => void;
+  onSendSelectionToKeep?: (payload: { text: string; pageNumber: number }) => void;
 }
 
 export interface MediaViewerProps extends BaseEditorProps {

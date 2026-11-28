@@ -1,19 +1,33 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   Archive,
   ArchiveRestore,
+  ArrowLeft,
   BookOpen,
   Calendar,
   Check,
   CheckSquare,
+  Columns2,
   Copy,
   Download,
   ExternalLink,
+  FileText,
+  FolderOpen,
   FolderPlus,
   HardDrive,
   LayoutGrid,
   Link2,
   List,
+  Loader2,
   Palette,
   Pin,
   PinOff,
@@ -43,8 +57,17 @@ import {
   exportStudyNotesBundleZip,
   STUDY_NOTES_DIR_NAME,
 } from '../services/studyNotesFs';
-import { downloadBlobAsFile } from '../services/fileSystem';
+import { downloadBlobAsFile, writeEntryToDisk } from '../services/fileSystem';
 import { formatDate } from '../utils/fileHelpers';
+import {
+  KeepNotesSidePanel,
+  type IncomingPdfQuote,
+} from './KeepNotesSidePanel';
+import type { EditorHandle } from './editors/types';
+
+const PdfEditor = lazy(() =>
+  import('./editors/PdfEditor').then((m) => ({ default: m.PdfEditor }))
+);
 
 interface StudyKeepBoardProps {
   rootName: string | null;
@@ -63,6 +86,15 @@ interface StudyKeepBoardProps {
   onSyncDraftsToDisk: () => Promise<void>;
   onConnectFolder: () => void;
   onOpenLinkedEntry: (entry: LocalEntry) => void;
+  onSavedFile?: (
+    entry: LocalEntry,
+    meta: { size: number; lastModified: number }
+  ) => void;
+  onNotify?: (toast: {
+    type: 'success' | 'error' | 'warning' | 'info';
+    title: string;
+    description?: string;
+  }) => void;
 }
 
 type KeepViewTab = 'active' | 'review' | 'archived' | 'trash';
@@ -186,6 +218,8 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
   onSyncDraftsToDisk,
   onConnectFolder,
   onOpenLinkedEntry,
+  onSavedFile,
+  onNotify,
 }: StudyKeepBoardProps) {
   const [viewTab, setViewTab] = useState<KeepViewTab>('active');
   const [layoutMode, setLayoutMode] = useState<'grid' | 'list'>('grid');
@@ -193,6 +227,143 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
   const [selectedSubject, setSelectedSubject] = useState<string | null>(null);
   const [colorPopoverNoteId, setColorPopoverNoteId] = useState<string | null>(null);
   const [exportingZip, setExportingZip] = useState(false);
+
+  // Split-screen PDF Reader (left) + Google Keep Notes (right)
+  const [splitPdfOpen, setSplitPdfOpen] = useState(false);
+  const [activePdfEntry, setActivePdfEntry] = useState<LocalEntry | null>(null);
+  const [pdfSplitPct, setPdfSplitPct] = useState(56);
+  const [isResizingSplit, setIsResizingSplit] = useState(false);
+  const [pdfDirty, setPdfDirty] = useState(false);
+  const [pdfSaving, setPdfSaving] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfPickerOpen, setPdfPickerOpen] = useState(false);
+  const [pdfPickerQuery, setPdfPickerQuery] = useState('');
+  const [incomingPdfQuote, setIncomingPdfQuote] =
+    useState<IncomingPdfQuote | null>(null);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const pdfEditorRef = useRef<EditorHandle>(null);
+  const localPdfInputRef = useRef<HTMLInputElement>(null);
+
+  const availablePdfEntries = useMemo(
+    () =>
+      indexedEntries
+        .filter(
+          (e) =>
+            e.kind === 'file' &&
+            (e.extension.toLowerCase() === 'pdf' || e.editorKind === 'pdf')
+        )
+        .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')),
+    [indexedEntries]
+  );
+
+  const filteredPdfEntries = useMemo(() => {
+    const q = pdfPickerQuery.trim().toLowerCase();
+    if (!q) return availablePdfEntries;
+    return availablePdfEntries.filter(
+      (e) =>
+        e.name.toLowerCase().includes(q) || e.path.toLowerCase().includes(q)
+    );
+  }, [availablePdfEntries, pdfPickerQuery]);
+
+  useEffect(() => {
+    if (!isResizingSplit) return;
+    const onMove = (e: MouseEvent) => {
+      const container = splitContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const leftPct = ((e.clientX - rect.left) / rect.width) * 100;
+      setPdfSplitPct(Math.max(30, Math.min(74, leftPct)));
+    };
+    const onUp = () => setIsResizingSplit(false);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+  }, [isResizingSplit]);
+
+  const handleOpenPdfSideBySide = useCallback((pdfEntry?: LocalEntry | null) => {
+    if (pdfEntry) {
+      setActivePdfEntry(pdfEntry);
+      setPdfDirty(false);
+      setPdfError(null);
+      setPdfPickerOpen(false);
+    }
+    setSplitPdfOpen(true);
+  }, []);
+
+  const handleSelectLocalPdfFile = useCallback((file: File | null) => {
+    if (!file) return;
+    const localPdf: LocalEntry = {
+      name: file.name,
+      path: file.name,
+      parentPath: '',
+      kind: 'file',
+      extension: 'pdf',
+      category: 'pdf',
+      editorKind: 'pdf',
+      size: file.size,
+      lastModified: file.lastModified || Date.now(),
+      mimeType: file.type || 'application/pdf',
+      fallbackFile: file,
+    };
+    setActivePdfEntry(localPdf);
+    setPdfDirty(false);
+    setPdfError(null);
+    setPdfPickerOpen(false);
+    setSplitPdfOpen(true);
+  }, []);
+
+  const handleSaveActivePdfToDisk = useCallback(async () => {
+    if (!activePdfEntry || !pdfEditorRef.current || pdfSaving) return;
+    setPdfSaving(true);
+    try {
+      const payload = await pdfEditorRef.current.getPayload();
+      const canDirectWrite =
+        permissionMode === 'granted' && Boolean(activePdfEntry.handle);
+      if (canDirectWrite) {
+        const meta = await writeEntryToDisk(activePdfEntry, payload);
+        setPdfDirty(false);
+        onSavedFile?.(activePdfEntry, meta);
+        onNotify?.({
+          type: 'success',
+          title: 'PDF salvo no HD',
+          description: activePdfEntry.name,
+        });
+      } else {
+        const blob =
+          payload instanceof Blob
+            ? payload
+            : payload instanceof Uint8Array
+              ? new Blob([new Uint8Array(payload)], { type: 'application/pdf' })
+              : new Blob([payload], { type: 'application/pdf' });
+        downloadBlobAsFile(blob, activePdfEntry.name);
+        setPdfDirty(false);
+        onNotify?.({
+          type: 'info',
+          title: 'PDF alterado exportado',
+          description: `Download iniciado: ${activePdfEntry.name}`,
+        });
+      }
+    } catch (err) {
+      onNotify?.({
+        type: 'error',
+        title: 'Erro ao salvar PDF',
+        description:
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível gravar o PDF alterado.',
+      });
+    } finally {
+      setPdfSaving(false);
+    }
+  }, [activePdfEntry, pdfSaving, permissionMode, onSavedFile, onNotify]);
 
   // Quick composer state (Google Keep style expandable bar)
   const [composerOpen, setComposerOpen] = useState(false);
@@ -717,24 +888,48 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
             {note.linkedPaths.slice(0, 3).map((relPath) => {
               const entry = entryByPath.get(relPath);
               const fileName = entry?.name ?? relPath.split('/').pop() ?? relPath;
+              const isPdf = Boolean(
+                entry &&
+                  (entry.extension.toLowerCase() === 'pdf' ||
+                    entry.editorKind === 'pdf')
+              );
               return (
-                <button
-                  key={relPath}
-                  type="button"
-                  disabled={!entry}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (entry) onOpenLinkedEntry(entry);
-                  }}
-                  className="w-full flex items-center justify-between gap-2 text-left text-xs text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 disabled:opacity-50 py-0.5 transition-colors"
-                  title={entry ? `Abrir ${relPath}` : `Arquivo não encontrado no índice: ${relPath}`}
-                >
-                  <span className="inline-flex items-center gap-1.5 min-w-0">
-                    <Link2 className="w-3 h-3 shrink-0 text-slate-400" />
-                    <span className="truncate">{fileName}</span>
-                  </span>
-                  {entry && <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />}
-                </button>
+                <div key={relPath} className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={!entry}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (entry) onOpenLinkedEntry(entry);
+                    }}
+                    className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left text-xs text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 disabled:opacity-50 py-0.5 transition-colors"
+                    title={
+                      entry
+                        ? `Abrir ${relPath}`
+                        : `Arquivo não encontrado no índice: ${relPath}`
+                    }
+                  >
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <Link2 className="w-3 h-3 shrink-0 text-slate-400" />
+                      <span className="truncate">{fileName}</span>
+                    </span>
+                    {entry && <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />}
+                  </button>
+                  {isPdf && entry && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenPdfSideBySide(entry);
+                      }}
+                      className="p-1 rounded-md text-amber-600 dark:text-amber-400 hover:bg-amber-500/15 transition-colors shrink-0"
+                      title="Abrir este PDF ao lado das Notas Keep"
+                      aria-label={`Abrir ${fileName} ao lado`}
+                    >
+                      <Columns2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               );
             })}
             {note.linkedPaths.length > 3 && (
@@ -936,6 +1131,335 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
   const composerStyle = COLOR_STYLES[cColor] ?? COLOR_STYLES.default;
   const editStyle = editingNote ? COLOR_STYLES[editingNote.color] ?? COLOR_STYLES.default : COLOR_STYLES.default;
 
+  // Split-Screen Study Mode: PDF Reader on the left + Google Keep Notes on the right
+  if (splitPdfOpen) {
+    return (
+      <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-white dark:bg-slate-950">
+        <input
+          ref={localPdfInputRef}
+          type="file"
+          accept=".pdf,application/pdf"
+          className="hidden"
+          onChange={(e) => {
+            const picked = e.target.files?.[0] ?? null;
+            handleSelectLocalPdfFile(picked);
+            e.target.value = '';
+          }}
+        />
+
+        {/* Split Studio Top Bar */}
+        <div className="px-3.5 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSplitPdfOpen(false)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors shrink-0"
+              title="Voltar ao mural completo do Keep"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Mural Keep</span>
+            </button>
+
+            <div className="h-4 w-px bg-slate-200 dark:bg-slate-700 hidden sm:block" />
+
+            <div className="flex items-center gap-1.5 min-w-0">
+              <FileText className="w-4 h-4 text-red-500 shrink-0" />
+              <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate max-w-[220px] sm:max-w-[340px]">
+                {activePdfEntry ? activePdfEntry.name : 'Selecione um PDF para estudar'}
+              </span>
+              {pdfDirty && (
+                <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400 shrink-0">
+                  • Alterado
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+            {availablePdfEntries.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setPdfPickerOpen((o) => !o)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                  pdfPickerOpen
+                    ? 'border-blue-400 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>PDFs do HD ({availablePdfEntries.length})</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => localPdfInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+              title="Escolher qualquer arquivo .pdf do computador"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span>Abrir PDF local</span>
+            </button>
+
+            {activePdfEntry && pdfDirty && (
+              <button
+                type="button"
+                disabled={pdfSaving}
+                onClick={() => void handleSaveActivePdfToDisk()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white transition-colors"
+              >
+                {pdfSaving ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {canWriteDisk && activePdfEntry.handle
+                    ? 'Salvar PDF no HD'
+                    : 'Baixar PDF editado'}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Main Split Container: PDF (Left) | Resizer | Google Keep (Right) */}
+        <div
+          ref={splitContainerRef}
+          className="flex-1 flex min-h-0 overflow-hidden"
+        >
+          {/* Left Panel: PDF Viewer or PDF Picker */}
+          <div
+            style={{ flexBasis: `${pdfSplitPct}%` }}
+            className="shrink-0 min-w-[300px] max-w-[76%] h-full flex flex-col min-h-0 overflow-hidden relative bg-slate-100 dark:bg-slate-950"
+          >
+            {/* Optional quick HD PDF picker drawer */}
+            {pdfPickerOpen && availablePdfEntries.length > 0 && (
+              <div className="absolute inset-x-3 top-3 z-30 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-3 space-y-2.5 max-h-[70%] flex flex-col">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    Escolher PDF do HD conectado
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPdfPickerOpen(false)}
+                    className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={pdfPickerQuery}
+                    onChange={(e) => setPdfPickerQuery(e.target.value)}
+                    placeholder="Filtrar PDF por nome ou pasta..."
+                    autoFocus
+                    className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div className="overflow-y-auto space-y-1 pr-1">
+                  {filteredPdfEntries.map((pdf) => {
+                    const isCurrent = activePdfEntry?.path === pdf.path;
+                    return (
+                      <button
+                        key={pdf.path}
+                        type="button"
+                        onClick={() => handleOpenPdfSideBySide(pdf)}
+                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${
+                          isCurrent
+                            ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium'
+                            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <div className="min-w-0 flex items-center gap-2">
+                          <FileText className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="truncate">{pdf.name}</div>
+                            {pdf.parentPath && (
+                              <div className="text-[10px] text-slate-400 truncate">
+                                {pdf.parentPath}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {activePdfEntry ? (
+              pdfError ? (
+                <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+                  <FileText className="w-10 h-10 text-red-400 mb-3" />
+                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                    Não foi possível carregar este PDF
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm">
+                    {pdfError}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => localPdfInputRef.current?.click()}
+                    className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    Escolher outro PDF
+                  </button>
+                </div>
+              ) : (
+                <Suspense
+                  fallback={
+                    <div className="flex-1 flex flex-col items-center justify-center gap-2 text-slate-500 dark:text-slate-400">
+                      <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
+                      <span className="text-xs">
+                        Carregando {activePdfEntry.name}...
+                      </span>
+                    </div>
+                  }
+                >
+                  <PdfEditor
+                    key={`split-pdf-${activePdfEntry.path}-${activePdfEntry.lastModified}`}
+                    ref={pdfEditorRef}
+                    entry={activePdfEntry}
+                    onDirtyChange={setPdfDirty}
+                    onError={setPdfError}
+                    onSendSelectionToKeep={(payload) =>
+                      setIncomingPdfQuote({
+                        id: Date.now(),
+                        text: payload.text,
+                        pageNumber: payload.pageNumber,
+                      })
+                    }
+                  />
+                </Suspense>
+              )
+            ) : (
+              /* Clean empty PDF selector pane */
+              <div className="flex-1 overflow-y-auto p-6 flex flex-col items-center justify-center">
+                <div className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-xs space-y-4">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0">
+                      <FileText className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
+                        Coloque um PDF aqui à esquerda
+                      </h2>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                        Leia, destaque e selecione trechos do PDF enquanto cria
+                        notas, checklists e marcadores estilo Google Keep no
+                        painel à direita.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => localPdfInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>Selecionar PDF do computador</span>
+                    </button>
+                    {!canWriteDisk && (
+                      <button
+                        type="button"
+                        onClick={onConnectFolder}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        <FolderPlus className="w-3.5 h-3.5" />
+                        <span>Conectar pasta do HD</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {availablePdfEntries.length > 0 && (
+                    <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          PDFs encontrados no HD ({availablePdfEntries.length})
+                        </span>
+                      </div>
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={pdfPickerQuery}
+                          onChange={(e) => setPdfPickerQuery(e.target.value)}
+                          placeholder="Buscar PDF do HD..."
+                          className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 focus:outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div className="max-h-60 overflow-y-auto space-y-1 pr-1">
+                        {filteredPdfEntries.slice(0, 40).map((pdf) => (
+                          <button
+                            key={pdf.path}
+                            type="button"
+                            onClick={() => handleOpenPdfSideBySide(pdf)}
+                            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                          >
+                            <FileText className="w-4 h-4 text-red-500 shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <div className="font-medium truncate">{pdf.name}</div>
+                              {pdf.parentPath && (
+                                <div className="text-[10px] text-slate-400 truncate">
+                                  {pdf.parentPath}
+                                </div>
+                              )}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Draggable Vertical Resizer */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Redimensionar PDF e Notas Keep"
+            onMouseDown={() => setIsResizingSplit(true)}
+            className={`w-1.5 shrink-0 cursor-col-resize transition-colors flex items-center justify-center group ${
+              isResizingSplit
+                ? 'bg-amber-500/80'
+                : 'bg-slate-200/90 dark:bg-slate-800 hover:bg-amber-400/70 dark:hover:bg-amber-500/60'
+            }`}
+            title="Arraste para ajustar a largura do PDF e das Notas Keep"
+          >
+            <div className="w-0.5 h-10 rounded-full bg-slate-400/70 group-hover:bg-white transition-colors" />
+          </div>
+
+          {/* Right Panel: Full Google Keep System */}
+          <div className="flex-1 min-w-[290px] h-full overflow-hidden">
+            <KeepNotesSidePanel
+              activePdfEntry={activePdfEntry}
+              rootName={rootName}
+              permissionMode={permissionMode}
+              notes={notes}
+              savingNoteIds={savingNoteIds}
+              incomingQuote={incomingPdfQuote}
+              onClearIncomingQuote={() => setIncomingPdfQuote(null)}
+              onCreateNote={onCreateNote}
+              onUpdateNote={onUpdateNote}
+              onDeleteNotePermanently={onDeleteNotePermanently}
+              onConnectFolder={onConnectFolder}
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex-1 overflow-y-auto bg-white dark:bg-slate-950">
       <div className="max-w-7xl mx-auto px-5 sm:px-8 py-6 space-y-6">
@@ -958,6 +1482,15 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap shrink-0">
+            <button
+              type="button"
+              onClick={() => handleOpenPdfSideBySide(activePdfEntry)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 transition-colors whitespace-nowrap shrink-0 shadow-xs"
+              title="Abrir painel dividido com PDF na esquerda e Notas Keep na direita"
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              <span>PDF + Keep lado a lado</span>
+            </button>
             {!canWriteDisk && (
               <button
                 type="button"

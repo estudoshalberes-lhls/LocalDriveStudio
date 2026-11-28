@@ -50,6 +50,7 @@ import {
   Search,
   Square,
   Stamp,
+  StickyNote,
   Trash2,
   Type,
   Undo2,
@@ -903,7 +904,14 @@ const PdfPageSurface = memo(function PdfPageSurface({
 
 export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
   function PdfEditor(
-    { entry, onDirtyChange, onError, onSaveCompanionFile, onActivePdfToolChange },
+    {
+      entry,
+      onDirtyChange,
+      onError,
+      onSaveCompanionFile,
+      onActivePdfToolChange,
+      onSendSelectionToKeep,
+    },
     ref
   ) {
     const [loading, setLoading] = useState(true);
@@ -4442,6 +4450,29 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
             >
               Tarjar
             </button>
+
+            {onSendSelectionToKeep && (
+              <>
+                <div className="w-px h-4 bg-slate-700 mx-0.5" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const snippet = selectionPopover.text.trim();
+                    const pageNum = selectionPopover.pageIdx + 1;
+                    if (snippet) {
+                      onSendSelectionToKeep({ text: snippet, pageNumber: pageNum });
+                    }
+                    setSelectionPopover(null);
+                    window.getSelection()?.removeAllRanges();
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 font-medium transition-colors"
+                  title="Enviar trecho selecionado para as Notas Keep ao lado"
+                >
+                  <StickyNote className="w-3.5 h-3.5" />
+                  <span>Nota Keep</span>
+                </button>
+              </>
+            )}
 
             <button
               type="button"

@@ -9612,6 +9612,8 @@ export default function App() {
               onSyncDraftsToDisk={handleSyncStudyDraftsToDisk}
               onConnectFolder={handleConnectFolderStable}
               onOpenLinkedEntry={handleOpenEntryStable}
+              onSavedFile={handleFileSaved}
+              onNotify={addToast}
             />
           ) : (
             <>
@@ -9999,6 +10001,13 @@ export default function App() {
           }}
           mediaResumeMap={mediaResumeMap}
           onSaveMediaResume={handleSaveMediaResume}
+          rootName={rootName}
+          studyNotes={studyNotes}
+          savingStudyNoteIds={savingStudyNoteIds}
+          onCreateStudyNote={handleCreateStudyNote}
+          onUpdateStudyNote={handleUpdateStudyNote}
+          onDeleteStudyNotePermanently={handleDeleteStudyNotePermanently}
+          onConnectFolder={handleConnectFolderStable}
         />
       )}
 

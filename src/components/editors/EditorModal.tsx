@@ -20,6 +20,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  StickyNote,
   Trash2,
   Type,
   X,
@@ -49,10 +50,15 @@ import type {
   MediaResumeRecord,
   PermissionMode,
   ServerCapabilities,
+  StudyNote,
 } from '../../types/files';
 import { formatBytes, formatDate, isVideoExtension } from '../../utils/fileHelpers';
 import { isLrcExtension } from '../../utils/lrc';
 import { isSubtitleExtension } from '../../utils/subtitles';
+import {
+  KeepNotesSidePanel,
+  type IncomingPdfQuote,
+} from '../KeepNotesSidePanel';
 import type {
   PersistentMusicControls,
   PersistentMusicState,
@@ -136,6 +142,13 @@ interface EditorModalProps {
     input: MediaResumeRecord | { path: string; remove: true }
   ) => void;
   onRequestDeleteEntry?: (entry: LocalEntry) => void;
+  rootName?: string | null;
+  studyNotes?: StudyNote[];
+  savingStudyNoteIds?: Set<string>;
+  onCreateStudyNote?: (note: StudyNote) => Promise<void>;
+  onUpdateStudyNote?: (note: StudyNote, previousFileName?: string) => Promise<void>;
+  onDeleteStudyNotePermanently?: (note: StudyNote) => Promise<void>;
+  onConnectFolder?: () => void;
 }
 
 const EDITABLE_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
@@ -165,8 +178,16 @@ export function EditorModal({
   mediaResumeMap,
   onSaveMediaResume,
   onRequestDeleteEntry,
+  rootName = null,
+  studyNotes = [],
+  savingStudyNoteIds,
+  onCreateStudyNote,
+  onUpdateStudyNote,
+  onDeleteStudyNotePermanently,
+  onConnectFolder,
 }: EditorModalProps) {
   const editorRef = useRef<EditorHandle>(null);
+  const splitContainerRef = useRef<HTMLDivElement>(null);
   const lastKnownDiskModifiedRef = useRef<number>(entry.lastModified);
   const lastKnownDiskSizeRef = useRef<number>(entry.size);
   const isSavingRef = useRef<boolean>(false);
@@ -223,6 +244,60 @@ export function EditorModal({
     x: number;
     y: number;
   } | null>(null);
+
+  // Side-by-side Google Keep study notes panel for PDFs
+  const hasKeepIntegration = Boolean(
+    onCreateStudyNote && onUpdateStudyNote && onDeleteStudyNotePermanently
+  );
+  const [showKeepNotes, setShowKeepNotes] = useState(false);
+  const [keepPanelWidthPct, setKeepPanelWidthPct] = useState(40);
+  const [isResizingKeep, setIsResizingKeep] = useState(false);
+  const [incomingPdfQuote, setIncomingPdfQuote] =
+    useState<IncomingPdfQuote | null>(null);
+  const emptySavingIdsRef = useRef<Set<string>>(new Set());
+
+  const linkedKeepNotesCount = useMemo(() => {
+    if (entry.editorKind !== 'pdf') return 0;
+    return studyNotes.filter(
+      (n) => !n.trashed && !n.archived && n.linkedPaths.includes(entry.path)
+    ).length;
+  }, [entry.editorKind, entry.path, studyNotes]);
+
+  useEffect(() => {
+    if (!isResizingKeep) return;
+    const onMove = (e: MouseEvent) => {
+      const container = splitContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const rightPct = ((rect.right - e.clientX) / rect.width) * 100;
+      setKeepPanelWidthPct(Math.max(26, Math.min(62, rightPct)));
+    };
+    const onUp = () => setIsResizingKeep(false);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+  }, [isResizingKeep]);
+
+  const handleSendPdfSelectionToKeep = useCallback(
+    (payload: { text: string; pageNumber: number }) => {
+      setShowHistory(false);
+      setShowKeepNotes(true);
+      setIncomingPdfQuote({
+        id: Date.now(),
+        text: payload.text,
+        pageNumber: payload.pageNumber,
+      });
+    },
+    []
+  );
 
   // Reset per-file transient UI states when switching entries via carousel
   useEffect(() => {
@@ -1010,6 +1085,33 @@ export function EditorModal({
             </div>
           )}
 
+          {entry.editorKind === 'pdf' && hasKeepIntegration && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowKeepNotes((prev) => {
+                  const next = !prev;
+                  if (next) setShowHistory(false);
+                  return next;
+                });
+              }}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                showKeepNotes
+                  ? 'border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-amber-50/70 dark:hover:bg-amber-950/30 hover:border-amber-300 dark:hover:border-amber-700'
+              }`}
+              title="Abrir painel de anotações estilo Google Keep ao lado do PDF"
+            >
+              <StickyNote className="w-3.5 h-3.5 text-amber-500" />
+              <span className="hidden sm:inline">Notas Keep</span>
+              {linkedKeepNotesCount > 0 && (
+                <span className="font-mono tabular-nums text-[11px] opacity-85">
+                  ({linkedKeepNotesCount})
+                </span>
+              )}
+            </button>
+          )}
+
           {isEditable && (
             <button
               type="button"
@@ -1225,8 +1327,8 @@ export function EditorModal({
         </div>
       )}
 
-      {/* Editor content area + optional Version History drawer */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      {/* Editor content area + optional Keep Notes / Version History drawer */}
+      <div ref={splitContainerRef} className="flex-1 flex min-h-0 overflow-hidden">
         <div
           onContextMenu={(e) => {
             if (e.shiftKey) return;
@@ -1291,6 +1393,9 @@ export function EditorModal({
                   onError={setEditorError}
                   onSaveCompanionFile={onSaveCompanionFile}
                   onActivePdfToolChange={setActivePdfTool}
+                  onSendSelectionToKeep={
+                    hasKeepIntegration ? handleSendPdfSelectionToKeep : undefined
+                  }
                 />
               ) : entry.editorKind === 'text' ? (
                 <TextCodeEditor
@@ -1386,6 +1491,49 @@ export function EditorModal({
             </Suspense>
           )}
         </div>
+
+        {/* Resizable Google Keep Study Notes Side Panel (PDF split-screen) */}
+        {entry.editorKind === 'pdf' &&
+          showKeepNotes &&
+          onCreateStudyNote &&
+          onUpdateStudyNote &&
+          onDeleteStudyNotePermanently && (
+            <>
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Redimensionar painel de Notas Keep"
+                onMouseDown={() => setIsResizingKeep(true)}
+                className={`w-1.5 shrink-0 cursor-col-resize transition-colors flex items-center justify-center group ${
+                  isResizingKeep
+                    ? 'bg-amber-500/80'
+                    : 'bg-slate-200/80 dark:bg-slate-800 hover:bg-amber-400/70 dark:hover:bg-amber-500/60'
+                }`}
+                title="Arraste para redimensionar PDF e Notas Keep"
+              >
+                <div className="w-0.5 h-8 rounded-full bg-slate-400/70 group-hover:bg-white transition-colors" />
+              </div>
+              <div
+                style={{ flexBasis: `${keepPanelWidthPct}%` }}
+                className="shrink-0 min-w-[290px] max-w-[66%] h-full overflow-hidden"
+              >
+                <KeepNotesSidePanel
+                  activePdfEntry={entry}
+                  rootName={rootName}
+                  permissionMode={permissionMode}
+                  notes={studyNotes}
+                  savingNoteIds={savingStudyNoteIds ?? emptySavingIdsRef.current}
+                  incomingQuote={incomingPdfQuote}
+                  onClearIncomingQuote={() => setIncomingPdfQuote(null)}
+                  onCreateNote={onCreateStudyNote}
+                  onUpdateNote={onUpdateStudyNote}
+                  onDeleteNotePermanently={onDeleteStudyNotePermanently}
+                  onConnectFolder={onConnectFolder}
+                  onClose={() => setShowKeepNotes(false)}
+                />
+              </div>
+            </>
+          )}
 
         {/* Version History (Snapshots) Drawer */}
         {showHistory && (
