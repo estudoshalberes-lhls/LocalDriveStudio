@@ -88,17 +88,17 @@ export function SpotifySlider({
     <div
       className={`relative h-4 flex items-center cursor-pointer group/slider select-none ${className}`}
     >
-      <div className="w-full h-1 rounded-full bg-white/20 relative">
+      <div className="w-full h-1 rounded-full bg-slate-200 dark:bg-white/20 relative">
         <div
           className={`h-full rounded-full transition-colors duration-150 ${
             alwaysGreen
               ? 'bg-[#1DB954]'
-              : 'bg-white group-hover/slider:bg-[#1DB954] group-focus-within/slider:bg-[#1DB954]'
+              : 'bg-slate-800 dark:bg-white group-hover/slider:bg-[#1DB954] group-focus-within/slider:bg-[#1DB954]'
           }`}
           style={{ width: `${pct}%` }}
         />
         <div
-          className="w-3 h-3 rounded-full bg-white shadow-[0_2px_6px_rgba(0,0,0,0.6)] absolute top-1/2 -translate-y-1/2 -translate-x-1/2 opacity-0 group-hover/slider:opacity-100 group-focus-within/slider:opacity-100 transition-opacity duration-150 pointer-events-none"
+          className="w-3 h-3 rounded-full bg-white border border-slate-300 dark:border-transparent shadow-[0_2px_6px_rgba(0,0,0,0.28)] dark:shadow-[0_2px_6px_rgba(0,0,0,0.6)] absolute top-1/2 -translate-y-1/2 -translate-x-1/2 opacity-0 group-hover/slider:opacity-100 group-focus-within/slider:opacity-100 transition-opacity duration-150 pointer-events-none"
           style={{ left: `${pct}%` }}
         />
       </div>
@@ -129,13 +129,13 @@ export function SpotifyEqBars({
       aria-hidden="true"
     >
       <span
-        className={`w-[2.5px] rounded-full bg-[#1DB954] transition-all ${
+        className={`w-[2.5px] rounded-full bg-emerald-600 dark:bg-[#1DB954] transition-all ${
           isPlaying ? 'h-3 animate-bounce' : 'h-1.5 opacity-80'
         }`}
         style={isPlaying ? { animationDuration: '0.68s' } : undefined}
       />
       <span
-        className={`w-[2.5px] rounded-full bg-[#1DB954] transition-all ${
+        className={`w-[2.5px] rounded-full bg-emerald-600 dark:bg-[#1DB954] transition-all ${
           isPlaying ? 'h-3.5 animate-bounce' : 'h-2.5 opacity-90'
         }`}
         style={
@@ -145,7 +145,7 @@ export function SpotifyEqBars({
         }
       />
       <span
-        className={`w-[2.5px] rounded-full bg-[#1DB954] transition-all ${
+        className={`w-[2.5px] rounded-full bg-emerald-600 dark:bg-[#1DB954] transition-all ${
           isPlaying ? 'h-2.5 animate-bounce' : 'h-1.5 opacity-80'
         }`}
         style={
@@ -158,23 +158,34 @@ export function SpotifyEqBars({
   );
 }
 
-export const EQ_BANDS: { freq: number; label: string }[] = [
-  { freq: 60, label: '60Hz' },
-  { freq: 230, label: '230Hz' },
-  { freq: 910, label: '910Hz' },
-  { freq: 3600, label: '3.6k' },
-  { freq: 14000, label: '14k' },
+export const EQ_BANDS: { freq: number; label: string; group: 'sub' | 'bass' | 'mid' | 'high' }[] = [
+  { freq: 32, label: '32Hz', group: 'sub' },
+  { freq: 64, label: '64Hz', group: 'sub' },
+  { freq: 125, label: '125Hz', group: 'bass' },
+  { freq: 250, label: '250Hz', group: 'bass' },
+  { freq: 500, label: '500Hz', group: 'mid' },
+  { freq: 1000, label: '1k', group: 'mid' },
+  { freq: 2000, label: '2k', group: 'mid' },
+  { freq: 4000, label: '4k', group: 'high' },
+  { freq: 8000, label: '8k', group: 'high' },
+  { freq: 16000, label: '16k', group: 'high' },
 ];
 
 export const EQ_PRESETS: Record<
   Exclude<AudioEqPresetId, 'custom'>,
-  { label: string; bands: [number, number, number, number, number] }
+  { label: string; bands: number[]; preamp?: number }
 > = {
-  flat: { label: 'Neutro', bands: [0, 0, 0, 0, 0] },
-  pop: { label: 'Pop', bands: [-1, 2, 4, 3, -1] },
-  rock: { label: 'Rock', bands: [4, 2, -1, 3, 4] },
-  bass: { label: 'Graves', bands: [7, 4, 0, -1, 1] },
-  vocal: { label: 'Vocal', bands: [-2, 0, 4, 5, 1] },
+  flat: { label: 'Neutro', bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], preamp: 0 },
+  bass: { label: 'Graves+', bands: [7, 6.5, 5, 2.5, 0, -0.5, 0, 1, 1.5, 1.5], preamp: -1.5 },
+  electronic: { label: 'Eletrônica', bands: [5.5, 4.5, 2, 0, -2, 1.5, 1, 3.5, 5, 5.5], preamp: -1 },
+  pop: { label: 'Pop', bands: [-1, 1.5, 3.5, 4, 2.5, 0, -1, 1.5, 2.5, 2], preamp: 0 },
+  rock: { label: 'Rock', bands: [4.5, 3.5, 2, 0.5, -1.5, -1, 1.5, 3.5, 4.5, 4.5], preamp: -1 },
+  hiphop: { label: 'Hip-Hop', bands: [6, 5.5, 3, 1.5, -1, -0.5, 1, 2, 3, 3.5], preamp: -1.5 },
+  acoustic: { label: 'Acústico', bands: [2.5, 2, 1, 0.5, 1.5, 1.5, 2.5, 3, 3, 2], preamp: 0 },
+  jazz: { label: 'Jazz', bands: [3, 2, 1, 2, -1.5, -1.5, 0, 1.5, 2.5, 3], preamp: 0 },
+  classical: { label: 'Clássica', bands: [3.5, 2.5, 1.5, 0.5, -1, -1, 0, 2, 3, 3.5], preamp: 0 },
+  vocal: { label: 'Vocal', bands: [-3, -2, -1, 1, 3.5, 5, 4.5, 2.5, 0.5, -1], preamp: 0 },
+  loudness: { label: 'Loudness', bands: [5.5, 4, 1.5, 0, -1.5, -1, 0, 1.5, 4.5, 5.5], preamp: -1.5 },
 };
 
 export interface PersistentMusicState {
@@ -230,6 +241,9 @@ export interface PersistentMusicControls {
   setEqEnabled: (enabled: boolean) => void;
   setEqPreset: (preset: Exclude<AudioEqPresetId, 'custom'>) => void;
   setEqBandGain: (bandIndex: number, gainDb: number) => void;
+  setEqPreamp: (gainDb: number) => void;
+  setEqLimiter: (enabled: boolean) => void;
+  resetEq: () => void;
   setSleepTimerMinutes: (minutes: number | null) => void;
   saveCurrentQueueAsPlaylist: (name: string) => Promise<void>;
   loadPlaylist: (playlist: MusicPlaylist) => Promise<void>;
@@ -316,10 +330,12 @@ export function usePersistentMusicPlayer({
   const explicitSeekTimeRef = useRef<number | null>(null);
   const lastResumeSavedAtRef = useRef<number>(0);
 
-  // Web Audio API 5-Band EQ & Spectrum Analyser (created lazily, max 1 source per <audio>)
+  // Web Audio API 10-Band ISO EQ, Pre-Amp, Anti-Clipping Limiter & Spectrum Analyser
   const audioCtxRef = useRef<AudioContext | null>(null);
   const mediaSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const preampNodeRef = useRef<GainNode | null>(null);
   const eqFiltersRef = useRef<BiquadFilterNode[]>([]);
+  const limiterNodeRef = useRef<DynamicsCompressorNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const freqBinsRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
 
@@ -391,10 +407,45 @@ export function usePersistentMusicPlayer({
   }, [workspaceKey]);
 
   const applyEqToFilters = useCallback((settings: AudioEqSettings) => {
+    const ctx = audioCtxRef.current;
     const filters = eqFiltersRef.current;
-    if (filters.length !== 5) return;
-    for (let i = 0; i < 5; i++) {
-      filters[i].gain.value = settings.enabled ? settings.bands[i] : 0;
+    const now = ctx ? ctx.currentTime : 0;
+
+    if (preampNodeRef.current) {
+      const preampDb = settings.enabled ? (settings.preamp ?? 0) : 0;
+      const linearGain = Math.pow(10, preampDb / 20);
+      if (ctx) {
+        preampNodeRef.current.gain.setTargetAtTime(linearGain, now, 0.015);
+      } else {
+        preampNodeRef.current.gain.value = linearGain;
+      }
+    }
+
+    if (filters.length === EQ_BANDS.length) {
+      for (let i = 0; i < EQ_BANDS.length; i++) {
+        const target = settings.enabled ? (settings.bands[i] ?? 0) : 0;
+        if (ctx) {
+          filters[i].gain.setTargetAtTime(target, now, 0.015);
+        } else {
+          filters[i].gain.value = target;
+        }
+      }
+    }
+
+    if (limiterNodeRef.current) {
+      const limActive = settings.enabled && settings.limiter !== false;
+      const threshold = limActive ? -2.5 : 0;
+      const ratio = limActive ? 6 : 1;
+      const knee = limActive ? 8 : 0;
+      if (ctx) {
+        limiterNodeRef.current.threshold.setTargetAtTime(threshold, now, 0.02);
+        limiterNodeRef.current.ratio.setTargetAtTime(ratio, now, 0.02);
+        limiterNodeRef.current.knee.setTargetAtTime(knee, now, 0.02);
+      } else {
+        limiterNodeRef.current.threshold.value = threshold;
+        limiterNodeRef.current.ratio.value = ratio;
+        limiterNodeRef.current.knee.value = knee;
+      }
     }
   }, []);
 
@@ -411,34 +462,58 @@ export function usePersistentMusicPlayer({
       try {
         const ctx = new AudioCtxCtor();
         const source = ctx.createMediaElementSource(audio);
+        const preamp = ctx.createGain();
+        const initPreampDb = eqRef.current.enabled
+          ? (eqRef.current.preamp ?? 0)
+          : 0;
+        preamp.gain.value = Math.pow(10, initPreampDb / 20);
+
         const filters = EQ_BANDS.map((band, idx) => {
           const filter = ctx.createBiquadFilter();
           filter.type =
-            idx === 0 ? 'lowshelf' : idx === 4 ? 'highshelf' : 'peaking';
+            idx === 0
+              ? 'lowshelf'
+              : idx === EQ_BANDS.length - 1
+                ? 'highshelf'
+                : 'peaking';
           filter.frequency.value = band.freq;
           if (filter.type === 'peaking') {
-            filter.Q.value = 1.1;
+            filter.Q.value = 1.41;
           }
           filter.gain.value = eqRef.current.enabled
-            ? eqRef.current.bands[idx]
+            ? (eqRef.current.bands[idx] ?? 0)
             : 0;
           return filter;
         });
+
+        const limiter = ctx.createDynamicsCompressor();
+        const limActive = eqRef.current.enabled && eqRef.current.limiter !== false;
+        limiter.threshold.value = limActive ? -2.5 : 0;
+        limiter.knee.value = limActive ? 8 : 0;
+        limiter.ratio.value = limActive ? 6 : 1;
+        limiter.attack.value = 0.003;
+        limiter.release.value = 0.14;
+
         const analyser = ctx.createAnalyser();
-        analyser.fftSize = 64;
-        analyser.smoothingTimeConstant = 0.78;
+        analyser.fftSize = 128;
+        analyser.smoothingTimeConstant = 0.8;
 
         let node: AudioNode = source;
+        node.connect(preamp);
+        node = preamp;
         for (const f of filters) {
           node.connect(f);
           node = f;
         }
-        node.connect(analyser);
+        node.connect(limiter);
+        limiter.connect(analyser);
         analyser.connect(ctx.destination);
 
         audioCtxRef.current = ctx;
         mediaSourceRef.current = source;
+        preampNodeRef.current = preamp;
         eqFiltersRef.current = filters;
+        limiterNodeRef.current = limiter;
         analyserRef.current = analyser;
         freqBinsRef.current = new Uint8Array(
           new ArrayBuffer(analyser.frequencyBinCount)
@@ -1099,16 +1174,17 @@ export function usePersistentMusicPlayer({
   const setEqPreset = useCallback(
     (preset: Exclude<AudioEqPresetId, 'custom'>) => {
       ensureAudioGraph();
-      const targetBands = EQ_PRESETS[preset].bands;
-      setEq({
-        enabled: preset !== 'flat',
-        preset,
-        bands: [...targetBands] as [number, number, number, number, number],
-      });
-      void saveMusicEqSettings({
-        enabled: preset !== 'flat',
-        preset,
-        bands: [...targetBands] as [number, number, number, number, number],
+      const target = EQ_PRESETS[preset];
+      setEq((prev) => {
+        const next: AudioEqSettings = {
+          enabled: preset !== 'flat',
+          preset,
+          bands: [...target.bands],
+          preamp: target.preamp ?? 0,
+          limiter: prev.limiter !== false,
+        };
+        void saveMusicEqSettings(next);
+        return next;
       });
     },
     [ensureAudioGraph]
@@ -1117,13 +1193,17 @@ export function usePersistentMusicPlayer({
   const setEqBandGain = useCallback(
     (bandIndex: number, gainDb: number) => {
       ensureAudioGraph();
-      const clamped = Math.max(-12, Math.min(12, Math.round(gainDb)));
+      const clamped = Math.max(-12, Math.min(12, Math.round(gainDb * 2) / 2));
       setEq((prev) => {
-        const nextBands: [number, number, number, number, number] = [
-          ...prev.bands,
-        ] as [number, number, number, number, number];
-        nextBands[bandIndex] = clamped;
+        const nextBands = Array.from(
+          { length: EQ_BANDS.length },
+          (_, i) => prev.bands[i] ?? 0
+        );
+        if (bandIndex >= 0 && bandIndex < EQ_BANDS.length) {
+          nextBands[bandIndex] = clamped;
+        }
         const next: AudioEqSettings = {
+          ...prev,
           enabled: true,
           preset: 'custom',
           bands: nextBands,
@@ -1134,6 +1214,53 @@ export function usePersistentMusicPlayer({
     },
     [ensureAudioGraph]
   );
+
+  const setEqPreamp = useCallback(
+    (gainDb: number) => {
+      ensureAudioGraph();
+      const clamped = Math.max(-12, Math.min(12, Math.round(gainDb * 2) / 2));
+      setEq((prev) => {
+        const next: AudioEqSettings = {
+          ...prev,
+          enabled: true,
+          preamp: clamped,
+        };
+        void saveMusicEqSettings(next);
+        return next;
+      });
+    },
+    [ensureAudioGraph]
+  );
+
+  const setEqLimiter = useCallback(
+    (enabled: boolean) => {
+      ensureAudioGraph();
+      setEq((prev) => {
+        const next: AudioEqSettings = {
+          ...prev,
+          limiter: enabled,
+        };
+        void saveMusicEqSettings(next);
+        return next;
+      });
+    },
+    [ensureAudioGraph]
+  );
+
+  const resetEq = useCallback(() => {
+    ensureAudioGraph();
+    setEq((prev) => {
+      const next: AudioEqSettings = {
+        enabled: prev.enabled,
+        preset: 'flat',
+        bands: Array.from({ length: EQ_BANDS.length }, () => 0),
+        preamp: 0,
+        limiter: true,
+      };
+      void saveMusicEqSettings(next);
+      return next;
+    });
+  }, [ensureAudioGraph]);
 
   const setSleepTimerMinutes = useCallback(
     (minutes: number | null) => {
@@ -1300,6 +1427,9 @@ export function usePersistentMusicPlayer({
       setEqEnabled,
       setEqPreset,
       setEqBandGain,
+      setEqPreamp,
+      setEqLimiter,
+      resetEq,
       setSleepTimerMinutes,
       saveCurrentQueueAsPlaylist,
       loadPlaylist,
@@ -1320,10 +1450,13 @@ export function usePersistentMusicPlayer({
       refreshActiveTrackMeta,
       removeTrackByPath,
       reorderQueue,
+      resetEq,
       saveCurrentQueueAsPlaylist,
       seekTo,
       setEqBandGain,
       setEqEnabled,
+      setEqLimiter,
+      setEqPreamp,
       setEqPreset,
       setPlaybackRate,
       setSleepTimerMinutes,
@@ -1504,25 +1637,25 @@ export function MusicDock({
         e.preventDefault();
         setDockCtxMenu({ x: e.clientX, y: e.clientY });
       }}
-      className="relative shrink-0 z-30 border-t border-white/10 bg-[#000000] text-white px-4 py-2.5 select-none shadow-[0_-8px_28px_rgba(0,0,0,0.45)]"
+      className="relative shrink-0 z-30 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-white px-4 py-2.5 select-none shadow-[0_-8px_24px_rgba(15,23,42,0.08)] dark:shadow-[0_-8px_28px_rgba(0,0,0,0.45)]"
     >
-      {/* Spotify-style Floating Queue Popover */}
+      {/* Floating Queue Popover */}
       {queueOpen && musicState.queue.length > 0 && (
         <div
-          className="absolute right-4 bottom-full mb-3 w-[350px] max-w-[calc(100vw-2rem)] rounded-xl border border-white/10 bg-[#181818] text-white shadow-[0_20px_50px_rgba(0,0,0,0.75)] overflow-hidden z-40"
+          className="absolute right-4 bottom-full mb-3 w-[350px] max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-[0_20px_50px_rgba(15,23,42,0.18)] dark:shadow-[0_20px_50px_rgba(0,0,0,0.75)] overflow-hidden z-40"
           role="region"
           aria-label="Fila de reprodução"
         >
-          <div className="flex items-center justify-between px-4 py-3 border-b border-white/10 bg-[#121212]">
+          <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
             <div className="min-w-0">
-              <span className="text-sm font-bold text-white tracking-tight">
+              <span className="text-sm font-bold text-slate-900 dark:text-white tracking-tight">
                 Fila
               </span>
-              <span className="ml-2 text-xs font-mono tabular-nums text-[#b3b3b3]">
+              <span className="ml-2 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                 {musicState.queue.length}
               </span>
               {musicState.queue.length > 1 && (
-                <p className="text-[10px] text-[#a7a7a7] mt-0.5">
+                <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
                   Arraste as faixas para reordenar
                 </p>
               )}
@@ -1530,7 +1663,7 @@ export function MusicDock({
             <button
               type="button"
               onClick={() => setQueueOpen(false)}
-              className="p-1.5 rounded-full text-[#b3b3b3] hover:text-white hover:bg-white/10 transition-colors"
+              className="p-1.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors"
               aria-label="Fechar fila"
             >
               <X className="w-4 h-4" />
@@ -1595,20 +1728,20 @@ export function MusicDock({
                     })
                   }
                   className={`group/qrow mx-1.5 flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left cursor-pointer transition-colors ${
-                    isDragging ? 'opacity-40 bg-white/10' : ''
+                    isDragging ? 'opacity-40 bg-slate-200 dark:bg-white/10' : ''
                   } ${
                     indicatorBefore ? 'border-t-2 border-t-[#1DB954]' : ''
                   } ${
                     indicatorAfter ? 'border-b-2 border-b-[#1DB954]' : ''
                   } ${
                     isActive
-                      ? 'bg-white/10'
-                      : 'hover:bg-white/10'
+                      ? 'bg-slate-100 dark:bg-white/10'
+                      : 'hover:bg-slate-100/80 dark:hover:bg-white/10'
                   }`}
                 >
                   {musicState.queue.length > 1 && (
                     <span
-                      className="text-white/30 group-hover/qrow:text-white/70 cursor-grab active:cursor-grabbing shrink-0"
+                      className="text-slate-300 dark:text-white/30 group-hover/qrow:text-slate-600 dark:group-hover/qrow:text-white/70 cursor-grab active:cursor-grabbing shrink-0"
                       title="Arrastar para reordenar"
                     >
                       <GripVertical className="w-3.5 h-3.5" />
@@ -1618,7 +1751,7 @@ export function MusicDock({
                     {isActive ? (
                       <SpotifyEqBars isPlaying={musicState.isPlaying} />
                     ) : (
-                      <span className="text-[11px] font-mono tabular-nums text-[#a7a7a7]">
+                      <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
                         {qIdx + 1}
                       </span>
                     )}
@@ -1626,12 +1759,14 @@ export function MusicDock({
                   <div className="min-w-0 flex-1">
                     <p
                       className={`text-xs font-medium truncate ${
-                        isActive ? 'text-[#1DB954] font-semibold' : 'text-white'
+                        isActive
+                          ? 'text-emerald-600 dark:text-[#1DB954] font-semibold'
+                          : 'text-slate-900 dark:text-white'
                       }`}
                     >
                       {qItem.name}
                     </p>
-                    <p className="text-[10px] text-[#a7a7a7] truncate">
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
                       {qItem.parentPath || 'Pasta raiz'}
                     </p>
                   </div>
@@ -1642,7 +1777,7 @@ export function MusicDock({
         </div>
       )}
 
-      {/* Spotify 3-Column Bottom Player Bar */}
+      {/* 3-Column Bottom Player Bar */}
       <div className="max-w-full flex flex-col sm:flex-row items-center justify-between gap-3">
         {/* Left: Cover Art & Track Identity */}
         <div className="flex items-center gap-3 min-w-0 w-full sm:w-[28%] sm:min-w-[200px] sm:max-w-[340px]">
@@ -1660,9 +1795,9 @@ export function MusicDock({
                 className="w-full h-full object-cover shadow-md group-hover/art:brightness-90 transition"
               />
             ) : (
-              <div className="w-full h-full bg-[#282828] text-[#b3b3b3] flex items-center justify-center border border-white/10">
+              <div className="w-full h-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex items-center justify-center border border-slate-200 dark:border-slate-700">
                 <Disc3
-                  className={`w-6 h-6 text-[#1DB954] ${musicState.isPlaying ? 'animate-spin' : ''}`}
+                  className={`w-6 h-6 text-emerald-600 dark:text-[#1DB954] ${musicState.isPlaying ? 'animate-spin' : ''}`}
                   style={musicState.isPlaying ? { animationDuration: '6s' } : undefined}
                 />
               </div>
@@ -1676,17 +1811,17 @@ export function MusicDock({
             <button
               type="button"
               onClick={musicControls.openInEditor}
-              className="block w-full text-left text-[13px] font-semibold text-white truncate hover:underline transition-colors"
+              className="block w-full text-left text-[13px] font-semibold text-slate-900 dark:text-white truncate hover:underline transition-colors"
               title="Abrir player completo"
             >
               {displayTitle}
             </button>
-            <div className="flex items-center gap-1.5 text-[11px] text-[#b3b3b3] tabular-nums truncate mt-0.5">
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate mt-0.5">
               <span className="truncate">{displayArtist}</span>
               {musicState.queue.length > 1 && currentIdx >= 0 && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="shrink-0 text-[#a7a7a7]">
+                  <span className="shrink-0 text-slate-400 dark:text-slate-500">
                     {currentIdx + 1}/{musicState.queue.length}
                   </span>
                 </>
@@ -1695,7 +1830,7 @@ export function MusicDock({
           </div>
         </div>
 
-        {/* Center: Iconic Spotify Transport + Hover-Green Scrubber */}
+        {/* Center: Transport + Hover-Green Scrubber */}
         <div className="flex-1 w-full sm:max-w-[580px] min-w-0 flex flex-col items-center gap-1">
           <div className="flex items-center justify-center gap-3">
             <button
@@ -1703,22 +1838,22 @@ export function MusicDock({
               onClick={musicControls.toggleShuffle}
               className={`relative p-1.5 rounded-full transition-colors shrink-0 ${
                 musicState.shuffle
-                  ? 'text-[#1DB954] hover:text-[#1ed760]'
-                  : 'text-[#b3b3b3] hover:text-white'
+                  ? 'text-emerald-600 dark:text-[#1DB954]'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
               title="Ordem aleatória"
               aria-label="Ordem aleatória"
             >
               <Shuffle className="w-4 h-4" />
               {musicState.shuffle && (
-                <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1DB954]" />
+                <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[#1DB954]" />
               )}
             </button>
 
             <button
               type="button"
               onClick={musicControls.playPrev}
-              className="p-1.5 rounded-full text-[#b3b3b3] hover:text-white transition-colors shrink-0"
+              className="p-1.5 rounded-full text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white transition-colors shrink-0"
               title="Música anterior"
               aria-label="Música anterior"
             >
@@ -1728,7 +1863,7 @@ export function MusicDock({
             <button
               type="button"
               onClick={musicControls.togglePlay}
-              className="w-8 h-8 rounded-full bg-white hover:scale-105 active:scale-95 text-black flex items-center justify-center shadow-sm transition-transform shrink-0"
+              className="w-8 h-8 rounded-full bg-slate-900 dark:bg-white hover:scale-105 active:scale-95 text-white dark:text-slate-950 flex items-center justify-center shadow-sm transition-transform shrink-0"
               title={musicState.isPlaying ? 'Pausar música' : 'Reproduzir música'}
               aria-label={musicState.isPlaying ? 'Pausar música' : 'Reproduzir música'}
             >
@@ -1742,7 +1877,7 @@ export function MusicDock({
             <button
               type="button"
               onClick={musicControls.playNext}
-              className="p-1.5 rounded-full text-[#b3b3b3] hover:text-white transition-colors shrink-0"
+              className="p-1.5 rounded-full text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white transition-colors shrink-0"
               title="Próxima música"
               aria-label="Próxima música"
             >
@@ -1754,20 +1889,20 @@ export function MusicDock({
               onClick={musicControls.toggleLoopTrack}
               className={`relative p-1.5 rounded-full transition-colors shrink-0 ${
                 musicState.loopTrack
-                  ? 'text-[#1DB954] hover:text-[#1ed760]'
-                  : 'text-[#b3b3b3] hover:text-white'
+                  ? 'text-emerald-600 dark:text-[#1DB954]'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
               title="Repetir faixa atual"
               aria-label="Repetir faixa atual"
             >
               <Repeat className="w-4 h-4" />
               {musicState.loopTrack && (
-                <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1DB954]" />
+                <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[#1DB954]" />
               )}
             </button>
           </div>
 
-          <div className="w-full flex items-center gap-2 text-[11px] font-mono tabular-nums text-[#a7a7a7]">
+          <div className="w-full flex items-center gap-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
             <span className="w-10 text-right shrink-0">
               {formatPlayerTime(musicState.currentTime)}
             </span>
@@ -1786,13 +1921,13 @@ export function MusicDock({
           </div>
         </div>
 
-        {/* Right: Spotify Utility Cluster (Sleep Timer, EQ, Auto, Queue, PiP, Volume, Expand) */}
+        {/* Right: Utility Cluster (Sleep Timer, EQ, Auto, Queue, PiP, Volume, Expand) */}
         <div className="flex items-center justify-end gap-1 shrink-0 w-full sm:w-[28%] sm:min-w-[200px]">
           {musicState.sleepRemainingSec !== null && (
             <button
               type="button"
               onClick={() => musicControls.setSleepTimerMinutes(null)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-[#181818] border border-white/10 text-[11px] font-mono tabular-nums text-[#1DB954] hover:bg-[#282828] transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-mono tabular-nums text-emerald-600 dark:text-[#1DB954] hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
               title="Temporizador ativo (clique para cancelar)"
             >
               <Clock className="w-3 h-3" />
@@ -1805,8 +1940,8 @@ export function MusicDock({
             onClick={musicControls.toggleAutoPlayNext}
             className={`relative hidden xl:inline-flex items-center px-2 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
               musicState.autoPlayNext
-                ? 'text-[#1DB954]'
-                : 'text-[#b3b3b3] hover:text-white'
+                ? 'text-emerald-600 dark:text-[#1DB954]'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
             title={
               musicState.autoPlayNext
@@ -1816,7 +1951,7 @@ export function MusicDock({
           >
             Auto
             {musicState.autoPlayNext && (
-              <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1DB954]" />
+              <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[#1DB954]" />
             )}
           </button>
 
@@ -1825,8 +1960,8 @@ export function MusicDock({
             onClick={musicControls.openInEditor}
             className={`relative hidden lg:inline-flex p-1.5 rounded-full transition-colors shrink-0 ${
               musicState.eq.enabled
-                ? 'text-[#1DB954] hover:text-[#1ed760]'
-                : 'text-[#b3b3b3] hover:text-white'
+                ? 'text-emerald-600 dark:text-[#1DB954]'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
             title={
               musicState.eq.enabled
@@ -1837,7 +1972,7 @@ export function MusicDock({
           >
             <Sliders className="w-4 h-4" />
             {musicState.eq.enabled && (
-              <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1DB954]" />
+              <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[#1DB954]" />
             )}
           </button>
 
@@ -1847,8 +1982,8 @@ export function MusicDock({
               onClick={() => setQueueOpen((o) => !o)}
               className={`relative p-1.5 rounded-full transition-colors shrink-0 ${
                 queueOpen
-                  ? 'text-[#1DB954]'
-                  : 'text-[#b3b3b3] hover:text-white'
+                  ? 'text-emerald-600 dark:text-[#1DB954]'
+                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
               title="Fila de reprodução"
               aria-label="Fila de reprodução"
@@ -1856,7 +1991,7 @@ export function MusicDock({
             >
               <ListMusic className="w-4 h-4" />
               {queueOpen && (
-                <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1DB954]" />
+                <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[#1DB954]" />
               )}
             </button>
           )}
@@ -1864,7 +1999,7 @@ export function MusicDock({
           <button
             type="button"
             onClick={() => musicControls.setSurfaceMode('pip')}
-            className="p-1.5 rounded-full text-[#b3b3b3] hover:text-white transition-colors shrink-0"
+            className="p-1.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors shrink-0"
             title="Miniplayer flutuante (Picture-in-Picture)"
             aria-label="Picture-in-Picture"
           >
@@ -1875,12 +2010,12 @@ export function MusicDock({
             <button
               type="button"
               onClick={musicControls.toggleMute}
-              className="p-1.5 rounded-full text-[#b3b3b3] hover:text-white transition-colors shrink-0"
+              className="p-1.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors shrink-0"
               title={musicState.muted ? 'Ativar som' : 'Silenciar'}
               aria-label={musicState.muted ? 'Ativar som' : 'Silenciar'}
             >
               {musicState.muted || musicState.volume === 0 ? (
-                <VolumeX className="w-4 h-4 text-[#b3b3b3]" />
+                <VolumeX className="w-4 h-4 text-slate-400 dark:text-slate-500" />
               ) : (
                 <Volume2 className="w-4 h-4" />
               )}
@@ -1899,7 +2034,7 @@ export function MusicDock({
           <button
             type="button"
             onClick={musicControls.openInEditor}
-            className="p-1.5 rounded-full text-[#b3b3b3] hover:text-white transition-colors shrink-0"
+            className="p-1.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors shrink-0"
             title="Expandir player completo"
             aria-label="Expandir player completo"
           >
@@ -1910,7 +2045,7 @@ export function MusicDock({
             <button
               type="button"
               onClick={() => onDeleteTrack(track)}
-              className="p-1.5 rounded-full text-[#b3b3b3] hover:text-red-400 transition-colors shrink-0"
+              className="p-1.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-red-500 dark:hover:text-red-400 transition-colors shrink-0"
               title="Excluir esta música do HD"
               aria-label="Excluir música atual"
             >
@@ -1921,7 +2056,7 @@ export function MusicDock({
           <button
             type="button"
             onClick={musicControls.closePlayer}
-            className="p-1.5 rounded-full text-[#b3b3b3] hover:text-white hover:bg-white/10 transition-colors shrink-0"
+            className="p-1.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition-colors shrink-0"
             title="Encerrar reprodutor de música"
             aria-label="Encerrar reprodutor de música"
           >
@@ -1937,7 +2072,7 @@ export function MusicDock({
             left: Math.min(dockCtxMenu.x, Math.max(12, window.innerWidth - 220)),
             top: Math.max(12, dockCtxMenu.y - 125),
           }}
-          className="fixed z-[65] w-52 rounded-lg border border-white/10 bg-[#282828] text-white shadow-2xl p-1 text-xs"
+          className="fixed z-[65] w-52 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xl p-1 text-xs"
           role="menu"
         >
           <button
@@ -1946,9 +2081,9 @@ export function MusicDock({
               setDockCtxMenu(null);
               musicControls.openInEditor();
             }}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-left text-white hover:bg-white/10 transition-colors"
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-left text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition-colors"
           >
-            <Maximize2 className="w-3.5 h-3.5 text-[#1DB954]" />
+            <Maximize2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[#1DB954]" />
             <span>Abrir player completo</span>
           </button>
           {canMutate && onDeleteTrack && (
@@ -1958,7 +2093,7 @@ export function MusicDock({
                 setDockCtxMenu(null);
                 onDeleteTrack(track);
               }}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-left text-red-400 hover:bg-white/10 font-medium transition-colors"
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-white/10 font-medium transition-colors"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Excluir esta música</span>
@@ -1970,7 +2105,7 @@ export function MusicDock({
               setDockCtxMenu(null);
               musicControls.closePlayer();
             }}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-left text-[#b3b3b3] hover:text-white hover:bg-white/10 transition-colors"
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-left text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition-colors"
           >
             <X className="w-3.5 h-3.5" />
             <span>Fechar player</span>
@@ -2371,25 +2506,25 @@ export function FloatingMediaPip({
               setPipCtxMenu({ kind: 'music', x: e.clientX, y: e.clientY });
             }}
             style={{ left: musicDrag.pos.x, top: musicDrag.pos.y }}
-            className="fixed z-[60] w-[348px] max-w-[calc(100vw-1.5rem)] rounded-2xl border border-white/10 bg-[#121212]/95 text-white backdrop-blur-xl shadow-[0_22px_60px_rgba(0,0,0,0.75)] overflow-hidden select-none"
+            className="fixed z-[60] w-[348px] max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 text-slate-900 dark:text-white backdrop-blur-xl shadow-[0_20px_50px_rgba(15,23,42,0.2)] dark:shadow-[0_22px_60px_rgba(0,0,0,0.75)] overflow-hidden select-none"
           >
             {/* Drag Header */}
             <div
               onPointerDown={musicDrag.startDrag}
-              className="flex items-center justify-between gap-2 px-3.5 py-2 bg-[#181818] border-b border-white/10 cursor-grab active:cursor-grabbing"
+              className="flex items-center justify-between gap-2 px-3.5 py-2 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 cursor-grab active:cursor-grabbing"
             >
               <div className="flex items-center gap-2 min-w-0">
                 <SpotifyEqBars isPlaying={musicState.isPlaying} />
-                <span className="text-[11px] font-semibold text-white/90 truncate">
+                <span className="text-[11px] font-semibold text-slate-800 dark:text-white/90 truncate">
                   Miniplayer
                 </span>
                 {musicState.queue.length > 1 && idx >= 0 && (
-                  <span className="text-[10px] font-mono tabular-nums text-[#a7a7a7] shrink-0">
+                  <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
                     {idx + 1}/{musicState.queue.length}
                   </span>
                 )}
                 {musicState.sleepRemainingSec !== null && (
-                  <span className="inline-flex items-center gap-0.5 text-[10px] font-mono tabular-nums text-[#1DB954] shrink-0">
+                  <span className="inline-flex items-center gap-0.5 text-[10px] font-mono tabular-nums text-emerald-600 dark:text-[#1DB954] shrink-0">
                     <Clock className="w-2.5 h-2.5" />
                     {formatPlayerTime(musicState.sleepRemainingSec)}
                   </span>
@@ -2403,7 +2538,7 @@ export function FloatingMediaPip({
                   className={`p-1 rounded-full transition-colors ${
                     musicState.systemPipActive
                       ? 'bg-[#1DB954] text-black'
-                      : 'text-[#b3b3b3] hover:text-white hover:bg-white/10'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-white/10'
                   }`}
                   title="Janela PiP do navegador (visível fora da aba)"
                   aria-label="PiP do sistema"
@@ -2413,7 +2548,7 @@ export function FloatingMediaPip({
                 <button
                   type="button"
                   onClick={() => musicControls.setSurfaceMode('dock')}
-                  className="p-1 rounded-full text-[#b3b3b3] hover:text-white hover:bg-white/10 transition-colors"
+                  className="p-1 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors"
                   title="Fixar na barra inferior"
                   aria-label="Fixar na barra inferior"
                 >
@@ -2422,7 +2557,7 @@ export function FloatingMediaPip({
                 <button
                   type="button"
                   onClick={musicControls.openInEditor}
-                  className="p-1 rounded-full text-[#b3b3b3] hover:text-white hover:bg-white/10 transition-colors"
+                  className="p-1 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors"
                   title="Expandir player completo"
                   aria-label="Expandir player completo"
                 >
@@ -2432,7 +2567,7 @@ export function FloatingMediaPip({
                   <button
                     type="button"
                     onClick={() => onDeleteTrack(track)}
-                    className="p-1 rounded-full text-[#b3b3b3] hover:text-red-400 hover:bg-white/10 transition-colors"
+                    className="p-1 rounded-full text-slate-500 dark:text-slate-400 hover:text-red-500 dark:hover:text-red-400 hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors"
                     title="Excluir esta música"
                     aria-label="Excluir música atual"
                   >
@@ -2442,7 +2577,7 @@ export function FloatingMediaPip({
                 <button
                   type="button"
                   onClick={musicControls.closePlayer}
-                  className="p-1 rounded-full text-[#b3b3b3] hover:text-white hover:bg-white/10 transition-colors"
+                  className="p-1 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors"
                   title="Fechar reprodutor"
                   aria-label="Fechar reprodutor"
                 >
@@ -2461,7 +2596,7 @@ export function FloatingMediaPip({
                     className="w-12 h-12 rounded-md object-cover shadow-md shrink-0"
                   />
                 ) : (
-                  <div className="w-12 h-12 rounded-md bg-[#282828] border border-white/10 text-[#1DB954] flex items-center justify-center shrink-0 shadow-md">
+                  <div className="w-12 h-12 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-emerald-600 dark:text-[#1DB954] flex items-center justify-center shrink-0 shadow-xs">
                     <Music2 className="w-5 h-5" />
                   </div>
                 )}
@@ -2469,11 +2604,11 @@ export function FloatingMediaPip({
                   <button
                     type="button"
                     onClick={musicControls.openInEditor}
-                    className="block w-full text-left text-[13px] font-bold text-white truncate hover:underline"
+                    className="block w-full text-left text-[13px] font-bold text-slate-900 dark:text-white truncate hover:underline"
                   >
                     {musicState.activeTrackMeta?.title || track.name}
                   </button>
-                  <p className="text-[11px] text-[#b3b3b3] truncate mt-0.5">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                     {musicState.activeTrackMeta?.artist || track.parentPath || 'Pasta raiz'}
                   </p>
                 </div>
@@ -2489,7 +2624,7 @@ export function FloatingMediaPip({
                   onChange={(val) => musicControls.seekTo(val)}
                   ariaLabel="Progresso da música"
                 />
-                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-[#a7a7a7]">
+                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                   <span>{formatPlayerTime(musicState.currentTime)}</span>
                   <span>{formatPlayerTime(musicState.duration)}</span>
                 </div>
@@ -2503,14 +2638,14 @@ export function FloatingMediaPip({
                     onClick={musicControls.toggleShuffle}
                     className={`relative p-1.5 rounded-full transition-colors ${
                       musicState.shuffle
-                        ? 'text-[#1DB954]'
-                        : 'text-[#b3b3b3] hover:text-white'
+                        ? 'text-emerald-600 dark:text-[#1DB954]'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                     title="Ordem aleatória"
                   >
                     <Shuffle className="w-3.5 h-3.5" />
                     {musicState.shuffle && (
-                      <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1DB954]" />
+                      <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[#1DB954]" />
                     )}
                   </button>
                   <button
@@ -2518,14 +2653,14 @@ export function FloatingMediaPip({
                     onClick={musicControls.toggleLoopTrack}
                     className={`relative p-1.5 rounded-full transition-colors ${
                       musicState.loopTrack
-                        ? 'text-[#1DB954]'
-                        : 'text-[#b3b3b3] hover:text-white'
+                        ? 'text-emerald-600 dark:text-[#1DB954]'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                     title="Repetir faixa"
                   >
                     <Repeat className="w-3.5 h-3.5" />
                     {musicState.loopTrack && (
-                      <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#1DB954]" />
+                      <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[#1DB954]" />
                     )}
                   </button>
                 </div>
@@ -2534,7 +2669,7 @@ export function FloatingMediaPip({
                   <button
                     type="button"
                     onClick={musicControls.playPrev}
-                    className="p-1.5 rounded-full text-[#b3b3b3] hover:text-white transition-colors"
+                    className="p-1.5 rounded-full text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white transition-colors"
                     title="Faixa anterior"
                   >
                     <SkipBack className="w-4 h-4 fill-current" />
@@ -2542,7 +2677,7 @@ export function FloatingMediaPip({
                   <button
                     type="button"
                     onClick={musicControls.togglePlay}
-                    className="w-9 h-9 rounded-full bg-white hover:scale-105 active:scale-95 text-black flex items-center justify-center shadow-md transition-transform"
+                    className="w-9 h-9 rounded-full bg-slate-900 dark:bg-white hover:scale-105 active:scale-95 text-white dark:text-slate-950 flex items-center justify-center shadow-md transition-transform"
                     title={musicState.isPlaying ? 'Pausar' : 'Reproduzir'}
                   >
                     {musicState.isPlaying ? (
@@ -2554,7 +2689,7 @@ export function FloatingMediaPip({
                   <button
                     type="button"
                     onClick={musicControls.playNext}
-                    className="p-1.5 rounded-full text-[#b3b3b3] hover:text-white transition-colors"
+                    className="p-1.5 rounded-full text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white transition-colors"
                     title="Próxima faixa"
                   >
                     <SkipForward className="w-4 h-4 fill-current" />
@@ -2567,8 +2702,8 @@ export function FloatingMediaPip({
                     onClick={musicControls.toggleAutoPlayNext}
                     className={`px-1.5 py-1 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap ${
                       musicState.autoPlayNext
-                        ? 'text-[#1DB954]'
-                        : 'text-[#b3b3b3] hover:text-white'
+                        ? 'text-emerald-600 dark:text-[#1DB954]'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                     title="Reprodução automática da fila"
                   >
@@ -2577,11 +2712,11 @@ export function FloatingMediaPip({
                   <button
                     type="button"
                     onClick={musicControls.toggleMute}
-                    className="p-1.5 rounded-full text-[#b3b3b3] hover:text-white transition-colors"
+                    className="p-1.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
                     title={musicState.muted ? 'Ativar som' : 'Silenciar'}
                   >
                     {musicState.muted || musicState.volume === 0 ? (
-                      <VolumeX className="w-3.5 h-3.5 text-[#a7a7a7]" />
+                      <VolumeX className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
                     ) : (
                       <Volume2 className="w-3.5 h-3.5" />
                     )}
@@ -2602,20 +2737,20 @@ export function FloatingMediaPip({
             setPipCtxMenu({ kind: 'video', x: e.clientX, y: e.clientY });
           }}
           style={{ left: videoDrag.pos.x, top: videoDrag.pos.y, width: pipVideoWidth }}
-          className="fixed z-[60] max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-700 bg-slate-950 text-white shadow-2xl overflow-hidden select-none group/pip"
+          className="fixed z-[60] max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-2xl overflow-hidden select-none group/pip"
         >
           {/* Drag Header */}
           <div
             onPointerDown={videoDrag.startDrag}
-            className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-900 border-b border-slate-800 cursor-grab active:cursor-grabbing"
+            className="flex items-center justify-between gap-2 px-3 py-2 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 cursor-grab active:cursor-grabbing"
           >
             <div className="flex items-center gap-2 min-w-0">
-              <PictureInPicture2 className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-              <span className="text-[11px] font-semibold text-slate-100 truncate">
+              <PictureInPicture2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span className="text-[11px] font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {videoPip.entry.name}
               </span>
               {videoPip.queue.length > 1 && videoIdx >= 0 && (
-                <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
+                <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
                   {videoIdx + 1}/{videoPip.queue.length}
                 </span>
               )}
@@ -2625,7 +2760,7 @@ export function FloatingMediaPip({
               <button
                 type="button"
                 onClick={() => void handleVideoNativeOsPip()}
-                className="p-1 rounded-md text-slate-300 hover:bg-white/10 transition-colors"
+                className="p-1 rounded-md text-slate-500 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors"
                 title="Abrir PiP nativo do navegador"
                 aria-label="PiP nativo do navegador"
               >
@@ -2640,7 +2775,7 @@ export function FloatingMediaPip({
                     isPlaying: pipVideoRef.current ? !pipVideoRef.current.paused : videoPlaying,
                   })
                 }
-                className="p-1 rounded-md text-slate-300 hover:bg-white/10 transition-colors"
+                className="p-1 rounded-md text-slate-500 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors"
                 title="Voltar ao player completo"
                 aria-label="Voltar ao player completo"
               >
@@ -2650,7 +2785,7 @@ export function FloatingMediaPip({
                 <button
                   type="button"
                   onClick={() => onDeleteVideoPipEntry(videoPip.entry)}
-                  className="p-1 rounded-md text-slate-300 hover:text-red-400 hover:bg-red-950/60 transition-colors"
+                  className="p-1 rounded-md text-slate-500 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60 transition-colors"
                   title="Excluir este vídeo"
                   aria-label="Excluir vídeo atual"
                 >
@@ -2660,7 +2795,7 @@ export function FloatingMediaPip({
               <button
                 type="button"
                 onClick={onCloseVideoPip}
-                className="p-1 rounded-md text-slate-400 hover:text-red-400 hover:bg-white/10 transition-colors"
+                className="p-1 rounded-md text-slate-400 hover:text-red-500 dark:hover:text-red-400 hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors"
                 title="Fechar PiP de vídeo"
                 aria-label="Fechar PiP de vídeo"
               >
@@ -2728,7 +2863,7 @@ export function FloatingMediaPip({
           </div>
 
           {/* Controls Strip */}
-          <div className="px-3 py-2 bg-slate-900/95 space-y-1.5">
+          <div className="px-3 py-2 bg-slate-50 dark:bg-slate-900/95 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
             <div className="flex items-center gap-2">
               <input
                 type="range"
@@ -2742,9 +2877,9 @@ export function FloatingMediaPip({
                   setVideoCurrent(t);
                 }}
                 aria-label="Progresso do vídeo em PiP"
-                className="flex-1 h-1 accent-blue-500 cursor-pointer"
+                className="flex-1 h-1 accent-blue-600 dark:accent-blue-500 cursor-pointer"
               />
-              <span className="text-[10px] font-mono tabular-nums text-slate-300 shrink-0">
+              <span className="text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
                 {formatPlayerTime(videoCurrent)} / {formatPlayerTime(videoDuration)}
               </span>
             </div>
@@ -2755,7 +2890,7 @@ export function FloatingMediaPip({
                   type="button"
                   disabled={videoPip.queue.length <= 1}
                   onClick={() => handlePipVideoStep(-1, true)}
-                  className="p-1.5 rounded-lg hover:bg-white/10 disabled:opacity-35 transition-colors"
+                  className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 disabled:opacity-35 transition-colors"
                   title="Vídeo anterior"
                   aria-label="Vídeo anterior"
                 >
@@ -2778,7 +2913,7 @@ export function FloatingMediaPip({
                   type="button"
                   disabled={videoPip.queue.length <= 1}
                   onClick={() => handlePipVideoStep(1, true)}
-                  className="p-1.5 rounded-lg hover:bg-white/10 disabled:opacity-35 transition-colors"
+                  className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 disabled:opacity-35 transition-colors"
                   title="Próximo vídeo"
                   aria-label="Próximo vídeo"
                 >
@@ -2793,7 +2928,7 @@ export function FloatingMediaPip({
                   className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold transition-colors whitespace-nowrap ${
                     autoPlayNextVideo
                       ? 'bg-blue-600 text-white'
-                      : 'bg-white/10 text-slate-300 hover:bg-white/20'
+                      : 'bg-slate-200/80 dark:bg-white/10 text-slate-700 dark:text-slate-300 hover:bg-slate-300/80 dark:hover:bg-white/20'
                   }`}
                   title="Reprodução automática do próximo vídeo"
                 >
@@ -2804,11 +2939,11 @@ export function FloatingMediaPip({
                 <button
                   type="button"
                   onClick={() => setVideoMuted((m) => !m)}
-                  className="p-1.5 rounded-lg hover:bg-white/10 transition-colors"
+                  className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors"
                   title={videoMuted ? 'Ativar som' : 'Silenciar'}
                 >
                   {videoMuted || videoVolume === 0 ? (
-                    <VolumeX className="w-3.5 h-3.5 text-red-400" />
+                    <VolumeX className="w-3.5 h-3.5 text-red-500 dark:text-red-400" />
                   ) : (
                     <Volume2 className="w-3.5 h-3.5" />
                   )}

@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -15,6 +16,7 @@ import {
   Download,
   Eraser,
   Grid3X3,
+  Hand,
   Highlighter,
   Maximize2,
   Minimize2,
@@ -24,6 +26,7 @@ import {
   Plus,
   Redo2,
   RotateCcw,
+  Scan,
   Trash2,
   Undo2,
   ZoomIn,
@@ -52,22 +55,34 @@ import {
 } from '../utils/inkEngine';
 import { downloadBlobAsFile } from '../services/fileSystem';
 
-export const DEFAULT_DRAWING_WIDTH = 1600;
-export const DEFAULT_DRAWING_HEIGHT = 1040;
+export const DEFAULT_DRAWING_WIDTH = 2200;
+export const DEFAULT_DRAWING_HEIGHT = 2800;
+
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 3;
+const MAX_CANVAS_BACKING_DIM = 8192;
 
 export function createBlankDrawingPage(
-  paper: KeepDrawingPaperPattern = 'ruled'
+  paper: KeepDrawingPaperPattern = 'ruled',
+  width = DEFAULT_DRAWING_WIDTH,
+  height = DEFAULT_DRAWING_HEIGHT
 ): KeepDrawingPage {
   return {
     id: `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     paper,
-    width: DEFAULT_DRAWING_WIDTH,
-    height: DEFAULT_DRAWING_HEIGHT,
+    width,
+    height,
     strokes: [],
   };
 }
 
-type ActiveTool = 'select' | 'eraser' | 'pen' | 'marker' | 'highlighter';
+type ActiveTool =
+  | 'pan'
+  | 'select'
+  | 'eraser'
+  | 'pen'
+  | 'marker'
+  | 'highlighter';
 type EraserMode = 'partial' | 'stroke';
 type OpenMenu =
   | null
@@ -134,6 +149,36 @@ const STABILIZER_OPTIONS: {
   { id: 'high', label: 'Caligrafia', desc: 'Traço ultra-contínuo sem tremidos' },
 ];
 
+const PAPER_SIZE_PRESETS: {
+  id: string;
+  label: string;
+  desc: string;
+  width: number;
+  height: number;
+}[] = [
+  {
+    id: 'standard',
+    label: 'Padrão Amplo',
+    desc: '2200 × 2800 px (~82 linhas)',
+    width: 2200,
+    height: 2800,
+  },
+  {
+    id: 'tall',
+    label: 'Caderno Longo',
+    desc: '2200 × 4200 px (~123 linhas)',
+    width: 2200,
+    height: 4200,
+  },
+  {
+    id: 'wide',
+    label: 'Lousa Larga',
+    desc: '3200 × 2600 px (mapas e diagramas)',
+    width: 3200,
+    height: 2600,
+  },
+];
+
 interface KeepDrawingCanvasProps {
   pages: KeepDrawingPage[];
   noteTitle?: string;
@@ -197,13 +242,21 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
     initialStrokes: KeepDrawingStroke[];
   } | null>(null);
 
-  // Panning via Spacebar or middle click
+  // Panning via Hand tool, Spacebar, middle click, or finger touch when Palm Rejection is active
   const [spacePressed, setSpacePressed] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
   const panningRef = useRef<{
+    pointerId: number;
     startClientX: number;
     startClientY: number;
     scrollLeft: number;
     scrollTop: number;
+  } | null>(null);
+  const pendingScrollAnchorRef = useRef<{
+    canvasX: number;
+    canvasY: number;
+    viewportOffsetX: number;
+    viewportOffsetY: number;
   } | null>(null);
 
   // DOM refs for ultra-fast, zero-React-render-overhead drawing & cursor
@@ -274,16 +327,94 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
     [getPageHistory]
   );
 
+  // Apply zoom while keeping a specific viewport/cursor point anchored on the same paper spot
+  const applyZoom = useCallback(
+    (
+      targetZoomOrUpdater: number | ((prevZoom: number) => number),
+      anchorClientX?: number,
+      anchorClientY?: number
+    ) => {
+      const wrap = scrollWrapRef.current;
+      const stage = stageRef.current;
+      setZoom((prevZoom) => {
+        const rawNext =
+          typeof targetZoomOrUpdater === 'function'
+            ? targetZoomOrUpdater(prevZoom)
+            : targetZoomOrUpdater;
+        const clamped = Number(
+          Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, rawNext)).toFixed(2)
+        );
+        if (clamped === prevZoom) return prevZoom;
+
+        if (wrap && stage) {
+          const wrapRect = wrap.getBoundingClientRect();
+          const stageRect = stage.getBoundingClientRect();
+          const clientX =
+            typeof anchorClientX === 'number'
+              ? anchorClientX
+              : wrapRect.left + wrap.clientWidth * 0.5;
+          const clientY =
+            typeof anchorClientY === 'number'
+              ? anchorClientY
+              : wrapRect.top + wrap.clientHeight * 0.5;
+
+          pendingScrollAnchorRef.current = {
+            canvasX: (clientX - stageRect.left) / prevZoom,
+            canvasY: (clientY - stageRect.top) / prevZoom,
+            viewportOffsetX: clientX - wrapRect.left,
+            viewportOffsetY: clientY - wrapRect.top,
+          };
+        }
+        return clamped;
+      });
+    },
+    []
+  );
+
+  const handleFitZoom = useCallback(() => {
+    const wrap = scrollWrapRef.current;
+    const page = currentPageRef.current;
+    if (!wrap || !page) return;
+    const availW = Math.max(260, wrap.clientWidth - 36);
+    const idealZoom = Math.min(1, Math.max(MIN_ZOOM, availW / page.width));
+    pendingScrollAnchorRef.current = null;
+    setZoom(Number(idealZoom.toFixed(2)));
+    wrap.scrollTo({ left: 0, top: 0 });
+  }, []);
+
   // Auto-fit zoom cleanly to container width on mount / fullscreen toggle
   useEffect(() => {
     const wrap = scrollWrapRef.current;
     if (!wrap || !currentPage) return;
-    const availW = Math.max(280, wrap.clientWidth - 24);
-    const idealZoom = Math.min(1, Math.max(0.45, availW / currentPage.width));
+    const availW = Math.max(260, wrap.clientWidth - 36);
+    const idealZoom = Math.min(1, Math.max(MIN_ZOOM, availW / currentPage.width));
     setZoom(Number(idealZoom.toFixed(2)));
     // Only run on mount or fullscreen switch
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isFullscreen]);
+
+  // Restore scroll position after zoom so the corner/point under cursor stays put
+  useLayoutEffect(() => {
+    const anchor = pendingScrollAnchorRef.current;
+    const wrap = scrollWrapRef.current;
+    const stage = stageRef.current;
+    if (!anchor || !wrap || !stage) return;
+    pendingScrollAnchorRef.current = null;
+
+    const wrapRect = wrap.getBoundingClientRect();
+    const stageRect = stage.getBoundingClientRect();
+    const stageLeftInContent = stageRect.left - wrapRect.left + wrap.scrollLeft;
+    const stageTopInContent = stageRect.top - wrapRect.top + wrap.scrollTop;
+
+    wrap.scrollLeft = Math.max(
+      0,
+      stageLeftInContent + anchor.canvasX * zoom - anchor.viewportOffsetX
+    );
+    wrap.scrollTop = Math.max(
+      0,
+      stageTopInContent + anchor.canvasY * zoom - anchor.viewportOffsetY
+    );
+  }, [zoom]);
 
   // Close open toolbar dropdowns on outside click
   useEffect(() => {
@@ -297,17 +428,36 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
     return () => window.removeEventListener('pointerdown', onPointerDown);
   }, [openMenu]);
 
+  const computeCanvasBackingDims = useCallback(
+    (page: KeepDrawingPage) => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      const displayW = Math.round(page.width * zoom);
+      const displayH = Math.round(page.height * zoom);
+      const scaleFit = Math.min(
+        1,
+        MAX_CANVAS_BACKING_DIM / Math.max(1, displayW * dpr),
+        MAX_CANVAS_BACKING_DIM / Math.max(1, displayH * dpr)
+      );
+      const backingScale = dpr * scaleFit;
+      const pixelW = Math.max(1, Math.round(displayW * backingScale));
+      const pixelH = Math.max(1, Math.round(displayH * backingScale));
+      return {
+        pixelW,
+        pixelH,
+        scaleX: pixelW / Math.max(1, page.width),
+        scaleY: pixelH / Math.max(1, page.height),
+      };
+    },
+    [zoom]
+  );
+
   // Redraw static base canvas (paper + all committed strokes + selection box)
   const redrawBaseCanvas = useCallback(() => {
     const canvas = baseCanvasRef.current;
     const page = currentPageRef.current;
     if (!canvas || !page) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-    const displayW = Math.round(page.width * zoom);
-    const displayH = Math.round(page.height * zoom);
-    const pixelW = Math.max(1, Math.round(displayW * dpr));
-    const pixelH = Math.max(1, Math.round(displayH * dpr));
+    const { pixelW, pixelH, scaleX, scaleY } = computeCanvasBackingDims(page);
 
     if (canvas.width !== pixelW || canvas.height !== pixelH) {
       canvas.width = pixelW;
@@ -317,7 +467,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, 0, 0);
+    ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
     renderKeepDrawingPage(ctx, page, selectedIds);
 
     // Render bounding box around selected strokes
@@ -346,21 +496,19 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
         ctx.restore();
       }
     }
-  }, [zoom, selectedIds]);
+  }, [zoom, selectedIds, computeCanvasBackingDims]);
 
   // Sync live overlay canvas dimensions
   const syncLiveCanvasSize = useCallback(() => {
     const canvas = liveCanvasRef.current;
     const page = currentPageRef.current;
     if (!canvas || !page) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-    const pixelW = Math.max(1, Math.round(page.width * zoom * dpr));
-    const pixelH = Math.max(1, Math.round(page.height * zoom * dpr));
+    const { pixelW, pixelH } = computeCanvasBackingDims(page);
     if (canvas.width !== pixelW || canvas.height !== pixelH) {
       canvas.width = pixelW;
       canvas.height = pixelH;
     }
-  }, [zoom]);
+  }, [computeCanvasBackingDims]);
 
   const redrawLiveCanvas = useCallback(() => {
     rafLiveIdRef.current = null;
@@ -368,14 +516,14 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
     const page = currentPageRef.current;
     if (!canvas || !page) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const { scaleX, scaleY } = computeCanvasBackingDims(page);
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    ctx.setTransform(dpr * zoom, 0, 0, dpr * zoom, 0, 0);
+    ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
 
     if (activeStrokeRef.current) {
       renderInkStroke(ctx, activeStrokeRef.current);
@@ -392,7 +540,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
       ctx.strokeRect(r.x, r.y, r.w, r.h);
       ctx.restore();
     }
-  }, [zoom]);
+  }, [zoom, computeCanvasBackingDims]);
 
   const scheduleLiveRedraw = useCallback(() => {
     if (rafLiveIdRef.current === null) {
@@ -481,7 +629,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
     [commitPages, pushUndoSnapshot, selectedIds]
   );
 
-  // Keyboard shortcuts (Ctrl+Z, Ctrl+Y, Delete selected, Space pan, Escape)
+  // Keyboard shortcuts (Ctrl+Z, Ctrl+Y, Delete selected, Space/H pan, V select, P pen, E eraser, Escape)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -493,11 +641,12 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
       ) {
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      const lowerKey = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && lowerKey === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+      } else if ((e.ctrlKey || e.metaKey) && lowerKey === 'y') {
         e.preventDefault();
         handleRedo();
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -508,6 +657,18 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
       } else if (e.code === 'Space' && !e.repeat) {
         e.preventDefault();
         setSpacePressed(true);
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && lowerKey === 'h') {
+        setActiveTool('pan');
+        setOpenMenu(null);
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && lowerKey === 'v') {
+        setActiveTool('select');
+        setOpenMenu(null);
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && lowerKey === 'p') {
+        setActiveTool('pen');
+        setOpenMenu(null);
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && lowerKey === 'e') {
+        setActiveTool('eraser');
+        setOpenMenu(null);
       } else if (e.key === 'Escape') {
         if (openMenu) {
           setOpenMenu(null);
@@ -558,7 +719,13 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
       const el = cursorRef.current;
       const stage = stageRef.current;
       if (!el || !stage) return;
-      if (!visible || activeTool === 'select' || spacePressed) {
+      if (
+        !visible ||
+        activeTool === 'select' ||
+        activeTool === 'pan' ||
+        spacePressed ||
+        isPanning
+      ) {
         el.style.opacity = '0';
         return;
       }
@@ -577,7 +744,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
       el.style.opacity = '1';
       el.style.transform = `translate3d(${localX}px, ${localY}px, 0)`;
     },
-    [activeTool, spacePressed]
+    [activeTool, spacePressed, isPanning]
   );
 
   // Apply eraser at logical (x, y)
@@ -633,22 +800,29 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
         setPenDetected(true);
       }
 
-      // Palm rejection: ignore stray touch input when user enables stylus-only mode
-      if (palmRejection && e.pointerType === 'touch') {
-        return;
-      }
+      // Smooth canvas panning when:
+      // 1) Hand/Pan tool is selected
+      // 2) Spacebar is held or Middle mouse button is pressed
+      // 3) Palm Rejection is active and user drags with finger touch (so stylus writes & finger pans!)
+      const shouldPan =
+        activeTool === 'pan' ||
+        e.button === 1 ||
+        spacePressed ||
+        (palmRejection && e.pointerType === 'touch');
 
-      // Middle click or Spacebar: smooth canvas panning
-      if (e.button === 1 || spacePressed) {
+      if (shouldPan) {
         e.preventDefault();
+        setOpenMenu(null);
         const wrap = scrollWrapRef.current;
         if (wrap) {
           panningRef.current = {
+            pointerId: e.pointerId,
             startClientX: e.clientX,
             startClientY: e.clientY,
             scrollLeft: wrap.scrollLeft,
             scrollTop: wrap.scrollTop,
           };
+          setIsPanning(true);
           e.currentTarget.setPointerCapture(e.pointerId);
         }
         return;
@@ -781,7 +955,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
     (e: React.PointerEvent<HTMLCanvasElement>) => {
       updateCustomCursor(e.clientX, e.clientY, true);
 
-      if (panningRef.current) {
+      if (panningRef.current && panningRef.current.pointerId === e.pointerId) {
         const wrap = scrollWrapRef.current;
         if (wrap) {
           const dx = e.clientX - panningRef.current.startClientX;
@@ -919,6 +1093,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
     (e?: React.PointerEvent<HTMLCanvasElement>) => {
       if (panningRef.current) {
         panningRef.current = null;
+        setIsPanning(false);
         return;
       }
       if (!isDrawingRef.current) return;
@@ -928,6 +1103,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
       const wasHardwareEraser = isTempHardwareEraserRef.current;
       isTempHardwareEraserRef.current = false;
       const effectiveTool: ActiveTool = wasHardwareEraser ? 'eraser' : activeTool;
+      if (effectiveTool === 'pan') return;
 
       if (effectiveTool === 'select') {
         if (draggingSelectionRef.current) {
@@ -1074,6 +1250,41 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
     [commitPages]
   );
 
+  const handleResizePage = useCallback(
+    (width: number, height: number) => {
+      setOpenMenu(null);
+      commitPages((prev) =>
+        prev.map((p, idx) =>
+          idx === pageIdxRef.current
+            ? {
+                ...p,
+                width: Math.max(800, Math.min(4800, Math.round(width))),
+                height: Math.max(800, Math.min(6400, Math.round(height))),
+              }
+            : p
+        )
+      );
+    },
+    [commitPages]
+  );
+
+  const handleExpandPage = useCallback(
+    (addWidth: number, addHeight: number) => {
+      commitPages((prev) =>
+        prev.map((p, idx) =>
+          idx === pageIdxRef.current
+            ? {
+                ...p,
+                width: Math.min(4800, Math.round(p.width + addWidth)),
+                height: Math.min(6400, Math.round(p.height + addHeight)),
+              }
+            : p
+        )
+      );
+    },
+    [commitPages]
+  );
+
   const handleExportCurrentPagePng = useCallback(async () => {
     const page = currentPageRef.current;
     if (!page) return;
@@ -1092,13 +1303,16 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
     );
   }, [noteTitle]);
 
-  // Ctrl+Wheel zoom inside drawing viewport
-  const handleWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
-    if (!e.ctrlKey && !e.metaKey) return;
-    e.preventDefault();
-    const delta = e.deltaY < 0 ? 0.1 : -0.1;
-    setZoom((z) => Number(Math.max(0.4, Math.min(2.5, z + delta)).toFixed(2)));
-  }, []);
+  // Ctrl+Wheel cursor-anchored zoom inside drawing viewport
+  const handleWheel = useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      applyZoom((z) => z * factor, e.clientX, e.clientY);
+    },
+    [applyZoom]
+  );
 
   // Cursor size & appearance in screen pixels
   const activeCursorDiameter = useMemo(() => {
@@ -1143,6 +1357,24 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
 
           <div className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0" />
 
+          {/* Hand / Pan Paper Tool */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTool('pan');
+              setOpenMenu(null);
+            }}
+            className={`p-2 rounded-lg transition-colors shrink-0 ${
+              activeTool === 'pan'
+                ? 'bg-blue-100/90 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300'
+                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title="Mover papel / navegar com zoom (atalho H ou segure Espaço)"
+            aria-label="Mover papel"
+          >
+            <Hand className="w-4 h-4" />
+          </button>
+
           {/* Selection / Lasso Tool (matches dashed square icon on left of screenshot) */}
           <button
             type="button"
@@ -1155,7 +1387,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                 ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-950 dark:text-white'
                 : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
-            title="Selecionar e mover escrita"
+            title="Selecionar e mover escrita (atalho V)"
             aria-label="Ferramenta de seleção"
           >
             <svg
@@ -1578,13 +1810,16 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
             </button>
 
             {openMenu === 'grid' && (
-              <div className="absolute left-0 top-11 w-56 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-40">
+              <div className="absolute left-0 top-11 w-64 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-40">
+                <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                  Padrão da folha
+                </div>
                 {PAPER_OPTIONS.map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
                     onClick={() => handleChangePaper(opt.id)}
-                    className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 text-xs hover:bg-slate-100 dark:hover:bg-slate-800 ${
+                    className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 text-xs hover:bg-slate-100 dark:hover:bg-slate-800 ${
                       currentPage?.paper === opt.id
                         ? 'text-blue-700 dark:text-blue-400 font-semibold'
                         : 'text-slate-700 dark:text-slate-200'
@@ -1601,6 +1836,61 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                     )}
                   </button>
                 ))}
+
+                <div className="my-1.5 border-t border-slate-100 dark:border-slate-800" />
+                <div className="px-3 py-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                  <span>Tamanho do papel</span>
+                  {currentPage && (
+                    <span className="font-mono normal-case text-slate-500 dark:text-slate-400">
+                      {currentPage.width}×{currentPage.height}
+                    </span>
+                  )}
+                </div>
+
+                {PAPER_SIZE_PRESETS.map((preset) => {
+                  const isCurrent =
+                    currentPage?.width === preset.width &&
+                    currentPage?.height === preset.height;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => handleResizePage(preset.width, preset.height)}
+                      className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 text-xs hover:bg-slate-100 dark:hover:bg-slate-800 ${
+                        isCurrent
+                          ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                          : 'text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      <div>
+                        <div>{preset.label}</div>
+                        <div className="text-[10px] font-normal text-slate-400">
+                          {preset.desc}
+                        </div>
+                      </div>
+                      {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+
+                <div className="px-3 pt-2 pb-1 grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleExpandPage(0, 700)}
+                    className="px-2 py-1.5 rounded-lg text-[11px] font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                    title="Adicionar mais linhas na parte inferior sem apagar anotações"
+                  >
+                    + Altura (+700)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExpandPage(600, 0)}
+                    className="px-2 py-1.5 rounded-lg text-[11px] font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                    title="Expandir largura à direita sem apagar anotações"
+                  >
+                    + Largura (+600)
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -1681,9 +1971,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() =>
-                        setZoom((z) => Math.max(0.4, Number((z - 0.15).toFixed(2))))
-                      }
+                      onClick={() => applyZoom((z) => z * 0.85)}
                       className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800"
                       title="Diminuir zoom"
                     >
@@ -1691,7 +1979,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setZoom(1)}
+                      onClick={() => applyZoom(1)}
                       className="px-1.5 py-0.5 rounded font-mono text-[11px] hover:bg-slate-100 dark:hover:bg-slate-800 tabular-nums"
                       title="Resetar para 100%"
                     >
@@ -1699,13 +1987,19 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        setZoom((z) => Math.min(2.4, Number((z + 0.15).toFixed(2))))
-                      }
+                      onClick={() => applyZoom((z) => z * 1.18)}
                       className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800"
                       title="Aumentar zoom"
                     >
                       <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleFitZoom}
+                      className="px-1.5 py-0.5 rounded text-[10px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50"
+                      title="Ajustar largura da folha à tela"
+                    >
+                      Ajustar
                     </button>
                   </div>
                 </div>
@@ -1755,7 +2049,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
       {selectedIds.size > 0 && (
         <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg text-xs">
           <span className="font-medium text-slate-700 dark:text-slate-200">
-            {selectedIds.size} {selectedIds.size === 1 ? 'traço' : 'traços'}
+            {selectedIds.size} {selectedIds.size === 1 ? 'traço' : 'traços'} · arraste para mover
           </span>
           <div className="w-px h-4 bg-slate-200 dark:bg-slate-700" />
           {['#111827', '#1a73e8', '#dc2626', '#059669', '#7c3aed'].map((c) => (
@@ -1780,101 +2074,126 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
         </div>
       )}
 
-      {/* Scrollable High-DPI Paper Viewport */}
+      {/* Scrollable High-DPI Paper Viewport (min-w-full w-max avoids flexbox left-clip when zoomed!) */}
       <div
         ref={scrollWrapRef}
         onWheel={handleWheel}
-        className="flex-1 overflow-auto bg-slate-100/90 dark:bg-slate-950 p-2 sm:p-3 flex justify-center items-start"
+        className="flex-1 overflow-auto bg-slate-100/90 dark:bg-slate-950"
       >
-        {currentPage && (
-          <div
-            ref={stageRef}
-            style={{
-              width: `${Math.round(currentPage.width * zoom)}px`,
-              height: `${Math.round(currentPage.height * zoom)}px`,
-            }}
-            className={`relative shrink-0 bg-white shadow-sm border border-slate-200/90 dark:border-slate-800 overflow-hidden ${
-              spacePressed
-                ? 'cursor-grab'
-                : activeTool === 'select'
-                  ? 'cursor-default'
-                  : 'cursor-none'
-            }`}
-          >
-            {/* Committed strokes + ruled paper layer */}
-            <canvas
-              ref={baseCanvasRef}
-              className="absolute inset-0 w-full h-full block pointer-events-none"
-            />
-
-            {/* Live active ink stroke + pointer capture layer */}
-            <canvas
-              ref={liveCanvasRef}
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={(e) => finishActiveInteraction(e)}
-              onPointerCancel={() => finishActiveInteraction()}
-              onPointerLeave={() => {
-                if (cursorRef.current) cursorRef.current.style.opacity = '0';
-              }}
-              onContextMenu={(e) => e.preventDefault()}
-              style={{ touchAction: 'none' }}
-              className="absolute inset-0 w-full h-full block"
-            />
-
-            {/* Zero-Lag Precision Stylus Cursor Overlay (direct GPU transform, no browser lag!) */}
+        <div className="min-w-full min-h-full w-max flex flex-col items-center justify-start p-4 sm:p-8 pb-20 gap-3">
+          {currentPage && (
             <div
-              ref={cursorRef}
-              style={{ opacity: 0 }}
-              className="pointer-events-none absolute top-0 left-0 z-20 will-change-transform"
+              ref={stageRef}
+              style={{
+                width: `${Math.round(currentPage.width * zoom)}px`,
+                height: `${Math.round(currentPage.height * zoom)}px`,
+              }}
+              className={`relative shrink-0 bg-white shadow-sm border border-slate-200/90 dark:border-slate-800 overflow-hidden ${
+                isPanning
+                  ? 'cursor-grabbing'
+                  : activeTool === 'pan' || spacePressed
+                    ? 'cursor-grab'
+                    : activeTool === 'select'
+                      ? 'cursor-default'
+                      : 'cursor-none'
+              }`}
             >
-              {activeTool === 'eraser' ? (
-                <div
-                  style={{
-                    width: `${activeCursorDiameter}px`,
-                    height: `${activeCursorDiameter}px`,
-                    transform: 'translate(-50%, -50%)',
-                  }}
-                  className="rounded-full border-[1.5px] border-dashed border-slate-700 bg-white/40 shadow-[0_0_0_1px_rgba(255,255,255,0.9)]"
-                />
-              ) : activeTool === 'highlighter' ? (
-                <div
-                  style={{
-                    width: `${activeCursorDiameter}px`,
-                    height: `${Math.max(8, activeCursorDiameter * 0.45)}px`,
-                    backgroundColor: activeCursorColor,
-                    opacity: 0.48,
-                    transform: 'translate(-50%, -50%) rotate(-18deg)',
-                  }}
-                  className="rounded-sm border border-slate-700/50"
-                />
-              ) : (
-                /* Crisp precision pen/marker nib reticle: outer ring + exact 2px pinpoint center */
-                <div
-                  style={{
-                    width: `${Math.max(10, activeCursorDiameter + 4)}px`,
-                    height: `${Math.max(10, activeCursorDiameter + 4)}px`,
-                    transform: 'translate(-50%, -50%)',
-                  }}
-                  className="rounded-full border border-slate-900/75 shadow-[0_0_0_1px_rgba(255,255,255,0.9)] flex items-center justify-center"
-                >
+              {/* Committed strokes + ruled paper layer */}
+              <canvas
+                ref={baseCanvasRef}
+                className="absolute inset-0 w-full h-full block pointer-events-none"
+              />
+
+              {/* Live active ink stroke + pointer capture layer */}
+              <canvas
+                ref={liveCanvasRef}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={(e) => finishActiveInteraction(e)}
+                onPointerCancel={() => finishActiveInteraction()}
+                onPointerLeave={() => {
+                  if (cursorRef.current) cursorRef.current.style.opacity = '0';
+                }}
+                onContextMenu={(e) => e.preventDefault()}
+                style={{ touchAction: 'none' }}
+                className="absolute inset-0 w-full h-full block"
+              />
+
+              {/* Zero-Lag Precision Stylus Cursor Overlay (direct GPU transform, no browser lag!) */}
+              <div
+                ref={cursorRef}
+                style={{ opacity: 0 }}
+                className="pointer-events-none absolute top-0 left-0 z-20 will-change-transform"
+              >
+                {activeTool === 'eraser' ? (
                   <div
                     style={{
-                      width: `${Math.max(2, Math.min(activeCursorDiameter, 6))}px`,
-                      height: `${Math.max(2, Math.min(activeCursorDiameter, 6))}px`,
-                      backgroundColor: activeCursorColor,
+                      width: `${activeCursorDiameter}px`,
+                      height: `${activeCursorDiameter}px`,
+                      transform: 'translate(-50%, -50%)',
                     }}
-                    className="rounded-full"
+                    className="rounded-full border-[1.5px] border-dashed border-slate-700 bg-white/40 shadow-[0_0_0_1px_rgba(255,255,255,0.9)]"
                   />
-                </div>
-              )}
+                ) : activeTool === 'highlighter' ? (
+                  <div
+                    style={{
+                      width: `${activeCursorDiameter}px`,
+                      height: `${Math.max(8, activeCursorDiameter * 0.45)}px`,
+                      backgroundColor: activeCursorColor,
+                      opacity: 0.48,
+                      transform: 'translate(-50%, -50%) rotate(-18deg)',
+                    }}
+                    className="rounded-sm border border-slate-700/50"
+                  />
+                ) : (
+                  /* Crisp precision pen/marker nib reticle: outer ring + exact 2px pinpoint center */
+                  <div
+                    style={{
+                      width: `${Math.max(10, activeCursorDiameter + 4)}px`,
+                      height: `${Math.max(10, activeCursorDiameter + 4)}px`,
+                      transform: 'translate(-50%, -50%)',
+                    }}
+                    className="rounded-full border border-slate-900/75 shadow-[0_0_0_1px_rgba(255,255,255,0.9)] flex items-center justify-center"
+                  >
+                    <div
+                      style={{
+                        width: `${Math.max(2, Math.min(activeCursorDiameter, 6))}px`,
+                        height: `${Math.max(2, Math.min(activeCursorDiameter, 6))}px`,
+                        backgroundColor: activeCursorColor,
+                      }}
+                      className="rounded-full"
+                    />
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          )}
+
+          {currentPage && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleExpandPage(0, 700)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 hover:text-blue-600 dark:hover:text-blue-400 shadow-xs transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Mais linhas embaixo (+700px)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExpandPage(600, 0)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 hover:text-blue-600 dark:hover:text-blue-400 shadow-xs transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Mais largura (+600px)</span>
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Bottom Floating Multi-Page Bar (Exact Google Keep Style: [ 🗑️ | < | Desenho 1/2 | > | + ]) */}
-      <div className="pointer-events-none absolute bottom-3.5 inset-x-0 flex justify-center z-30 px-3">
+      {/* Bottom Floating Multi-Page & Zoom Bar */}
+      <div className="pointer-events-none absolute bottom-3.5 inset-x-0 flex flex-wrap items-center justify-center gap-2 z-30 px-3">
         <div className="pointer-events-auto inline-flex items-center gap-1 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200/90 dark:border-slate-700 shadow-lg px-1.5 py-1 text-xs text-slate-700 dark:text-slate-200">
           <button
             type="button"
@@ -1932,6 +2251,68 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
             aria-label="Nova página de desenho"
           >
             <Plus className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Always-accessible Zoom & Pan Quick Bar */}
+        <div className="pointer-events-auto inline-flex items-center gap-0.5 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200/90 dark:border-slate-700 shadow-lg px-1.5 py-1 text-xs text-slate-700 dark:text-slate-200">
+          <button
+            type="button"
+            onClick={() => setActiveTool((t) => (t === 'pan' ? 'pen' : 'pan'))}
+            className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
+              activeTool === 'pan'
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title={
+              activeTool === 'pan'
+                ? 'Voltar para a caneta (ou use H)'
+                : 'Mover papel com zoom (H)'
+            }
+            aria-label="Alternar ferramenta mover papel"
+          >
+            <Hand className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5" />
+
+          <button
+            type="button"
+            onClick={() => applyZoom((z) => z * 0.85)}
+            className="w-7 h-7 rounded-full flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            title="Diminuir zoom"
+            aria-label="Diminuir zoom"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => applyZoom(1)}
+            className="px-1.5 py-1 rounded-md font-mono text-[11px] font-medium tabular-nums hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            title="Zoom 100%"
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+
+          <button
+            type="button"
+            onClick={() => applyZoom((z) => z * 1.18)}
+            className="w-7 h-7 rounded-full flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            title="Aumentar zoom"
+            aria-label="Aumentar zoom"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleFitZoom}
+            className="w-7 h-7 rounded-full flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            title="Ajustar folha inteira na largura da tela"
+            aria-label="Ajustar folha na tela"
+          >
+            <Scan className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>

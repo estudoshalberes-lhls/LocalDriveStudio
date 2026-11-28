@@ -31,7 +31,7 @@ export type SortField = 'name' | 'category' | 'size' | 'lastModified';
 
 export type SortDirection = 'asc' | 'desc';
 
-export type ThemeMode = 'light' | 'dark';
+export type ThemeMode = 'light' | 'dark' | 'black-blue';
 
 export type PermissionMode =
   | 'disconnected'
@@ -384,13 +384,29 @@ export interface ConversionOption {
   label: string;
 }
 
-export type AudioEqPresetId = 'flat' | 'pop' | 'rock' | 'bass' | 'vocal' | 'custom';
+export type AudioEqPresetId =
+  | 'flat'
+  | 'bass'
+  | 'electronic'
+  | 'pop'
+  | 'rock'
+  | 'hiphop'
+  | 'acoustic'
+  | 'jazz'
+  | 'classical'
+  | 'vocal'
+  | 'loudness'
+  | 'custom';
 
 export interface AudioEqSettings {
   enabled: boolean;
   preset: AudioEqPresetId;
-  /** 5-band gain in dB for [60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz], range -12..12 */
-  bands: [number, number, number, number, number];
+  /** 10-band ISO gain in dB for [32Hz, 64Hz, 125Hz, 250Hz, 500Hz, 1kHz, 2kHz, 4kHz, 8kHz, 16kHz], range -12..12 */
+  bands: number[];
+  /** Pre-amp gain in dB, range -12..12 */
+  preamp?: number;
+  /** Soft anti-clipping dynamics limiter */
+  limiter?: boolean;
 }
 
 export interface MusicPlaylist {

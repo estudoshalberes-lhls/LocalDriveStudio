@@ -87,11 +87,11 @@ function hydrateDrawingsFromRaw(raw: unknown): KeepDrawingPage[] | undefined {
     const width =
       typeof item.w === 'number' && Number.isFinite(item.w) && item.w >= 200
         ? item.w
-        : 1600;
+        : 2200;
     const height =
       typeof item.h === 'number' && Number.isFinite(item.h) && item.h >= 200
         ? item.h
-        : 1050;
+        : 2800;
     const rawStrokes = Array.isArray(item.s) ? item.s : [];
     const strokes: KeepDrawingStroke[] = [];
     for (let j = 0; j < rawStrokes.length; j++) {

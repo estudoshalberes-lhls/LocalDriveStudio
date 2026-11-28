@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   Command,
   FileCode2,
@@ -10,6 +11,7 @@ import {
   History,
   Menu,
   Moon,
+  Palette,
   Plus,
   Search,
   Sun,
@@ -35,6 +37,7 @@ interface TopBarProps {
   indexedContentCount: number;
   theme: ThemeMode;
   onToggleTheme: () => void;
+  onSelectTheme?: (mode: ThemeMode) => void;
   canCreateInActiveDir: boolean;
   onRequestNewFolder: () => void;
   onRequestNewFile: (type: NewFileType) => void;
@@ -84,6 +87,7 @@ export function TopBar({
   indexedContentCount,
   theme,
   onToggleTheme,
+  onSelectTheme,
   canCreateInActiveDir,
   onRequestNewFolder,
   onRequestNewFile,
@@ -96,9 +100,11 @@ export function TopBar({
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
+  const themeMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -109,12 +115,15 @@ export function TopBar({
       if (historyRef.current && !historyRef.current.contains(target)) {
         setHistoryOpen(false);
       }
+      if (themeMenuRef.current && !themeMenuRef.current.contains(target)) {
+        setThemeMenuOpen(false);
+      }
     };
-    if (menuOpen || historyOpen) {
+    if (menuOpen || historyOpen || themeMenuOpen) {
       document.addEventListener('mousedown', handleOutside);
     }
     return () => document.removeEventListener('mousedown', handleOutside);
-  }, [menuOpen, historyOpen]);
+  }, [menuOpen, historyOpen, themeMenuOpen]);
 
   const formatHistoryTime = (ts: number) => {
     try {
@@ -467,19 +476,123 @@ export function TopBar({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-          title={theme === 'dark' ? 'Alternar para tema claro' : 'Alternar para tema escuro'}
-          aria-label="Alternar tema claro e escuro"
-        >
-          {theme === 'dark' ? (
-            <Sun className="w-4 h-4" />
-          ) : (
-            <Moon className="w-4 h-4" />
+        <div className="relative" ref={themeMenuRef}>
+          <button
+            type="button"
+            onClick={() => {
+              if (onSelectTheme) {
+                setThemeMenuOpen((prev) => !prev);
+              } else {
+                onToggleTheme();
+              }
+            }}
+            className={`p-2.5 rounded-lg border transition-colors ${
+              theme === 'black-blue'
+                ? 'border-blue-600/70 bg-blue-950/60 text-blue-400 hover:bg-blue-900/60'
+                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title={
+              theme === 'black-blue'
+                ? 'Tema: Preto e Azul (clique para alterar)'
+                : theme === 'dark'
+                  ? 'Tema: Escuro (clique para alterar)'
+                  : 'Tema: Claro (clique para alterar)'
+            }
+            aria-label="Selecionar tema da interface"
+            aria-expanded={themeMenuOpen}
+          >
+            {theme === 'black-blue' ? (
+              <Palette className="w-4 h-4 text-blue-400" />
+            ) : theme === 'dark' ? (
+              <Moon className="w-4 h-4" />
+            ) : (
+              <Sun className="w-4 h-4" />
+            )}
+          </button>
+
+          {themeMenuOpen && onSelectTheme && (
+            <div
+              className="absolute right-0 mt-2 w-52 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-1.5 z-40"
+              role="menu"
+              aria-label="Escolher tema"
+            >
+              <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-400">
+                Aparência
+              </div>
+              {(
+                [
+                  {
+                    id: 'light' as ThemeMode,
+                    label: 'Claro',
+                    desc: 'Branco limpo',
+                    swatchBg: '#ffffff',
+                    swatchAccent: '#2563eb',
+                    swatchBorder: '#cbd5e1',
+                  },
+                  {
+                    id: 'dark' as ThemeMode,
+                    label: 'Escuro',
+                    desc: 'Grafite suave',
+                    swatchBg: '#0f172a',
+                    swatchAccent: '#60a5fa',
+                    swatchBorder: '#334155',
+                  },
+                  {
+                    id: 'black-blue' as ThemeMode,
+                    label: 'Preto e Azul',
+                    desc: 'Preto OLED + Azul elétrico',
+                    swatchBg: '#000000',
+                    swatchAccent: '#3b82f6',
+                    swatchBorder: '#1d4ed8',
+                  },
+                ] as const
+              ).map((opt) => {
+                const active = theme === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={active}
+                    onClick={() => {
+                      onSelectTheme(opt.id);
+                      setThemeMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 text-left transition-colors ${
+                      active
+                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <span
+                      className="w-5 h-5 rounded-full shrink-0 flex items-center justify-center border"
+                      style={{
+                        backgroundColor: opt.swatchBg,
+                        borderColor: opt.swatchBorder,
+                      }}
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full"
+                        style={{ backgroundColor: opt.swatchAccent }}
+                      />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold leading-tight">
+                        {opt.label}
+                      </p>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        {opt.desc}
+                      </p>
+                    </div>
+                    {active && (
+                      <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           )}
-        </button>
+        </div>
       </div>
     </header>
   );

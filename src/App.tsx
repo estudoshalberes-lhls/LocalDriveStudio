@@ -1115,9 +1115,22 @@ export default function App() {
     };
   }, []);
 
-  // Apply Tailwind v4 `.dark` class on <html>
+  // Apply Tailwind v4 `.dark` and `.theme-black-blue` classes on <html>
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
+    const root = document.documentElement;
+    root.classList.toggle('dark', theme === 'dark' || theme === 'black-blue');
+    root.classList.toggle('theme-black-blue', theme === 'black-blue');
+    const metaThemeColor = document.querySelector('meta[name="theme-color"]');
+    if (metaThemeColor) {
+      metaThemeColor.setAttribute(
+        'content',
+        theme === 'black-blue'
+          ? '#000000'
+          : theme === 'dark'
+            ? '#0f172a'
+            : '#2563eb'
+      );
+    }
   }, [theme]);
 
   // Persist preferences to IndexedDB
@@ -9487,7 +9500,16 @@ export default function App() {
           searchInputRef={searchInputRef}
           theme={theme}
           onToggleTheme={() => {
-            const next = theme === 'dark' ? 'light' : 'dark';
+            const next: ThemeMode =
+              theme === 'light'
+                ? 'dark'
+                : theme === 'dark'
+                  ? 'black-blue'
+                  : 'light';
+            setTheme(next);
+            persistPrefs({ theme: next });
+          }}
+          onSelectTheme={(next) => {
             setTheme(next);
             persistPrefs({ theme: next });
           }}
@@ -10103,7 +10125,16 @@ export default function App() {
           pinnedFolders={pinnedFolders}
           onNavigatePath={handleSelectPinnedFolder}
           onToggleTheme={() => {
-            const next = theme === 'dark' ? 'light' : 'dark';
+            const next: ThemeMode =
+              theme === 'light'
+                ? 'dark'
+                : theme === 'dark'
+                  ? 'black-blue'
+                  : 'light';
+            setTheme(next);
+            persistPrefs({ theme: next });
+          }}
+          onSelectTheme={(next) => {
             setTheme(next);
             persistPrefs({ theme: next });
           }}

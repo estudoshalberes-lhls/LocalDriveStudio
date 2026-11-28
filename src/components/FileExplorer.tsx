@@ -87,7 +87,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { AnimatePresence, motion, MotionConfig } from 'motion/react';
+import { AnimatePresence, motion, MotionConfig, type Variants } from 'motion/react';
 import {
   List as VirtualList,
   useListRef,
@@ -399,6 +399,30 @@ interface GridRowData extends SharedVirtualRowData {
 const ANIMATED_LIST_THRESHOLD = 160;
 const EASE_OUT_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
 const EASE_IN_EXIT: [number, number, number, number] = [0.4, 0, 1, 1];
+
+const DIRECTORY_SLIDE_VARIANTS: Variants = {
+  initial: (dir: number) => ({
+    opacity: 0,
+    x: dir === 0 ? 0 : dir > 0 ? 48 : -48,
+  }),
+  animate: {
+    opacity: 1,
+    x: 0,
+    transition: {
+      x: { duration: 0.24, ease: EASE_OUT_EXPO },
+      opacity: { duration: 0.18, ease: 'easeOut' },
+    },
+  },
+  exit: (dir: number) => ({
+    opacity: 0,
+    x: dir === 0 ? 0 : dir > 0 ? -36 : 36,
+    pointerEvents: 'none',
+    transition: {
+      x: { duration: 0.18, ease: EASE_IN_EXIT },
+      opacity: { duration: 0.14, ease: 'easeIn' },
+    },
+  }),
+};
 
 function VirtualizedListRow({
   ariaAttributes,
@@ -1062,7 +1086,65 @@ export const FileExplorer = memo(function FileExplorer({
   const [gridCols, setGridCols] = useState<number>(4);
 
   const useAnimatedDirectList = entries.length <= ANIMATED_LIST_THRESHOLD;
-  const navMotionKey = `${activeSection}:${currentPath}:${activeFilter}:${activeTag?.id ?? ''}:${viewMode}`;
+  const dirSlideKey = `${activeSection}:${currentPath}:${activeFilter}:${activeTag?.id ?? ''}`;
+  const navMotionKey = `${dirSlideKey}:${viewMode}`;
+  const currentPathDepth = currentPath
+    ? currentPath.split('/').filter(Boolean).length
+    : 0;
+
+  const prevNavRef = useRef<{
+    key: string;
+    section: SidebarSection;
+    path: string;
+    depth: number;
+    historyIdx: number;
+    dir: number;
+  }>({
+    key: dirSlideKey,
+    section: activeSection,
+    path: currentPath,
+    depth: currentPathDepth,
+    historyIdx: navHistoryIdx,
+    dir: 0,
+  });
+
+  if (prevNavRef.current.key !== dirSlideKey) {
+    const prev = prevNavRef.current;
+    let nextDir = 0;
+    if (
+      activeSection === 'drive' &&
+      prev.section === 'drive' &&
+      currentPath !== prev.path
+    ) {
+      if (currentPathDepth !== prev.depth) {
+        nextDir = currentPathDepth > prev.depth ? 1 : -1;
+      } else if (navHistoryIdx !== prev.historyIdx) {
+        nextDir = navHistoryIdx > prev.historyIdx ? 1 : -1;
+      } else {
+        nextDir = currentPath.localeCompare(prev.path) >= 0 ? 1 : -1;
+      }
+    } else if (activeSection !== prev.section) {
+      const sectionOrder: Record<SidebarSection, number> = {
+        dashboard: 0,
+        drive: 1,
+        notes: 2,
+        recent: 3,
+        favorites: 4,
+        trash: 5,
+      };
+      nextDir =
+        sectionOrder[activeSection] > sectionOrder[prev.section] ? 1 : -1;
+    }
+    prevNavRef.current = {
+      key: dirSlideKey,
+      section: activeSection,
+      path: currentPath,
+      depth: currentPathDepth,
+      historyIdx: navHistoryIdx,
+      dir: nextDir,
+    };
+  }
+  const slideDirection = prevNavRef.current.dir;
 
   // Keep latest values in refs for stable drag/click callbacks
   const entriesRef = useRef(entries);
@@ -3689,6 +3771,18 @@ export const FileExplorer = memo(function FileExplorer({
         onMouseDown={handleViewportMouseDown}
         className="flex-1 min-h-0 flex flex-col px-4 sm:px-6 pt-3 pb-2"
       >
+        <MotionConfig reducedMotion="user">
+          <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+            <AnimatePresence mode="popLayout" initial={false} custom={slideDirection}>
+              <motion.div
+                key={dirSlideKey}
+                custom={slideDirection}
+                variants={DIRECTORY_SLIDE_VARIANTS}
+                initial="initial"
+                animate="animate"
+                exit="exit"
+                className="flex-1 min-h-0 flex flex-col w-full"
+              >
         {activeSection === 'trash' ? (
           <div className="flex-1 min-h-0 flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-xs text-slate-600 dark:text-slate-300 shrink-0">
@@ -4010,7 +4104,7 @@ export const FileExplorer = memo(function FileExplorer({
                   }}
                 >
                   <div key={navMotionKey} className="w-full">
-                    <AnimatePresence mode="popLayout" initial={true}>
+                    <AnimatePresence mode="popLayout" initial={false}>
                       {entries.map((entry, idx) => {
                         const isDropTarget =
                           entry.kind === 'directory' &&
@@ -4201,7 +4295,7 @@ export const FileExplorer = memo(function FileExplorer({
                       <div
                         className={`grid ${GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4'} ${density === 'compact' ? 'gap-2.5' : 'gap-3'}`}
                       >
-                        <AnimatePresence mode="popLayout" initial={true}>
+                        <AnimatePresence mode="popLayout" initial={false}>
                           {folders.map((folder, idx) => (
                             <motion.div
                               key={folder.path}
@@ -4276,7 +4370,7 @@ export const FileExplorer = memo(function FileExplorer({
                       <div
                         className={`grid ${GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4'} ${density === 'compact' ? 'gap-2.5' : 'gap-3.5'}`}
                       >
-                        <AnimatePresence mode="popLayout" initial={true}>
+                        <AnimatePresence mode="popLayout" initial={false}>
                           {files.map((file, idx) => {
                             const contentHit =
                               searchMode === 'content'
@@ -4371,6 +4465,10 @@ export const FileExplorer = memo(function FileExplorer({
           </MotionConfig>
           </div>
         )}
+              </motion.div>
+            </AnimatePresence>
+          </div>
+        </MotionConfig>
       </div>
 
       {/* Discreet Folder Summary Footer */}

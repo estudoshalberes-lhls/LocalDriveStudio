@@ -702,24 +702,51 @@ export async function saveCachedThumbnail(
 export const DEFAULT_EQ_SETTINGS: AudioEqSettings = {
   enabled: false,
   preset: 'flat',
-  bands: [0, 0, 0, 0, 0],
+  bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  preamp: 0,
+  limiter: true,
 };
+
+function clampDb(v: unknown): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(-12, Math.min(12, Math.round(n * 2) / 2));
+}
 
 export async function loadMusicEqSettings(): Promise<AudioEqSettings> {
   const stored = await idbGet<Partial<AudioEqSettings>>(STORE_META, 'musicEq');
-  if (!stored || !Array.isArray(stored.bands) || stored.bands.length !== 5) {
+  if (!stored || !Array.isArray(stored.bands)) {
     return DEFAULT_EQ_SETTINGS;
   }
+
+  let bands: number[];
+  if (stored.bands.length === 10) {
+    bands = stored.bands.map(clampDb);
+  } else if (stored.bands.length === 5) {
+    // Migrate legacy 5-band [60, 230, 910, 3.6k, 14k] cleanly into 10-band curve
+    const [b0, b1, b2, b3, b4] = stored.bands.map(clampDb);
+    bands = [
+      b0,
+      b0,
+      Math.round((b0 + b1) / 2),
+      b1,
+      Math.round((b1 + b2) / 2),
+      b2,
+      Math.round((b2 + b3) / 2),
+      b3,
+      Math.round((b3 + b4) / 2),
+      b4,
+    ];
+  } else {
+    return DEFAULT_EQ_SETTINGS;
+  }
+
   return {
     enabled: Boolean(stored.enabled),
     preset: stored.preset ?? 'flat',
-    bands: [
-      Number(stored.bands[0]) || 0,
-      Number(stored.bands[1]) || 0,
-      Number(stored.bands[2]) || 0,
-      Number(stored.bands[3]) || 0,
-      Number(stored.bands[4]) || 0,
-    ],
+    bands,
+    preamp: clampDb(stored.preamp ?? 0),
+    limiter: stored.limiter !== false,
   };
 }
 

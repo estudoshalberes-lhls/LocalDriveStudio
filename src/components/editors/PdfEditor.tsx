@@ -10,7 +10,14 @@ import {
 } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { PDFDocument, StandardFonts, degrees, rgb } from 'pdf-lib';
+import {
+  BlendMode,
+  LineCapStyle,
+  PDFDocument,
+  StandardFonts,
+  degrees,
+  rgb,
+} from 'pdf-lib';
 import JSZip from 'jszip';
 import {
   ArrowDown,
@@ -39,6 +46,7 @@ import {
   Minimize2,
   MousePointer2,
   PanelLeft,
+  Pen,
   PenTool,
   Printer,
   Redo2,
@@ -68,7 +76,22 @@ import {
   saveSavedSignatures,
 } from '../../services/storage';
 import { formatBytes } from '../../utils/fileHelpers';
-import type { SavedSignature } from '../../types/files';
+import {
+  createStabilizerState,
+  filterInkPoint,
+  isPointNearStroke,
+  polishStrokePoints,
+  renderInkStroke,
+  splitStrokeByEraser,
+  type InkStabilizerLevel,
+  type StabilizerState,
+} from '../../utils/inkEngine';
+import type {
+  KeepDrawingPoint,
+  KeepDrawingStroke,
+  KeepDrawingToolKind,
+  SavedSignature,
+} from '../../types/files';
 import type { BaseEditorProps, EditorHandle } from './types';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -77,6 +100,9 @@ type ReaderMode = 'acrobat' | 'browser';
 type LayoutMode = 'continuous' | 'single' | 'two-page';
 type ToolMode = 'select' | 'hand' | 'text' | 'highlight' | 'redact' | 'rect' | 'draw';
 type SidebarTab = 'thumbs' | 'outline';
+type DrawSubTool = KeepDrawingToolKind | 'eraser';
+type EraserMode = 'partial' | 'stroke';
+type FitMode = 'none' | 'width' | 'page';
 
 interface PdfAnnotation {
   id: string;
@@ -93,9 +119,11 @@ interface PdfAnnotation {
 
 interface PdfStroke {
   id: string;
-  points: { xPct: number; yPct: number }[];
+  points: { xPct: number; yPct: number; p?: number }[];
   color: string;
   width: number;
+  tool?: KeepDrawingToolKind;
+  opacity?: number;
 }
 
 interface LogicalPdfPage {
@@ -274,6 +302,119 @@ function mergeSelectionRects(
   return merged;
 }
 
+const PDF_INK_LOGICAL_W = 1000;
+const PDF_DRAW_INK_SWATCHES = [
+  { label: 'Preto', color: '#0f172a' },
+  { label: 'Azul', color: '#1d4ed8' },
+  { label: 'Vermelho', color: '#dc2626' },
+  { label: 'Verde', color: '#059669' },
+  { label: 'Roxo', color: '#7c3aed' },
+  { label: 'Laranja', color: '#ea580c' },
+  { label: 'Amarelo', color: '#facc15' },
+];
+const PDF_STABILIZER_OPTIONS: { value: InkStabilizerLevel; label: string }[] = [
+  { value: 'low', label: 'Natural' },
+  { value: 'medium', label: 'Fluido' },
+  { value: 'high', label: 'Caligrafia' },
+];
+
+function getLogicalInkDims(widthPx: number, heightPx: number) {
+  const safeW = Math.max(1, widthPx);
+  const safeH = Math.max(1, heightPx);
+  const logicalW = PDF_INK_LOGICAL_W;
+  const logicalH = Math.max(100, (safeH / safeW) * PDF_INK_LOGICAL_W);
+  return { logicalW, logicalH };
+}
+
+function pdfStrokeToKeepStroke(
+  stroke: PdfStroke,
+  logicalW: number,
+  logicalH: number,
+  basePageWidthPt: number
+): KeepDrawingStroke {
+  const ptScale = logicalW / Math.max(300, basePageWidthPt || 595);
+  const toolKind: KeepDrawingToolKind = stroke.tool ?? 'pen';
+  return {
+    id: stroke.id,
+    tool: toolKind,
+    color: stroke.color,
+    size: Math.max(1, stroke.width * ptScale),
+    opacity: stroke.opacity ?? (toolKind === 'highlighter' ? 0.48 : 1),
+    points: stroke.points.map((pt) => ({
+      x: pt.xPct * logicalW,
+      y: pt.yPct * logicalH,
+      p: typeof pt.p === 'number' ? pt.p : 0.55,
+    })),
+  };
+}
+
+function keepPointsToPdfPoints(
+  points: KeepDrawingPoint[],
+  logicalW: number,
+  logicalH: number
+): { xPct: number; yPct: number; p: number }[] {
+  return points.map((pt) => ({
+    xPct: Math.max(0, Math.min(1, pt.x / Math.max(1, logicalW))),
+    yPct: Math.max(0, Math.min(1, pt.y / Math.max(1, logicalH))),
+    p: Math.max(0.08, Math.min(1, Number(pt.p.toFixed(3)))),
+  }));
+}
+
+function buildQuadraticSvgPathForPdf(
+  points: { xPct: number; yPct: number }[],
+  width: number,
+  height: number
+): string {
+  if (points.length < 2) return '';
+  const fmt = (n: number) => n.toFixed(2);
+  const pts = points.map((p) => ({ x: p.xPct * width, y: p.yPct * height }));
+  let d = `M ${fmt(pts[0].x)} ${fmt(pts[0].y)}`;
+  if (pts.length === 2) {
+    d += ` L ${fmt(pts[1].x)} ${fmt(pts[1].y)}`;
+    return d;
+  }
+  for (let i = 1; i < pts.length - 1; i++) {
+    const midX = (pts[i].x + pts[i + 1].x) * 0.5;
+    const midY = (pts[i].y + pts[i + 1].y) * 0.5;
+    d += ` Q ${fmt(pts[i].x)} ${fmt(pts[i].y)} ${fmt(midX)} ${fmt(midY)}`;
+  }
+  const last = pts[pts.length - 1];
+  d += ` L ${fmt(last.x)} ${fmt(last.y)}`;
+  return d;
+}
+
+function renderSolidHighlighterCurve(
+  ctx: CanvasRenderingContext2D,
+  pts: KeepDrawingPoint[],
+  color: string,
+  size: number
+) {
+  if (pts.length === 0) return;
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = size;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  if (pts.length === 1) {
+    ctx.moveTo(pts[0].x, pts[0].y);
+    ctx.lineTo(pts[0].x + 0.1, pts[0].y + 0.1);
+  } else {
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length - 1; i++) {
+      const midX = (pts[i].x + pts[i + 1].x) * 0.5;
+      const midY = (pts[i].y + pts[i + 1].y) * 0.5;
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
+    }
+    const last = pts[pts.length - 1];
+    ctx.lineTo(last.x, last.y);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
 interface PdfPageThumbnailProps {
   proxy: pdfjsLib.PDFDocumentProxy | undefined;
   sourcePageIndex: number;
@@ -369,8 +510,14 @@ interface PdfPageSurfaceProps {
   isActive: boolean;
   selectedAnnId: string | null;
   editingAnnId: string | null;
+  highlightColor: string;
+  drawSubTool: DrawSubTool;
   drawColor: string;
   strokeWidth: number;
+  eraserSize: number;
+  eraserMode: EraserMode;
+  stabilizer: InkStabilizerLevel;
+  palmRejection: boolean;
   defaultPoints: { width: number; height: number };
   registerNode: (idx: number, el: HTMLDivElement | null) => void;
   onActivatePage: (idx: number) => void;
@@ -379,6 +526,10 @@ interface PdfPageSurfaceProps {
   onFinishInlineEdit: () => void;
   onUpdateTextAnnotation: (pageIdx: number, annId: string, text: string) => void;
   onAddAnnotationAtClick: (pageIdx: number, xPct: number, yPct: number) => void;
+  onAddHighlightRect: (
+    pageIdx: number,
+    rect: { xPct: number; yPct: number; wPct: number; hPct: number }
+  ) => void;
   onStartDragAnnotation: (
     pageIdx: number,
     overlayEl: HTMLDivElement,
@@ -388,6 +539,12 @@ interface PdfPageSurfaceProps {
     clientY: number
   ) => void;
   onCommitStroke: (pageIdx: number, stroke: PdfStroke) => void;
+  onReplacePageStrokes: (
+    pageIdx: number,
+    strokes: PdfStroke[],
+    snapshotBefore?: PdfStroke[]
+  ) => void;
+  onStartTouchPan?: (clientX: number, clientY: number) => void;
   onTextSelectionFinished: (
     pageIdx: number,
     overlayEl: HTMLDivElement
@@ -408,8 +565,14 @@ const PdfPageSurface = memo(function PdfPageSurface({
   isActive,
   selectedAnnId,
   editingAnnId,
+  highlightColor,
+  drawSubTool,
   drawColor,
   strokeWidth,
+  eraserSize,
+  eraserMode,
+  stabilizer,
+  palmRejection,
   defaultPoints,
   registerNode,
   onActivatePage,
@@ -418,16 +581,41 @@ const PdfPageSurface = memo(function PdfPageSurface({
   onFinishInlineEdit,
   onUpdateTextAnnotation,
   onAddAnnotationAtClick,
+  onAddHighlightRect,
   onStartDragAnnotation,
   onCommitStroke,
+  onReplacePageStrokes,
+  onStartTouchPan,
   onTextSelectionFinished,
   onReportBaseSize,
 }: PdfPageSurfaceProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const inkCanvasRef = useRef<HTMLCanvasElement>(null);
+  const highlighterCanvasRef = useRef<HTMLCanvasElement>(null);
+  const liveInkCanvasRef = useRef<HTMLCanvasElement>(null);
+  const cursorRef = useRef<HTMLDivElement>(null);
   const renderTaskRef = useRef<ReturnType<pdfjsLib.PDFPageProxy['render']> | null>(
     null
   );
+
+  // Refs to keep page rendering isolated from active-page / search re-renders (prevents flashing!)
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
+  const onReportBaseSizeRef = useRef(onReportBaseSize);
+  onReportBaseSizeRef.current = onReportBaseSize;
+  const basePtsRef = useRef<{ width: number; height: number }>({
+    width: defaultPoints.width,
+    height: defaultPoints.height,
+  });
+  const lastReportedPtsRef = useRef<{ width: number; height: number } | null>(null);
+
+  const textCacheRef = useRef<{
+    pdfPage: pdfjsLib.PDFPageProxy;
+    items: Awaited<ReturnType<pdfjsLib.PDFPageProxy['getTextContent']>>['items'];
+    effectiveRotation: number;
+  } | null>(null);
+  const [textCacheVersion, setTextCacheVersion] = useState(0);
 
   const [inView, setInView] = useState(pageIdx < 3);
   const [pageDims, setPageDims] = useState<{ width: number; height: number }>({
@@ -436,9 +624,25 @@ const PdfPageSurface = memo(function PdfPageSurface({
   });
   const [textSpans, setTextSpans] = useState<TextSpanItem[]>([]);
   const [searchBoxes, setSearchBoxes] = useState<SearchBox[]>([]);
-  const [draftStroke, setDraftStroke] = useState<
-    { xPct: number; yPct: number }[] | null
-  >(null);
+  const [draftHighlight, setDraftHighlight] = useState<{
+    startXPct: number;
+    startYPct: number;
+    curXPct: number;
+    curYPct: number;
+  } | null>(null);
+
+  // Keep-style live drawing & eraser refs (zero React re-renders during writing!)
+  const isDrawingRef = useRef(false);
+  const activePointerIdRef = useRef<number | null>(null);
+  const isTempHardwareEraserRef = useRef(false);
+  const stabilizerStateRef = useRef<StabilizerState>(createStabilizerState());
+  const activeStrokeRef = useRef<KeepDrawingStroke | null>(null);
+  const liveRafRef = useRef<number | null>(null);
+  const pageStrokesRef = useRef<PdfStroke[]>(page.strokes);
+  pageStrokesRef.current = page.strokes;
+  const eraserSnapshotRef = useRef<PdfStroke[] | null>(null);
+  const eraserHistoryPushedRef = useRef(false);
+  const skipNextClickHighlightRef = useRef(false);
 
   const setCombinedRef = useCallback(
     (el: HTMLDivElement | null) => {
@@ -473,12 +677,27 @@ const PdfPageSurface = memo(function PdfPageSurface({
     }
   }, [defaultPoints.height, defaultPoints.width, inView, zoom]);
 
-  // Render canvas + selectable text layer + live search boxes
+  // Report base dimensions cleanly if active page becomes active without needing bitmap re-render
+  useEffect(() => {
+    if (!isActive || !onReportBaseSizeRef.current) return;
+    const pts = basePtsRef.current;
+    const prev = lastReportedPtsRef.current;
+    if (
+      !prev ||
+      Math.abs(prev.width - pts.width) > 0.5 ||
+      Math.abs(prev.height - pts.height) > 0.5
+    ) {
+      lastReportedPtsRef.current = { width: pts.width, height: pts.height };
+      onReportBaseSizeRef.current({ width: pts.width, height: pts.height });
+    }
+  }, [isActive]);
+
+  // 1) Render PDF page bitmap onto an offscreen canvas first -> atomic swap (ZERO flashing!)
   useEffect(() => {
     if (!inView || !proxy) return;
     let cancelled = false;
 
-    async function renderPage() {
+    async function renderPageBitmap() {
       renderTaskRef.current?.cancel();
       try {
         const pdfPage = await proxy!.getPage(page.sourcePageIndex + 1);
@@ -489,8 +708,24 @@ const PdfPageSurface = memo(function PdfPageSurface({
           scale: 1,
           rotation: effectiveRotation,
         });
-        if (isActive && onReportBaseSize) {
-          onReportBaseSize({ width: baseVp.width, height: baseVp.height });
+        basePtsRef.current = { width: baseVp.width, height: baseVp.height };
+
+        if (isActiveRef.current && onReportBaseSizeRef.current) {
+          const prev = lastReportedPtsRef.current;
+          if (
+            !prev ||
+            Math.abs(prev.width - baseVp.width) > 0.5 ||
+            Math.abs(prev.height - baseVp.height) > 0.5
+          ) {
+            lastReportedPtsRef.current = {
+              width: baseVp.width,
+              height: baseVp.height,
+            };
+            onReportBaseSizeRef.current({
+              width: baseVp.width,
+              height: baseVp.height,
+            });
+          }
         }
 
         const viewport = pdfPage.getViewport({
@@ -498,74 +733,42 @@ const PdfPageSurface = memo(function PdfPageSurface({
           rotation: effectiveRotation,
         });
 
-        setPageDims({ width: viewport.width, height: viewport.height });
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const offscreen = document.createElement('canvas');
+        offscreen.width = Math.max(1, Math.floor(viewport.width * dpr));
+        offscreen.height = Math.max(1, Math.floor(viewport.height * dpr));
+        const offCtx = offscreen.getContext('2d');
+        if (!offCtx) return;
 
-        const canvas = canvasRef.current;
-        if (canvas) {
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            const dpr = Math.min(window.devicePixelRatio || 1, 2);
-            canvas.width = Math.floor(viewport.width * dpr);
-            canvas.height = Math.floor(viewport.height * dpr);
-            canvas.style.width = `${viewport.width}px`;
-            canvas.style.height = `${viewport.height}px`;
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            const task = pdfPage.render({ canvasContext: ctx, viewport, canvas });
-            renderTaskRef.current = task;
-            await task.promise;
+        offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const task = pdfPage.render({
+          canvasContext: offCtx,
+          viewport,
+          canvas: offscreen,
+        });
+        renderTaskRef.current = task;
+        await task.promise;
+        if (cancelled) return;
+
+        const displayCanvas = canvasRef.current;
+        if (displayCanvas) {
+          displayCanvas.width = offscreen.width;
+          displayCanvas.height = offscreen.height;
+          displayCanvas.style.width = `${viewport.width}px`;
+          displayCanvas.style.height = `${viewport.height}px`;
+          const displayCtx = displayCanvas.getContext('2d');
+          if (displayCtx) {
+            displayCtx.setTransform(1, 0, 0, 1, 0, 0);
+            displayCtx.drawImage(offscreen, 0, 0);
           }
         }
 
-        if (cancelled) return;
-
-        // Build selectable text spans + search match boxes from getTextContent()
-        const content = await pdfPage.getTextContent();
-        if (cancelled) return;
-
-        const foldedQuery = foldSearch(searchTerm.trim());
-        const spans: TextSpanItem[] = [];
-        const boxes: SearchBox[] = [];
-
-        content.items.forEach((rawItem, idx) => {
-          if (!('str' in rawItem) || !rawItem.str) return;
-          const tx = pdfjsLib.Util.transform(viewport.transform, rawItem.transform);
-          const fontHeight = Math.max(6, Math.hypot(tx[2], tx[3]));
-          const angleDeg = (Math.atan2(tx[1], tx[0]) * 180) / Math.PI;
-          const left = tx[4];
-          const top = tx[5] - fontHeight * 0.88;
-
-          let scaleX = 1;
-          if (rawItem.width && rawItem.width > 0 && rawItem.str.trim().length > 0) {
-            const targetW = rawItem.width * viewport.scale;
-            const measured = measureTextPx(rawItem.str, fontHeight);
-            if (measured > 0) {
-              scaleX = Math.max(0.5, Math.min(2.2, targetW / measured));
-            }
-          }
-
-          spans.push({
-            key: `t-${idx}`,
-            str: rawItem.str,
-            left,
-            top,
-            fontSize: fontHeight,
-            scaleX,
-            angleDeg,
-          });
-
-          if (foldedQuery && foldSearch(rawItem.str).includes(foldedQuery)) {
-            const itemW = Math.max(14, (rawItem.width || 24) * viewport.scale);
-            boxes.push({
-              xPct: Math.max(0, Math.min(0.98, left / viewport.width)),
-              yPct: Math.max(0, Math.min(0.98, top / viewport.height)),
-              wPct: Math.min(1, itemW / viewport.width),
-              hPct: Math.min(0.15, (fontHeight * 1.15) / viewport.height),
-            });
-          }
-        });
-
-        setTextSpans(spans);
-        setSearchBoxes(boxes);
+        setPageDims((prev) =>
+          Math.abs(prev.width - viewport.width) > 0.5 ||
+          Math.abs(prev.height - viewport.height) > 0.5
+            ? { width: viewport.width, height: viewport.height }
+            : prev
+        );
       } catch (err) {
         if (
           err instanceof Error &&
@@ -576,27 +779,313 @@ const PdfPageSurface = memo(function PdfPageSurface({
       }
     }
 
-    void renderPage();
+    void renderPageBitmap();
     return () => {
       cancelled = true;
       renderTaskRef.current?.cancel();
     };
-  }, [
-    inView,
-    isActive,
-    onReportBaseSize,
-    page.rotationDelta,
-    page.sourcePageIndex,
-    proxy,
-    searchTerm,
-    zoom,
-  ]);
+  }, [inView, page.rotationDelta, page.sourcePageIndex, proxy, zoom]);
+
+  // 2) Cache getTextContent() per page/rotation (independent of zoom, search, or active state!)
+  useEffect(() => {
+    if (!inView || !proxy) return;
+    let cancelled = false;
+
+    async function loadTextCache() {
+      try {
+        const pdfPage = await proxy!.getPage(page.sourcePageIndex + 1);
+        if (cancelled) return;
+        const effectiveRotation = (pdfPage.rotate + page.rotationDelta) % 360;
+        const content = await pdfPage.getTextContent();
+        if (cancelled) return;
+        textCacheRef.current = {
+          pdfPage,
+          items: content.items,
+          effectiveRotation,
+        };
+        setTextCacheVersion((v) => v + 1);
+      } catch {
+        // Ignore transient cleanup
+      }
+    }
+
+    void loadTextCache();
+    return () => {
+      cancelled = true;
+    };
+  }, [inView, page.rotationDelta, page.sourcePageIndex, proxy]);
+
+  // 3) Recompute selectable spans & search match boxes purely in memory (instant, zero flicker!)
+  useEffect(() => {
+    const cached = textCacheRef.current;
+    if (!cached) return;
+
+    const viewport = cached.pdfPage.getViewport({
+      scale: zoom,
+      rotation: cached.effectiveRotation,
+    });
+
+    const foldedQuery = foldSearch(searchTerm.trim());
+    const spans: TextSpanItem[] = [];
+    const boxes: SearchBox[] = [];
+
+    cached.items.forEach((rawItem, idx) => {
+      if (!('str' in rawItem) || !rawItem.str) return;
+      const tx = pdfjsLib.Util.transform(viewport.transform, rawItem.transform);
+      const fontHeight = Math.max(6, Math.hypot(tx[2], tx[3]));
+      const angleDeg = (Math.atan2(tx[1], tx[0]) * 180) / Math.PI;
+      const left = tx[4];
+      const top = tx[5] - fontHeight * 0.88;
+
+      let scaleX = 1;
+      if (rawItem.width && rawItem.width > 0 && rawItem.str.trim().length > 0) {
+        const targetW = rawItem.width * viewport.scale;
+        const measured = measureTextPx(rawItem.str, fontHeight);
+        if (measured > 0) {
+          scaleX = Math.max(0.5, Math.min(2.2, targetW / measured));
+        }
+      }
+
+      spans.push({
+        key: `t-${idx}`,
+        str: rawItem.str,
+        left,
+        top,
+        fontSize: fontHeight,
+        scaleX,
+        angleDeg,
+      });
+
+      if (foldedQuery && foldSearch(rawItem.str).includes(foldedQuery)) {
+        const itemW = Math.max(14, (rawItem.width || 24) * viewport.scale);
+        boxes.push({
+          xPct: Math.max(0, Math.min(0.98, left / viewport.width)),
+          yPct: Math.max(0, Math.min(0.98, top / viewport.height)),
+          wPct: Math.min(1, itemW / viewport.width),
+          hPct: Math.min(0.15, (fontHeight * 1.15) / viewport.height),
+        });
+      }
+    });
+
+    setTextSpans(spans);
+    setSearchBoxes(boxes);
+  }, [textCacheVersion, zoom, searchTerm]);
+
+  // Keep-style committed ink rendering (Pen/Marker canvas + Multiply Highlighter canvas)
+  const computeInkBacking = useCallback(() => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const displayW = Math.max(1, Math.round(pageDims.width));
+    const displayH = Math.max(1, Math.round(pageDims.height));
+    const pixelW = Math.max(1, Math.round(displayW * dpr));
+    const pixelH = Math.max(1, Math.round(displayH * dpr));
+    const { logicalW, logicalH } = getLogicalInkDims(displayW, displayH);
+    return {
+      pixelW,
+      pixelH,
+      scaleX: pixelW / logicalW,
+      scaleY: pixelH / logicalH,
+      logicalW,
+      logicalH,
+    };
+  }, [pageDims.height, pageDims.width]);
+
+  const redrawCommittedInk = useCallback(() => {
+    const { pixelW, pixelH, scaleX, scaleY, logicalW, logicalH } =
+      computeInkBacking();
+    const baseW = basePtsRef.current.width || defaultPoints.width;
+
+    const penCanvas = inkCanvasRef.current;
+    if (penCanvas) {
+      if (penCanvas.width !== pixelW || penCanvas.height !== pixelH) {
+        penCanvas.width = pixelW;
+        penCanvas.height = pixelH;
+      }
+      const ctx = penCanvas.getContext('2d');
+      if (ctx) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, pixelW, pixelH);
+        ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+        for (const st of page.strokes) {
+          if ((st.tool ?? 'pen') === 'highlighter') continue;
+          const keepStroke = pdfStrokeToKeepStroke(st, logicalW, logicalH, baseW);
+          renderInkStroke(ctx, keepStroke);
+        }
+      }
+    }
+
+    const hlCanvas = highlighterCanvasRef.current;
+    if (hlCanvas) {
+      if (hlCanvas.width !== pixelW || hlCanvas.height !== pixelH) {
+        hlCanvas.width = pixelW;
+        hlCanvas.height = pixelH;
+      }
+      const ctx = hlCanvas.getContext('2d');
+      if (ctx) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, pixelW, pixelH);
+        ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+        for (const st of page.strokes) {
+          if (st.tool !== 'highlighter') continue;
+          const keepStroke = pdfStrokeToKeepStroke(st, logicalW, logicalH, baseW);
+          renderSolidHighlighterCurve(
+            ctx,
+            keepStroke.points,
+            keepStroke.color,
+            keepStroke.size
+          );
+        }
+      }
+    }
+
+    const liveCanvas = liveInkCanvasRef.current;
+    if (liveCanvas && (liveCanvas.width !== pixelW || liveCanvas.height !== pixelH)) {
+      liveCanvas.width = pixelW;
+      liveCanvas.height = pixelH;
+    }
+  }, [computeInkBacking, defaultPoints.width, page.strokes]);
+
+  useEffect(() => {
+    redrawCommittedInk();
+  }, [redrawCommittedInk]);
+
+  const redrawLiveInk = useCallback(() => {
+    liveRafRef.current = null;
+    const liveCanvas = liveInkCanvasRef.current;
+    if (!liveCanvas) return;
+    const { pixelW, pixelH, scaleX, scaleY } = computeInkBacking();
+    if (liveCanvas.width !== pixelW || liveCanvas.height !== pixelH) {
+      liveCanvas.width = pixelW;
+      liveCanvas.height = pixelH;
+    }
+    const ctx = liveCanvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, pixelW, pixelH);
+
+    const active = activeStrokeRef.current;
+    if (!active) return;
+
+    ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+    if (active.tool === 'highlighter') {
+      renderSolidHighlighterCurve(ctx, active.points, active.color, active.size);
+    } else {
+      renderInkStroke(ctx, active);
+    }
+  }, [computeInkBacking]);
+
+  const scheduleLiveInkRedraw = useCallback(() => {
+    if (liveRafRef.current === null) {
+      liveRafRef.current = window.requestAnimationFrame(redrawLiveInk);
+    }
+  }, [redrawLiveInk]);
+
+  useEffect(() => {
+    return () => {
+      if (liveRafRef.current !== null) {
+        window.cancelAnimationFrame(liveRafRef.current);
+      }
+    };
+  }, []);
+
+  const clientToLogicalInk = useCallback(
+    (clientX: number, clientY: number) => {
+      const el = wrapperRef.current;
+      if (!el) return { x: 0, y: 0, logicalW: PDF_INK_LOGICAL_W, logicalH: 1414 };
+      const rect = el.getBoundingClientRect();
+      const { logicalW, logicalH } = getLogicalInkDims(rect.width, rect.height);
+      const x = Math.max(
+        0,
+        Math.min(logicalW, ((clientX - rect.left) / Math.max(1, rect.width)) * logicalW)
+      );
+      const y = Math.max(
+        0,
+        Math.min(logicalH, ((clientY - rect.top) / Math.max(1, rect.height)) * logicalH)
+      );
+      return { x, y, logicalW, logicalH };
+    },
+    []
+  );
+
+  const updateCustomCursor = useCallback(
+    (clientX: number, clientY: number, visible: boolean) => {
+      const cursorEl = cursorRef.current;
+      const el = wrapperRef.current;
+      if (!cursorEl || !el) return;
+      if (!visible || tool !== 'draw') {
+        cursorEl.style.opacity = '0';
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const localX = clientX - rect.left;
+      const localY = clientY - rect.top;
+      if (localX < 0 || localY < 0 || localX > rect.width || localY > rect.height) {
+        cursorEl.style.opacity = '0';
+        return;
+      }
+      cursorEl.style.opacity = '1';
+      cursorEl.style.transform = `translate3d(${localX}px, ${localY}px, 0)`;
+    },
+    [tool]
+  );
+
+  const applyEraserAtLogical = useCallback(
+    (x: number, y: number, logicalW: number, logicalH: number) => {
+      const currStrokes = pageStrokesRef.current;
+      if (currStrokes.length === 0) return;
+
+      const baseW = basePtsRef.current.width || defaultPoints.width;
+      const ptScale = logicalW / Math.max(300, baseW || 595);
+      const radius = Math.max(4, eraserSize * 0.5 * ptScale);
+
+      let changed = false;
+      const nextStrokes: PdfStroke[] = [];
+
+      for (const st of currStrokes) {
+        const keepSt = pdfStrokeToKeepStroke(st, logicalW, logicalH, baseW);
+        if (eraserMode === 'stroke') {
+          if (isPointNearStroke(keepSt, x, y, radius)) {
+            changed = true;
+          } else {
+            nextStrokes.push(st);
+          }
+        } else {
+          const splitResult = splitStrokeByEraser(keepSt, x, y, radius);
+          if (splitResult !== null) {
+            changed = true;
+            for (const piece of splitResult) {
+              nextStrokes.push({
+                ...st,
+                id: piece.id,
+                points: keepPointsToPdfPoints(piece.points, logicalW, logicalH),
+              });
+            }
+          } else {
+            nextStrokes.push(st);
+          }
+        }
+      }
+
+      if (changed) {
+        let snapshotToCommit: PdfStroke[] | undefined;
+        if (!eraserHistoryPushedRef.current && eraserSnapshotRef.current) {
+          snapshotToCommit = eraserSnapshotRef.current;
+          eraserHistoryPushedRef.current = true;
+        }
+        pageStrokesRef.current = nextStrokes;
+        onReplacePageStrokes(pageIdx, nextStrokes, snapshotToCommit);
+      }
+    },
+    [defaultPoints.width, eraserMode, eraserSize, onReplacePageStrokes, pageIdx]
+  );
 
   const handleSurfaceClick = (e: React.MouseEvent<HTMLDivElement>) => {
     onActivatePage(pageIdx);
     if (tool === 'draw' || tool === 'hand') return;
+    if (tool === 'highlight' && skipNextClickHighlightRef.current) {
+      skipNextClickHighlightRef.current = false;
+      return;
+    }
     if (tool === 'select') {
-      // Do not clear if user just finished dragging a text selection
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed) {
         onSelectAnnotation(pageIdx, null);
@@ -613,35 +1102,224 @@ const PdfPageSurface = memo(function PdfPageSurface({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (tool === 'highlight' && wrapperRef.current && e.button === 0) {
+      skipNextClickHighlightRef.current = false;
+      onActivatePage(pageIdx);
+      const rect = wrapperRef.current.getBoundingClientRect();
+      const xPct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const yPct = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setDraftHighlight({
+        startXPct: xPct,
+        startYPct: yPct,
+        curXPct: xPct,
+        curYPct: yPct,
+      });
+      return;
+    }
+
     if (tool !== 'draw' || !wrapperRef.current) return;
     onActivatePage(pageIdx);
+
+    if (palmRejection && e.pointerType === 'touch') {
+      onStartTouchPan?.(e.clientX, e.clientY);
+      return;
+    }
+
+    if (e.button !== 0 && e.button !== 5) return;
+    e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
-    const rect = wrapperRef.current.getBoundingClientRect();
-    const xPct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const yPct = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    setDraftStroke([{ xPct, yPct }]);
+    activePointerIdRef.current = e.pointerId;
+    isDrawingRef.current = true;
+    updateCustomCursor(e.clientX, e.clientY, true);
+
+    const isHardwareEraser =
+      e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32) !== 0);
+    isTempHardwareEraserRef.current = isHardwareEraser;
+    const effectiveSubTool: DrawSubTool = isHardwareEraser ? 'eraser' : drawSubTool;
+
+    const { x, y, logicalW, logicalH } = clientToLogicalInk(e.clientX, e.clientY);
+
+    if (effectiveSubTool === 'eraser') {
+      eraserSnapshotRef.current = pageStrokesRef.current.map((s) => ({
+        ...s,
+        points: s.points.map((pt) => ({ ...pt })),
+      }));
+      eraserHistoryPushedRef.current = false;
+      applyEraserAtLogical(x, y, logicalW, logicalH);
+      return;
+    }
+
+    const baseW = basePtsRef.current.width || defaultPoints.width;
+    const ptScale = logicalW / Math.max(300, baseW || 595);
+    const logicalSize = Math.max(1, strokeWidth * ptScale);
+    const pressure = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.55;
+
+    stabilizerStateRef.current = createStabilizerState();
+    const firstPt = filterInkPoint(
+      stabilizerStateRef.current,
+      x,
+      y,
+      pressure,
+      e.timeStamp || performance.now(),
+      stabilizer
+    );
+
+    activeStrokeRef.current = {
+      id: `stroke-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      tool: effectiveSubTool,
+      color: drawColor,
+      size: logicalSize,
+      opacity: effectiveSubTool === 'highlighter' ? 0.48 : 1,
+      points: firstPt ? [firstPt] : [{ x, y, p: pressure }],
+    };
+    scheduleLiveInkRedraw();
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (tool !== 'draw' || !draftStroke || !wrapperRef.current) return;
-    const rect = wrapperRef.current.getBoundingClientRect();
-    const xPct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const yPct = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    setDraftStroke((prev) => (prev ? [...prev, { xPct, yPct }] : null));
+    if (tool === 'highlight' && draftHighlight && wrapperRef.current) {
+      const rect = wrapperRef.current.getBoundingClientRect();
+      const xPct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const yPct = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      setDraftHighlight((prev) =>
+        prev ? { ...prev, curXPct: xPct, curYPct: yPct } : null
+      );
+      return;
+    }
+
+    if (tool !== 'draw') return;
+    updateCustomCursor(e.clientX, e.clientY, true);
+
+    if (!isDrawingRef.current || activePointerIdRef.current !== e.pointerId) return;
+    if (palmRejection && e.pointerType === 'touch') return;
+
+    const effectiveSubTool: DrawSubTool = isTempHardwareEraserRef.current
+      ? 'eraser'
+      : drawSubTool;
+
+    const nativeEvent = e.nativeEvent as PointerEvent;
+    const samples: PointerEvent[] =
+      typeof nativeEvent.getCoalescedEvents === 'function'
+        ? nativeEvent.getCoalescedEvents()
+        : [];
+    const eventsToProcess = samples.length > 0 ? samples : [nativeEvent];
+
+    if (effectiveSubTool === 'eraser') {
+      for (const ev of eventsToProcess) {
+        const { x, y, logicalW, logicalH } = clientToLogicalInk(ev.clientX, ev.clientY);
+        applyEraserAtLogical(x, y, logicalW, logicalH);
+      }
+      return;
+    }
+
+    const active = activeStrokeRef.current;
+    if (!active) return;
+
+    let added = false;
+    for (const ev of eventsToProcess) {
+      const pt = clientToLogicalInk(ev.clientX, ev.clientY);
+      let targetX = pt.x;
+      let targetY = pt.y;
+      if (ev.shiftKey && active.points.length > 0) {
+        const origin = active.points[0];
+        if (Math.abs(pt.x - origin.x) >= Math.abs(pt.y - origin.y)) {
+          targetY = origin.y;
+        } else {
+          targetX = origin.x;
+        }
+      }
+      const pressure =
+        ev.pointerType === 'pen' && ev.pressure > 0 ? ev.pressure : 0.55;
+      const filtered = filterInkPoint(
+        stabilizerStateRef.current,
+        targetX,
+        targetY,
+        pressure,
+        ev.timeStamp || performance.now(),
+        stabilizer
+      );
+      if (filtered) {
+        active.points.push(filtered);
+        added = true;
+      }
+    }
+
+    if (added) {
+      scheduleLiveInkRedraw();
+    }
   };
 
-  const handlePointerUp = () => {
-    if (tool !== 'draw' || !draftStroke) return;
-    if (draftStroke.length >= 2) {
+  const finishPointerDrawOrHighlight = (e?: React.PointerEvent<HTMLDivElement>) => {
+    if (tool === 'highlight' && draftHighlight) {
+      const minX = Math.min(draftHighlight.startXPct, draftHighlight.curXPct);
+      const maxX = Math.max(draftHighlight.startXPct, draftHighlight.curXPct);
+      const minY = Math.min(draftHighlight.startYPct, draftHighlight.curYPct);
+      const maxY = Math.max(draftHighlight.startYPct, draftHighlight.curYPct);
+      const wPct = maxX - minX;
+      const hPct = maxY - minY;
+      setDraftHighlight(null);
+
+      if (wPct > 0.015 || hPct > 0.015) {
+        skipNextClickHighlightRef.current = true;
+        onAddHighlightRect(pageIdx, {
+          xPct: Math.max(0.01, minX),
+          yPct: Math.max(0.01, minY),
+          wPct: Math.max(0.03, Math.min(0.98 - minX, wPct)),
+          hPct: Math.max(0.022, Math.min(0.98 - minY, hPct)),
+        });
+      }
+      return;
+    }
+
+    if (!isDrawingRef.current) return;
+    isDrawingRef.current = false;
+    activePointerIdRef.current = null;
+    const wasHwEraser = isTempHardwareEraserRef.current;
+    isTempHardwareEraserRef.current = false;
+    const effectiveSubTool: DrawSubTool = wasHwEraser ? 'eraser' : drawSubTool;
+
+    if (effectiveSubTool === 'eraser') {
+      eraserSnapshotRef.current = null;
+      eraserHistoryPushedRef.current = false;
+      return;
+    }
+
+    const raw = activeStrokeRef.current;
+    activeStrokeRef.current = null;
+    scheduleLiveInkRedraw();
+
+    if (raw && raw.points.length > 0 && wrapperRef.current) {
+      const rect = wrapperRef.current.getBoundingClientRect();
+      const { logicalW, logicalH } = getLogicalInkDims(rect.width, rect.height);
+      if (e) {
+        const endPt = clientToLogicalInk(e.clientX, e.clientY);
+        const last = raw.points[raw.points.length - 1];
+        if (Math.hypot(endPt.x - last.x, endPt.y - last.y) > 0.8) {
+          raw.points.push({
+            x: endPt.x,
+            y: endPt.y,
+            p: Math.max(0.2, last.p * 0.85),
+          });
+        }
+      }
+      const polished = polishStrokePoints(raw.points, stabilizer);
       onCommitStroke(pageIdx, {
-        id: `stroke-${Date.now()}`,
-        points: draftStroke,
-        color: drawColor,
+        id: raw.id,
+        tool: raw.tool,
+        color: raw.color,
         width: strokeWidth,
+        opacity: raw.opacity,
+        points: keepPointsToPdfPoints(polished, logicalW, logicalH),
       });
     }
-    setDraftStroke(null);
   };
+
+  const cursorDiameterPx = useMemo(() => {
+    const baseW = basePtsRef.current.width || defaultPoints.width || 595;
+    const scale = pageDims.width / Math.max(1, baseW);
+    const activeW = drawSubTool === 'eraser' ? eraserSize : strokeWidth;
+    return Math.max(6, activeW * scale);
+  }, [defaultPoints.width, drawSubTool, eraserSize, pageDims.width, strokeWidth]);
 
   return (
     <div className="flex flex-col items-center">
@@ -651,7 +1329,11 @@ const PdfPageSurface = memo(function PdfPageSurface({
         onClick={handleSurfaceClick}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
+        onPointerUp={(e) => finishPointerDrawOrHighlight(e)}
+        onPointerCancel={() => finishPointerDrawOrHighlight()}
+        onPointerLeave={() => {
+          if (cursorRef.current) cursorRef.current.style.opacity = '0';
+        }}
         onMouseUp={() => {
           if (tool === 'select' && wrapperRef.current) {
             onTextSelectionFinished(pageIdx, wrapperRef.current);
@@ -661,16 +1343,18 @@ const PdfPageSurface = memo(function PdfPageSurface({
           width: `${pageDims.width}px`,
           height: `${pageDims.height}px`,
         }}
-        className={`relative bg-white shadow-[0_6px_24px_rgba(0,0,0,0.38)] shrink-0 transition-shadow ${
+        className={`relative isolate bg-white shadow-[0_6px_24px_rgba(0,0,0,0.38)] shrink-0 transition-shadow ${
           isActive ? 'ring-2 ring-blue-500/80' : 'ring-1 ring-black/25'
         } ${
           tool === 'draw'
-            ? 'cursor-crosshair touch-none select-none'
+            ? 'cursor-none touch-none select-none'
             : tool === 'hand'
               ? 'cursor-grab select-none'
-              : tool !== 'select'
-                ? 'cursor-cell select-none'
-                : 'cursor-text'
+              : tool === 'highlight'
+                ? 'cursor-crosshair select-none'
+                : tool !== 'select'
+                  ? 'cursor-cell select-none'
+                  : 'cursor-text'
         }`}
       >
         <canvas ref={canvasRef} className="block" />
@@ -701,7 +1385,7 @@ const PdfPageSurface = memo(function PdfPageSurface({
           </div>
         )}
 
-        {/* Live Search Match Highlights Overlay */}
+        {/* Live Search Match Highlights Overlay (multiply so underlying text stays crisp) */}
         {searchBoxes.map((box, idx) => (
           <div
             key={`sbox-${idx}`}
@@ -710,8 +1394,9 @@ const PdfPageSurface = memo(function PdfPageSurface({
               top: `${box.yPct * 100}%`,
               width: `${box.wPct * 100}%`,
               height: `${box.hPct * 100}%`,
+              mixBlendMode: 'multiply',
             }}
-            className="absolute pointer-events-none rounded-xs bg-amber-400/50 ring-1 ring-amber-500/90"
+            className="absolute pointer-events-none rounded-xs bg-amber-300/75 ring-1 ring-amber-500/90"
           />
         ))}
 
@@ -742,48 +1427,57 @@ const PdfPageSurface = memo(function PdfPageSurface({
           </div>
         )}
 
-        {/* SVG Layer for Freehand Signature/Draw Strokes */}
-        <svg
+        {/* Keep-style Highlighter Ink Canvas (Multiply blend keeps PDF text crisp black) */}
+        <canvas
+          ref={highlighterCanvasRef}
+          style={{ mixBlendMode: 'multiply', opacity: 0.48 }}
           className="absolute inset-0 w-full h-full pointer-events-none"
-          viewBox="0 0 1000 1000"
-          preserveAspectRatio="none"
-        >
-          {page.strokes.map((stroke) => (
-            <polyline
-              key={stroke.id}
-              fill="none"
-              stroke={stroke.color}
-              strokeWidth={stroke.width * 1.4}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              points={stroke.points
-                .map((pt) => `${pt.xPct * 1000},${pt.yPct * 1000}`)
-                .join(' ')}
-            />
-          ))}
-          {draftStroke && draftStroke.length >= 2 && (
-            <polyline
-              fill="none"
-              stroke={drawColor}
-              strokeWidth={strokeWidth * 1.4}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              points={draftStroke
-                .map((pt) => `${pt.xPct * 1000},${pt.yPct * 1000}`)
-                .join(' ')}
-            />
-          )}
-        </svg>
+        />
+
+        {/* Keep-style Pen & Marker Committed Ink Canvas */}
+        <canvas
+          ref={inkCanvasRef}
+          className="absolute inset-0 w-full h-full pointer-events-none"
+        />
+
+        {/* Keep-style Zero-Lag Live Stroke Canvas */}
+        <canvas
+          ref={liveInkCanvasRef}
+          style={
+            drawSubTool === 'highlighter'
+              ? { mixBlendMode: 'multiply', opacity: 0.48 }
+              : undefined
+          }
+          className="absolute inset-0 w-full h-full pointer-events-none"
+        />
+
+        {/* Drag-to-Highlight live preview */}
+        {draftHighlight && (
+          <div
+            style={{
+              left: `${Math.min(draftHighlight.startXPct, draftHighlight.curXPct) * 100}%`,
+              top: `${Math.min(draftHighlight.startYPct, draftHighlight.curYPct) * 100}%`,
+              width: `${Math.max(0.01, Math.abs(draftHighlight.curXPct - draftHighlight.startXPct)) * 100}%`,
+              height: `${Math.max(0.02, Math.abs(draftHighlight.curYPct - draftHighlight.startYPct)) * 100}%`,
+              backgroundColor: highlightColor,
+              opacity: 0.48,
+              mixBlendMode: 'multiply',
+            }}
+            className="absolute pointer-events-none rounded-xs"
+          />
+        )}
 
         {/* Interactive Annotations Layer */}
         {page.annotations.map((ann) => {
           const isSelected = ann.id === selectedAnnId && isActive;
           const isEditingText =
             ann.kind === 'text' && ann.id === editingAnnId && isActive;
+          const isHighlight = ann.kind === 'highlight';
           return (
             <div
               key={ann.id}
               onClick={(e) => {
+                if (tool === 'draw') return;
                 e.stopPropagation();
                 onSelectAnnotation(pageIdx, ann.id);
               }}
@@ -811,15 +1505,18 @@ const PdfPageSurface = memo(function PdfPageSurface({
                 top: `${ann.yPct * 100}%`,
                 width: ann.kind !== 'text' ? `${ann.wPct * 100}%` : undefined,
                 height: ann.kind !== 'text' ? `${ann.hPct * 100}%` : undefined,
-                backgroundColor:
-                  ann.kind === 'highlight'
-                    ? `${ann.color}5c`
-                    : ann.kind === 'redact'
-                      ? '#0f172a'
-                      : undefined,
+                backgroundColor: isHighlight
+                  ? ann.color
+                  : ann.kind === 'redact'
+                    ? '#0f172a'
+                    : undefined,
+                opacity: isHighlight ? 0.48 : undefined,
+                mixBlendMode: isHighlight ? 'multiply' : undefined,
                 border: ann.kind === 'rect' ? `2px solid ${ann.color}` : undefined,
               }}
               className={`absolute ${
+                tool === 'draw' ? 'pointer-events-none' : ''
+              } ${
                 isEditingText ? 'cursor-text' : 'cursor-move select-none'
               } ${
                 isSelected
@@ -897,6 +1594,28 @@ const PdfPageSurface = memo(function PdfPageSurface({
             </div>
           );
         })}
+
+        {/* Keep-style precision circular ink/eraser cursor */}
+        {tool === 'draw' && (
+          <div
+            ref={cursorRef}
+            style={{
+              width: `${cursorDiameterPx}px`,
+              height: `${cursorDiameterPx}px`,
+              marginLeft: `${-cursorDiameterPx / 2}px`,
+              marginTop: `${-cursorDiameterPx / 2}px`,
+              borderColor: drawSubTool === 'eraser' ? '#ef4444' : drawColor,
+              backgroundColor:
+                drawSubTool === 'eraser'
+                  ? 'rgba(239, 68, 68, 0.14)'
+                  : drawSubTool === 'highlighter'
+                    ? `${drawColor}44`
+                    : 'transparent',
+              opacity: 0,
+            }}
+            className="pointer-events-none absolute left-0 top-0 rounded-full border-2 shadow-2xs z-30 transition-opacity duration-75"
+          />
+        )}
       </div>
     </div>
   );
@@ -924,15 +1643,50 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const [activePageIdx, setActivePageIdx] = useState(0);
     const [pageInput, setPageInput] = useState('1');
     const [zoom, setZoom] = useState(1.15);
+    const [fitMode, setFitMode] = useState<FitMode>('none');
     const [tool, setTool] = useState<ToolMode>('select');
     const [textColor, setTextColor] = useState('#1d4ed8');
     const [highlightColor, setHighlightColor] = useState('#facc15');
     const [rectColor, setRectColor] = useState('#dc2626');
-    const [drawColor, setDrawColor] = useState('#0f172a');
-    const [strokeWidth, setStrokeWidth] = useState(2.4);
+    const [drawSubTool, setDrawSubTool] = useState<DrawSubTool>('pen');
+    const [penColor, setPenColor] = useState('#0f172a');
+    const [markerColor, setMarkerColor] = useState('#1d4ed8');
+    const [highlighterDrawColor, setHighlighterDrawColor] = useState('#facc15');
+    const [penSize, setPenSize] = useState(2.2);
+    const [markerSize, setMarkerSize] = useState(5);
+    const [highlighterDrawSize, setHighlighterDrawSize] = useState(15);
+    const [eraserSize, setEraserSize] = useState(18);
+    const [eraserMode, setEraserMode] = useState<EraserMode>('partial');
+    const [stabilizer, setStabilizer] = useState<InkStabilizerLevel>('medium');
+    const [palmRejection, setPalmRejection] = useState(false);
     const [fontSize, setFontSize] = useState(14);
     const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
     const [editingAnnId, setEditingAnnId] = useState<string | null>(null);
+
+    const activeDrawColor =
+      drawSubTool === 'marker'
+        ? markerColor
+        : drawSubTool === 'highlighter'
+          ? highlighterDrawColor
+          : penColor;
+    const activeDrawSize =
+      drawSubTool === 'marker'
+        ? markerSize
+        : drawSubTool === 'highlighter'
+          ? highlighterDrawSize
+          : penSize;
+
+    const setActiveDrawColor = (nextColor: string) => {
+      if (drawSubTool === 'marker') setMarkerColor(nextColor);
+      else if (drawSubTool === 'highlighter') setHighlighterDrawColor(nextColor);
+      else setPenColor(nextColor);
+    };
+
+    const setActiveDrawSize = (nextSize: number) => {
+      if (drawSubTool === 'marker') setMarkerSize(nextSize);
+      else if (drawSubTool === 'highlighter') setHighlighterDrawSize(nextSize);
+      else setPenSize(nextSize);
+    };
     const [basePagePoints, setBasePagePoints] = useState<{
       width: number;
       height: number;
@@ -1517,7 +2271,8 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 width: rectW,
                 height: rectH,
                 color,
-                opacity: 0.35,
+                opacity: 0.48,
+                blendMode: BlendMode.Multiply,
               });
             } else if (ann.kind === 'redact') {
               copiedPage.drawRectangle({
@@ -1578,17 +2333,36 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
           }
 
           for (const stroke of logical.strokes) {
-            if (stroke.points.length < 2) continue;
+            if (stroke.points.length === 0) continue;
             const strokeColor = hexToPdfRgb(stroke.color);
-            for (let i = 1; i < stroke.points.length; i++) {
-              const p0 = stroke.points[i - 1];
-              const p1 = stroke.points[i];
-              copiedPage.drawLine({
-                start: { x: p0.xPct * width, y: height - p0.yPct * height },
-                end: { x: p1.xPct * width, y: height - p1.yPct * height },
-                thickness: stroke.width,
+            const isHighlighter = stroke.tool === 'highlighter';
+            const strokeOpacity = isHighlighter
+              ? (stroke.opacity ?? 0.48)
+              : (stroke.opacity ?? 1);
+            const strokeBlend = isHighlighter ? BlendMode.Multiply : undefined;
+
+            if (stroke.points.length === 1) {
+              copiedPage.drawCircle({
+                x: stroke.points[0].xPct * width,
+                y: height - stroke.points[0].yPct * height,
+                size: Math.max(0.6, stroke.width * 0.5),
                 color: strokeColor,
-                opacity: 1,
+                opacity: strokeOpacity,
+                blendMode: strokeBlend,
+              });
+              continue;
+            }
+
+            const svgPath = buildQuadraticSvgPathForPdf(stroke.points, width, height);
+            if (svgPath) {
+              copiedPage.drawSvgPath(svgPath, {
+                x: 0,
+                y: height,
+                borderColor: strokeColor,
+                borderWidth: stroke.width,
+                borderLineCap: LineCapStyle.Round,
+                borderOpacity: strokeOpacity,
+                blendMode: strokeBlend,
               });
             }
           }
@@ -1762,7 +2536,8 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
         for (const ann of logical.annotations) {
           if (ann.kind === 'highlight') {
             ctx.save();
-            ctx.globalAlpha = 0.35;
+            ctx.globalCompositeOperation = 'multiply';
+            ctx.globalAlpha = 0.48;
             ctx.fillStyle = ann.color;
             ctx.fillRect(ann.xPct * w, ann.yPct * h, ann.wPct * w, ann.hPct * h);
             ctx.restore();
@@ -1808,20 +2583,19 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
           }
         }
 
+        const baseVp1 = pdfPage.getViewport({
+          scale: 1,
+          rotation: effectiveRotation,
+        });
         for (const stroke of logical.strokes) {
-          if (stroke.points.length < 2) continue;
-          ctx.save();
-          ctx.strokeStyle = stroke.color;
-          ctx.lineWidth = stroke.width * scale;
-          ctx.lineCap = 'round';
-          ctx.lineJoin = 'round';
-          ctx.beginPath();
-          stroke.points.forEach((pt, idx) => {
-            if (idx === 0) ctx.moveTo(pt.xPct * w, pt.yPct * h);
-            else ctx.lineTo(pt.xPct * w, pt.yPct * h);
-          });
-          ctx.stroke();
-          ctx.restore();
+          if (stroke.points.length === 0) continue;
+          const keepStroke = pdfStrokeToKeepStroke(
+            stroke,
+            w,
+            h,
+            baseVp1.width
+          );
+          renderInkStroke(ctx, keepStroke);
         }
 
         if (watermark.enabled && watermark.text.trim()) {
@@ -2481,36 +3255,78 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
       scrollToPage(searchMatches[nextCursor]);
     };
 
-    const fitToWidth = useCallback(() => {
+    const computeFitWidthZoom = useCallback(() => {
       const scrollEl = viewportScrollRef.current;
-      if (!scrollEl || basePagePoints.width <= 0) return;
+      if (!scrollEl || basePagePoints.width <= 0) return null;
       const divisor = layoutMode === 'two-page' ? 2 : 1;
       const availableW = Math.max(
-        280,
-        (scrollEl.clientWidth - (layoutMode === 'two-page' ? 88 : 64)) / divisor
+        260,
+        (scrollEl.clientWidth - (layoutMode === 'two-page' ? 88 : 56)) / divisor
       );
-      const nextZoom = Math.max(
+      return Math.max(
         0.45,
         Math.min(2.5, +(availableW / basePagePoints.width).toFixed(2))
       );
-      setZoom(nextZoom);
     }, [basePagePoints.width, layoutMode]);
 
-    const fitToPage = useCallback(() => {
+    const computeFitPageZoom = useCallback(() => {
       const scrollEl = viewportScrollRef.current;
       if (!scrollEl || basePagePoints.width <= 0 || basePagePoints.height <= 0) {
-        return;
+        return null;
       }
-      const availW = Math.max(280, scrollEl.clientWidth - 64);
-      const availH = Math.max(280, scrollEl.clientHeight - 88);
+      const availW = Math.max(260, scrollEl.clientWidth - 56);
+      const availH = Math.max(260, scrollEl.clientHeight - 88);
       const scaleW = availW / basePagePoints.width;
       const scaleH = availH / basePagePoints.height;
-      const nextZoom = Math.max(
+      return Math.max(
         0.4,
         Math.min(2.5, +Math.min(scaleW, scaleH).toFixed(2))
       );
-      setZoom(nextZoom);
     }, [basePagePoints.height, basePagePoints.width]);
+
+    const fitToWidth = useCallback(() => {
+      const nextZoom = computeFitWidthZoom();
+      if (nextZoom !== null) {
+        setZoom(nextZoom);
+        setFitMode('width');
+      }
+    }, [computeFitWidthZoom]);
+
+    const fitToPage = useCallback(() => {
+      const nextZoom = computeFitPageZoom();
+      if (nextZoom !== null) {
+        setZoom(nextZoom);
+        setFitMode('page');
+      }
+    }, [computeFitPageZoom]);
+
+    const applyManualZoom = useCallback((updater: number | ((z: number) => number)) => {
+      setFitMode('none');
+      setZoom((prev) => {
+        const raw = typeof updater === 'function' ? updater(prev) : updater;
+        return Math.max(0.45, Math.min(2.5, +raw.toFixed(2)));
+      });
+    }, []);
+
+    // Keep PDF fitted automatically on window resize / sidebar toggle / layout switch when fitMode is active
+    useEffect(() => {
+      if (fitMode === 'none' || readerMode !== 'acrobat') return;
+      const el = viewportScrollRef.current;
+      if (!el) return;
+
+      const recompute = () => {
+        const nextZoom =
+          fitMode === 'width' ? computeFitWidthZoom() : computeFitPageZoom();
+        if (nextZoom !== null) {
+          setZoom((prev) => (Math.abs(prev - nextZoom) > 0.01 ? nextZoom : prev));
+        }
+      };
+
+      recompute();
+      const obs = new ResizeObserver(recompute);
+      obs.observe(el);
+      return () => obs.disconnect();
+    }, [computeFitPageZoom, computeFitWidthZoom, fitMode, readerMode]);
 
     const rotateActivePage = (delta: number) => {
       mutateActivePage((p) => ({
@@ -2731,9 +3547,38 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
         if (newAnn.kind === 'text') {
           setEditingAnnId(newAnn.id);
         }
-        setTool('select');
+        // Keep highlight tool active so user can highlight multiple lines smoothly
+        if (tool !== 'highlight') {
+          setTool('select');
+        }
       },
       [fontSize, highlightColor, mutatePageAt, rectColor, textColor, tool]
+    );
+
+    const handleAddHighlightRect = useCallback(
+      (
+        pageIdx: number,
+        rect: { xPct: number; yPct: number; wPct: number; hPct: number }
+      ) => {
+        const newAnn: PdfAnnotation = {
+          id: `ann-hl-${Date.now()}`,
+          kind: 'highlight',
+          xPct: rect.xPct,
+          yPct: rect.yPct,
+          wPct: rect.wPct,
+          hPct: rect.hPct,
+          text: '',
+          color: highlightColor,
+          fontSize,
+        };
+        mutatePageAt(pageIdx, (p) => ({
+          ...p,
+          annotations: [...p.annotations, newAnn],
+        }));
+        setActivePageIdx(pageIdx);
+        setSelectedAnnId(newAnn.id);
+      },
+      [fontSize, highlightColor, mutatePageAt]
     );
 
     const handleStartDragAnnotation = useCallback(
@@ -2770,6 +3615,42 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
       },
       [mutatePageAt]
     );
+
+    const handleReplacePageStrokes = useCallback(
+      (pageIdx: number, strokes: PdfStroke[], snapshotBefore?: PdfStroke[]) => {
+        if (snapshotBefore) {
+          setPages((prev) => {
+            const snap = prev.map((p, idx) =>
+              idx === pageIdx ? { ...p, strokes: snapshotBefore } : p
+            );
+            setHistoryPast((past) => [...past.slice(-29), clonePages(snap)]);
+            setHistoryFuture([]);
+            return prev.map((p, idx) =>
+              idx === pageIdx ? { ...p, strokes } : p
+            );
+          });
+          markDirty(true);
+        } else {
+          mutatePageAt(
+            pageIdx,
+            (p) => ({ ...p, strokes }),
+            false
+          );
+        }
+      },
+      [markDirty, mutatePageAt]
+    );
+
+    const handleStartTouchPan = useCallback((clientX: number, clientY: number) => {
+      const scrollEl = viewportScrollRef.current;
+      if (!scrollEl) return;
+      panDragRef.current = {
+        startX: clientX,
+        startY: clientY,
+        origScrollLeft: scrollEl.scrollLeft,
+        origScrollTop: scrollEl.scrollTop,
+      };
+    }, []);
 
     // Detect text selection on PDF Text Layer -> show Acrobat quick Highlight / Copy / Redact bar
     const handleTextSelectionFinished = useCallback(
@@ -3014,19 +3895,49 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 <button
                   type="button"
                   onClick={() => {
-                    setTool('highlight');
+                    setTool((prev) => (prev === 'highlight' ? 'select' : 'highlight'));
                     setSelectionPopover(null);
                   }}
                   className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                     tool === 'highlight'
-                      ? 'bg-amber-400 text-slate-950'
+                      ? 'bg-amber-400 text-slate-950 shadow-2xs'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
-                  title="Inserir marca-texto clicando na página (ou selecione texto com o cursor)"
+                  title="Arraste sobre o texto para destacar (sem cobrir as letras)"
                 >
                   <Highlighter className="w-3.5 h-3.5" />
                   <span className="hidden lg:inline">Destacar</span>
                 </button>
+
+                {tool === 'highlight' && (
+                  <div className="inline-flex items-center gap-1.5 ml-0.5 px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs">
+                    {HIGHLIGHT_SWATCHES.map((sw) => (
+                      <button
+                        key={sw.color}
+                        type="button"
+                        onClick={() => setHighlightColor(sw.color)}
+                        style={{ backgroundColor: sw.color }}
+                        className={`w-3.5 h-3.5 rounded-full shrink-0 border border-black/15 ${
+                          highlightColor.toLowerCase() === sw.color
+                            ? 'ring-2 ring-offset-1 ring-amber-600 dark:ring-amber-400'
+                            : ''
+                        }`}
+                        title={`Marca-texto ${sw.label}`}
+                        aria-label={`Cor do destaque ${sw.label}`}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      value={highlightColor}
+                      onChange={(e) => setHighlightColor(e.target.value)}
+                      className="w-5 h-5 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
+                      title="Cor personalizada do destaque"
+                    />
+                    <span className="hidden 2xl:inline text-[11px] text-amber-800 dark:text-amber-200 whitespace-nowrap">
+                      Arraste na página
+                    </span>
+                  </div>
+                )}
 
                 <button
                   type="button"
@@ -3128,67 +4039,11 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                       ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
-                  title="Desenhar à mão livre diretamente sobre o PDF"
+                  title="Desenhar no estilo Keep (caneta suave, marcador, marca-texto e borracha)"
                 >
                   <PenTool className="w-3.5 h-3.5" />
                   <span>Desenhar</span>
                 </button>
-
-                {tool === 'draw' && (
-                  <div className="inline-flex items-center gap-1.5 ml-0.5 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs">
-                    {['#0f172a', '#1d4ed8', '#dc2626', '#059669'].map((sw) => (
-                      <button
-                        key={sw}
-                        type="button"
-                        onClick={() => setDrawColor(sw)}
-                        style={{ backgroundColor: sw }}
-                        className={`w-3.5 h-3.5 rounded-full shrink-0 ${
-                          drawColor.toLowerCase() === sw
-                            ? 'ring-2 ring-offset-1 ring-slate-900 dark:ring-white'
-                            : ''
-                        }`}
-                        aria-label={`Cor da caneta ${sw}`}
-                      />
-                    ))}
-                    <input
-                      type="color"
-                      value={drawColor}
-                      onChange={(e) => setDrawColor(e.target.value)}
-                      className="w-5 h-5 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
-                      title="Cor personalizada da caneta"
-                    />
-                    <input
-                      type="range"
-                      min={1}
-                      max={8}
-                      step={0.5}
-                      value={strokeWidth}
-                      onChange={(e) => setStrokeWidth(Number(e.target.value))}
-                      className="w-14 accent-blue-600"
-                      title={`Espessura: ${strokeWidth}px`}
-                    />
-                    {activePage && activePage.strokes.length > 0 && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={undoLastStroke}
-                          className="p-1 rounded hover:bg-white dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300"
-                          title="Desfazer último traço"
-                        >
-                          <Undo2 className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={clearPageStrokes}
-                          className="p-1 rounded hover:text-red-600 text-slate-600 dark:text-slate-300"
-                          title="Limpar desenhos desta página"
-                        >
-                          <Eraser className="w-3 h-3" />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
 
                 <div className="w-px h-5 bg-slate-200 dark:bg-slate-700 mx-0.5" />
 
@@ -3384,9 +4239,80 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
             )}
           </div>
 
-          {/* Right: Search & Zoom (Acrobat mode) or Browser Mode hint */}
+          {/* Right: Zoom -, Zoom %, Zoom +, Ajustar Largura, and Search (Acrobat mode) */}
           {readerMode === 'acrobat' ? (
             <div className="flex flex-wrap items-center gap-1.5">
+              {/* Top-bar Zoom - / % / + and Fit-to-Width */}
+              <div className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => applyManualZoom((z) => z - 0.15)}
+                  className="p-1 rounded-md text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 transition-colors"
+                  title="Diminuir zoom (-)"
+                  aria-label="Diminuir zoom"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <select
+                  value={
+                    ZOOM_PRESETS.includes(zoom) && fitMode === 'none'
+                      ? String(zoom)
+                      : 'custom'
+                  }
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === 'fit-w') fitToWidth();
+                    else if (v === 'fit-p') fitToPage();
+                    else {
+                      const num = Number(v);
+                      if (Number.isFinite(num)) applyManualZoom(num);
+                    }
+                  }}
+                  aria-label="Porcentagem de zoom"
+                  className="px-1 py-0.5 rounded bg-transparent text-slate-800 dark:text-slate-100 font-mono text-[11px] tabular-nums focus:outline-none cursor-pointer"
+                >
+                  {(!ZOOM_PRESETS.includes(zoom) || fitMode !== 'none') && (
+                    <option value="custom" className="bg-white dark:bg-slate-900">
+                      {Math.round(zoom * 100)}%
+                    </option>
+                  )}
+                  {ZOOM_PRESETS.map((z) => (
+                    <option key={z} value={String(z)} className="bg-white dark:bg-slate-900">
+                      {Math.round(z * 100)}%
+                    </option>
+                  ))}
+                  <option value="fit-w" className="bg-white dark:bg-slate-900">
+                    Ajustar largura
+                  </option>
+                  <option value="fit-p" className="bg-white dark:bg-slate-900">
+                    Ajustar página
+                  </option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => applyManualZoom((z) => z + 0.15)}
+                  className="p-1 rounded-md text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700 transition-colors"
+                  title="Aumentar zoom (+)"
+                  aria-label="Aumentar zoom"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5" />
+                <button
+                  type="button"
+                  onClick={fitToWidth}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    fitMode === 'width'
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-700'
+                  }`}
+                  title="Ajustar PDF à largura da tela"
+                >
+                  <Maximize2 className="w-3 h-3" />
+                  <span className="hidden sm:inline">Ajustar largura</span>
+                </button>
+              </div>
+
               <div className="flex items-center gap-1">
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2" />
@@ -3399,7 +4325,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                       if (e.key === 'Enter') void handleSearchText();
                     }}
                     placeholder="Buscar (Ctrl+F)..."
-                    className="w-36 sm:w-44 pl-7 pr-6 py-1 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-32 sm:w-40 pl-7 pr-6 py-1 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                   {searchTerm && (
                     <button
@@ -3461,6 +4387,235 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
             </div>
           )}
         </div>
+
+        {/* Keep-style Drawing Sub-Toolbar (Acrobat Draw Mode) */}
+        {readerMode === 'acrobat' && tool === 'draw' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-slate-50 dark:bg-slate-900/95 border-b border-slate-200 dark:border-slate-800 text-xs shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {/* Sub-tools: Pen | Marker | Highlighter | Eraser */}
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setDrawSubTool('pen')}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium transition-colors ${
+                    drawSubTool === 'pen'
+                      ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                  title="Caneta esferográfica suave com pressão"
+                >
+                  <PenTool className="w-3.5 h-3.5" />
+                  <span>Caneta</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawSubTool('marker')}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium transition-colors ${
+                    drawSubTool === 'marker'
+                      ? 'bg-slate-900 dark:bg-blue-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                  title="Marcador ponta média"
+                >
+                  <Pen className="w-3.5 h-3.5" />
+                  <span>Marcador</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawSubTool('highlighter')}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium transition-colors ${
+                    drawSubTool === 'highlighter'
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                  title="Marca-texto livre (não cobre o texto — segure Shift para linha reta)"
+                >
+                  <Highlighter className="w-3.5 h-3.5" />
+                  <span>Marca-texto</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawSubTool('eraser')}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium transition-colors ${
+                    drawSubTool === 'eraser'
+                      ? 'bg-red-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                  title="Borracha (parcial ou por traço)"
+                >
+                  <Eraser className="w-3.5 h-3.5" />
+                  <span>Borracha</span>
+                </button>
+              </div>
+
+              {drawSubTool === 'eraser' ? (
+                <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => setEraserMode('partial')}
+                    className={`px-2 py-0.5 rounded font-medium ${
+                      eraserMode === 'partial'
+                        ? 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-300 dark:border-red-800'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Parcial
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEraserMode('stroke')}
+                    className={`px-2 py-0.5 rounded font-medium ${
+                      eraserMode === 'stroke'
+                        ? 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-300 dark:border-red-800'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Traço inteiro
+                  </button>
+                  <input
+                    type="range"
+                    min={8}
+                    max={48}
+                    step={2}
+                    value={eraserSize}
+                    onChange={(e) => setEraserSize(Number(e.target.value))}
+                    className="w-16 accent-red-600"
+                    title={`Tamanho da borracha: ${eraserSize}px`}
+                  />
+                </div>
+              ) : (
+                <>
+                  {/* Color swatches + picker */}
+                  <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                    {PDF_DRAW_INK_SWATCHES.map((sw) => (
+                      <button
+                        key={sw.color}
+                        type="button"
+                        onClick={() => setActiveDrawColor(sw.color)}
+                        style={{ backgroundColor: sw.color }}
+                        className={`w-4 h-4 rounded-full border border-black/15 transition-transform ${
+                          activeDrawColor.toLowerCase() === sw.color
+                            ? 'ring-2 ring-offset-1 ring-blue-600 dark:ring-blue-400 scale-110'
+                            : 'hover:scale-105'
+                        }`}
+                        title={sw.label}
+                        aria-label={`Cor ${sw.label}`}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      value={activeDrawColor}
+                      onChange={(e) => setActiveDrawColor(e.target.value)}
+                      className="w-5 h-5 rounded border border-slate-300 dark:border-slate-700 cursor-pointer"
+                      title="Cor personalizada"
+                    />
+                  </div>
+
+                  {/* Stroke thickness presets + fine slider */}
+                  <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                    {(drawSubTool === 'highlighter'
+                      ? [10, 15, 22, 30]
+                      : drawSubTool === 'marker'
+                        ? [3, 5, 8, 12]
+                        : [1.4, 2.2, 3.6, 5.5]
+                    ).map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setActiveDrawSize(preset)}
+                        className={`w-6 h-6 rounded-md flex items-center justify-center transition-colors ${
+                          Math.abs(activeDrawSize - preset) < 0.25
+                            ? 'bg-blue-100 dark:bg-blue-950/70 ring-1 ring-blue-500'
+                            : 'hover:bg-slate-100 dark:hover:bg-slate-700'
+                        }`}
+                        title={`Espessura ${preset}pt`}
+                      >
+                        <span
+                          style={{
+                            width: `${Math.max(3, Math.min(16, preset * (drawSubTool === 'highlighter' ? 0.5 : 1.4)))}px`,
+                            height: `${Math.max(3, Math.min(16, preset * (drawSubTool === 'highlighter' ? 0.5 : 1.4)))}px`,
+                            backgroundColor: activeDrawColor,
+                          }}
+                          className="rounded-full block"
+                        />
+                      </button>
+                    ))}
+                    <input
+                      type="range"
+                      min={drawSubTool === 'highlighter' ? 6 : 1}
+                      max={drawSubTool === 'highlighter' ? 36 : 16}
+                      step={drawSubTool === 'highlighter' ? 1 : 0.4}
+                      value={activeDrawSize}
+                      onChange={(e) => setActiveDrawSize(Number(e.target.value))}
+                      className="w-16 accent-blue-600"
+                      title={`Espessura: ${activeDrawSize}pt`}
+                    />
+                  </div>
+
+                  {/* Stabilizer level */}
+                  <div className="inline-flex items-center p-0.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                    <span className="px-1.5 text-[11px] text-slate-400">Estab.:</span>
+                    {PDF_STABILIZER_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setStabilizer(opt.value)}
+                        className={`px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                          stabilizer === opt.value
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPalmRejection((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border font-medium transition-colors ${
+                  palmRejection
+                    ? 'border-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+                title="Rejeição de palma: dedo move a página e apenas a caneta/mouse escreve"
+              >
+                <Hand className="w-3 h-3" />
+                <span className="hidden xl:inline">
+                  {palmRejection ? 'Só Caneta (Palma Off)' : 'Toque + Caneta'}
+                </span>
+              </button>
+
+              {activePage && activePage.strokes.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={undoLastStroke}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                    title="Desfazer último traço nesta página"
+                  >
+                    <Undo2 className="w-3 h-3" />
+                    <span className="hidden md:inline">Desfazer traço</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearPageStrokes}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                    title="Limpar desenhos desta página"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span className="hidden md:inline">Limpar pág.</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
 
         {optimizeBanner && (
           <div className="flex items-center justify-between gap-2 px-4 py-1.5 bg-emerald-50 dark:bg-emerald-950/50 border-b border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-200 shrink-0">
@@ -3923,12 +5078,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   onWheel={(e) => {
                     if (e.ctrlKey || e.metaKey) {
                       e.preventDefault();
-                      setZoom((z) =>
-                        Math.max(
-                          0.45,
-                          Math.min(2.5, +(z + (e.deltaY < 0 ? 0.1 : -0.1)).toFixed(2))
-                        )
-                      );
+                      applyManualZoom((z) => z + (e.deltaY < 0 ? 0.1 : -0.1));
                     }
                   }}
                   className={`flex-1 overflow-auto px-6 pt-6 pb-20 ${
@@ -3951,8 +5101,14 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                         isActive
                         selectedAnnId={selectedAnnId}
                         editingAnnId={editingAnnId}
-                        drawColor={drawColor}
-                        strokeWidth={strokeWidth}
+                        highlightColor={highlightColor}
+                        drawSubTool={drawSubTool}
+                        drawColor={activeDrawColor}
+                        strokeWidth={activeDrawSize}
+                        eraserSize={eraserSize}
+                        eraserMode={eraserMode}
+                        stabilizer={stabilizer}
+                        palmRejection={palmRejection}
                         defaultPoints={basePagePoints}
                         registerNode={registerPageNode}
                         onActivatePage={setActivePageIdx}
@@ -3961,8 +5117,11 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                         onFinishInlineEdit={handleFinishInlineEdit}
                         onUpdateTextAnnotation={handleUpdateTextAnnotation}
                         onAddAnnotationAtClick={handleAddAnnotationAtClick}
+                        onAddHighlightRect={handleAddHighlightRect}
                         onStartDragAnnotation={handleStartDragAnnotation}
                         onCommitStroke={handleCommitStroke}
+                        onReplacePageStrokes={handleReplacePageStrokes}
+                        onStartTouchPan={handleStartTouchPan}
                         onTextSelectionFinished={handleTextSelectionFinished}
                         onReportBaseSize={setBasePagePoints}
                       />
@@ -3990,8 +5149,14 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                           isActive={idx === activePageIdx}
                           selectedAnnId={selectedAnnId}
                           editingAnnId={editingAnnId}
-                          drawColor={drawColor}
-                          strokeWidth={strokeWidth}
+                          highlightColor={highlightColor}
+                          drawSubTool={drawSubTool}
+                          drawColor={activeDrawColor}
+                          strokeWidth={activeDrawSize}
+                          eraserSize={eraserSize}
+                          eraserMode={eraserMode}
+                          stabilizer={stabilizer}
+                          palmRejection={palmRejection}
                           defaultPoints={basePagePoints}
                           registerNode={registerPageNode}
                           onActivatePage={setActivePageIdx}
@@ -4000,12 +5165,13 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                           onFinishInlineEdit={handleFinishInlineEdit}
                           onUpdateTextAnnotation={handleUpdateTextAnnotation}
                           onAddAnnotationAtClick={handleAddAnnotationAtClick}
+                          onAddHighlightRect={handleAddHighlightRect}
                           onStartDragAnnotation={handleStartDragAnnotation}
                           onCommitStroke={handleCommitStroke}
+                          onReplacePageStrokes={handleReplacePageStrokes}
+                          onStartTouchPan={handleStartTouchPan}
                           onTextSelectionFinished={handleTextSelectionFinished}
-                          onReportBaseSize={
-                            idx === activePageIdx ? setBasePagePoints : undefined
-                          }
+                          onReportBaseSize={setBasePagePoints}
                         />
                       ))}
                     </div>
@@ -4115,9 +5281,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
-                        onClick={() =>
-                          setZoom((z) => Math.max(0.45, +(z - 0.15).toFixed(2)))
-                        }
+                        onClick={() => applyManualZoom((z) => z - 0.15)}
                         className="p-1 rounded-md hover:bg-slate-700/80"
                         title="Reduzir zoom"
                       >
@@ -4125,7 +5289,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                       </button>
                       <select
                         value={
-                          ZOOM_PRESETS.includes(zoom)
+                          ZOOM_PRESETS.includes(zoom) && fitMode === 'none'
                             ? String(zoom)
                             : 'custom'
                         }
@@ -4135,13 +5299,13 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                           else if (v === 'fit-p') fitToPage();
                           else {
                             const num = Number(v);
-                            if (Number.isFinite(num)) setZoom(num);
+                            if (Number.isFinite(num)) applyManualZoom(num);
                           }
                         }}
                         aria-label="Nível de zoom"
                         className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-100 font-mono text-[11px] tabular-nums"
                       >
-                        {!ZOOM_PRESETS.includes(zoom) && (
+                        {(!ZOOM_PRESETS.includes(zoom) || fitMode !== 'none') && (
                           <option value="custom">{Math.round(zoom * 100)}%</option>
                         )}
                         {ZOOM_PRESETS.map((z) => (
@@ -4154,9 +5318,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                       </select>
                       <button
                         type="button"
-                        onClick={() =>
-                          setZoom((z) => Math.min(2.5, +(z + 0.15).toFixed(2)))
-                        }
+                        onClick={() => applyManualZoom((z) => z + 0.15)}
                         className="p-1 rounded-md hover:bg-slate-700/80"
                         title="Aumentar zoom"
                       >
@@ -4165,7 +5327,11 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                       <button
                         type="button"
                         onClick={fitToWidth}
-                        className="p-1 rounded-md hover:bg-slate-700/80"
+                        className={`p-1 rounded-md transition-colors ${
+                          fitMode === 'width'
+                            ? 'bg-blue-600 text-white'
+                            : 'hover:bg-slate-700/80'
+                        }`}
                         title="Ajustar à largura"
                       >
                         <Maximize2 className="w-3.5 h-3.5" />

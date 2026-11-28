@@ -13,6 +13,7 @@ import {
   LayoutDashboard,
   LayoutGrid,
   Moon,
+  Palette,
   PanelRight,
   PenTool,
   PieChart,
@@ -71,6 +72,7 @@ interface CommandPaletteModalProps {
   pinnedFolders?: PinnedFolderShortcut[];
   onNavigatePath?: (path: string) => void;
   onToggleTheme: () => void;
+  onSelectTheme?: (mode: ThemeMode) => void;
   onToggleViewMode: () => void;
   onToggleDetails: () => void;
 }
@@ -102,6 +104,7 @@ export function CommandPaletteModal({
   pinnedFolders = [],
   onNavigatePath,
   onToggleTheme,
+  onSelectTheme,
   onToggleViewMode,
   onToggleDetails,
 }: CommandPaletteModalProps) {
@@ -138,17 +141,39 @@ export function CommandPaletteModal({
         id: 'act-theme',
         group: 'Ações rápidas',
         label:
-          theme === 'dark'
-            ? 'Alternar para tema claro'
-            : 'Alternar para tema escuro',
+          theme === 'light'
+            ? 'Alternar para tema escuro'
+            : theme === 'dark'
+              ? 'Alternar para tema Preto e Azul'
+              : 'Alternar para tema claro',
+        subtitle:
+          theme === 'black-blue'
+            ? 'Atual: Preto e Azul'
+            : theme === 'dark'
+              ? 'Atual: Escuro'
+              : 'Atual: Claro',
         icon:
-          theme === 'dark' ? (
+          theme === 'black-blue' ? (
             <Sun className="w-4 h-4 text-amber-500" />
+          ) : theme === 'dark' ? (
+            <Palette className="w-4 h-4 text-blue-400" />
           ) : (
             <Moon className="w-4 h-4 text-slate-500" />
           ),
         onRun: onToggleTheme,
       },
+      ...(onSelectTheme && theme !== 'black-blue'
+        ? [
+            {
+              id: 'act-theme-black-blue',
+              group: 'Ações rápidas' as const,
+              label: 'Ativar tema Preto e Azul',
+              subtitle: 'Preto OLED com destaques em azul elétrico',
+              icon: <Palette className="w-4 h-4 text-blue-500" />,
+              onRun: () => onSelectTheme('black-blue'),
+            },
+          ]
+        : []),
       {
         id: 'act-view',
         group: 'Ações rápidas',
@@ -404,6 +429,7 @@ export function CommandPaletteModal({
     onOpenPdfDossier,
     onOpenStorageAnalyzer,
     onOpenWhiteboard,
+    onSelectTheme,
     onSelectWorkspace,
     onToggleDetails,
     onToggleTheme,
