@@ -1023,206 +1023,468 @@ async function downloadYouTubeViaBrowserFallback(params: {
     score: number;
   }
 
-  for (const ep of endpoints) {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    try {
-      const metaRes = await fetch(ep.apiUrl, {
-        mode: 'cors',
-        credentials: 'omit',
-        cache: 'no-store',
-        signal,
-      });
-      if (!metaRes.ok) continue;
-      const data = (await metaRes.json()) as Record<string, unknown>;
-      if (data.error) continue;
+  interface BrowserMirrorPlan {
+    kind: 'piped' | 'invidious';
+    title: string;
+    author: string;
+    candidates: BrowserCandidate[];
+  }
 
-      let title = customFileName?.trim() || '';
-      let author = 'YouTube';
-      const candidates: BrowserCandidate[] = [];
+  const isValidDirectUrl = (u: string, mime: string) => {
+    const lu = u.toLowerCase();
+    const lm = mime.toLowerCase();
+    if (!lu.startsWith('https://')) return false;
+    if (lu.includes('odycdn.com')) return false;
+    if (lu.includes('.m3u8') || lm.includes('mpegurl')) return false;
+    return true;
+  };
 
-      const isValidDirectUrl = (u: string, mime: string) => {
-        const lu = u.toLowerCase();
-        const lm = mime.toLowerCase();
-        if (!lu.startsWith('https://')) return false;
-        if (lu.includes('odycdn.com')) return false;
-        if (lu.includes('.m3u8') || lm.includes('mpegurl')) return false;
-        return true;
-      };
+  const settledPlans = await Promise.allSettled(
+    endpoints.map(async (ep): Promise<BrowserMirrorPlan> => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
+      const onParentAbort = () => controller.abort();
+      signal?.addEventListener('abort', onParentAbort, { once: true });
+      try {
+        const metaRes = await fetch(ep.apiUrl, {
+          mode: 'cors',
+          credentials: 'omit',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!metaRes.ok) throw new Error(`HTTP ${metaRes.status}`);
+        const data = (await metaRes.json()) as Record<string, unknown>;
+        if (data.error) throw new Error(String(data.error));
 
-      if (ep.kind === 'piped') {
-        if (!title && typeof data.title === 'string') title = data.title.trim();
-        if (typeof data.uploader === 'string' && data.uploader.trim()) {
-          author = data.uploader.trim();
-        }
-        const audioStreams = Array.isArray(data.audioStreams)
-          ? (data.audioStreams as Record<string, unknown>[])
-          : [];
-        const videoStreams = Array.isArray(data.videoStreams)
-          ? (data.videoStreams as Record<string, unknown>[])
-          : [];
+        let title = customFileName?.trim() || '';
+        let author = 'YouTube';
+        const candidates: BrowserCandidate[] = [];
 
-        if (format === 'mp3') {
-          for (const s of audioStreams) {
-            const streamUrl = typeof s.url === 'string' ? s.url : '';
-            const mime = typeof s.mimeType === 'string' ? s.mimeType : 'audio/mp4';
-            if (!isValidDirectUrl(streamUrl, mime)) continue;
-            const br = Number(s.bitrate || 0);
-            candidates.push({
-              url: streamUrl,
-              mimeType: mime.split(';')[0] || 'audio/mp4',
-              score: 2000 + (/mp4|m4a/i.test(mime) ? 1000 : 0) + Math.min(900, Math.round(br / 1000)),
-            });
+        if (ep.kind === 'piped') {
+          if (!title && typeof data.title === 'string') title = data.title.trim();
+          if (typeof data.uploader === 'string' && data.uploader.trim()) {
+            author = data.uploader.trim();
           }
-          for (const s of videoStreams) {
-            if (s.videoOnly === true) continue;
-            const streamUrl = typeof s.url === 'string' ? s.url : '';
-            const mime = typeof s.mimeType === 'string' ? s.mimeType : 'video/mp4';
-            if (!isValidDirectUrl(streamUrl, mime)) continue;
-            candidates.push({
-              url: streamUrl,
-              mimeType: mime.split(';')[0] || 'video/mp4',
-              score: 500 + (/mp4/i.test(mime) ? 100 : 0),
-            });
-          }
-        } else {
-          for (const s of videoStreams) {
-            if (s.videoOnly === true) continue;
-            const streamUrl = typeof s.url === 'string' ? s.url : '';
-            const mime = typeof s.mimeType === 'string' ? s.mimeType : 'video/mp4';
-            if (!isValidDirectUrl(streamUrl, mime)) continue;
-            const h = Number(s.height || 0);
-            candidates.push({
-              url: streamUrl,
-              mimeType: mime.split(';')[0] || 'video/mp4',
-              score: (h <= maxH ? 2000 : 0) + (/mp4/i.test(mime) ? 500 : 0) + Math.min(1080, h),
-            });
-          }
-        }
-      } else {
-        if (!title && typeof data.title === 'string') title = data.title.trim();
-        if (typeof data.author === 'string' && data.author.trim()) author = data.author.trim();
-        const formatStreams = Array.isArray(data.formatStreams)
-          ? (data.formatStreams as Record<string, unknown>[])
-          : [];
-        const adaptiveFormats = Array.isArray(data.adaptiveFormats)
-          ? (data.adaptiveFormats as Record<string, unknown>[])
-          : [];
-        const normUrl = (u: string) => (u.startsWith('/') ? `${ep.origin}${u}` : u);
+          const audioStreams = Array.isArray(data.audioStreams)
+            ? (data.audioStreams as Record<string, unknown>[])
+            : [];
+          const videoStreams = Array.isArray(data.videoStreams)
+            ? (data.videoStreams as Record<string, unknown>[])
+            : [];
 
-        if (format === 'mp3') {
-          for (const s of adaptiveFormats) {
-            const type = typeof s.type === 'string' ? s.type : '';
-            if (!type.startsWith('audio/')) continue;
-            const rawU = typeof s.url === 'string' ? normUrl(s.url) : '';
-            if (!isValidDirectUrl(rawU, type)) continue;
-            const br = Number(s.bitrate || 0);
-            candidates.push({
-              url: rawU,
-              mimeType: type.split(';')[0] || 'audio/mp4',
-              score: 2000 + (/mp4/i.test(type) ? 1000 : 0) + Math.min(900, Math.round(br / 1000)),
-            });
-          }
-          for (const s of formatStreams) {
-            const type = typeof s.type === 'string' ? s.type : 'video/mp4';
-            const rawU = typeof s.url === 'string' ? normUrl(s.url) : '';
-            if (!isValidDirectUrl(rawU, type)) continue;
-            candidates.push({
-              url: rawU,
-              mimeType: type.split(';')[0] || 'video/mp4',
-              score: 600,
-            });
-          }
-        } else {
-          for (const s of formatStreams) {
-            const type = typeof s.type === 'string' ? s.type : 'video/mp4';
-            const rawU = typeof s.url === 'string' ? normUrl(s.url) : '';
-            if (!isValidDirectUrl(rawU, type)) continue;
-            const h = Number.parseInt(typeof s.resolution === 'string' ? s.resolution : '360', 10) || 360;
-            candidates.push({
-              url: rawU,
-              mimeType: type.split(';')[0] || 'video/mp4',
-              score: (h <= maxH ? 2000 : 0) + (/mp4/i.test(type) ? 500 : 0) + h,
-            });
-          }
-        }
-      }
-
-      candidates.sort((a, b) => b.score - a.score);
-      for (const cand of candidates.slice(0, 3)) {
-        try {
-          onProgress?.(
-            `Baixando stream direto via ${ep.kind === 'piped' ? 'Piped' : 'Invidious'} (sem cookies)...`
-          );
-          const streamRes = await fetch(cand.url, {
-            mode: 'cors',
-            credentials: 'omit',
-            cache: 'no-store',
-            signal,
-          });
-          if (!streamRes.ok) continue;
-          const ct = (streamRes.headers.get('content-type') || cand.mimeType).toLowerCase();
-          if (ct.includes('text/html') || ct.includes('application/json')) continue;
-
-          const total = Number(streamRes.headers.get('content-length') || 0);
-          let rawBlob: Blob;
-          if (streamRes.body && total > 0) {
-            const reader = streamRes.body.getReader();
-            const chunks: BlobPart[] = [];
-            let loaded = 0;
-            while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              if (value) {
-                chunks.push(value);
-                loaded += value.byteLength;
-                const pct = Math.min(99, Math.round((loaded / total) * 100));
-                onProgress?.(`Baixando stream sem cookies (${pct}%)...`);
-              }
+          if (format === 'mp3') {
+            for (const s of audioStreams) {
+              const streamUrl = typeof s.url === 'string' ? s.url : '';
+              const mime = typeof s.mimeType === 'string' ? s.mimeType : 'audio/mp4';
+              if (!isValidDirectUrl(streamUrl, mime)) continue;
+              const br = Number(s.bitrate || 0);
+              candidates.push({
+                url: streamUrl,
+                mimeType: mime.split(';')[0] || 'audio/mp4',
+                score: 2000 + (/mp4|m4a/i.test(mime) ? 1000 : 0) + Math.min(900, Math.round(br / 1000)),
+              });
             }
-            rawBlob = new Blob(chunks, { type: ct.split(';')[0] || cand.mimeType });
+            for (const s of videoStreams) {
+              if (s.videoOnly === true) continue;
+              const streamUrl = typeof s.url === 'string' ? s.url : '';
+              const mime = typeof s.mimeType === 'string' ? s.mimeType : 'video/mp4';
+              if (!isValidDirectUrl(streamUrl, mime)) continue;
+              candidates.push({
+                url: streamUrl,
+                mimeType: mime.split(';')[0] || 'video/mp4',
+                score: 500 + (/mp4/i.test(mime) ? 100 : 0),
+              });
+            }
           } else {
-            rawBlob = await streamRes.blob();
+            for (const s of videoStreams) {
+              if (s.videoOnly === true) continue;
+              const streamUrl = typeof s.url === 'string' ? s.url : '';
+              const mime = typeof s.mimeType === 'string' ? s.mimeType : 'video/mp4';
+              if (!isValidDirectUrl(streamUrl, mime)) continue;
+              const h = Number(s.height || 0);
+              candidates.push({
+                url: streamUrl,
+                mimeType: mime.split(';')[0] || 'video/mp4',
+                score: (h <= maxH ? 2000 : 0) + (/mp4/i.test(mime) ? 500 : 0) + Math.min(1080, h),
+              });
+            }
           }
+        } else {
+          if (!title && typeof data.title === 'string') title = data.title.trim();
+          if (typeof data.author === 'string' && data.author.trim()) author = data.author.trim();
+          const formatStreams = Array.isArray(data.formatStreams)
+            ? (data.formatStreams as Record<string, unknown>[])
+            : [];
+          const adaptiveFormats = Array.isArray(data.adaptiveFormats)
+            ? (data.adaptiveFormats as Record<string, unknown>[])
+            : [];
+          const normUrl = (u: string) => (u.startsWith('/') ? `${ep.origin}${u}` : u);
 
-          if (rawBlob.size < 2048) continue;
-
-          const finalBlob =
-            format === 'mp3'
-              ? await encodeRawAudioBlobToMp3Client({
-                  rawBlob,
-                  bitrate,
-                  startTime,
-                  endTime,
-                  signal,
-                  onProgress,
-                })
-              : rawBlob;
-
-          const cleanTitle = (title || `YouTube_${videoId}`)
-            .replace(/[<>:"/\\|?*\x00-\x1F]/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 110) || `YouTube_${videoId}`;
-          const fileName = `${cleanTitle}.${format}`;
-
-          return {
-            blob: finalBlob,
-            fileName,
-            mimeType: format === 'mp3' ? 'audio/mpeg' : ct.split(';')[0] || 'video/mp4',
-            title: title || cleanTitle,
-            author,
-            source: ep.kind === 'piped' ? 'piped-navegador' : 'invidious-navegador',
-          };
-        } catch (streamErr) {
-          if (streamErr instanceof Error && streamErr.name === 'AbortError') throw streamErr;
+          if (format === 'mp3') {
+            for (const s of adaptiveFormats) {
+              const type = typeof s.type === 'string' ? s.type : '';
+              if (!type.startsWith('audio/')) continue;
+              const rawU = typeof s.url === 'string' ? normUrl(s.url) : '';
+              if (!isValidDirectUrl(rawU, type)) continue;
+              const br = Number(s.bitrate || 0);
+              candidates.push({
+                url: rawU,
+                mimeType: type.split(';')[0] || 'audio/mp4',
+                score: 2000 + (/mp4/i.test(type) ? 1000 : 0) + Math.min(900, Math.round(br / 1000)),
+              });
+            }
+            for (const s of formatStreams) {
+              const type = typeof s.type === 'string' ? s.type : 'video/mp4';
+              const rawU = typeof s.url === 'string' ? normUrl(s.url) : '';
+              if (!isValidDirectUrl(rawU, type)) continue;
+              candidates.push({
+                url: rawU,
+                mimeType: type.split(';')[0] || 'video/mp4',
+                score: 600,
+              });
+            }
+          } else {
+            for (const s of formatStreams) {
+              const type = typeof s.type === 'string' ? s.type : 'video/mp4';
+              const rawU = typeof s.url === 'string' ? normUrl(s.url) : '';
+              if (!isValidDirectUrl(rawU, type)) continue;
+              const h = Number.parseInt(typeof s.resolution === 'string' ? s.resolution : '360', 10) || 360;
+              candidates.push({
+                url: rawU,
+                mimeType: type.split(';')[0] || 'video/mp4',
+                score: (h <= maxH ? 2000 : 0) + (/mp4/i.test(type) ? 500 : 0) + h,
+              });
+            }
+          }
         }
+
+        candidates.sort((a, b) => b.score - a.score);
+        if (candidates.length === 0) throw new Error('No candidates');
+        return { kind: ep.kind, title, author, candidates };
+      } finally {
+        clearTimeout(timeoutId);
+        signal?.removeEventListener('abort', onParentAbort);
       }
-    } catch (epErr) {
-      if (epErr instanceof Error && epErr.name === 'AbortError') throw epErr;
+    })
+  );
+
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+
+  for (const settled of settledPlans) {
+    if (settled.status !== 'fulfilled') continue;
+    const plan = settled.value;
+    for (const cand of plan.candidates.slice(0, 3)) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      try {
+        onProgress?.(
+          `Baixando stream direto via ${plan.kind === 'piped' ? 'Piped' : 'Invidious'} (sem cookies)...`
+        );
+        const streamRes = await fetch(cand.url, {
+          mode: 'cors',
+          credentials: 'omit',
+          cache: 'no-store',
+          signal,
+        });
+        if (!streamRes.ok) continue;
+        const ct = (streamRes.headers.get('content-type') || cand.mimeType).toLowerCase();
+        if (ct.includes('text/html') || ct.includes('application/json')) continue;
+
+        const total = Number(streamRes.headers.get('content-length') || 0);
+        let rawBlob: Blob;
+        if (streamRes.body && total > 0) {
+          const reader = streamRes.body.getReader();
+          const chunks: BlobPart[] = [];
+          let loaded = 0;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              loaded += value.byteLength;
+              const pct = Math.min(99, Math.round((loaded / total) * 100));
+              onProgress?.(`Baixando stream sem cookies (${pct}%)...`);
+            }
+          }
+          rawBlob = new Blob(chunks, { type: ct.split(';')[0] || cand.mimeType });
+        } else {
+          rawBlob = await streamRes.blob();
+        }
+
+        if (rawBlob.size < 2048) continue;
+
+        const finalBlob =
+          format === 'mp3'
+            ? await encodeRawAudioBlobToMp3Client({
+                rawBlob,
+                bitrate,
+                startTime,
+                endTime,
+                signal,
+                onProgress,
+              })
+            : rawBlob;
+
+        const cleanTitle = (plan.title || `YouTube_${videoId}`)
+          .replace(/[<>:"/\\|?*\x00-\x1F]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 110) || `YouTube_${videoId}`;
+        const fileName = `${cleanTitle}.${format}`;
+
+        return {
+          blob: finalBlob,
+          fileName,
+          mimeType: format === 'mp3' ? 'audio/mpeg' : ct.split(';')[0] || 'video/mp4',
+          title: plan.title || cleanTitle,
+          author: plan.author,
+          source: plan.kind === 'piped' ? 'piped-navegador' : 'invidious-navegador',
+        };
+      } catch (streamErr) {
+        if (streamErr instanceof Error && streamErr.name === 'AbortError') throw streamErr;
+      }
     }
   }
 
   return null;
+}
+
+async function tryDownloadViaAsyncJob(params: {
+  apiBase: string;
+  baseBody: Record<string, unknown>;
+  format: 'mp3' | 'mp4';
+  customFileName?: string;
+  signal?: AbortSignal;
+  onProgress?: (statusText: string) => void;
+}): Promise<{ kind: 'ok'; result: YouTubeDownloadResult } | { kind: 'unsupported' } | { kind: 'error'; error: YouTubeApiError }> {
+  const { apiBase, baseBody, format, customFileName, signal, onProgress } = params;
+  const jobsEndpoint = `${apiBase}/api/media/youtube-jobs`;
+
+  let createRes: Response;
+  try {
+    createRes = await fetch(jobsEndpoint, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(baseBody),
+      signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') throw err;
+    return { kind: 'unsupported' };
+  }
+
+  if (createRes.status === 404 || createRes.status === 405) {
+    return { kind: 'unsupported' };
+  }
+
+  if (!createRes.ok) {
+    const rawText = await createRes.text().catch(() => '');
+    let payload: Record<string, unknown> = {};
+    try {
+      if (rawText) payload = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      // ignore non-JSON
+    }
+    return {
+      kind: 'error',
+      error: new YouTubeApiError(
+        extractApiErrorMessage(payload) || `Erro HTTP ${createRes.status} ao iniciar conversão.`,
+        {
+          status: createRes.status,
+          errorCode: typeof payload.errorCode === 'string' ? payload.errorCode : undefined,
+        }
+      ),
+    };
+  }
+
+  const created = (await createRes.json().catch(() => ({}))) as {
+    jobId?: string;
+    stage?: string;
+    progressPct?: number;
+  };
+  if (!created.jobId) {
+    return { kind: 'unsupported' };
+  }
+
+  const jobId = created.jobId;
+  const onAbortCleanup = () => {
+    void fetch(`${jobsEndpoint}/${encodeURIComponent(jobId)}`, {
+      method: 'DELETE',
+      keepalive: true,
+    }).catch(() => {});
+  };
+  signal?.addEventListener('abort', onAbortCleanup, { once: true });
+
+  try {
+    onProgress?.(created.stage || 'Tarefa de conversão iniciada no servidor...');
+    const maxPolls = 400;
+    let consecutiveNetErrors = 0;
+
+    for (let poll = 0; poll < maxPolls; poll++) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      await new Promise<void>((resolve, reject) => {
+        const t = setTimeout(resolve, poll === 0 ? 450 : 900);
+        signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(t);
+            reject(new DOMException('Aborted', 'AbortError'));
+          },
+          { once: true }
+        );
+      });
+
+      let statusRes: Response;
+      try {
+        statusRes = await fetch(`${jobsEndpoint}/${encodeURIComponent(jobId)}`, {
+          method: 'GET',
+          cache: 'no-store',
+          signal,
+        });
+        consecutiveNetErrors = 0;
+      } catch (pollErr) {
+        if (pollErr instanceof Error && pollErr.name === 'AbortError') throw pollErr;
+        consecutiveNetErrors += 1;
+        if (consecutiveNetErrors >= 4) {
+          return {
+            kind: 'error',
+            error: new YouTubeApiError('Conexão perdida ao acompanhar a conversão no servidor.', {
+              status: 503,
+              errorCode: 'JOB_POLL_NETWORK',
+            }),
+          };
+        }
+        continue;
+      }
+
+      if (!statusRes.ok) {
+        if (statusRes.status === 404) {
+          return { kind: 'unsupported' };
+        }
+        return {
+          kind: 'error',
+          error: new YouTubeApiError(`Erro HTTP ${statusRes.status} ao consultar progresso da conversão.`, {
+            status: statusRes.status,
+            errorCode: 'JOB_POLL_HTTP',
+          }),
+        };
+      }
+
+      const job = (await statusRes.json()) as {
+        status?: 'queued' | 'processing' | 'completed' | 'error';
+        progressPct?: number;
+        stage?: string;
+        title?: string;
+        author?: string;
+        fileName?: string;
+        mimeType?: string;
+        size?: number;
+        source?: string;
+        error?: string;
+        errorCode?: string;
+        httpStatus?: number;
+        diagnostics?: string[];
+      };
+
+      if (job.stage) {
+        const pctSuffix =
+          typeof job.progressPct === 'number' && job.progressPct > 0 && job.progressPct < 100
+            ? ` (${job.progressPct}%)`
+            : '';
+        onProgress?.(`${job.stage}${pctSuffix}`);
+      }
+
+      if (job.status === 'error') {
+        return {
+          kind: 'error',
+          error: new YouTubeApiError(
+            job.error || 'Falha ao extrair ou converter vídeo do YouTube no servidor.',
+            {
+              status: job.httpStatus || 502,
+              errorCode: job.errorCode || 'JOB_FAILED',
+              diagnostics: Array.isArray(job.diagnostics) ? job.diagnostics : undefined,
+            }
+          ),
+        };
+      }
+
+      if (job.status === 'completed') {
+        onProgress?.('Transferindo arquivo convertido do servidor...');
+        const fileRes = await fetch(`${jobsEndpoint}/${encodeURIComponent(jobId)}/file`, {
+          method: 'GET',
+          cache: 'no-store',
+          signal,
+        });
+        if (!fileRes.ok) {
+          return {
+            kind: 'error',
+            error: new YouTubeApiError(`Erro HTTP ${fileRes.status} ao baixar arquivo convertido.`, {
+              status: fileRes.status,
+              errorCode: 'JOB_FILE_HTTP',
+            }),
+          };
+        }
+
+        const totalBytes = Number(fileRes.headers.get('Content-Length') || job.size || 0);
+        let blob: Blob;
+        if (fileRes.body && totalBytes > 0) {
+          const reader = fileRes.body.getReader();
+          const chunks: BlobPart[] = [];
+          let loaded = 0;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              loaded += value.byteLength;
+              const pct = Math.min(99, Math.round((loaded / totalBytes) * 100));
+              onProgress?.(`Transferindo arquivo convertido (${pct}%)...`);
+            }
+          }
+          blob = new Blob(chunks, {
+            type:
+              fileRes.headers.get('Content-Type') ||
+              job.mimeType ||
+              (format === 'mp3' ? 'audio/mpeg' : 'video/mp4'),
+          });
+        } else {
+          blob = await fileRes.blob();
+        }
+
+        const fallbackName = `${customFileName || job.title || 'YouTube_Audio'}.${format}`;
+        const fileName =
+          job.fileName ||
+          parseFilenameFromDisposition(fileRes.headers.get('Content-Disposition'), fallbackName);
+        const titleHeader = fileRes.headers.get('X-Video-Title');
+        const authorHeader = fileRes.headers.get('X-Video-Author');
+
+        return {
+          kind: 'ok',
+          result: {
+            blob,
+            fileName,
+            mimeType:
+              fileRes.headers.get('Content-Type') ||
+              job.mimeType ||
+              (format === 'mp3' ? 'audio/mpeg' : 'video/mp4'),
+            title: job.title || (titleHeader ? decodeURIComponent(titleHeader) : fileName),
+            author: job.author || (authorHeader ? decodeURIComponent(authorHeader) : 'YouTube'),
+            source: job.source || fileRes.headers.get('X-Download-Source') || 'innertube-direct',
+          },
+        };
+      }
+    }
+
+    return {
+      kind: 'error',
+      error: new YouTubeApiError('Tempo máximo de espera pela conversão excedido.', {
+        status: 504,
+        errorCode: 'JOB_TIMEOUT',
+      }),
+    };
+  } finally {
+    signal?.removeEventListener('abort', onAbortCleanup);
+  }
 }
 
 export async function downloadYouTubeMediaOnServer({
@@ -1254,6 +1516,44 @@ export async function downloadYouTubeMediaOnServer({
     ...(cookie ? { cookie } : {}),
   };
 
+  // Mode 0 (Flvto-style async worker queue): decouples long downloads & FFmpeg from HTTP timeout (never 504)
+  const asyncJobOutcome = await tryDownloadViaAsyncJob({
+    apiBase,
+    baseBody,
+    format,
+    customFileName,
+    signal,
+    onProgress,
+  });
+
+  if (asyncJobOutcome.kind === 'ok') {
+    return asyncJobOutcome.result;
+  }
+
+  if (asyncJobOutcome.kind === 'error') {
+    const jobErr = asyncJobOutcome.error;
+    const canFallbackFromJob =
+      jobErr.errorCode === 'BOT_CHECK' ||
+      jobErr.errorCode === 'JOB_TIMEOUT' ||
+      [408, 429, 500, 502, 503, 504].includes(jobErr.status);
+    if (canFallbackFromJob) {
+      const browserResult = await downloadYouTubeViaBrowserFallback({
+        url,
+        format,
+        bitrate,
+        videoQuality,
+        customFileName,
+        startTime,
+        endTime,
+        signal,
+        onProgress,
+      });
+      if (browserResult) return browserResult;
+    }
+    throw jobErr;
+  }
+
+  // Mode 1: Serverless fast-resolve + chunked transfer (/api/media/youtube-download)
   let res: Response | null = null;
   let networkFailure = false;
   try {
@@ -1301,7 +1601,8 @@ export async function downloadYouTubeMediaOnServer({
       networkFailure ||
       isStaticRoute404 ||
       parsedCode === 'BOT_CHECK' ||
-      (res && [429, 502, 503].includes(res.status));
+      parsedCode === 'STREAM_UNAVAILABLE' ||
+      (res && [408, 429, 500, 502, 503, 504].includes(res.status));
 
     if (canTryBrowserFallback) {
       const browserResult = await downloadYouTubeViaBrowserFallback({
@@ -1338,22 +1639,26 @@ export async function downloadYouTubeMediaOnServer({
       );
     }
 
-    const fallbackMessage = `Erro HTTP ${res.status} ao baixar e converter vídeo do YouTube.`;
+    const fallbackMessage =
+      res.status === 504
+        ? 'O gateway expirou (HTTP 504) ao baixar o vídeo e os mirrors públicos não responderam. Tente novamente ou use o modo servidor Node local.'
+        : `Erro HTTP ${res.status} ao baixar e converter vídeo do YouTube.`;
     throw new YouTubeApiError(parsedMessage || fallbackMessage, {
       status: res.status,
-      errorCode: parsedCode || (res.status === 404 ? 'ROUTE_NOT_FOUND' : undefined),
+      errorCode: parsedCode || (res.status === 504 ? 'GATEWAY_TIMEOUT' : res.status === 404 ? 'ROUTE_NOT_FOUND' : undefined),
       diagnostics: parsedDiagnostics,
     });
   }
 
   const contentType = (res.headers.get('Content-Type') || '').toLowerCase();
 
-  // Mode B: Chunked serverless download (avoids Vercel 4.5 MB single response limit)
+  // Mode B: Chunked serverless download (avoids Vercel 4.5 MB single response & gateway timeout limits)
   if (contentType.includes('application/json')) {
     const meta = (await res.json()) as {
       mode?: string;
       totalBytes?: number;
       chunkSize?: number;
+      chunkToken?: string;
       mimeType?: string;
       fileName?: string;
       title?: string;
@@ -1369,7 +1674,8 @@ export async function downloadYouTubeMediaOnServer({
       for (let idx = 0; idx < totalChunks; idx++) {
         const chunkStart = idx * meta.chunkSize;
         const chunkEnd = Math.min(meta.totalBytes - 1, chunkStart + meta.chunkSize - 1);
-        onProgress?.(`Baixando mídia em partes (${idx + 1}/${totalChunks})...`);
+        const pct = Math.round((idx / totalChunks) * 100);
+        onProgress?.(`Baixando mídia em partes (${idx + 1}/${totalChunks} — ${pct}%)...`);
 
         let chunkBlob: Blob | null = null;
         let lastChunkStatus = 0;
@@ -1379,7 +1685,12 @@ export async function downloadYouTubeMediaOnServer({
               method: 'POST',
               cache: 'no-store',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ ...baseBody, chunkStart, chunkEnd }),
+              body: JSON.stringify({
+                ...baseBody,
+                chunkStart,
+                chunkEnd,
+                ...(meta.chunkToken ? { chunkToken: meta.chunkToken } : {}),
+              }),
               signal,
             });
             lastChunkStatus = chunkRes.status;
@@ -1398,6 +1709,19 @@ export async function downloadYouTubeMediaOnServer({
           }
         }
         if (!chunkBlob) {
+          const browserResult = await downloadYouTubeViaBrowserFallback({
+            url,
+            format,
+            bitrate,
+            videoQuality,
+            customFileName,
+            startTime,
+            endTime,
+            signal,
+            onProgress,
+          });
+          if (browserResult) return browserResult;
+
           throw new YouTubeApiError(
             `Falha ao baixar parte ${idx + 1}/${totalChunks} do stream (HTTP ${lastChunkStatus || 'rede'}).`,
             { status: lastChunkStatus || 502, errorCode: 'CHUNK_FAILED' }
@@ -1428,7 +1752,7 @@ export async function downloadYouTubeMediaOnServer({
         mimeType: format === 'mp3' ? 'audio/mpeg' : meta.mimeType || 'video/mp4',
         title: meta.title || fallbackName,
         author: meta.author || 'YouTube',
-        source: meta.source || 'ytdl-core-serverless',
+        source: meta.source || 'innertube-serverless',
       };
     }
   }

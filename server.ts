@@ -3590,6 +3590,306 @@ async function createApp() {
     return null;
   }
 
+  interface FastInnerTubeFormat {
+    url?: string;
+    mimeType?: string;
+    bitrate?: number;
+    averageBitrate?: number;
+    height?: number;
+    contentLength?: string;
+  }
+
+  interface FastInnerTubeResult {
+    clientId: string;
+    ua: string;
+    title: string;
+    author: string;
+    durationSeconds: number;
+    thumbnailUrl?: string;
+    combinedFormats: FastInnerTubeFormat[];
+    adaptiveFormats: FastInnerTubeFormat[];
+  }
+
+  const FAST_INNERTUBE_CLIENTS = [
+    {
+      id: 'ios',
+      ua: 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+      context: {
+        client: {
+          clientName: 'IOS',
+          clientVersion: '20.10.4',
+          deviceMake: 'Apple',
+          deviceModel: 'iPhone16,2',
+          osName: 'iPhone',
+          osVersion: '18.3.2.22D82',
+          hl: 'pt',
+          gl: 'BR',
+        },
+      },
+    },
+    {
+      id: 'android_vr',
+      ua: 'com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+      context: {
+        client: {
+          clientName: 'ANDROID_VR',
+          clientVersion: '1.61.48',
+          deviceMake: 'Oculus',
+          deviceModel: 'Quest 3',
+          androidSdkVersion: 32,
+          osName: 'Android',
+          osVersion: '12L',
+          hl: 'pt',
+          gl: 'BR',
+        },
+      },
+    },
+    {
+      id: 'tv_embedded',
+      ua: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
+      context: {
+        client: {
+          clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+          clientVersion: '2.0',
+          hl: 'pt',
+          gl: 'BR',
+        },
+        thirdParty: {
+          embedUrl: 'https://www.youtube.com',
+        },
+      },
+    },
+  ] as const;
+
+  function isSafeGoogleVideoUrl(rawUrl: string): boolean {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'https:') return false;
+      const host = parsed.hostname.toLowerCase();
+      return host === 'googlevideo.com' || host.endsWith('.googlevideo.com');
+    } catch {
+      return false;
+    }
+  }
+
+  async function fetchFastInnerTubePlayer(videoId: string): Promise<FastInnerTubeResult | null> {
+    try {
+      return await Promise.any(
+        FAST_INNERTUBE_CLIENTS.map(async (client) => {
+          const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+            method: 'POST',
+            signal: AbortSignal.timeout(3400),
+            headers: {
+              'Content-Type': 'application/json',
+              'User-Agent': client.ua,
+              'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+            },
+            body: JSON.stringify({
+              videoId,
+              context: client.context,
+              contentCheckOk: true,
+              racyCheckOk: true,
+            }),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = (await res.json()) as {
+            playabilityStatus?: { status?: string };
+            videoDetails?: {
+              title?: string;
+              author?: string;
+              lengthSeconds?: string;
+              thumbnail?: { thumbnails?: { url?: string }[] };
+            };
+            streamingData?: {
+              formats?: FastInnerTubeFormat[];
+              adaptiveFormats?: FastInnerTubeFormat[];
+            };
+          };
+          if (data.playabilityStatus?.status && data.playabilityStatus.status !== 'OK') {
+            throw new Error(data.playabilityStatus.status);
+          }
+          const combinedFormats = (data.streamingData?.formats || []).filter(
+            (f) => typeof f.url === 'string' && isSafeGoogleVideoUrl(f.url)
+          );
+          const adaptiveFormats = (data.streamingData?.adaptiveFormats || []).filter(
+            (f) => typeof f.url === 'string' && isSafeGoogleVideoUrl(f.url)
+          );
+          if (combinedFormats.length === 0 && adaptiveFormats.length === 0) {
+            throw new Error('No direct streams');
+          }
+          const thumbs = data.videoDetails?.thumbnail?.thumbnails;
+          const thumbCandidate =
+            Array.isArray(thumbs) && thumbs.length > 0
+              ? thumbs[thumbs.length - 1]?.url
+              : undefined;
+          return {
+            clientId: client.id,
+            ua: client.ua,
+            title: data.videoDetails?.title?.trim() || '',
+            author: data.videoDetails?.author?.trim() || 'YouTube',
+            durationSeconds: Math.max(0, Math.round(Number(data.videoDetails?.lengthSeconds || 0) || 0)),
+            thumbnailUrl:
+              thumbCandidate && thumbCandidate.startsWith('https://') ? thumbCandidate : undefined,
+            combinedFormats,
+            adaptiveFormats,
+          } satisfies FastInnerTubeResult;
+        })
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  async function downloadGoogleVideoStreamToDisk(params: {
+    url: string;
+    ua: string;
+    destPath: string;
+    expectedBytes?: number;
+    onProgress?: (pct: number) => void;
+  }): Promise<number> {
+    const { url, ua, destPath, expectedBytes = 0, onProgress } = params;
+    if (!isSafeGoogleVideoUrl(url)) {
+      throw new Error('URL de stream inválida.');
+    }
+    const resolvedDest = path.resolve(destPath);
+    if (!resolvedDest.startsWith(UPLOAD_TMP_ROOT + path.sep)) {
+      throw new Error('Destino temporário fora do diretório seguro.');
+    }
+    await fs.rm(resolvedDest, { force: true }).catch(() => {});
+
+    let total = Number(expectedBytes || 0);
+    if (!Number.isFinite(total) || total <= 0) {
+      const probeRes = await fetch(url, {
+        method: 'GET',
+        signal: AbortSignal.timeout(8000),
+        headers: { 'User-Agent': ua, Range: 'bytes=0-1023' },
+      });
+      if (!probeRes.ok && probeRes.status !== 206) {
+        throw new Error(`HTTP ${probeRes.status} ao sondar stream direto.`);
+      }
+      const cr = probeRes.headers.get('content-range') || '';
+      const m = /bytes\s+\d+-\d+\/(\d+)/i.exec(cr);
+      if (m) {
+        total = Number(m[1]) || 0;
+      } else if (probeRes.status === 200) {
+        total = Number(probeRes.headers.get('content-length') || 0) || 0;
+      }
+      try {
+        await probeRes.body?.cancel();
+      } catch {
+        // ignore cancel error
+      }
+    }
+
+    const writer = fsSync.createWriteStream(resolvedDest);
+    let received = 0;
+    let lastPct = -1;
+
+    try {
+      if (total > 0) {
+        // Native YouTube DASH ?range=start-end segmented transfer (bypasses ~40 KB/s progressive throttle -> ~20 MB/s)
+        const SEGMENT_BYTES = 1_048_576;
+        const CONCURRENCY = 3;
+        const ranges: Array<{ s: number; e: number }> = [];
+        for (let cursor = 0; cursor < total; cursor += SEGMENT_BYTES) {
+          ranges.push({ s: cursor, e: Math.min(total - 1, cursor + SEGMENT_BYTES - 1) });
+        }
+
+        for (let i = 0; i < ranges.length; i += CONCURRENCY) {
+          const batch = ranges.slice(i, i + CONCURRENCY);
+          const batchBuffers = await Promise.all(
+            batch.map(async ({ s, e }) => {
+              let lastErr: unknown;
+              for (let attempt = 1; attempt <= 3; attempt++) {
+                try {
+                  const segUrl = new URL(url);
+                  segUrl.searchParams.set('range', `${s}-${e}`);
+                  const r = await fetch(segUrl.toString(), {
+                    method: 'GET',
+                    signal: AbortSignal.timeout(25_000),
+                    headers: { 'User-Agent': ua },
+                  });
+                  if (!r.ok && r.status !== 206) {
+                    throw new Error(`HTTP ${r.status} no segmento ${s}-${e}`);
+                  }
+                  const ct = (r.headers.get('content-type') || '').toLowerCase();
+                  if (ct.includes('text/html') || ct.includes('application/json')) {
+                    throw new Error(`Tipo de conteúdo inesperado (${ct}).`);
+                  }
+                  return Buffer.from(await r.arrayBuffer());
+                } catch (segErr) {
+                  lastErr = segErr;
+                  if (attempt < 3) await sleepMs(300 * attempt);
+                }
+              }
+              throw lastErr;
+            })
+          );
+
+          for (const buf of batchBuffers) {
+            if (buf.byteLength > 0) {
+              received += buf.byteLength;
+              if (!writer.write(buf)) {
+                await new Promise<void>((resolve, reject) => {
+                  writer.once('drain', resolve);
+                  writer.once('error', reject);
+                });
+              }
+            }
+          }
+
+          if (onProgress) {
+            const pct = Math.min(99, Math.round((received / total) * 100));
+            if (pct !== lastPct) {
+              lastPct = pct;
+              onProgress(pct);
+            }
+          }
+        }
+      } else {
+        const res = await fetch(url, {
+          method: 'GET',
+          signal: AbortSignal.timeout(180_000),
+          headers: { 'User-Agent': ua },
+        });
+        if (!res.ok || !res.body) {
+          throw new Error(`HTTP ${res.status} ao baixar stream direto.`);
+        }
+        const reader = res.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            received += value.byteLength;
+            if (!writer.write(Buffer.from(value))) {
+              await new Promise<void>((resolve, reject) => {
+                writer.once('drain', resolve);
+                writer.once('error', reject);
+              });
+            }
+          }
+        }
+      }
+
+      await new Promise<void>((resolve, reject) => {
+        writer.on('finish', resolve);
+        writer.on('error', reject);
+        writer.end();
+      });
+    } catch (err) {
+      writer.destroy();
+      await fs.rm(resolvedDest, { force: true }).catch(() => {});
+      throw err;
+    }
+
+    const st = await fs.stat(resolvedDest);
+    if (st.size <= 1024) {
+      await fs.rm(resolvedDest, { force: true }).catch(() => {});
+      throw new Error('Stream direto retornou arquivo vazio.');
+    }
+    return st.size;
+  }
+
   app.post('/api/media/youtube-info', express.json(), async (req, res) => {
     const infoJobId = `info-${crypto.randomBytes(4).toString('hex')}`;
     const diagnostics: string[] = [];
@@ -3787,8 +4087,27 @@ async function createApp() {
         return;
       }
     } else {
-      // Default 'auto': Primary ytdl-core -> Public Invidious/Piped API -> yt-dlp CLI -> ytdl discovery -> oEmbed
-      await runYtdlPrimary();
+      // Default 'auto': Fast Direct InnerTube (~100ms) -> Primary ytdl-core -> Public Invidious/Piped -> yt-dlp CLI -> oEmbed
+      const fastInnerTube = await fetchFastInnerTubePlayer(videoId);
+      if (fastInnerTube && fastInnerTube.title) {
+        foundMetadata = true;
+        ytdlNotFound = false;
+        title = fastInnerTube.title;
+        if (fastInnerTube.author) author = fastInnerTube.author;
+        if (fastInnerTube.durationSeconds > 0) durationSeconds = fastInnerTube.durationSeconds;
+        if (fastInnerTube.thumbnailUrl) thumbnailUrl = fastInnerTube.thumbnailUrl;
+        metadataSource = 'ytdl-core';
+        metadataProvider = `InnerTube ${fastInnerTube.clientId.toUpperCase()} (Direto)`;
+        log(
+          'info',
+          'FastInnerTube',
+          `Metadados extraídos em baixa latência via InnerTube (${fastInnerTube.clientId}, ${durationSeconds}s).`
+        );
+      }
+
+      if (!foundMetadata) {
+        await runYtdlPrimary();
+      }
 
       if (!foundMetadata) {
         // Bypass YouTube internal bot protection / false 404 via Invidious / Piped / Noembed public API first
@@ -3952,165 +4271,338 @@ async function createApp() {
     }
   });
 
-  app.post(
-    '/api/media/youtube-download',
-    heavyApiLimiter,
-    express.json(),
-    async (req, res) => {
-      const jobId = crypto.randomBytes(6).toString('hex');
-      const diagnostics: string[] = [];
-      const log = createYtDiagLogger(jobId, diagnostics);
-      const uaAudit = resolveYouTubeUserAgent(req);
-      log(
-        uaAudit.isValidBrowser ? 'info' : 'warn',
-        'UserAgent',
-        `${uaAudit.reason} (recebido: ${uaAudit.incoming})`
-      );
+  interface YouTubePipelineParams {
+    jobId: string;
+    videoId: string;
+    format: 'mp3' | 'mp4';
+    bitrate: string;
+    maxVideoHeight: number;
+    startSec: number;
+    endSec: number;
+    normalizeAudio: boolean;
+    customTitle: string;
+    cookie?: string;
+    uaAudit: ReturnType<typeof resolveYouTubeUserAgent>;
+    onProgress?: (pct: number, stage: string, meta?: { title?: string; author?: string }) => void;
+  }
 
-      const rawUrl = String(req.body?.url || '').trim();
-      const cookie = typeof req.body?.cookie === 'string' ? req.body.cookie.trim() : undefined;
-      const videoId = extractYouTubeVideoId(rawUrl);
-      if (!videoId) {
-        log('warn', 'Validation', `URL do YouTube inválida: "${rawUrl.slice(0, 120)}"`);
-        res.status(400).json({
-          error:
-            'Link do YouTube inválido. Verifique o endereço e tente novamente.',
-          errorCode: 'INVALID_URL',
-          diagnostics,
-        });
-        return;
+  interface YouTubePipelineSuccess {
+    finalOutPath: string;
+    finalFileName: string;
+    asciiFileName: string;
+    mimeType: string;
+    size: number;
+    title: string;
+    author: string;
+    source: 'innertube-direct' | 'ytdl-core' | 'yt-dlp' | 'ytdl-alt' | 'mirror-fallback';
+    diagnostics: string[];
+  }
+
+  class YouTubePipelineError extends Error {
+    httpStatus: number;
+    errorCode: string;
+    diagnostics: string[];
+    constructor(message: string, httpStatus: number, errorCode: string, diagnostics: string[]) {
+      super(message);
+      this.httpStatus = httpStatus;
+      this.errorCode = errorCode;
+      this.diagnostics = diagnostics;
+    }
+  }
+
+  async function runYouTubeDownloadAndConvert(
+    params: YouTubePipelineParams
+  ): Promise<YouTubePipelineSuccess> {
+    const {
+      jobId,
+      videoId,
+      format,
+      bitrate,
+      maxVideoHeight,
+      startSec,
+      endSec,
+      normalizeAudio,
+      customTitle,
+      cookie,
+      uaAudit,
+      onProgress,
+    } = params;
+
+    const diagnostics: string[] = [];
+    const log = createYtDiagLogger(jobId, diagnostics);
+    log(
+      uaAudit.isValidBrowser ? 'info' : 'warn',
+      'UserAgent',
+      `${uaAudit.reason} (recebido: ${uaAudit.incoming})`
+    );
+    log(
+      'info',
+      'Start',
+      `Iniciando download videoId=${videoId}, formato=${format}, bitrate=${bitrate}k, maxHeight=${maxVideoHeight}p, cookie=${cookie ? 'presente' : 'ausente'}`
+    );
+
+    const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+    const { bins } = await detectCapabilities();
+    if (!bins.ffmpeg) {
+      log('error', 'Capabilities', 'Binário FFmpeg não encontrado no servidor.');
+      throw new YouTubePipelineError(
+        'FFmpeg não está disponível no servidor para conversão de mídia.',
+        501,
+        'FFMPEG_MISSING',
+        diagnostics
+      );
+    }
+
+    const rawMediaPath = path.join(UPLOAD_TMP_ROOT, `yt_raw_${jobId}`);
+    const finalOutPath = path.join(UPLOAD_TMP_ROOT, `yt_out_${jobId}.${format}`);
+
+    let youtubeOriginalTitle = '';
+    let resolvedTitle = customTitle || `YouTube_${videoId}`;
+    let resolvedAuthor = 'YouTube';
+    let targetDurationSec = 0;
+    let downloadedRawPath: string | null = null;
+    let downloadedSeparateAudioPath: string | null = null;
+    let usedAudioOnlyForMp4 = false;
+    let downloadSource:
+      | 'innertube-direct'
+      | 'ytdl-core'
+      | 'yt-dlp'
+      | 'ytdl-alt'
+      | 'mirror-fallback' = 'innertube-direct';
+    let lastErrorDetail = '';
+    let lastErrorCode = '';
+    let oembedStatus: number | null = null;
+    let ytdlNotFound = false;
+
+    const pipeYtdlStreamWithRetry = async (
+      initialYtdl: import('@distube/ytdl-core').Ytdl,
+      initialInfo: import('@distube/ytdl-core').VideoInfo,
+      buildOptions: (
+        infoObj: import('@distube/ytdl-core').VideoInfo
+      ) => import('@distube/ytdl-core').DownloadOptions,
+      destPath: string,
+      streamLabel: string,
+      maxStreamAttempts = 3
+    ) => {
+      let currentYtdl = initialYtdl;
+      let currentInfo = initialInfo;
+      let lastStreamErr: unknown = new Error(`Falha no stream ${streamLabel}`);
+
+      for (let attempt = 1; attempt <= maxStreamAttempts; attempt++) {
+        try {
+          await fs.rm(destPath, { force: true }).catch(() => {});
+          const dlOptions = buildOptions(currentInfo);
+          await new Promise<void>((resolve, reject) => {
+            const stream = currentYtdl.download(currentInfo, {
+              ...dlOptions,
+              onRetry: (evt) => {
+                log(
+                  'warn',
+                  `YtdlStream:${streamLabel}`,
+                  `Retry interno do stream #${evt.attempt} (cliente=${evt.client}): ${evt.reason}`
+                );
+              },
+            });
+            const fileOut = fsSync.createWriteStream(destPath);
+            stream.on('error', reject);
+            fileOut.on('error', reject);
+            fileOut.on('finish', () => resolve());
+            stream.pipe(fileOut);
+          });
+          const st = await fs.stat(destPath);
+          if (st.size <= 1024) {
+            throw new Error('Stream de mídia vazio retornado pelo YouTube.');
+          }
+          return;
+        } catch (streamErr) {
+          lastStreamErr = streamErr;
+          await fs.rm(destPath, { force: true }).catch(() => {});
+          const msg = streamErr instanceof Error ? streamErr.message : String(streamErr);
+          log(
+            'warn',
+            `YtdlStream:${streamLabel}`,
+            `Tentativa de stream ${attempt}/${maxStreamAttempts} falhou: ${msg}`
+          );
+
+          if (!isRetryableYtdlError(streamErr) || attempt >= maxStreamAttempts) {
+            break;
+          }
+
+          const backoffMs = Math.min(2500, 500 * Math.pow(2, attempt - 1));
+          await sleepMs(backoffMs);
+
+          const rotatedUa =
+            REAL_BROWSER_USER_AGENTS[attempt % REAL_BROWSER_USER_AGENTS.length];
+          const refreshed = await fetchYtdlInfoWithRetry({
+            canonicalUrl,
+            cookie,
+            primaryUserAgent: rotatedUa,
+            maxAttempts: 2,
+            log,
+          });
+          currentYtdl = refreshed.bundle.ytdl;
+          currentInfo = refreshed.info;
+        }
       }
 
-      const format = String(req.body?.format || 'mp3').toLowerCase() === 'mp4' ? 'mp4' : 'mp3';
-      const bitrateRaw = String(req.body?.bitrate || '192');
-      const bitrate = ['128', '192', '320'].includes(bitrateRaw) ? bitrateRaw : '192';
-      const videoQualityRaw = Number(req.body?.videoQuality || 720);
-      const maxVideoHeight = [360, 480, 720, 1080].includes(videoQualityRaw)
-        ? videoQualityRaw
-        : 720;
-      const startSec = Math.max(0, Number.parseFloat(String(req.body?.startTime || '0')) || 0);
-      const endSec = Math.max(0, Number.parseFloat(String(req.body?.endTime || '0')) || 0);
-      const normalizeAudio = Boolean(req.body?.normalizeAudio);
-      const customTitle = String(req.body?.customFileName || '').trim();
+      throw lastStreamErr;
+    };
 
-      log(
-        'info',
-        'Start',
-        `Iniciando download videoId=${videoId}, formato=${format}, bitrate=${bitrate}k, maxHeight=${maxVideoHeight}p, cookie=${cookie ? 'presente' : 'ausente'}`
-      );
+    try {
+      // Strategy 0 (Fastest ~100ms resolve + ~20 MB/s DASH range download): Direct InnerTube
+      onProgress?.(6, 'Consultando streams diretos do YouTube (InnerTube)...');
+      try {
+        const direct = await fetchFastInnerTubePlayer(videoId);
+        if (direct) {
+          if (direct.title) {
+            youtubeOriginalTitle = direct.title;
+            if (!customTitle) resolvedTitle = direct.title;
+          }
+          if (direct.author) resolvedAuthor = direct.author;
+          if (direct.durationSeconds > 0) targetDurationSec = direct.durationSeconds;
+          onProgress?.(12, `Stream localizado via InnerTube (${direct.clientId.toUpperCase()})...`, {
+            title: resolvedTitle,
+            author: resolvedAuthor,
+          });
 
-      const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
-      const { bins } = await detectCapabilities();
-      if (!bins.ffmpeg) {
-        log('error', 'Capabilities', 'Binário FFmpeg não encontrado no servidor.');
-        res.status(501).json({
-          error: 'FFmpeg não está disponível no servidor para conversão de mídia.',
-          errorCode: 'FFMPEG_MISSING',
-          diagnostics,
-        });
-        return;
-      }
+          const directPath = `${rawMediaPath}_it.media`;
+          if (format === 'mp3') {
+            const bestAudio =
+              direct.adaptiveFormats
+                .filter((f) => (f.mimeType || '').startsWith('audio/') && /mp4|m4a/i.test(f.mimeType || ''))
+                .sort((a, b) => Number(b.averageBitrate || b.bitrate || 0) - Number(a.averageBitrate || a.bitrate || 0))[0] ||
+              direct.adaptiveFormats
+                .filter((f) => (f.mimeType || '').startsWith('audio/'))
+                .sort((a, b) => Number(b.averageBitrate || b.bitrate || 0) - Number(a.averageBitrate || a.bitrate || 0))[0] ||
+              direct.combinedFormats[0];
 
-      const rawMediaPath = path.join(UPLOAD_TMP_ROOT, `yt_raw_${jobId}`);
-      const finalOutPath = path.join(UPLOAD_TMP_ROOT, `yt_out_${jobId}.${format}`);
-
-      let youtubeOriginalTitle = '';
-      let resolvedTitle = customTitle || `YouTube_${videoId}`;
-      let resolvedAuthor = 'YouTube';
-      let targetDurationSec = 0;
-      let downloadedRawPath: string | null = null;
-      let downloadedSeparateAudioPath: string | null = null;
-      let usedAudioOnlyForMp4 = false;
-      let downloadSource: 'ytdl-core' | 'yt-dlp' | 'ytdl-alt' | 'mirror-fallback' = 'ytdl-core';
-      let lastErrorDetail = '';
-      let lastErrorCode = '';
-      let oembedStatus: number | null = null;
-      let ytdlNotFound = false;
-
-      // Helper to download a single ytdl-core stream to disk with built-in onRetry + outer retry backoff
-      const pipeYtdlStreamWithRetry = async (
-        initialYtdl: import('@distube/ytdl-core').Ytdl,
-        initialInfo: import('@distube/ytdl-core').VideoInfo,
-        buildOptions: (
-          infoObj: import('@distube/ytdl-core').VideoInfo
-        ) => import('@distube/ytdl-core').DownloadOptions,
-        destPath: string,
-        streamLabel: string,
-        maxStreamAttempts = 3
-      ) => {
-        let currentYtdl = initialYtdl;
-        let currentInfo = initialInfo;
-        let lastStreamErr: unknown = new Error(`Falha no stream ${streamLabel}`);
-
-        for (let attempt = 1; attempt <= maxStreamAttempts; attempt++) {
-          try {
-            await fs.rm(destPath, { force: true }).catch(() => {});
-            const dlOptions = buildOptions(currentInfo);
-            await new Promise<void>((resolve, reject) => {
-              const stream = currentYtdl.download(currentInfo, {
-                ...dlOptions,
-                onRetry: (evt) => {
-                  log(
-                    'warn',
-                    `YtdlStream:${streamLabel}`,
-                    `Retry interno do stream #${evt.attempt} (cliente=${evt.client}): ${evt.reason}`
-                  );
+            if (bestAudio?.url) {
+              const bytes = await downloadGoogleVideoStreamToDisk({
+                url: bestAudio.url,
+                ua: direct.ua,
+                destPath: directPath,
+                expectedBytes: Number(bestAudio.contentLength || 0),
+                onProgress: (pct) => {
+                  const mapped = 15 + Math.round(pct * 0.55);
+                  onProgress?.(mapped, `Baixando faixa de áudio (${pct}%)...`);
                 },
               });
-              const fileOut = fsSync.createWriteStream(destPath);
-              stream.on('error', reject);
-              fileOut.on('error', reject);
-              fileOut.on('finish', () => resolve());
-              stream.pipe(fileOut);
-            });
-            const st = await fs.stat(destPath);
-            if (st.size <= 1024) {
-              throw new Error('Stream de mídia vazio retornado pelo YouTube.');
+              downloadedRawPath = directPath;
+              downloadSource = 'innertube-direct';
+              log(
+                'info',
+                'Strategy0:InnerTube',
+                `Áudio baixado diretamente via InnerTube (${direct.clientId}, ${bytes} bytes).`
+              );
             }
-            return;
-          } catch (streamErr) {
-            lastStreamErr = streamErr;
-            await fs.rm(destPath, { force: true }).catch(() => {});
-            const msg = streamErr instanceof Error ? streamErr.message : String(streamErr);
-            log(
-              'warn',
-              `YtdlStream:${streamLabel}`,
-              `Tentativa de stream ${attempt}/${maxStreamAttempts} falhou: ${msg}`
-            );
+          } else {
+            const bestCombined = direct.combinedFormats
+              .filter((f) => (f.height || 0) <= maxVideoHeight)
+              .sort((a, b) => {
+                const aMp4 = /mp4/i.test(a.mimeType || '') ? 1 : 0;
+                const bMp4 = /mp4/i.test(b.mimeType || '') ? 1 : 0;
+                if (bMp4 !== aMp4) return bMp4 - aMp4;
+                return (b.height || 0) - (a.height || 0);
+              })[0];
 
-            if (!isRetryableYtdlError(streamErr) || attempt >= maxStreamAttempts) {
-              break;
+            const bestAdaptiveVideo = direct.adaptiveFormats
+              .filter((f) => (f.mimeType || '').startsWith('video/') && (f.height || 0) <= maxVideoHeight)
+              .sort((a, b) => {
+                const aAvc = /avc1|h264/i.test(a.mimeType || '') ? 2 : /mp4/i.test(a.mimeType || '') ? 1 : 0;
+                const bAvc = /avc1|h264/i.test(b.mimeType || '') ? 2 : /mp4/i.test(b.mimeType || '') ? 1 : 0;
+                const hDiff = (b.height || 0) - (a.height || 0);
+                if (Math.abs(hDiff) >= 120) return hDiff;
+                if (bAvc !== aAvc) return bAvc - aAvc;
+                return hDiff;
+              })[0];
+
+            const bestAdaptiveAudio = direct.adaptiveFormats
+              .filter((f) => (f.mimeType || '').startsWith('audio/'))
+              .sort((a, b) => {
+                const aMp4 = /mp4|m4a/i.test(a.mimeType || '') ? 1 : 0;
+                const bMp4 = /mp4|m4a/i.test(b.mimeType || '') ? 1 : 0;
+                if (bMp4 !== aMp4) return bMp4 - aMp4;
+                return Number(b.averageBitrate || b.bitrate || 0) - Number(a.averageBitrate || a.bitrate || 0);
+              })[0];
+
+            const preferAdaptive =
+              Boolean(bestAdaptiveVideo?.url && bestAdaptiveAudio?.url) &&
+              (bestAdaptiveVideo.height || 0) > (bestCombined?.height || 0);
+
+            if (!preferAdaptive && bestCombined?.url) {
+              const bytes = await downloadGoogleVideoStreamToDisk({
+                url: bestCombined.url,
+                ua: direct.ua,
+                destPath: directPath,
+                expectedBytes: Number(bestCombined.contentLength || 0),
+                onProgress: (pct) => {
+                  const mapped = 15 + Math.round(pct * 0.55);
+                  onProgress?.(mapped, `Baixando vídeo MP4 (${pct}%)...`);
+                },
+              });
+              downloadedRawPath = directPath;
+              downloadSource = 'innertube-direct';
+              log(
+                'info',
+                'Strategy0:InnerTube',
+                `Vídeo combinado baixado diretamente via InnerTube (${direct.clientId}, ${bytes} bytes).`
+              );
+            } else if (bestAdaptiveVideo?.url && bestAdaptiveAudio?.url) {
+              const audioPath = `${rawMediaPath}_it_audio.media`;
+              let vidPct = 0;
+              let audPct = 0;
+              const emitDualProgress = () => {
+                const avg = Math.round(vidPct * 0.75 + audPct * 0.25);
+                onProgress?.(15 + Math.round(avg * 0.55), `Baixando vídeo + áudio HD (${avg}%)...`);
+              };
+              const [vBytes, aBytes] = await Promise.all([
+                downloadGoogleVideoStreamToDisk({
+                  url: bestAdaptiveVideo.url,
+                  ua: direct.ua,
+                  destPath: directPath,
+                  expectedBytes: Number(bestAdaptiveVideo.contentLength || 0),
+                  onProgress: (pct) => {
+                    vidPct = pct;
+                    emitDualProgress();
+                  },
+                }),
+                downloadGoogleVideoStreamToDisk({
+                  url: bestAdaptiveAudio.url,
+                  ua: direct.ua,
+                  destPath: audioPath,
+                  expectedBytes: Number(bestAdaptiveAudio.contentLength || 0),
+                  onProgress: (pct) => {
+                    audPct = pct;
+                    emitDualProgress();
+                  },
+                }),
+              ]);
+              downloadedRawPath = directPath;
+              downloadedSeparateAudioPath = audioPath;
+              downloadSource = 'innertube-direct';
+              log(
+                'info',
+                'Strategy0:InnerTube',
+                `Streams adaptativos HD baixados via InnerTube (${direct.clientId}, vídeo=${vBytes}B, áudio=${aBytes}B).`
+              );
             }
-
-            const backoffMs = Math.min(2500, 500 * Math.pow(2, attempt - 1));
-            await sleepMs(backoffMs);
-
-            // Re-resolve fresh VideoInfo & stream URLs with rotated User-Agent on retry
-            const rotatedUa =
-              REAL_BROWSER_USER_AGENTS[attempt % REAL_BROWSER_USER_AGENTS.length];
-            const refreshed = await fetchYtdlInfoWithRetry({
-              canonicalUrl,
-              cookie,
-              primaryUserAgent: rotatedUa,
-              maxAttempts: 2,
-              log,
-            });
-            currentYtdl = refreshed.bundle.ytdl;
-            currentInfo = refreshed.info;
           }
         }
+      } catch (itErr) {
+        log('warn', 'Strategy0:InnerTube', `InnerTube direto falhou: ${formatUnknownError(itErr)}`);
+        downloadedRawPath = null;
+        downloadedSeparateAudioPath = null;
+      }
 
-        throw lastStreamErr;
-      };
-
-      try {
-        // Strategy 1 (Primary): @distube/ytdl-core with real browser User-Agent & multi-attempt retry
+      // Strategy 1: @distube/ytdl-core with real browser User-Agent & multi-attempt retry
+      if (!downloadedRawPath) {
+        onProgress?.(18, 'Tentando extração via ytdl-core...');
         try {
           const { bundle, info, attempts } = await fetchYtdlInfoWithRetry({
             canonicalUrl,
             cookie,
             primaryUserAgent: uaAudit.effective,
-            maxAttempts: 3,
+            maxAttempts: 2,
             log,
           });
           const { ytdl, Quality } = bundle;
@@ -4128,6 +4620,10 @@ async function createApp() {
           if (info.videoDetails?.lengthSeconds) {
             targetDurationSec = Number(info.videoDetails.lengthSeconds) || 0;
           }
+          onProgress?.(32, 'Baixando mídia via ytdl-core...', {
+            title: resolvedTitle,
+            author: resolvedAuthor,
+          });
 
           const ytdlPath = `${rawMediaPath}.media`;
           if (format === 'mp3') {
@@ -4278,281 +4774,317 @@ async function createApp() {
           downloadedRawPath = null;
           downloadedSeparateAudioPath = null;
         }
+      }
 
-        // Strategy 1b: Enrich title/duration via Public API (Invidious/Piped), ytdl-core discovery & oEmbed supplement
-        if (!downloadedRawPath && !(oembedStatus === 404 && ytdlNotFound)) {
-          const pubMeta = await fetchPublicApiMetadata({
+      // Strategy 1b: Enrich title/duration via Public API (Invidious/Piped), ytdl-core discovery & oEmbed supplement
+      if (!downloadedRawPath && !(oembedStatus === 404 && ytdlNotFound)) {
+        onProgress?.(36, 'Consultando metadados alternativos (Piped / Invidious / oEmbed)...');
+        const pubMeta = await fetchPublicApiMetadata({
+          videoId,
+          canonicalUrl,
+          userAgent: uaAudit.effective,
+          log,
+        });
+        if (pubMeta.found) {
+          ytdlNotFound = false;
+          if (pubMeta.title) {
+            youtubeOriginalTitle = pubMeta.title;
+            if (!customTitle) resolvedTitle = pubMeta.title;
+          }
+          if (pubMeta.author && resolvedAuthor === 'YouTube') {
+            resolvedAuthor = pubMeta.author;
+          }
+          if (pubMeta.durationSeconds && targetDurationSec === 0) {
+            targetDurationSec = pubMeta.durationSeconds;
+          }
+        }
+
+        if (!youtubeOriginalTitle || targetDurationSec === 0) {
+          const disc = await fetchYtdlDiscoveryMetadata({
             videoId,
             canonicalUrl,
+            cookie,
             userAgent: uaAudit.effective,
             log,
           });
-          if (pubMeta.found) {
+          if (disc.found) {
             ytdlNotFound = false;
-            if (pubMeta.title) {
-              youtubeOriginalTitle = pubMeta.title;
-              if (!customTitle) resolvedTitle = pubMeta.title;
+            if (disc.title && !youtubeOriginalTitle) {
+              youtubeOriginalTitle = disc.title;
+              if (!customTitle) resolvedTitle = disc.title;
             }
-            if (pubMeta.author && resolvedAuthor === 'YouTube') {
-              resolvedAuthor = pubMeta.author;
+            if (disc.author && resolvedAuthor === 'YouTube') {
+              resolvedAuthor = disc.author;
             }
-            if (pubMeta.durationSeconds && targetDurationSec === 0) {
-              targetDurationSec = pubMeta.durationSeconds;
+            if (disc.durationSeconds && targetDurationSec === 0) {
+              targetDurationSec = disc.durationSeconds;
+            }
+          }
+        }
+
+        if (!youtubeOriginalTitle) {
+          try {
+            const oembedRes = await fetch(
+              `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`,
+              {
+                headers: {
+                  'User-Agent': uaAudit.effective,
+                  'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+                },
+              }
+            );
+            oembedStatus = oembedRes.status;
+            if (oembedRes.ok) {
+              const data = (await oembedRes.json()) as {
+                title?: string;
+                author_name?: string;
+              };
+              if (data.title) {
+                youtubeOriginalTitle = data.title;
+                if (!customTitle) resolvedTitle = data.title;
+              }
+              if (data.author_name && resolvedAuthor === 'YouTube') {
+                resolvedAuthor = data.author_name;
+              }
+            }
+          } catch {
+            // ignore oEmbed supplement failure
+          }
+        }
+      }
+
+      // Strategy 2 (Fallback): yt-dlp standalone binary with modern InnerTube client rotation & PO token
+      if (!downloadedRawPath && !(oembedStatus === 404 && ytdlNotFound)) {
+        onProgress?.(44, 'Extraindo stream via yt-dlp...');
+        const ytDlpBin = await ensureYtDlpBinary();
+        if (!ytDlpBin) {
+          log('warn', 'Strategy2:yt-dlp', 'Binário yt-dlp indisponível no servidor.');
+        } else {
+          let cookieFilePath: string | null = null;
+          try {
+            const { poProvider, Client } = await getSharedYtdl(cookie);
+            let poTokenArg = '';
+            if (poProvider) {
+              try {
+                const poToken = await poProvider({
+                  contentBinding: videoId,
+                  client: Client.Mweb,
+                  signal: undefined,
+                });
+                if (poToken) {
+                  poTokenArg = `;po_token=mweb.gvs+${poToken},web.gvs+${poToken}`;
+                }
+              } catch {
+                // proceed without poTokenArg
+              }
+            }
+
+            const parsedCookie = parseAndValidateYouTubeCookie(cookie);
+            const extraCookieArgs: string[] = [];
+            if (parsedCookie.hasAuthTokens && parsedCookie.ytDlpRawCookie) {
+              if (parsedCookie.isNetscape) {
+                cookieFilePath = path.join(UPLOAD_TMP_ROOT, `yt_cookies_${jobId}.txt`);
+                await fs.writeFile(cookieFilePath, parsedCookie.ytDlpRawCookie, 'utf8');
+                extraCookieArgs.push('--cookies', cookieFilePath);
+              } else {
+                const sanitizedCookie = parsedCookie.ytDlpRawCookie
+                  .replace(/[\r\n]+/g, ' ')
+                  .trim();
+                if (sanitizedCookie) {
+                  extraCookieArgs.push('--add-header', `Cookie:${sanitizedCookie}`);
+                }
+              }
+            }
+
+            const outTemplate = `${rawMediaPath}.%(ext)s`;
+            const clientAttempts = [
+              `youtube:player_client=android_vr,ios,tv,mweb,web_embedded${poTokenArg}`,
+              `youtube:player_client=web_music,mweb,tv_embedded${poTokenArg}`,
+            ];
+
+            for (let cIdx = 0; cIdx < clientAttempts.length && !downloadedRawPath; cIdx++) {
+              const baseArgs = [
+                '--js-runtimes',
+                'node',
+                '--user-agent',
+                uaAudit.effective.replace(/[\r\n]+/g, ' ').trim() || DEFAULT_BROWSER_USER_AGENT,
+                '--extractor-args',
+                clientAttempts[cIdx],
+                '--no-playlist',
+                '--no-warnings',
+                '--socket-timeout',
+                '15',
+                '--retries',
+                '2',
+                ...extraCookieArgs,
+              ];
+              const ytArgs =
+                format === 'mp3'
+                  ? [...baseArgs, '-f', 'bestaudio/best', '-o', outTemplate, '--', canonicalUrl]
+                  : [
+                      ...baseArgs,
+                      '-f',
+                      cIdx === 0
+                        ? `bestvideo[height<=${maxVideoHeight}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${maxVideoHeight}]+bestaudio/best[height<=${maxVideoHeight}]/best`
+                        : `best[height<=${maxVideoHeight}]/best`,
+                      '--merge-output-format',
+                      'mp4',
+                      '-o',
+                      outTemplate,
+                      '--',
+                      canonicalUrl,
+                    ];
+
+              const ytDlpRun = await execFileCapture(ytDlpBin, ytArgs, {
+                timeout: 45000,
+                maxBuffer: 10 * 1024 * 1024,
+              });
+
+              if (ytDlpRun.exitCode === 0) {
+                const dirFiles = await fs.readdir(UPLOAD_TMP_ROOT);
+                const match = dirFiles.find(
+                  (f) =>
+                    f.startsWith(`yt_raw_${jobId}.`) &&
+                    !f.endsWith('.media') &&
+                    !f.endsWith('.part') &&
+                    !f.includes('_mirror_')
+                );
+                if (match) {
+                  const candidatePath = path.resolve(UPLOAD_TMP_ROOT, match);
+                  if (candidatePath.startsWith(UPLOAD_TMP_ROOT + path.sep)) {
+                    const st = await fs.stat(candidatePath).catch(() => null);
+                    if (st && st.size > 1024) {
+                      downloadedRawPath = candidatePath;
+                      downloadSource = 'yt-dlp';
+                      log(
+                        'info',
+                        'Strategy2:yt-dlp',
+                        `Download direto concluído via yt-dlp perfil #${cIdx + 1} (${match}, ${st.size} bytes).`
+                      );
+                    }
+                  }
+                }
+              } else {
+                const stderrTail =
+                  ytDlpRun.stderr
+                    .split('\n')
+                    .map((l) => l.trim())
+                    .filter(Boolean)
+                    .slice(-1)[0] || `exit code ${ytDlpRun.exitCode}`;
+                log('warn', 'Strategy2:yt-dlp', `yt-dlp perfil #${cIdx + 1} falhou: ${stderrTail}`);
+                if (!lastErrorDetail) {
+                  lastErrorDetail = stderrTail;
+                }
+                if (/sign in to confirm you.?re not a bot/i.test(stderrTail)) {
+                  lastErrorCode = 'BOT_CHECK';
+                }
+              }
+            }
+          } finally {
+            if (cookieFilePath) {
+              await fs.rm(cookieFilePath, { force: true }).catch(() => {});
             }
           }
 
-          if (!youtubeOriginalTitle || targetDurationSec === 0) {
-            const disc = await fetchYtdlDiscoveryMetadata({
-              videoId,
-              canonicalUrl,
-              cookie,
+          // Strategy 3 (Resilient Audio Mirror Fallback via flat-playlist SoundCloud search with DRM skip)
+          const lookupTitle =
+            youtubeOriginalTitle ||
+            (resolvedTitle && resolvedTitle !== `YouTube_${videoId}` ? resolvedTitle : '');
+          if (!downloadedRawPath && lookupTitle) {
+            onProgress?.(55, 'Buscando espelho alternativo de áudio sem cookies...');
+            const mirrorResult = await downloadMirrorAudioViaYtDlp({
+              ytDlpBin,
+              title: lookupTitle,
+              author: resolvedAuthor,
+              targetDurationSec,
+              rawMediaPath,
+              jobId,
               userAgent: uaAudit.effective,
               log,
             });
-            if (disc.found) {
-              ytdlNotFound = false;
-              if (disc.title && !youtubeOriginalTitle) {
-                youtubeOriginalTitle = disc.title;
-                if (!customTitle) resolvedTitle = disc.title;
-              }
-              if (disc.author && resolvedAuthor === 'YouTube') {
-                resolvedAuthor = disc.author;
-              }
-              if (disc.durationSeconds && targetDurationSec === 0) {
-                targetDurationSec = disc.durationSeconds;
-              }
-            }
-          }
-
-          if (!youtubeOriginalTitle) {
-            try {
-              const oembedRes = await fetch(
-                `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`,
-                {
-                  headers: {
-                    'User-Agent': uaAudit.effective,
-                    'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
-                  },
-                }
-              );
-              oembedStatus = oembedRes.status;
-              if (oembedRes.ok) {
-                const data = (await oembedRes.json()) as {
-                  title?: string;
-                  author_name?: string;
-                };
-                if (data.title) {
-                  youtubeOriginalTitle = data.title;
-                  if (!customTitle) resolvedTitle = data.title;
-                }
-                if (data.author_name && resolvedAuthor === 'YouTube') {
-                  resolvedAuthor = data.author_name;
-                }
-              }
-            } catch {
-              // ignore oEmbed supplement failure
-            }
-          }
-        }
-
-        // Strategy 2 (Fallback): yt-dlp standalone binary with modern InnerTube client rotation & PO token
-        if (!downloadedRawPath && !(oembedStatus === 404 && ytdlNotFound)) {
-          const ytDlpBin = await ensureYtDlpBinary();
-          if (!ytDlpBin) {
-            log('warn', 'Strategy2:yt-dlp', 'Binário yt-dlp indisponível no servidor.');
-          } else {
-            let cookieFilePath: string | null = null;
-            try {
-              const { poProvider, Client } = await getSharedYtdl(cookie);
-              let poTokenArg = '';
-              if (poProvider) {
-                try {
-                  const poToken = await poProvider({
-                    contentBinding: videoId,
-                    client: Client.Mweb,
-                    signal: undefined,
-                  });
-                  if (poToken) {
-                    poTokenArg = `;po_token=mweb.gvs+${poToken},web.gvs+${poToken}`;
-                  }
-                } catch {
-                  // proceed without poTokenArg
-                }
-              }
-
-              const parsedCookie = parseAndValidateYouTubeCookie(cookie);
-              const extraCookieArgs: string[] = [];
-              if (parsedCookie.hasAuthTokens && parsedCookie.ytDlpRawCookie) {
-                if (parsedCookie.isNetscape) {
-                  cookieFilePath = path.join(UPLOAD_TMP_ROOT, `yt_cookies_${jobId}.txt`);
-                  await fs.writeFile(cookieFilePath, parsedCookie.ytDlpRawCookie, 'utf8');
-                  extraCookieArgs.push('--cookies', cookieFilePath);
-                } else {
-                  const sanitizedCookie = parsedCookie.ytDlpRawCookie
-                    .replace(/[\r\n]+/g, ' ')
-                    .trim();
-                  if (sanitizedCookie) {
-                    extraCookieArgs.push('--add-header', `Cookie:${sanitizedCookie}`);
-                  }
-                }
-              }
-
-              const outTemplate = `${rawMediaPath}.%(ext)s`;
-              const clientAttempts = [
-                `youtube:player_client=android_vr,ios,tv,mweb,web_embedded${poTokenArg}`,
-                `youtube:player_client=web_music,mweb,tv_embedded${poTokenArg}`,
-              ];
-
-              for (let cIdx = 0; cIdx < clientAttempts.length && !downloadedRawPath; cIdx++) {
-                const baseArgs = [
-                  '--js-runtimes',
-                  'node',
-                  '--user-agent',
-                  uaAudit.effective.replace(/[\r\n]+/g, ' ').trim() || DEFAULT_BROWSER_USER_AGENT,
-                  '--extractor-args',
-                  clientAttempts[cIdx],
-                  '--no-playlist',
-                  '--no-warnings',
-                  '--socket-timeout',
-                  '15',
-                  '--retries',
-                  '2',
-                  ...extraCookieArgs,
-                ];
-                const ytArgs =
-                  format === 'mp3'
-                    ? [...baseArgs, '-f', 'bestaudio/best', '-o', outTemplate, '--', canonicalUrl]
-                    : [
-                        ...baseArgs,
-                        '-f',
-                        cIdx === 0
-                          ? `bestvideo[height<=${maxVideoHeight}][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=${maxVideoHeight}]+bestaudio/best[height<=${maxVideoHeight}]/best`
-                          : `best[height<=${maxVideoHeight}]/best`,
-                        '--merge-output-format',
-                        'mp4',
-                        '-o',
-                        outTemplate,
-                        '--',
-                        canonicalUrl,
-                      ];
-
-                const ytDlpRun = await execFileCapture(ytDlpBin, ytArgs, {
-                  timeout: 40000,
-                  maxBuffer: 10 * 1024 * 1024,
-                });
-
-                if (ytDlpRun.exitCode === 0) {
-                  const dirFiles = await fs.readdir(UPLOAD_TMP_ROOT);
-                  const match = dirFiles.find(
-                    (f) =>
-                      f.startsWith(`yt_raw_${jobId}.`) &&
-                      !f.endsWith('.media') &&
-                      !f.endsWith('.part') &&
-                      !f.includes('_mirror_')
-                  );
-                  if (match) {
-                    const candidatePath = path.resolve(UPLOAD_TMP_ROOT, match);
-                    if (candidatePath.startsWith(UPLOAD_TMP_ROOT + path.sep)) {
-                      const st = await fs.stat(candidatePath).catch(() => null);
-                      if (st && st.size > 1024) {
-                        downloadedRawPath = candidatePath;
-                        downloadSource = 'yt-dlp';
-                        log(
-                          'info',
-                          'Strategy2:yt-dlp',
-                          `Download direto concluído via yt-dlp perfil #${cIdx + 1} (${match}, ${st.size} bytes).`
-                        );
-                      }
-                    }
-                  }
-                } else {
-                  const stderrTail =
-                    ytDlpRun.stderr
-                      .split('\n')
-                      .map((l) => l.trim())
-                      .filter(Boolean)
-                      .slice(-1)[0] || `exit code ${ytDlpRun.exitCode}`;
-                  log('warn', 'Strategy2:yt-dlp', `yt-dlp perfil #${cIdx + 1} falhou: ${stderrTail}`);
-                  if (!lastErrorDetail) {
-                    lastErrorDetail = stderrTail;
-                  }
-                  if (/sign in to confirm you.?re not a bot/i.test(stderrTail)) {
-                    lastErrorCode = 'BOT_CHECK';
-                  }
-                }
-              }
-            } finally {
-              if (cookieFilePath) {
-                await fs.rm(cookieFilePath, { force: true }).catch(() => {});
-              }
-            }
-
-            // Strategy 3 (Resilient Audio Mirror Fallback via flat-playlist SoundCloud search with DRM skip)
-            const lookupTitle =
-              youtubeOriginalTitle ||
-              (resolvedTitle && resolvedTitle !== `YouTube_${videoId}` ? resolvedTitle : '');
-            if (!downloadedRawPath && lookupTitle) {
-              const mirrorResult = await downloadMirrorAudioViaYtDlp({
-                ytDlpBin,
-                title: lookupTitle,
-                author: resolvedAuthor,
-                targetDurationSec,
-                rawMediaPath,
-                jobId,
-                userAgent: uaAudit.effective,
-                log,
-              });
-              if (mirrorResult) {
-                downloadedRawPath = mirrorResult.filePath;
-                downloadSource = 'mirror-fallback';
-                if (format === 'mp4') {
-                  usedAudioOnlyForMp4 = true;
-                }
+            if (mirrorResult) {
+              downloadedRawPath = mirrorResult.filePath;
+              downloadSource = 'mirror-fallback';
+              if (format === 'mp4') {
+                usedAudioOnlyForMp4 = true;
               }
             }
           }
         }
+      }
 
-        if (!downloadedRawPath) {
-          const classified = classifyYouTubeError({
-            code: lastErrorCode,
-            detail: lastErrorDetail,
-            oembedStatus,
-            confirmedNotFound: oembedStatus === 404 && ytdlNotFound,
-          });
-          log(
-            'error',
-            'Failed',
-            `Todas as estratégias falharam (${classified.errorCode} / HTTP ${classified.httpStatus}): ${classified.friendlyMessage}`
-          );
-          res.status(classified.httpStatus).json({
-            error: classified.friendlyMessage,
-            errorCode: classified.errorCode,
-            diagnostics,
-          });
-          return;
+      if (!downloadedRawPath) {
+        const classified = classifyYouTubeError({
+          code: lastErrorCode,
+          detail: lastErrorDetail,
+          oembedStatus,
+          confirmedNotFound: oembedStatus === 404 && ytdlNotFound,
+        });
+        log(
+          'error',
+          'Failed',
+          `Todas as estratégias falharam (${classified.errorCode} / HTTP ${classified.httpStatus}): ${classified.friendlyMessage}`
+        );
+        throw new YouTubePipelineError(
+          classified.friendlyMessage,
+          classified.httpStatus,
+          classified.errorCode,
+          diagnostics
+        );
+      }
+
+      lastErrorCode = '';
+      lastErrorDetail = '';
+
+      // Convert / Master with FFmpeg into final MP3 or MP4
+      onProgress?.(
+        75,
+        format === 'mp3'
+          ? `Convertendo para MP3 ${bitrate} kbps via FFmpeg...`
+          : 'Processando e finalizando vídeo MP4 via FFmpeg...',
+        { title: resolvedTitle, author: resolvedAuthor }
+      );
+
+      const timeArgs: string[] = [];
+      if (startSec > 0) {
+        timeArgs.push('-ss', startSec.toFixed(3));
+      }
+      if (endSec > startSec + 0.5) {
+        timeArgs.push('-t', (endSec - startSec).toFixed(3));
+      }
+      const safeMetaTitle = resolvedTitle.replace(/[\x00-\x1F\x7F]+/g, ' ').trim();
+      const safeMetaAuthor = resolvedAuthor.replace(/[\x00-\x1F\x7F]+/g, ' ').trim();
+
+      if (format === 'mp3') {
+        const filterArgs: string[] = [];
+        if (normalizeAudio) {
+          filterArgs.push('-af', 'loudnorm=I=-16:TP=-1.5:LRA=11');
         }
-
-        // Clear earlier strategy error state now that media was successfully downloaded
-        lastErrorCode = '';
-        lastErrorDetail = '';
-
-        // Convert / Master with FFmpeg into final MP3 or MP4
-        const timeArgs: string[] = [];
-        if (startSec > 0) {
-          timeArgs.push('-ss', startSec.toFixed(3));
-        }
-        if (endSec > startSec + 0.5) {
-          timeArgs.push('-t', (endSec - startSec).toFixed(3));
-        }
-        const safeMetaTitle = resolvedTitle.replace(/[\x00-\x1F\x7F]+/g, ' ').trim();
-        const safeMetaAuthor = resolvedAuthor.replace(/[\x00-\x1F\x7F]+/g, ' ').trim();
-
-        if (format === 'mp3') {
-          const filterArgs: string[] = [];
-          if (normalizeAudio) {
-            filterArgs.push('-af', 'loudnorm=I=-16:TP=-1.5:LRA=11');
-          }
+        await execFileAsync(
+          bins.ffmpeg,
+          [
+            '-y',
+            ...timeArgs,
+            '-i',
+            downloadedRawPath,
+            '-vn',
+            ...filterArgs,
+            '-c:a',
+            'libmp3lame',
+            '-b:a',
+            `${bitrate}k`,
+            '-ar',
+            '44100',
+            '-metadata',
+            `title=${safeMetaTitle}`,
+            '-metadata',
+            `artist=${safeMetaAuthor}`,
+            finalOutPath,
+          ],
+          { timeout: 240000 }
+        );
+      } else if (downloadedSeparateAudioPath) {
+        try {
           await execFileAsync(
             bins.ffmpeg,
             [
@@ -4560,262 +5092,587 @@ async function createApp() {
               ...timeArgs,
               '-i',
               downloadedRawPath,
-              '-vn',
-              ...filterArgs,
+              ...timeArgs,
+              '-i',
+              downloadedSeparateAudioPath,
+              '-c:v',
+              'copy',
               '-c:a',
-              'libmp3lame',
+              'aac',
               '-b:a',
-              `${bitrate}k`,
-              '-ar',
-              '44100',
-              '-metadata',
-              `title=${safeMetaTitle}`,
-              '-metadata',
-              `artist=${safeMetaAuthor}`,
+              '192k',
+              '-map',
+              '0:v:0',
+              '-map',
+              '1:a:0',
+              '-shortest',
+              '-movflags',
+              '+faststart',
               finalOutPath,
             ],
             { timeout: 180000 }
           );
-        } else if (downloadedSeparateAudioPath) {
-          // Mux adaptive video + adaptive audio into MP4 (fast stream-copy first, libx264 fallback)
-          try {
-            await execFileAsync(
-              bins.ffmpeg,
-              [
-                '-y',
-                ...timeArgs,
-                '-i',
-                downloadedRawPath,
-                ...timeArgs,
-                '-i',
-                downloadedSeparateAudioPath,
-                '-c:v',
-                'copy',
-                '-c:a',
-                'aac',
-                '-b:a',
-                '192k',
-                '-map',
-                '0:v:0',
-                '-map',
-                '1:a:0',
-                '-shortest',
-                '-movflags',
-                '+faststart',
-                finalOutPath,
-              ],
-              { timeout: 120000 }
-            );
-          } catch {
-            await execFileAsync(
-              bins.ffmpeg,
-              [
-                '-y',
-                ...timeArgs,
-                '-i',
-                downloadedRawPath,
-                ...timeArgs,
-                '-i',
-                downloadedSeparateAudioPath,
-                '-c:v',
-                'libx264',
-                '-preset',
-                'veryfast',
-                '-crf',
-                '23',
-                '-pix_fmt',
-                'yuv420p',
-                '-c:a',
-                'aac',
-                '-b:a',
-                '192k',
-                '-map',
-                '0:v:0',
-                '-map',
-                '1:a:0',
-                '-shortest',
-                '-movflags',
-                '+faststart',
-                finalOutPath,
-              ],
-              { timeout: 180000 }
-            );
-          }
-        } else if (usedAudioOnlyForMp4) {
-          // Fallback MP4 generation with YouTube HD thumbnail cover + full audio track
-          const thumbPath = path.join(UPLOAD_TMP_ROOT, `yt_thumb_${jobId}.jpg`);
-          let hasThumb = false;
-          try {
-            const thumbRes = await fetch(`https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`, {
-              headers: { 'User-Agent': uaAudit.effective },
-            });
-            if (thumbRes.ok) {
-              const thumbBuf = Buffer.from(await thumbRes.arrayBuffer());
-              if (thumbBuf.byteLength > 1000) {
-                await fs.writeFile(thumbPath, thumbBuf);
-                hasThumb = true;
-              }
+        } catch {
+          await execFileAsync(
+            bins.ffmpeg,
+            [
+              '-y',
+              ...timeArgs,
+              '-i',
+              downloadedRawPath,
+              ...timeArgs,
+              '-i',
+              downloadedSeparateAudioPath,
+              '-c:v',
+              'libx264',
+              '-preset',
+              'veryfast',
+              '-crf',
+              '23',
+              '-pix_fmt',
+              'yuv420p',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '192k',
+              '-map',
+              '0:v:0',
+              '-map',
+              '1:a:0',
+              '-shortest',
+              '-movflags',
+              '+faststart',
+              finalOutPath,
+            ],
+            { timeout: 240000 }
+          );
+        }
+      } else if (usedAudioOnlyForMp4) {
+        const thumbPath = path.join(UPLOAD_TMP_ROOT, `yt_thumb_${jobId}.jpg`);
+        let hasThumb = false;
+        try {
+          const thumbRes = await fetch(`https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`, {
+            headers: { 'User-Agent': uaAudit.effective },
+          });
+          if (thumbRes.ok) {
+            const thumbBuf = Buffer.from(await thumbRes.arrayBuffer());
+            if (thumbBuf.byteLength > 1000) {
+              await fs.writeFile(thumbPath, thumbBuf);
+              hasThumb = true;
             }
-          } catch {
-            hasThumb = false;
           }
+        } catch {
+          hasThumb = false;
+        }
 
-          if (hasThumb) {
-            await execFileAsync(
-              bins.ffmpeg,
-              [
-                '-y',
-                '-loop',
-                '1',
-                '-i',
-                thumbPath,
-                ...timeArgs,
-                '-i',
-                downloadedRawPath,
-                '-c:v',
-                'libx264',
-                '-tune',
-                'stillimage',
-                '-preset',
-                'ultrafast',
-                '-pix_fmt',
-                'yuv420p',
-                '-vf',
-                'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-                '-c:a',
-                'aac',
-                '-b:a',
-                '192k',
-                '-shortest',
-                '-movflags',
-                '+faststart',
-                finalOutPath,
-              ],
-              { timeout: 180000 }
-            );
-            await fs.rm(thumbPath, { force: true }).catch(() => {});
-          } else {
-            await execFileAsync(
-              bins.ffmpeg,
-              [
-                '-y',
-                '-f',
-                'lavfi',
-                '-i',
-                'color=c=black:s=1280x720:r=15',
-                ...timeArgs,
-                '-i',
-                downloadedRawPath,
-                '-c:v',
-                'libx264',
-                '-preset',
-                'ultrafast',
-                '-pix_fmt',
-                'yuv420p',
-                '-c:a',
-                'aac',
-                '-b:a',
-                '192k',
-                '-shortest',
-                '-movflags',
-                '+faststart',
-                finalOutPath,
-              ],
-              { timeout: 180000 }
-            );
-          }
+        if (hasThumb) {
+          await execFileAsync(
+            bins.ffmpeg,
+            [
+              '-y',
+              '-loop',
+              '1',
+              '-i',
+              thumbPath,
+              ...timeArgs,
+              '-i',
+              downloadedRawPath,
+              '-c:v',
+              'libx264',
+              '-tune',
+              'stillimage',
+              '-preset',
+              'ultrafast',
+              '-pix_fmt',
+              'yuv420p',
+              '-vf',
+              'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '192k',
+              '-shortest',
+              '-movflags',
+              '+faststart',
+              finalOutPath,
+            ],
+            { timeout: 240000 }
+          );
+          await fs.rm(thumbPath, { force: true }).catch(() => {});
         } else {
-          // Combined video+audio: fast remux copy first, fallback to libx264 re-encode
-          try {
-            await execFileAsync(
-              bins.ffmpeg,
-              [
-                '-y',
-                ...timeArgs,
-                '-i',
-                downloadedRawPath,
-                '-c:v',
-                'copy',
-                '-c:a',
-                'aac',
-                '-b:a',
-                '192k',
-                '-movflags',
-                '+faststart',
-                finalOutPath,
-              ],
-              { timeout: 120000 }
-            );
-          } catch {
-            await execFileAsync(
-              bins.ffmpeg,
-              [
-                '-y',
-                ...timeArgs,
-                '-i',
-                downloadedRawPath,
-                '-c:v',
-                'libx264',
-                '-preset',
-                'veryfast',
-                '-crf',
-                '23',
-                '-pix_fmt',
-                'yuv420p',
-                '-c:a',
-                'aac',
-                '-b:a',
-                '192k',
-                '-movflags',
-                '+faststart',
-                finalOutPath,
-              ],
-              { timeout: 180000 }
-            );
+          await execFileAsync(
+            bins.ffmpeg,
+            [
+              '-y',
+              '-f',
+              'lavfi',
+              '-i',
+              'color=c=black:s=1280x720:r=15',
+              ...timeArgs,
+              '-i',
+              downloadedRawPath,
+              '-c:v',
+              'libx264',
+              '-preset',
+              'ultrafast',
+              '-pix_fmt',
+              'yuv420p',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '192k',
+              '-shortest',
+              '-movflags',
+              '+faststart',
+              finalOutPath,
+            ],
+            { timeout: 240000 }
+          );
+        }
+      } else {
+        try {
+          await execFileAsync(
+            bins.ffmpeg,
+            [
+              '-y',
+              ...timeArgs,
+              '-i',
+              downloadedRawPath,
+              '-c:v',
+              'copy',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '192k',
+              '-movflags',
+              '+faststart',
+              finalOutPath,
+            ],
+            { timeout: 180000 }
+          );
+        } catch {
+          await execFileAsync(
+            bins.ffmpeg,
+            [
+              '-y',
+              ...timeArgs,
+              '-i',
+              downloadedRawPath,
+              '-c:v',
+              'libx264',
+              '-preset',
+              'veryfast',
+              '-crf',
+              '23',
+              '-pix_fmt',
+              'yuv420p',
+              '-c:a',
+              'aac',
+              '-b:a',
+              '192k',
+              '-movflags',
+              '+faststart',
+              finalOutPath,
+            ],
+            { timeout: 240000 }
+          );
+        }
+      }
+
+      const outStat = await fs.stat(finalOutPath);
+      if (!outStat.isFile() || outStat.size <= 0) {
+        throw new Error('O arquivo de saída gerado pelo FFmpeg está vazio.');
+      }
+
+      const cleanBase =
+        (customTitle || resolvedTitle)
+          .replace(/\.[^.]+$/, '')
+          .replace(/[<>:"/\\|?*\x00-\x1F]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 110) || `YouTube_${videoId}`;
+      const finalFileName = `${cleanBase}.${format}`;
+      const asciiFileName =
+        finalFileName
+          .normalize('NFKD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^\x20-\x7E]/g, '_')
+          .replace(/["\\;]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim() || `YouTube_${videoId}.${format}`;
+      const mimeType = format === 'mp3' ? 'audio/mpeg' : 'video/mp4';
+
+      log(
+        'info',
+        'Done',
+        `Arquivo "${finalFileName}" pronto (${outStat.size} bytes, fonte=${downloadSource}).`
+      );
+      onProgress?.(100, 'Conversão concluída! Preparando transferência...');
+
+      return {
+        finalOutPath,
+        finalFileName,
+        asciiFileName,
+        mimeType,
+        size: outStat.size,
+        title: youtubeOriginalTitle || resolvedTitle,
+        author: resolvedAuthor,
+        source: downloadSource,
+        diagnostics,
+      };
+    } catch (err) {
+      await fs.rm(finalOutPath, { force: true }).catch(() => {});
+      if (err instanceof YouTubePipelineError) throw err;
+      const msg = formatUnknownError(err, 'Falha desconhecida');
+      const classified = classifyYouTubeError({
+        code: lastErrorCode,
+        detail: msg,
+        oembedStatus,
+        confirmedNotFound: oembedStatus === 404 && ytdlNotFound,
+      });
+      log('error', 'Exception', `${classified.errorCode}: ${msg}`);
+      throw new YouTubePipelineError(
+        classified.friendlyMessage,
+        classified.httpStatus,
+        classified.errorCode,
+        diagnostics
+      );
+    } finally {
+      if (downloadedRawPath) {
+        await fs.rm(downloadedRawPath, { force: true }).catch(() => {});
+      }
+      if (downloadedSeparateAudioPath) {
+        await fs.rm(downloadedSeparateAudioPath, { force: true }).catch(() => {});
+      }
+      try {
+        const dirFiles = await fs.readdir(UPLOAD_TMP_ROOT);
+        for (const f of dirFiles) {
+          if (f.startsWith(`yt_raw_${jobId}`) || f.startsWith(`yt_thumb_${jobId}`)) {
+            await fs.rm(path.join(UPLOAD_TMP_ROOT, f), { force: true }).catch(() => {});
           }
         }
+      } catch {
+        // ignore cleanup error
+      }
+    }
+  }
 
-        const outStat = await fs.stat(finalOutPath);
-        if (!outStat.isFile() || outStat.size <= 0) {
-          throw new Error('O arquivo de saída gerado pelo FFmpeg está vazio.');
+  // Flvto-style asynchronous background conversion job store (prevents HTTP 504 on long videos)
+  interface AsyncYouTubeJob {
+    jobId: string;
+    status: 'queued' | 'processing' | 'completed' | 'error';
+    progressPct: number;
+    stage: string;
+    title: string;
+    author: string;
+    fileName: string;
+    asciiFileName: string;
+    mimeType: string;
+    size: number;
+    source?: string;
+    outputPath?: string;
+    error?: string;
+    errorCode?: string;
+    httpStatus?: number;
+    diagnostics: string[];
+    createdAt: number;
+    updatedAt: number;
+  }
+
+  const youtubeJobs = new Map<string, AsyncYouTubeJob>();
+  const YOUTUBE_JOB_TTL_MS = 15 * 60_000;
+  const MAX_YOUTUBE_JOBS = 25;
+
+  function cleanupExpiredYouTubeJobs(): void {
+    const now = Date.now();
+    for (const [id, job] of youtubeJobs.entries()) {
+      if (now - job.updatedAt > YOUTUBE_JOB_TTL_MS) {
+        if (job.outputPath) {
+          void fs.rm(job.outputPath, { force: true }).catch(() => {});
         }
+        youtubeJobs.delete(id);
+      }
+    }
+    while (youtubeJobs.size > MAX_YOUTUBE_JOBS) {
+      const oldestKey = youtubeJobs.keys().next().value;
+      if (!oldestKey) break;
+      const oldest = youtubeJobs.get(oldestKey);
+      if (oldest?.outputPath) {
+        void fs.rm(oldest.outputPath, { force: true }).catch(() => {});
+      }
+      youtubeJobs.delete(oldestKey);
+    }
+  }
 
-        const cleanBase =
-          (customTitle || resolvedTitle)
-            .replace(/\.[^.]+$/, '')
-            .replace(/[<>:"/\\|?*\x00-\x1F]/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 110) || `YouTube_${videoId}`;
-        const finalFileName = `${cleanBase}.${format}`;
-        const asciiFileName =
-          finalFileName
-            .normalize('NFKD')
-            .replace(/[\u0300-\u036f]/g, '')
-            .replace(/[^\x20-\x7E]/g, '_')
-            .replace(/["\\;]/g, '')
-            .replace(/\s+/g, ' ')
-            .trim() || `YouTube_${videoId}.${format}`;
-        const mimeType = format === 'mp3' ? 'audio/mpeg' : 'video/mp4';
+  app.post('/api/media/youtube-jobs', heavyApiLimiter, express.json(), async (req, res) => {
+    cleanupExpiredYouTubeJobs();
+    const rawUrl = String(req.body?.url || '').trim();
+    const videoId = extractYouTubeVideoId(rawUrl);
+    if (!videoId) {
+      res.status(400).json({
+        error: 'Link do YouTube inválido. Verifique o endereço e tente novamente.',
+        errorCode: 'INVALID_URL',
+      });
+      return;
+    }
 
-        log(
-          'info',
-          'Done',
-          `Arquivo "${finalFileName}" pronto (${outStat.size} bytes, fonte=${downloadSource}).`
-        );
+    const format = String(req.body?.format || 'mp3').toLowerCase() === 'mp4' ? 'mp4' : 'mp3';
+    const bitrateRaw = String(req.body?.bitrate || '192');
+    const bitrate = ['128', '192', '320'].includes(bitrateRaw) ? bitrateRaw : '192';
+    const videoQualityRaw = Number(req.body?.videoQuality || 720);
+    const maxVideoHeight = [360, 480, 720, 1080].includes(videoQualityRaw) ? videoQualityRaw : 720;
+    const startSec = Math.max(0, Number.parseFloat(String(req.body?.startTime || '0')) || 0);
+    const endSec = Math.max(0, Number.parseFloat(String(req.body?.endTime || '0')) || 0);
+    const normalizeAudio = Boolean(req.body?.normalizeAudio);
+    const customTitle = String(req.body?.customFileName || '').trim();
+    const cookie = typeof req.body?.cookie === 'string' ? req.body.cookie.trim() : undefined;
+    const uaAudit = resolveYouTubeUserAgent(req);
 
-        res.setHeader('Content-Type', mimeType);
-        res.setHeader('Content-Length', String(outStat.size));
-        res.setHeader('X-Video-Title', encodeURIComponent(youtubeOriginalTitle || resolvedTitle));
-        res.setHeader('X-Video-Author', encodeURIComponent(resolvedAuthor));
-        res.setHeader('X-Download-Source', downloadSource);
+    const jobId = crypto.randomBytes(12).toString('hex');
+    const now = Date.now();
+    const job: AsyncYouTubeJob = {
+      jobId,
+      status: 'queued',
+      progressPct: 3,
+      stage: 'Na fila de extração e conversão...',
+      title: customTitle || `YouTube_${videoId}`,
+      author: 'YouTube',
+      fileName: `YouTube_${videoId}.${format}`,
+      asciiFileName: `YouTube_${videoId}.${format}`,
+      mimeType: format === 'mp3' ? 'audio/mpeg' : 'video/mp4',
+      size: 0,
+      diagnostics: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    youtubeJobs.set(jobId, job);
+
+    void (async () => {
+      job.status = 'processing';
+      job.updatedAt = Date.now();
+      try {
+        const result = await runYouTubeDownloadAndConvert({
+          jobId,
+          videoId,
+          format,
+          bitrate,
+          maxVideoHeight,
+          startSec,
+          endSec,
+          normalizeAudio,
+          customTitle,
+          cookie,
+          uaAudit,
+          onProgress: (pct, stage, meta) => {
+            if (!youtubeJobs.has(jobId)) return;
+            job.progressPct = Math.max(job.progressPct, Math.min(99, pct));
+            job.stage = stage;
+            if (meta?.title) job.title = meta.title;
+            if (meta?.author) job.author = meta.author;
+            job.updatedAt = Date.now();
+          },
+        });
+        if (!youtubeJobs.has(jobId)) {
+          await fs.rm(result.finalOutPath, { force: true }).catch(() => {});
+          return;
+        }
+        job.status = 'completed';
+        job.progressPct = 100;
+        job.stage = 'Pronto para download!';
+        job.title = result.title;
+        job.author = result.author;
+        job.fileName = result.finalFileName;
+        job.asciiFileName = result.asciiFileName;
+        job.mimeType = result.mimeType;
+        job.size = result.size;
+        job.source = result.source;
+        job.outputPath = result.finalOutPath;
+        job.diagnostics = result.diagnostics;
+        job.updatedAt = Date.now();
+      } catch (err) {
+        if (!youtubeJobs.has(jobId)) return;
+        job.status = 'error';
+        job.updatedAt = Date.now();
+        if (err instanceof YouTubePipelineError) {
+          job.error = err.message;
+          job.errorCode = err.errorCode;
+          job.httpStatus = err.httpStatus;
+          job.diagnostics = err.diagnostics;
+        } else {
+          job.error = formatUnknownError(err, 'Erro interno ao processar vídeo do YouTube.');
+          job.errorCode = 'JOB_FAILED';
+          job.httpStatus = 502;
+        }
+      }
+    })();
+
+    res.status(202).json({
+      jobId: job.jobId,
+      status: job.status,
+      progressPct: job.progressPct,
+      stage: job.stage,
+    });
+  });
+
+  app.get('/api/media/youtube-jobs/:jobId', (req, res) => {
+    cleanupExpiredYouTubeJobs();
+    const jobId = String(req.params.jobId || '').trim();
+    if (!/^[a-f0-9]{16,32}$/.test(jobId)) {
+      res.status(400).json({ error: 'Identificador de tarefa inválido.', errorCode: 'INVALID_JOB_ID' });
+      return;
+    }
+    const job = youtubeJobs.get(jobId);
+    if (!job) {
+      res.status(404).json({ error: 'Tarefa de conversão não encontrada ou expirada.', errorCode: 'JOB_NOT_FOUND' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      jobId: job.jobId,
+      status: job.status,
+      progressPct: job.progressPct,
+      stage: job.stage,
+      title: job.title,
+      author: job.author,
+      fileName: job.fileName,
+      mimeType: job.mimeType,
+      size: job.size,
+      source: job.source,
+      error: job.error,
+      errorCode: job.errorCode,
+      httpStatus: job.httpStatus,
+      diagnostics: job.diagnostics,
+    });
+  });
+
+  app.get('/api/media/youtube-jobs/:jobId/file', async (req, res) => {
+    const jobId = String(req.params.jobId || '').trim();
+    if (!/^[a-f0-9]{16,32}$/.test(jobId)) {
+      res.status(400).json({ error: 'Identificador de tarefa inválido.', errorCode: 'INVALID_JOB_ID' });
+      return;
+    }
+    const job = youtubeJobs.get(jobId);
+    if (!job || job.status !== 'completed' || !job.outputPath) {
+      res.status(404).json({ error: 'Arquivo convertido indisponível ou expirado.', errorCode: 'JOB_FILE_NOT_READY' });
+      return;
+    }
+    const resolvedOut = path.resolve(job.outputPath);
+    if (!resolvedOut.startsWith(UPLOAD_TMP_ROOT + path.sep)) {
+      res.status(403).json({ error: 'Acesso negado ao arquivo temporário.' });
+      return;
+    }
+    try {
+      const st = await fs.stat(resolvedOut);
+      res.setHeader('Content-Type', job.mimeType);
+      res.setHeader('Content-Length', String(st.size));
+      res.setHeader('X-Video-Title', encodeURIComponent(job.title));
+      res.setHeader('X-Video-Author', encodeURIComponent(job.author));
+      res.setHeader('X-Download-Source', job.source || 'innertube-direct');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${job.asciiFileName}"; filename*=UTF-8''${encodeURIComponent(job.fileName)}`
+      );
+      res.setHeader('Cache-Control', 'no-store');
+
+      await new Promise<void>((resolveStream, rejectStream) => {
+        const readStream = fsSync.createReadStream(resolvedOut);
+        readStream.on('error', rejectStream);
+        res.on('error', rejectStream);
+        res.on('close', resolveStream);
+        res.on('finish', resolveStream);
+        readStream.pipe(res);
+      });
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(500).json({
+          error: formatUnknownError(err, 'Falha ao enviar arquivo convertido.'),
+          errorCode: 'STREAM_SEND_ERROR',
+        });
+      }
+    } finally {
+      setTimeout(() => {
+        const current = youtubeJobs.get(jobId);
+        if (current?.outputPath) {
+          void fs.rm(current.outputPath, { force: true }).catch(() => {});
+        }
+        youtubeJobs.delete(jobId);
+      }, 30_000);
+    }
+  });
+
+  app.delete('/api/media/youtube-jobs/:jobId', async (req, res) => {
+    const jobId = String(req.params.jobId || '').trim();
+    if (!/^[a-f0-9]{16,32}$/.test(jobId)) {
+      res.status(400).json({ error: 'Identificador inválido.' });
+      return;
+    }
+    const job = youtubeJobs.get(jobId);
+    if (job?.outputPath) {
+      await fs.rm(job.outputPath, { force: true }).catch(() => {});
+    }
+    youtubeJobs.delete(jobId);
+    res.json({ ok: true });
+  });
+
+  app.post(
+    '/api/media/youtube-download',
+    heavyApiLimiter,
+    express.json(),
+    async (req, res) => {
+      const jobId = crypto.randomBytes(6).toString('hex');
+      const uaAudit = resolveYouTubeUserAgent(req);
+      const rawUrl = String(req.body?.url || '').trim();
+      const cookie = typeof req.body?.cookie === 'string' ? req.body.cookie.trim() : undefined;
+      const videoId = extractYouTubeVideoId(rawUrl);
+      if (!videoId) {
+        res.status(400).json({
+          error: 'Link do YouTube inválido. Verifique o endereço e tente novamente.',
+          errorCode: 'INVALID_URL',
+        });
+        return;
+      }
+
+      const format = String(req.body?.format || 'mp3').toLowerCase() === 'mp4' ? 'mp4' : 'mp3';
+      const bitrateRaw = String(req.body?.bitrate || '192');
+      const bitrate = ['128', '192', '320'].includes(bitrateRaw) ? bitrateRaw : '192';
+      const videoQualityRaw = Number(req.body?.videoQuality || 720);
+      const maxVideoHeight = [360, 480, 720, 1080].includes(videoQualityRaw)
+        ? videoQualityRaw
+        : 720;
+      const startSec = Math.max(0, Number.parseFloat(String(req.body?.startTime || '0')) || 0);
+      const endSec = Math.max(0, Number.parseFloat(String(req.body?.endTime || '0')) || 0);
+      const normalizeAudio = Boolean(req.body?.normalizeAudio);
+      const customTitle = String(req.body?.customFileName || '').trim();
+
+      let outputToClean: string | null = null;
+      try {
+        const result = await runYouTubeDownloadAndConvert({
+          jobId,
+          videoId,
+          format,
+          bitrate,
+          maxVideoHeight,
+          startSec,
+          endSec,
+          normalizeAudio,
+          customTitle,
+          cookie,
+          uaAudit,
+        });
+        outputToClean = result.finalOutPath;
+
+        res.setHeader('Content-Type', result.mimeType);
+        res.setHeader('Content-Length', String(result.size));
+        res.setHeader('X-Video-Title', encodeURIComponent(result.title));
+        res.setHeader('X-Video-Author', encodeURIComponent(result.author));
+        res.setHeader('X-Download-Source', result.source);
         res.setHeader(
           'Content-Disposition',
-          `attachment; filename="${asciiFileName}"; filename*=UTF-8''${encodeURIComponent(finalFileName)}`
+          `attachment; filename="${result.asciiFileName}"; filename*=UTF-8''${encodeURIComponent(result.finalFileName)}`
         );
 
         await new Promise<void>((resolveStream, rejectStream) => {
-          const readStream = fsSync.createReadStream(finalOutPath);
+          const readStream = fsSync.createReadStream(result.finalOutPath);
           readStream.on('error', rejectStream);
           res.on('error', rejectStream);
           res.on('close', resolveStream);
@@ -4823,42 +5680,25 @@ async function createApp() {
           readStream.pipe(res);
         });
       } catch (err) {
-        const msg = formatUnknownError(err, 'Falha desconhecida');
-        const classified = classifyYouTubeError({
-          code: lastErrorCode,
-          detail: msg,
-          oembedStatus,
-          confirmedNotFound: oembedStatus === 404 && ytdlNotFound,
-        });
-        log('error', 'Exception', `${classified.errorCode}: ${msg}`);
         if (!res.headersSent) {
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.status(classified.httpStatus).json({
-            error: classified.friendlyMessage,
-            errorCode: classified.errorCode,
-            diagnostics,
-          });
+          if (err instanceof YouTubePipelineError) {
+            res.status(err.httpStatus).json({
+              error: err.message,
+              errorCode: err.errorCode,
+              diagnostics: err.diagnostics,
+            });
+          } else {
+            res.status(502).json({
+              error: formatUnknownError(err, 'Falha ao baixar e converter vídeo do YouTube.'),
+              errorCode: 'DOWNLOAD_ERROR',
+            });
+          }
         }
       } finally {
-        if (downloadedRawPath) {
-          await fs.rm(downloadedRawPath, { force: true }).catch(() => {});
+        if (outputToClean) {
+          await fs.rm(outputToClean, { force: true }).catch(() => {});
         }
-        if (downloadedSeparateAudioPath) {
-          await fs.rm(downloadedSeparateAudioPath, { force: true }).catch(() => {});
-        }
-        try {
-          const dirFiles = await fs.readdir(UPLOAD_TMP_ROOT);
-          for (const f of dirFiles) {
-            if (f.startsWith(`yt_raw_${jobId}`) || f.startsWith(`yt_thumb_${jobId}`)) {
-              await fs
-                .rm(path.join(UPLOAD_TMP_ROOT, f), { force: true })
-                .catch(() => {});
-            }
-          }
-        } catch {
-          // ignore cleanup error
-        }
-        await fs.rm(finalOutPath, { force: true }).catch(() => {});
       }
     }
   );
