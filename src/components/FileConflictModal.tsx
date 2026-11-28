@@ -26,7 +26,7 @@ export function FileConflictModal({ conflict }: FileConflictModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/65 backdrop-blur-xs p-4"
+      className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/65 backdrop-blur-xs p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Conflito de arquivo no destino"

@@ -141,6 +141,7 @@ interface EditorModalProps {
   onSaveMediaResume?: (
     input: MediaResumeRecord | { path: string; remove: true }
   ) => void;
+  onRequestMoveEntry?: (entry: LocalEntry) => void;
   onRequestDeleteEntry?: (entry: LocalEntry) => void;
   rootName?: string | null;
   studyNotes?: StudyNote[];
@@ -177,6 +178,7 @@ export function EditorModal({
   onMinimizeMusicEditor,
   mediaResumeMap,
   onSaveMediaResume,
+  onRequestMoveEntry,
   onRequestDeleteEntry,
   rootName = null,
   studyNotes = [],
@@ -1443,6 +1445,7 @@ export function EditorModal({
                   lrcSiblings={(siblings ?? []).filter(
                     (s) => s.kind === 'file' && isLrcExtension(s.extension)
                   )}
+                  onRequestMoveEntry={onRequestMoveEntry}
                   onRequestDeleteEntry={onRequestDeleteEntry}
                   onEntryModified={onSaved}
                 />

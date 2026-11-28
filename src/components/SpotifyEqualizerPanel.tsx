@@ -84,11 +84,11 @@ function VerticalFader({
   const fillColor =
     accent === 'blue'
       ? 'bg-blue-600 dark:bg-blue-500'
-      : 'bg-emerald-600 dark:bg-[#1DB954]';
+      : 'bg-emerald-600 dark:bg-[var(--ld-player-accent)]';
   const textAccent =
     accent === 'blue'
       ? 'text-blue-600 dark:text-blue-400'
-      : 'text-emerald-600 dark:text-[#1DB954]';
+      : 'text-emerald-600 dark:text-[var(--ld-player-accent)]';
 
   return (
     <div
@@ -276,7 +276,7 @@ export function SpotifyEqualizerPanel({
             onClick={() => onSetEnabled(!eq.enabled)}
             className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors shrink-0 ${
               eq.enabled
-                ? 'bg-[#1DB954]'
+                ? 'bg-[var(--ld-player-accent)]'
                 : 'bg-slate-300 dark:bg-slate-700'
             }`}
             title={eq.enabled ? 'Desativar equalizador' : 'Ativar equalizador'}
@@ -289,7 +289,7 @@ export function SpotifyEqualizerPanel({
           </button>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <Sliders className="w-3.5 h-3.5 text-emerald-600 dark:text-[#1DB954]" />
+              <Sliders className="w-3.5 h-3.5 text-emerald-600 dark:text-[var(--ld-player-accent)]" />
               <span className="text-xs font-bold text-slate-900 dark:text-white">
                 Equalizador Gráfico · 10 Bandas
               </span>
@@ -310,7 +310,7 @@ export function SpotifyEqualizerPanel({
             onClick={() => onSetLimiter(!limiterOn)}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors whitespace-nowrap ${
               limiterOn && eq.enabled
-                ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-[#1DB954]'
+                ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-[var(--ld-player-accent)]'
                 : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
             title="Suaviza picos para evitar distorção ao aumentar graves ou pré-amp"
@@ -342,7 +342,7 @@ export function SpotifyEqualizerPanel({
               onClick={() => onSetPreset(presetKey)}
               className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors whitespace-nowrap ${
                 isSelected
-                  ? 'bg-[#1DB954] text-black shadow-xs'
+                  ? 'bg-[var(--ld-player-accent)] text-slate-950 shadow-xs'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-700'
               }`}
             >
@@ -400,8 +400,8 @@ export function SpotifyEqualizerPanel({
         >
           <defs>
             <linearGradient id="spotifyEqAreaGrad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#1DB954" stopOpacity="0.34" />
-              <stop offset="100%" stopColor="#1DB954" stopOpacity="0.02" />
+              <stop offset="0%" stopColor="var(--ld-player-accent)" stopOpacity="0.32" />
+              <stop offset="100%" stopColor="var(--ld-player-accent)" stopOpacity="0.02" />
             </linearGradient>
           </defs>
 
@@ -444,7 +444,7 @@ export function SpotifyEqualizerPanel({
           <path
             d={curvePath}
             fill="none"
-            stroke={eq.enabled ? '#1DB954' : '#737373'}
+            stroke={eq.enabled ? 'var(--ld-player-accent)' : '#737373'}
             strokeWidth={2.5}
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -465,7 +465,7 @@ export function SpotifyEqualizerPanel({
                   cx={pt.x}
                   cy={pt.y}
                   r={active ? 8 : 6}
-                  fill="#1DB954"
+                  fill="var(--ld-player-accent)"
                   opacity={active ? 0.35 : 0.16}
                 />
                 <circle
@@ -473,7 +473,7 @@ export function SpotifyEqualizerPanel({
                   cy={pt.y}
                   r={active ? 4.8 : 3.8}
                   fill="#ffffff"
-                  stroke={eq.enabled ? '#1DB954' : '#737373'}
+                  stroke={eq.enabled ? 'var(--ld-player-accent)' : '#737373'}
                   strokeWidth={2}
                 />
               </g>

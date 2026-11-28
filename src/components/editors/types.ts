@@ -59,6 +59,7 @@ export interface MediaViewerProps extends BaseEditorProps {
   onMinimizeMusicEditor?: () => void;
   canMutate?: boolean;
   lrcSiblings?: LocalEntry[];
+  onRequestMoveEntry?: (entry: LocalEntry) => void;
   onRequestDeleteEntry?: (entry: LocalEntry) => void;
   onEntryModified?: (
     entry: LocalEntry,

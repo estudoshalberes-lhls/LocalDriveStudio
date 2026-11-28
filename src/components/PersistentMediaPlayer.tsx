@@ -9,6 +9,7 @@ import {
 import {
   Clock,
   Disc3,
+  FolderInput,
   GripVertical,
   ListMusic,
   ListVideo,
@@ -92,8 +93,8 @@ export function SpotifySlider({
         <div
           className={`h-full rounded-full transition-colors duration-150 ${
             alwaysGreen
-              ? 'bg-[#1DB954]'
-              : 'bg-slate-800 dark:bg-white group-hover/slider:bg-[#1DB954] group-focus-within/slider:bg-[#1DB954]'
+              ? 'bg-[var(--ld-player-accent)]'
+              : 'bg-slate-800 dark:bg-white group-hover/slider:bg-[var(--ld-player-accent)] group-focus-within/slider:bg-[var(--ld-player-accent)]'
           }`}
           style={{ width: `${pct}%` }}
         />
@@ -129,13 +130,13 @@ export function SpotifyEqBars({
       aria-hidden="true"
     >
       <span
-        className={`w-[2.5px] rounded-full bg-emerald-600 dark:bg-[#1DB954] transition-all ${
+        className={`w-[2.5px] rounded-full bg-emerald-600 dark:bg-[var(--ld-player-accent)] transition-all ${
           isPlaying ? 'h-3 animate-bounce' : 'h-1.5 opacity-80'
         }`}
         style={isPlaying ? { animationDuration: '0.68s' } : undefined}
       />
       <span
-        className={`w-[2.5px] rounded-full bg-emerald-600 dark:bg-[#1DB954] transition-all ${
+        className={`w-[2.5px] rounded-full bg-emerald-600 dark:bg-[var(--ld-player-accent)] transition-all ${
           isPlaying ? 'h-3.5 animate-bounce' : 'h-2.5 opacity-90'
         }`}
         style={
@@ -145,7 +146,7 @@ export function SpotifyEqBars({
         }
       />
       <span
-        className={`w-[2.5px] rounded-full bg-emerald-600 dark:bg-[#1DB954] transition-all ${
+        className={`w-[2.5px] rounded-full bg-emerald-600 dark:bg-[var(--ld-player-accent)] transition-all ${
           isPlaying ? 'h-2.5 animate-bounce' : 'h-1.5 opacity-80'
         }`}
         style={
@@ -227,6 +228,7 @@ export interface PersistentMusicControls {
   playNext: () => void;
   reorderQueue: (fromIndex: number, toIndex: number) => void;
   removeTrackByPath: (path: string) => void;
+  remapMovedTracks: (remaps: Array<{ oldPath: string; newEntry: LocalEntry }>) => void;
   refreshActiveTrackMeta: () => void;
   setVolume: (volume: number) => void;
   toggleMute: () => void;
@@ -369,6 +371,8 @@ export function usePersistentMusicPlayer({
   const [metaRefreshSeq, setMetaRefreshSeq] = useState(0);
   const opusDurationFallbackRef = useRef<number | null>(null);
   const opusWavFallbackAttemptedRef = useRef<string | null>(null);
+  const suppressAudioReloadForPathRef = useRef<string | null>(null);
+  const suppressMetaReloadForPathRef = useRef<string | null>(null);
 
   const mediaResumeMapRef = useRef(mediaResumeMap);
   mediaResumeMapRef.current = mediaResumeMap;
@@ -560,6 +564,7 @@ export function usePersistentMusicPlayer({
   // Load real local File blob URL when activeTrack changes
   useEffect(() => {
     if (!activeTrack) {
+      suppressAudioReloadForPathRef.current = null;
       if (activeUrlRef.current) {
         URL.revokeObjectURL(activeUrlRef.current);
         activeUrlRef.current = null;
@@ -570,6 +575,15 @@ export function usePersistentMusicPlayer({
       setDuration(0);
       setLoading(false);
       setError(null);
+      return;
+    }
+
+    if (
+      suppressAudioReloadForPathRef.current &&
+      suppressAudioReloadForPathRef.current === activeTrack.path &&
+      activeUrlRef.current
+    ) {
+      suppressAudioReloadForPathRef.current = null;
       return;
     }
 
@@ -621,7 +635,15 @@ export function usePersistentMusicPlayer({
   // Hydrate embedded ID3v2 (MP3) or OpusTags (RFC 7845 Opus) cover & tags for active track
   useEffect(() => {
     if (!activeTrack) {
+      suppressMetaReloadForPathRef.current = null;
       setActiveTrackMeta(null);
+      return;
+    }
+    if (
+      suppressMetaReloadForPathRef.current &&
+      suppressMetaReloadForPathRef.current === activeTrack.path
+    ) {
+      suppressMetaReloadForPathRef.current = null;
       return;
     }
     const ext = activeTrack.extension.toLowerCase();
@@ -924,6 +946,26 @@ export function usePersistentMusicPlayer({
     }
   }, []);
 
+  const remapMovedTracks = useCallback(
+    (remaps: Array<{ oldPath: string; newEntry: LocalEntry }>) => {
+      if (remaps.length === 0) return;
+      const byOldPath = new Map(remaps.map((r) => [r.oldPath, r.newEntry]));
+      setQueue((prev) =>
+        prev.map((q) => byOldPath.get(q.path) ?? q)
+      );
+      const currentActive = stateSnapshotRef.current.activeTrack;
+      if (currentActive) {
+        const movedActive = byOldPath.get(currentActive.path);
+        if (movedActive) {
+          suppressAudioReloadForPathRef.current = movedActive.path;
+          suppressMetaReloadForPathRef.current = movedActive.path;
+          setActiveTrack(movedActive);
+        }
+      }
+    },
+    []
+  );
+
   // Draw Music OS PiP Canvas frame when System PiP is active
   const drawMusicCanvasFrame = useCallback(() => {
     const canvas = osPipCanvasRef.current;
@@ -935,18 +977,23 @@ export function usePersistentMusicPlayer({
     const w = canvas.width;
     const h = canvas.height;
 
+    const accentColor =
+      getComputedStyle(document.documentElement)
+        .getPropertyValue('--ld-player-accent')
+        .trim() || '#84cfa6';
+
     const grad = ctx.createLinearGradient(0, 0, w, h);
     grad.addColorStop(0, '#181818');
     grad.addColorStop(1, '#090909');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
-    // Spotify green accent strip
-    ctx.fillStyle = '#1DB954';
+    // Theme accent strip
+    ctx.fillStyle = accentColor;
     ctx.fillRect(0, 0, w, 4);
 
     // Disc / Play badge
-    ctx.fillStyle = '#1DB954';
+    ctx.fillStyle = accentColor;
     ctx.beginPath();
     ctx.arc(54, 82, 28, 0, Math.PI * 2);
     ctx.fill();
@@ -978,7 +1025,7 @@ export function usePersistentMusicPlayer({
           : 'Pausado';
     ctx.fillText(sub, 98, 98);
 
-    // Spotify Progress bar
+    // Progress bar
     const padX = 28;
     const barW = w - padX * 2;
     const barY = 148;
@@ -989,7 +1036,7 @@ export function usePersistentMusicPlayer({
 
     const pct =
       snap.duration > 0 ? Math.max(0, Math.min(1, snap.currentTime / snap.duration)) : 0;
-    ctx.fillStyle = '#1DB954';
+    ctx.fillStyle = accentColor;
     ctx.beginPath();
     ctx.roundRect(padX, barY, Math.max(4, barW * pct), 5, 3);
     ctx.fill();
@@ -1413,6 +1460,7 @@ export function usePersistentMusicPlayer({
       playNext,
       reorderQueue,
       removeTrackByPath,
+      remapMovedTracks,
       refreshActiveTrackMeta,
       setVolume,
       toggleMute,
@@ -1448,6 +1496,7 @@ export function usePersistentMusicPlayer({
       playPrev,
       playTrack,
       refreshActiveTrackMeta,
+      remapMovedTracks,
       removeTrackByPath,
       reorderQueue,
       resetEq,
@@ -1497,12 +1546,13 @@ export function usePersistentMusicPlayer({
             Math.min(dur || explicitSeekTimeRef.current, explicitSeekTimeRef.current)
           );
           explicitSeekTimeRef.current = null;
-        } else if (track && dur > 30) {
-          const saved = mediaResumeMapRef.current?.[track.path];
-          if (saved && saved.position > 5 && saved.position < dur * 0.95) {
-            audio.currentTime = saved.position;
-            setCurrentTime(saved.position);
-            setResumedFromSec(saved.position);
+        } else {
+          // Songs always start from the beginning
+          audio.currentTime = 0;
+          setCurrentTime(0);
+          setResumedFromSec(null);
+          if (track && onSaveMediaResume && mediaResumeMapRef.current?.[track.path]) {
+            onSaveMediaResume({ path: track.path, remove: true });
           }
         }
 
@@ -1512,27 +1562,7 @@ export function usePersistentMusicPlayer({
         }
       }}
       onTimeUpdate={(e) => {
-        const t = e.currentTarget.currentTime;
-        const dur = e.currentTarget.duration;
-        setCurrentTime(t);
-
-        const track = stateSnapshotRef.current.activeTrack;
-        if (track && onSaveMediaResume && Number.isFinite(dur) && dur > 30) {
-          const now = Date.now();
-          if (t >= dur * 0.95) {
-            if (mediaResumeMapRef.current?.[track.path]) {
-              onSaveMediaResume({ path: track.path, remove: true });
-            }
-          } else if (t > 5 && now - lastResumeSavedAtRef.current > 4000) {
-            lastResumeSavedAtRef.current = now;
-            onSaveMediaResume({
-              path: track.path,
-              position: t,
-              duration: dur,
-              updatedAt: now,
-            });
-          }
-        }
+        setCurrentTime(e.currentTarget.currentTime);
       }}
       onPlay={() => {
         ensureAudioGraph();
@@ -1542,9 +1572,6 @@ export function usePersistentMusicPlayer({
       onEnded={() => {
         setIsPlaying(false);
         const snap = stateSnapshotRef.current;
-        if (snap.activeTrack && onSaveMediaResume) {
-          onSaveMediaResume({ path: snap.activeTrack.path, remove: true });
-        }
         if (!snap.loopTrack && snap.autoPlayNext && snap.queue.length > 1) {
           stepQueue(1, true);
         }
@@ -1590,6 +1617,7 @@ interface MusicDockProps {
   musicState: PersistentMusicState;
   musicControls: PersistentMusicControls;
   canMutate?: boolean;
+  onMoveTrack?: (entry: LocalEntry) => void;
   onDeleteTrack?: (entry: LocalEntry) => void;
 }
 
@@ -1597,6 +1625,7 @@ export function MusicDock({
   musicState,
   musicControls,
   canMutate = false,
+  onMoveTrack,
   onDeleteTrack,
 }: MusicDockProps) {
   const [queueOpen, setQueueOpen] = useState(false);
@@ -1730,9 +1759,9 @@ export function MusicDock({
                   className={`group/qrow mx-1.5 flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left cursor-pointer transition-colors ${
                     isDragging ? 'opacity-40 bg-slate-200 dark:bg-white/10' : ''
                   } ${
-                    indicatorBefore ? 'border-t-2 border-t-[#1DB954]' : ''
+                    indicatorBefore ? 'border-t-2 border-t-[var(--ld-player-accent)]' : ''
                   } ${
-                    indicatorAfter ? 'border-b-2 border-b-[#1DB954]' : ''
+                    indicatorAfter ? 'border-b-2 border-b-[var(--ld-player-accent)]' : ''
                   } ${
                     isActive
                       ? 'bg-slate-100 dark:bg-white/10'
@@ -1760,7 +1789,7 @@ export function MusicDock({
                     <p
                       className={`text-xs font-medium truncate ${
                         isActive
-                          ? 'text-emerald-600 dark:text-[#1DB954] font-semibold'
+                          ? 'text-emerald-600 dark:text-[var(--ld-player-accent)] font-semibold'
                           : 'text-slate-900 dark:text-white'
                       }`}
                     >
@@ -1784,7 +1813,7 @@ export function MusicDock({
           <button
             type="button"
             onClick={musicControls.openInEditor}
-            className="relative w-12 h-12 rounded-md overflow-hidden shrink-0 group/art focus:outline-none focus:ring-2 focus:ring-[#1DB954]"
+            className="relative w-12 h-12 rounded-md overflow-hidden shrink-0 group/art focus:outline-none focus:ring-2 focus:ring-[var(--ld-player-accent)]"
             title="Abrir player completo"
             aria-label="Abrir player completo"
           >
@@ -1797,7 +1826,7 @@ export function MusicDock({
             ) : (
               <div className="w-full h-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex items-center justify-center border border-slate-200 dark:border-slate-700">
                 <Disc3
-                  className={`w-6 h-6 text-emerald-600 dark:text-[#1DB954] ${musicState.isPlaying ? 'animate-spin' : ''}`}
+                  className={`w-6 h-6 text-emerald-600 dark:text-[var(--ld-player-accent)] ${musicState.isPlaying ? 'animate-spin' : ''}`}
                   style={musicState.isPlaying ? { animationDuration: '6s' } : undefined}
                 />
               </div>
@@ -1838,7 +1867,7 @@ export function MusicDock({
               onClick={musicControls.toggleShuffle}
               className={`relative p-1.5 rounded-full transition-colors shrink-0 ${
                 musicState.shuffle
-                  ? 'text-emerald-600 dark:text-[#1DB954]'
+                  ? 'text-emerald-600 dark:text-[var(--ld-player-accent)]'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
               title="Ordem aleatória"
@@ -1846,7 +1875,7 @@ export function MusicDock({
             >
               <Shuffle className="w-4 h-4" />
               {musicState.shuffle && (
-                <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[#1DB954]" />
+                <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[var(--ld-player-accent)]" />
               )}
             </button>
 
@@ -1889,7 +1918,7 @@ export function MusicDock({
               onClick={musicControls.toggleLoopTrack}
               className={`relative p-1.5 rounded-full transition-colors shrink-0 ${
                 musicState.loopTrack
-                  ? 'text-emerald-600 dark:text-[#1DB954]'
+                  ? 'text-emerald-600 dark:text-[var(--ld-player-accent)]'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
               title="Repetir faixa atual"
@@ -1897,7 +1926,7 @@ export function MusicDock({
             >
               <Repeat className="w-4 h-4" />
               {musicState.loopTrack && (
-                <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[#1DB954]" />
+                <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[var(--ld-player-accent)]" />
               )}
             </button>
           </div>
@@ -1921,13 +1950,13 @@ export function MusicDock({
           </div>
         </div>
 
-        {/* Right: Utility Cluster (Sleep Timer, EQ, Auto, Queue, PiP, Volume, Expand) */}
+        {/* Right: Utility Cluster (Sleep Timer, EQ, Auto, Queue, PiP, Volume, Expand, Move, Delete) */}
         <div className="flex items-center justify-end gap-1 shrink-0 w-full sm:w-[28%] sm:min-w-[200px]">
           {musicState.sleepRemainingSec !== null && (
             <button
               type="button"
               onClick={() => musicControls.setSleepTimerMinutes(null)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-mono tabular-nums text-emerald-600 dark:text-[#1DB954] hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-mono tabular-nums text-emerald-600 dark:text-[var(--ld-player-accent)] hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
               title="Temporizador ativo (clique para cancelar)"
             >
               <Clock className="w-3 h-3" />
@@ -1940,7 +1969,7 @@ export function MusicDock({
             onClick={musicControls.toggleAutoPlayNext}
             className={`relative hidden xl:inline-flex items-center px-2 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
               musicState.autoPlayNext
-                ? 'text-emerald-600 dark:text-[#1DB954]'
+                ? 'text-emerald-600 dark:text-[var(--ld-player-accent)]'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
             title={
@@ -1951,7 +1980,7 @@ export function MusicDock({
           >
             Auto
             {musicState.autoPlayNext && (
-              <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[#1DB954]" />
+              <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[var(--ld-player-accent)]" />
             )}
           </button>
 
@@ -1960,7 +1989,7 @@ export function MusicDock({
             onClick={musicControls.openInEditor}
             className={`relative hidden lg:inline-flex p-1.5 rounded-full transition-colors shrink-0 ${
               musicState.eq.enabled
-                ? 'text-emerald-600 dark:text-[#1DB954]'
+                ? 'text-emerald-600 dark:text-[var(--ld-player-accent)]'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
             title={
@@ -1972,7 +2001,7 @@ export function MusicDock({
           >
             <Sliders className="w-4 h-4" />
             {musicState.eq.enabled && (
-              <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[#1DB954]" />
+              <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[var(--ld-player-accent)]" />
             )}
           </button>
 
@@ -1982,7 +2011,7 @@ export function MusicDock({
               onClick={() => setQueueOpen((o) => !o)}
               className={`relative p-1.5 rounded-full transition-colors shrink-0 ${
                 queueOpen
-                  ? 'text-emerald-600 dark:text-[#1DB954]'
+                  ? 'text-emerald-600 dark:text-[var(--ld-player-accent)]'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
               title="Fila de reprodução"
@@ -1991,7 +2020,7 @@ export function MusicDock({
             >
               <ListMusic className="w-4 h-4" />
               {queueOpen && (
-                <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[#1DB954]" />
+                <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[var(--ld-player-accent)]" />
               )}
             </button>
           )}
@@ -2041,6 +2070,18 @@ export function MusicDock({
             <Maximize2 className="w-4 h-4" />
           </button>
 
+          {canMutate && onMoveTrack && (
+            <button
+              type="button"
+              onClick={() => onMoveTrack(track)}
+              className="p-1.5 rounded-full text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-300 transition-colors shrink-0"
+              title="Mover música para outra pasta ou criar nova pasta"
+              aria-label="Mover música para outra pasta"
+            >
+              <FolderInput className="w-4 h-4" />
+            </button>
+          )}
+
           {canMutate && onDeleteTrack && (
             <button
               type="button"
@@ -2070,9 +2111,9 @@ export function MusicDock({
           onMouseDown={(e) => e.stopPropagation()}
           style={{
             left: Math.min(dockCtxMenu.x, Math.max(12, window.innerWidth - 220)),
-            top: Math.max(12, dockCtxMenu.y - 125),
+            top: Math.max(12, dockCtxMenu.y - 165),
           }}
-          className="fixed z-[65] w-52 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xl p-1 text-xs"
+          className="fixed z-[65] w-56 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xl p-1 text-xs"
           role="menu"
         >
           <button
@@ -2083,9 +2124,22 @@ export function MusicDock({
             }}
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-left text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition-colors"
           >
-            <Maximize2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[#1DB954]" />
+            <Maximize2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[var(--ld-player-accent)]" />
             <span>Abrir player completo</span>
           </button>
+          {canMutate && onMoveTrack && (
+            <button
+              type="button"
+              onClick={() => {
+                setDockCtxMenu(null);
+                onMoveTrack(track);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-left text-slate-800 dark:text-white hover:bg-slate-100 dark:hover:bg-white/10 transition-colors"
+            >
+              <FolderInput className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              <span>Mover p/ pasta / criar pasta</span>
+            </button>
+          )}
           {canMutate && onDeleteTrack && (
             <button
               type="button"
@@ -2121,6 +2175,7 @@ interface FloatingMediaPipProps {
   musicControls: PersistentMusicControls;
   videoPip: VideoPipState | null;
   canMutate?: boolean;
+  onMoveTrack?: (entry: LocalEntry) => void;
   onDeleteTrack?: (entry: LocalEntry) => void;
   onDeleteVideoPipEntry?: (entry: LocalEntry) => void;
   autoPlayNextVideo: boolean;
@@ -2202,6 +2257,7 @@ export function FloatingMediaPip({
   musicControls,
   videoPip,
   canMutate = false,
+  onMoveTrack,
   onDeleteTrack,
   onDeleteVideoPipEntry,
   autoPlayNextVideo,
@@ -2524,7 +2580,7 @@ export function FloatingMediaPip({
                   </span>
                 )}
                 {musicState.sleepRemainingSec !== null && (
-                  <span className="inline-flex items-center gap-0.5 text-[10px] font-mono tabular-nums text-emerald-600 dark:text-[#1DB954] shrink-0">
+                  <span className="inline-flex items-center gap-0.5 text-[10px] font-mono tabular-nums text-emerald-600 dark:text-[var(--ld-player-accent)] shrink-0">
                     <Clock className="w-2.5 h-2.5" />
                     {formatPlayerTime(musicState.sleepRemainingSec)}
                   </span>
@@ -2537,7 +2593,7 @@ export function FloatingMediaPip({
                   onClick={() => void musicControls.toggleSystemPip()}
                   className={`p-1 rounded-full transition-colors ${
                     musicState.systemPipActive
-                      ? 'bg-[#1DB954] text-black'
+                      ? 'bg-[var(--ld-player-accent)] text-slate-950'
                       : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-white/10'
                   }`}
                   title="Janela PiP do navegador (visível fora da aba)"
@@ -2563,6 +2619,17 @@ export function FloatingMediaPip({
                 >
                   <Maximize2 className="w-3.5 h-3.5" />
                 </button>
+                {canMutate && onMoveTrack && (
+                  <button
+                    type="button"
+                    onClick={() => onMoveTrack(track)}
+                    className="p-1 rounded-full text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-300 hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors"
+                    title="Mover música para outra pasta ou criar nova pasta"
+                    aria-label="Mover música para outra pasta"
+                  >
+                    <FolderInput className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 {canMutate && onDeleteTrack && (
                   <button
                     type="button"
@@ -2596,7 +2663,7 @@ export function FloatingMediaPip({
                     className="w-12 h-12 rounded-md object-cover shadow-md shrink-0"
                   />
                 ) : (
-                  <div className="w-12 h-12 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-emerald-600 dark:text-[#1DB954] flex items-center justify-center shrink-0 shadow-xs">
+                  <div className="w-12 h-12 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-emerald-600 dark:text-[var(--ld-player-accent)] flex items-center justify-center shrink-0 shadow-xs">
                     <Music2 className="w-5 h-5" />
                   </div>
                 )}
@@ -2638,14 +2705,14 @@ export function FloatingMediaPip({
                     onClick={musicControls.toggleShuffle}
                     className={`relative p-1.5 rounded-full transition-colors ${
                       musicState.shuffle
-                        ? 'text-emerald-600 dark:text-[#1DB954]'
+                        ? 'text-emerald-600 dark:text-[var(--ld-player-accent)]'
                         : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                     title="Ordem aleatória"
                   >
                     <Shuffle className="w-3.5 h-3.5" />
                     {musicState.shuffle && (
-                      <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[#1DB954]" />
+                      <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[var(--ld-player-accent)]" />
                     )}
                   </button>
                   <button
@@ -2653,14 +2720,14 @@ export function FloatingMediaPip({
                     onClick={musicControls.toggleLoopTrack}
                     className={`relative p-1.5 rounded-full transition-colors ${
                       musicState.loopTrack
-                        ? 'text-emerald-600 dark:text-[#1DB954]'
+                        ? 'text-emerald-600 dark:text-[var(--ld-player-accent)]'
                         : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                     title="Repetir faixa"
                   >
                     <Repeat className="w-3.5 h-3.5" />
                     {musicState.loopTrack && (
-                      <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[#1DB954]" />
+                      <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[var(--ld-player-accent)]" />
                     )}
                   </button>
                 </div>
@@ -2702,7 +2769,7 @@ export function FloatingMediaPip({
                     onClick={musicControls.toggleAutoPlayNext}
                     className={`px-1.5 py-1 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap ${
                       musicState.autoPlayNext
-                        ? 'text-emerald-600 dark:text-[#1DB954]'
+                        ? 'text-emerald-600 dark:text-[var(--ld-player-accent)]'
                         : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                     title="Reprodução automática da fila"
@@ -3011,6 +3078,20 @@ export function FloatingMediaPip({
                 <Maximize2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                 <span>Expandir reprodutor</span>
               </button>
+              {canMutate && onMoveTrack && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = musicState.activeTrack;
+                    setPipCtxMenu(null);
+                    if (target) onMoveTrack(target);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <FolderInput className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>Mover p/ pasta / criar pasta</span>
+                </button>
+              )}
               {canMutate && onDeleteTrack && (
                 <button
                   type="button"

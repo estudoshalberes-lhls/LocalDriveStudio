@@ -456,6 +456,17 @@ export interface PinnedFolderShortcut {
   pinnedAt: number;
 }
 
+export interface QuickAccessFolder {
+  id: string;
+  name: string;
+  /** Real FileSystemDirectoryHandle persisted natively in IndexedDB */
+  handle: ExtendedFileSystemDirectoryHandle;
+  /** Optional parent workspace metadata if pinned from inside an already-connected HD */
+  parentWorkspaceName?: string;
+  relativePath?: string;
+  pinnedAt: number;
+}
+
 export interface EpubResumeRecord {
   path: string;
   chapterIndex: number;

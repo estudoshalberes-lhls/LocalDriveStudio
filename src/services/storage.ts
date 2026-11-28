@@ -13,6 +13,7 @@ import type {
   MusicPlaylist,
   OperationHistoryItem,
   PinnedFolderShortcut,
+  QuickAccessFolder,
   RecentFileMeta,
   SavedSessionProfile,
   SavedSignature,
@@ -873,6 +874,23 @@ export async function savePinnedFolders(
     `pinnedFolders:${workspaceKey}`,
     shortcuts.slice(0, 9)
   );
+}
+
+// --- Global Quick Access Pinned HD Folders ---
+
+export async function loadQuickAccessFolders(): Promise<QuickAccessFolder[]> {
+  const stored = await idbGet<QuickAccessFolder[]>(
+    STORE_META,
+    'quickAccessFolders_v1'
+  );
+  if (!Array.isArray(stored)) return [];
+  return stored.filter((item) => Boolean(item && item.id && item.handle));
+}
+
+export async function saveQuickAccessFolders(
+  folders: QuickAccessFolder[]
+): Promise<void> {
+  await idbSet(STORE_META, 'quickAccessFolders_v1', folders.slice(0, 30));
 }
 
 // --- EPUB Reader Progress ---

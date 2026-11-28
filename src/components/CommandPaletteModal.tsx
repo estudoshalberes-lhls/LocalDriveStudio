@@ -168,7 +168,7 @@ export function CommandPaletteModal({
               id: 'act-theme-black-blue',
               group: 'Ações rápidas' as const,
               label: 'Ativar tema Preto e Azul',
-              subtitle: 'Preto OLED com destaques em azul elétrico',
+              subtitle: 'Preto OLED com destaques em azul pastel suave',
               icon: <Palette className="w-4 h-4 text-blue-500" />,
               onRun: () => onSelectTheme('black-blue'),
             },

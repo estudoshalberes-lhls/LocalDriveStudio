@@ -242,6 +242,11 @@ export interface FileExplorerProps {
   onOpenWorkspaceInNewTab?: (workspace: WorkspaceRecord) => void;
   onCloseTab?: (tabId: string) => void;
   onTogglePinTab?: (tabId: string) => void;
+  onReorderTabs?: (
+    draggedTabId: string,
+    targetTabId: string,
+    position: 'before' | 'after'
+  ) => void;
   onPinFolderToTab?: (folderPath: string) => void;
   onTogglePinCurrentFolderTab?: () => void;
   isCurrentFolderPinnedAsTab?: boolean;
@@ -305,6 +310,8 @@ export interface FileExplorerProps {
   onOpenDiskTreemap?: () => void;
   pinnedFolderPaths?: Set<string>;
   onTogglePinFolder?: (entry: LocalEntry) => void;
+  quickAccessFolderPaths?: Set<string>;
+  onToggleQuickAccessFolder?: (entry: LocalEntry) => void;
   lockedFolderPaths?: Set<string>;
   unlockedFolderPaths?: Set<string>;
   activeProtectedFolderPath?: string | null;
@@ -830,6 +837,7 @@ export const FileExplorer = memo(function FileExplorer({
   onOpenWorkspaceInNewTab,
   onCloseTab,
   onTogglePinTab,
+  onReorderTabs,
   onPinFolderToTab,
   onTogglePinCurrentFolderTab,
   isCurrentFolderPinnedAsTab = false,
@@ -885,6 +893,8 @@ export const FileExplorer = memo(function FileExplorer({
   onOpenDiskTreemap,
   pinnedFolderPaths,
   onTogglePinFolder,
+  quickAccessFolderPaths,
+  onToggleQuickAccessFolder,
   lockedFolderPaths,
   unlockedFolderPaths,
   activeProtectedFolderPath = null,
@@ -908,6 +918,12 @@ export const FileExplorer = memo(function FileExplorer({
   const osSyncDropdownRef = useRef<HTMLDivElement>(null);
   const [dropTargetTabId, setDropTargetTabId] = useState<string | null>(null);
   const [dropTabIsCopy, setDropTabIsCopy] = useState(false);
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+  const draggingTabIdRef = useRef<string | null>(null);
+  const [tabReorderTarget, setTabReorderTarget] = useState<{
+    tabId: string;
+    position: 'before' | 'after';
+  } | null>(null);
   const [pinnedToolIds, setPinnedToolIds] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem('localdrive_pinned_tools');
@@ -1691,6 +1707,8 @@ export const FileExplorer = memo(function FileExplorer({
   const isExternalFileDrag = useCallback(
     (e: React.DragEvent) =>
       draggedEntriesRef.current.length === 0 &&
+      !draggingTabIdRef.current &&
+      !e.dataTransfer.types.includes('application/x-localdrive-tab-id') &&
       canImportDrop &&
       Array.from(e.dataTransfer.types).includes('Files'),
     [canImportDrop]
@@ -2098,11 +2116,65 @@ export const FileExplorer = memo(function FileExplorer({
               className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
               role="tablist"
               aria-label="Abas de pastas"
+              onDragOver={(e) => {
+                if (!onReorderTabs) return;
+                const activeDragTabId = draggingTabIdRef.current;
+                const isTabDrag =
+                  Boolean(activeDragTabId) ||
+                  e.dataTransfer.types.includes(
+                    'application/x-localdrive-tab-id'
+                  );
+                if (!isTabDrag) return;
+                if (e.target === e.currentTarget) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  const lastTab = tabs[tabs.length - 1];
+                  if (lastTab && lastTab.id !== activeDragTabId) {
+                    if (
+                      tabReorderTarget?.tabId !== lastTab.id ||
+                      tabReorderTarget?.position !== 'after'
+                    ) {
+                      setTabReorderTarget({
+                        tabId: lastTab.id,
+                        position: 'after',
+                      });
+                    }
+                  }
+                }
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  setTabReorderTarget(null);
+                }
+              }}
+              onDrop={(e) => {
+                if (!onReorderTabs) return;
+                const activeDragTabId =
+                  draggingTabIdRef.current ||
+                  e.dataTransfer.getData('application/x-localdrive-tab-id');
+                if (!activeDragTabId) return;
+                if (e.target === e.currentTarget) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const lastTab = tabs[tabs.length - 1];
+                  if (lastTab && lastTab.id !== activeDragTabId) {
+                    onReorderTabs(activeDragTabId, lastTab.id, 'after');
+                  }
+                  draggingTabIdRef.current = null;
+                  setDraggingTabId(null);
+                  setTabReorderTarget(null);
+                }
+              }}
             >
               {tabs.map((tab) => {
                 const isActive = tab.id === activeTabId;
                 const isPinned = Boolean(tab.pinned);
                 const isTabDropHovered = dropTargetTabId === tab.id;
+                const isDraggingThisTab = draggingTabId === tab.id;
+                const reorderIndicator =
+                  tabReorderTarget?.tabId === tab.id
+                    ? tabReorderTarget.position
+                    : null;
                 const tabRootLabel = tab.workspaceName || rootName || 'Raiz';
                 const tooltipPath = tab.path
                   ? `${tabRootLabel} / ${tab.path}`
@@ -2123,8 +2195,64 @@ export const FileExplorer = memo(function FileExplorer({
                     key={tab.id}
                     role="tab"
                     aria-selected={isActive}
+                    draggable={Boolean(onReorderTabs) && tabs.length > 1}
                     onClick={() => onSelectTab?.(tab.id)}
+                    onDragStart={(e) => {
+                      if (!onReorderTabs || tabs.length <= 1) {
+                        e.preventDefault();
+                        return;
+                      }
+                      if ((e.target as HTMLElement | null)?.closest('button')) {
+                        e.preventDefault();
+                        return;
+                      }
+                      e.stopPropagation();
+                      draggingTabIdRef.current = tab.id;
+                      setDraggingTabId(tab.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData(
+                        'application/x-localdrive-tab-id',
+                        tab.id
+                      );
+                      e.dataTransfer.setData(
+                        'text/plain',
+                        tab.title || 'Aba'
+                      );
+                    }}
+                    onDragEnd={() => {
+                      draggingTabIdRef.current = null;
+                      setDraggingTabId(null);
+                      setTabReorderTarget(null);
+                    }}
                     onDragOver={(e) => {
+                      const activeDragTabId = draggingTabIdRef.current;
+                      const isTabDrag =
+                        Boolean(activeDragTabId) ||
+                        e.dataTransfer.types.includes(
+                          'application/x-localdrive-tab-id'
+                        );
+                      if (isTabDrag && onReorderTabs) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (activeDragTabId && activeDragTabId === tab.id) {
+                          if (tabReorderTarget) setTabReorderTarget(null);
+                          return;
+                        }
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const position: 'before' | 'after' =
+                          e.clientX < rect.left + rect.width / 2
+                            ? 'before'
+                            : 'after';
+                        if (
+                          tabReorderTarget?.tabId !== tab.id ||
+                          tabReorderTarget?.position !== position
+                        ) {
+                          setTabReorderTarget({ tabId: tab.id, position });
+                        }
+                        return;
+                      }
+
                       if (!canAcceptDropOnTab) return;
                       const hasLocalDrag =
                         draggedEntriesRef.current.length > 0 ||
@@ -2141,6 +2269,12 @@ export const FileExplorer = memo(function FileExplorer({
                     }}
                     onDragLeave={(e) => {
                       if (
+                        tabReorderTarget?.tabId === tab.id &&
+                        !e.currentTarget.contains(e.relatedTarget as Node)
+                      ) {
+                        setTabReorderTarget(null);
+                      }
+                      if (
                         dropTargetTabId === tab.id &&
                         !e.currentTarget.contains(e.relatedTarget as Node)
                       ) {
@@ -2148,6 +2282,28 @@ export const FileExplorer = memo(function FileExplorer({
                       }
                     }}
                     onDrop={(e) => {
+                      const activeDragTabId =
+                        draggingTabIdRef.current ||
+                        e.dataTransfer.getData(
+                          'application/x-localdrive-tab-id'
+                        );
+                      if (activeDragTabId && onReorderTabs) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const position: 'before' | 'after' =
+                          e.clientX < rect.left + rect.width / 2
+                            ? 'before'
+                            : 'after';
+                        if (activeDragTabId !== tab.id) {
+                          onReorderTabs(activeDragTabId, tab.id, position);
+                        }
+                        draggingTabIdRef.current = null;
+                        setDraggingTabId(null);
+                        setTabReorderTarget(null);
+                        return;
+                      }
+
                       if (!canAcceptDropOnTab) return;
                       e.preventDefault();
                       e.stopPropagation();
@@ -2181,7 +2337,9 @@ export const FileExplorer = memo(function FileExplorer({
                         );
                       }
                     }}
-                    className={`group flex items-center gap-1.5 pl-2.5 pr-2 py-1.5 text-xs font-medium rounded-t-lg border-t border-x cursor-pointer max-w-[240px] shrink-0 transition-colors ${
+                    className={`group relative select-none flex items-center gap-1.5 pl-2.5 pr-2 py-1.5 text-xs font-medium rounded-t-lg border-t border-x cursor-pointer max-w-[240px] shrink-0 transition-all ${
+                      isDraggingThisTab ? 'opacity-45 scale-[0.98]' : ''
+                    } ${
                       isTabDropHovered
                         ? 'bg-blue-100 dark:bg-blue-950/90 border-blue-500 text-blue-800 dark:text-blue-200 ring-2 ring-blue-500/40'
                         : isActive
@@ -2194,10 +2352,22 @@ export const FileExplorer = memo(function FileExplorer({
                     }`}
                     title={
                       canAcceptDropOnTab
-                        ? `${tooltipPath}${isPinned ? ' (Aba anexada)' : ''} — Arraste arquivos aqui para mover (Ctrl para copiar)`
-                        : `${tooltipPath}${isPinned ? ' (Aba anexada)' : ''}`
+                        ? `${tooltipPath}${isPinned ? ' (Aba anexada)' : ''} — Arraste para reordenar ou solte arquivos para mover (Ctrl para copiar)`
+                        : `${tooltipPath}${isPinned ? ' (Aba anexada)' : ''}${tabs.length > 1 ? ' — Arraste para reordenar' : ''}`
                     }
                   >
+                    {reorderIndicator === 'before' && (
+                      <span
+                        className="pointer-events-none absolute -left-0.5 top-1 bottom-1 w-0.5 rounded-full bg-blue-600 dark:bg-blue-400 z-20"
+                        aria-hidden="true"
+                      />
+                    )}
+                    {reorderIndicator === 'after' && (
+                      <span
+                        className="pointer-events-none absolute -right-0.5 top-1 bottom-1 w-0.5 rounded-full bg-blue-600 dark:bg-blue-400 z-20"
+                        aria-hidden="true"
+                      />
+                    )}
                     {isPinned ? (
                       <Pin className="w-3.5 h-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
                     ) : (
@@ -4616,6 +4786,30 @@ export const FileExplorer = memo(function FileExplorer({
                   {pinnedFolderPaths?.has(entry.path)
                     ? 'Desafixar atalho'
                     : 'Fixar atalho (Alt+1..9)'}
+                </span>
+              </button>
+            )}
+
+            {entry.kind === 'directory' && onToggleQuickAccessFolder && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onToggleQuickAccessFolder(entry);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+              >
+                <BookmarkPlus
+                  className={`w-3.5 h-3.5 ${
+                    quickAccessFolderPaths?.has(entry.path)
+                      ? 'text-blue-500'
+                      : 'text-slate-400'
+                  }`}
+                />
+                <span>
+                  {quickAccessFolderPaths?.has(entry.path)
+                    ? 'Remover do Acesso Rápido'
+                    : 'Fixar no Acesso Rápido'}
                 </span>
               </button>
             )}

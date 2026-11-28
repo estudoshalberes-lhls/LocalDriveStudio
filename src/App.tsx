@@ -122,6 +122,7 @@ import {
   loadOperationHistory,
   loadPinnedFolders,
   loadPreferences,
+  loadQuickAccessFolders,
   loadRecents,
   loadRootDirectoryHandle,
   loadSavedSessionProfiles,
@@ -142,6 +143,7 @@ import {
   saveOperationHistory,
   savePinnedFolders,
   savePreferences,
+  saveQuickAccessFolders,
   saveRecents,
   saveRootDirectoryHandle,
   saveSavedSessionProfiles,
@@ -184,6 +186,7 @@ import type {
   PermissionMode,
   PersistedTabRecord,
   PinnedFolderShortcut,
+  QuickAccessFolder,
   RecentFileMeta,
   SavedSessionProfile,
   SearchMode,
@@ -889,6 +892,17 @@ export default function App() {
   const [spatialBoardOpen, setSpatialBoardOpen] = useState(false);
   const [diskTreemapOpen, setDiskTreemapOpen] = useState(false);
   const [pinnedFolders, setPinnedFolders] = useState<PinnedFolderShortcut[]>([]);
+  const [quickAccessFolders, setQuickAccessFolders] = useState<
+    QuickAccessFolder[]
+  >([]);
+  const quickAccessFoldersRef = useRef<QuickAccessFolder[]>([]);
+  quickAccessFoldersRef.current = quickAccessFolders;
+  const [activeQuickAccessId, setActiveQuickAccessId] = useState<string | null>(
+    null
+  );
+  const [quickAccessPathSet, setQuickAccessPathSet] = useState<Set<string>>(
+    () => new Set()
+  );
   const [mediaResumeMap, setMediaResumeMap] = useState<
     Record<string, MediaResumeRecord>
   >({});
@@ -1125,10 +1139,10 @@ export default function App() {
       metaThemeColor.setAttribute(
         'content',
         theme === 'black-blue'
-          ? '#000000'
+          ? '#03050a'
           : theme === 'dark'
-            ? '#0f172a'
-            : '#2563eb'
+            ? '#151b26'
+            : '#6994d6'
       );
     }
   }, [theme]);
@@ -1343,6 +1357,7 @@ export default function App() {
         savedSession,
         savedProfiles,
         savedOpHistory,
+        savedQuickAccess,
       ] = await Promise.all([
         loadPreferences(),
         loadFavorites(),
@@ -1355,6 +1370,7 @@ export default function App() {
         loadActiveSessionState(),
         loadSavedSessionProfiles(),
         loadOperationHistory(),
+        loadQuickAccessFolders(),
       ]);
 
       if (cancelled) return;
@@ -1370,6 +1386,7 @@ export default function App() {
       setSmartFolders(savedSmartFolders);
       setSessionProfiles(savedProfiles);
       setOperationHistory(savedOpHistory);
+      setQuickAccessFolders(savedQuickAccess);
 
       void fetchServerCapabilities().then((caps) => {
         if (!cancelled && caps) setServerCaps(caps);
@@ -3243,6 +3260,7 @@ export default function App() {
       let firstError: string | null = null;
       const movedRemaps: { oldPath: string; newPath: string; isDir: boolean }[] =
         [];
+      const movedTrackEntries: { oldPath: string; newEntry: LocalEntry }[] = [];
       const movedUndoItems: { entry: LocalEntry; originalParentPath: string }[] =
         [];
       let applyAllConflictAction: ConflictResolutionAction | null = null;
@@ -3420,6 +3438,14 @@ export default function App() {
           }
 
           succeeded += 1;
+          if (operation === 'move' && (resultEntry.path !== entry.path || isCrossRoot)) {
+            if (entry.kind === 'file') {
+              movedTrackEntries.push({
+                oldPath: entry.path,
+                newEntry: resultEntry,
+              });
+            }
+          }
           if (!isCrossRoot && operation === 'move' && resultEntry.path !== entry.path) {
             movedRemaps.push({
               oldPath: entry.path,
@@ -3515,6 +3541,26 @@ export default function App() {
           void saveRecents(updated);
           return updated;
         });
+      }
+
+      if (movedTrackEntries.length > 0) {
+        musicControls.remapMovedTracks(movedTrackEntries);
+        const movedMap = new Map(
+          movedTrackEntries.map((m) => [m.oldPath, m.newEntry])
+        );
+        if (!isCrossRoot) {
+          setOpenEditorTabs((prev) =>
+            prev.map((tab) => movedMap.get(tab.path) ?? tab)
+          );
+          setOpenEntry((prev) => (prev ? (movedMap.get(prev.path) ?? prev) : prev));
+        } else {
+          setOpenEditorTabs((prev) =>
+            prev.filter((tab) => !movedMap.has(tab.path))
+          );
+          setOpenEntry((prev) =>
+            prev && movedMap.has(prev.path) ? null : prev
+          );
+        }
       }
 
       if (!isCrossRoot && operation === 'move' && movedUndoItems.length > 0) {
@@ -3621,6 +3667,7 @@ export default function App() {
       createTask,
       currentPath,
       loadDirectoryContents,
+      musicControls,
       permissionMode,
       promptFileConflict,
       pushUndo,
@@ -7494,6 +7541,49 @@ export default function App() {
     [activateTabWorkspaceAndLocation, activeTabId, tabs]
   );
 
+  const handleReorderTabs = useCallback(
+    (
+      draggedTabId: string,
+      targetTabId: string,
+      position: 'before' | 'after'
+    ) => {
+      if (!draggedTabId || !targetTabId || draggedTabId === targetTabId) return;
+      setTabs((prev) => {
+        const fromIdx = prev.findIndex((t) => t.id === draggedTabId);
+        const toIdx = prev.findIndex((t) => t.id === targetTabId);
+        if (fromIdx === -1 || toIdx === -1) return prev;
+
+        const dragged = prev[fromIdx];
+        const target = prev[toIdx];
+        const withoutDragged = prev.filter((t) => t.id !== draggedTabId);
+        const targetIdxAfterRemoval = withoutDragged.findIndex(
+          (t) => t.id === targetTabId
+        );
+        if (targetIdxAfterRemoval === -1) return prev;
+
+        let insertIdx =
+          position === 'after'
+            ? targetIdxAfterRemoval + 1
+            : targetIdxAfterRemoval;
+
+        const pinnedCount = withoutDragged.filter((t) => t.pinned).length;
+        if (dragged.pinned && !target.pinned) {
+          insertIdx = pinnedCount;
+        } else if (!dragged.pinned && target.pinned) {
+          insertIdx = pinnedCount;
+        }
+
+        const reordered = [
+          ...withoutDragged.slice(0, insertIdx),
+          dragged,
+          ...withoutDragged.slice(insertIdx),
+        ];
+        return deduplicateAndOrderTabs(reordered);
+      });
+    },
+    [deduplicateAndOrderTabs]
+  );
+
   const handleAddTab = useCallback(
     (initialPath?: string) => {
       const targetPath = normalizeFolderPath(
@@ -9058,6 +9148,445 @@ export default function App() {
     [loadDirectoryContents]
   );
 
+  // Sync active Quick Access folder highlight & relative paths for active HD
+  useEffect(() => {
+    let cancelled = false;
+    async function syncQuickAccessMatches() {
+      if (!rootHandle || fallbackTree || quickAccessFolders.length === 0) {
+        if (!cancelled) {
+          setActiveQuickAccessId(null);
+          setQuickAccessPathSet(new Set());
+        }
+        return;
+      }
+      const pathSet = new Set<string>();
+      let currentDirHandle: ExtendedFileSystemDirectoryHandle | null = null;
+      if (activeSection === 'drive') {
+        try {
+          currentDirHandle = currentPath
+            ? await resolveDirectoryByPath(rootHandle, currentPath)
+            : rootHandle;
+        } catch {
+          currentDirHandle = null;
+        }
+      }
+
+      let matchedActiveId: string | null = null;
+      for (const qa of quickAccessFolders) {
+        try {
+          if (await qa.handle.isSameEntry(rootHandle)) {
+            pathSet.add('');
+          } else if (typeof rootHandle.resolve === 'function') {
+            const rel = await rootHandle.resolve(qa.handle);
+            if (Array.isArray(rel) && rel.length > 0) {
+              pathSet.add(rel.join('/'));
+            }
+          }
+          if (!matchedActiveId && currentDirHandle) {
+            if (await qa.handle.isSameEntry(currentDirHandle)) {
+              matchedActiveId = qa.id;
+            }
+          }
+        } catch {
+          // Ignore stale or unreachable handle comparison
+        }
+      }
+
+      if (!cancelled) {
+        setQuickAccessPathSet(pathSet);
+        setActiveQuickAccessId(matchedActiveId);
+      }
+    }
+    void syncQuickAccessMatches();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSection, currentPath, fallbackTree, quickAccessFolders, rootHandle]);
+
+  const handleSelectQuickAccessFolder = useCallback(
+    async (qa: QuickAccessFolder, opts?: { newTab?: boolean }) => {
+      try {
+        let qaPerm = await checkHandlePermission(qa.handle, 'readwrite');
+        if (qaPerm !== 'granted') {
+          qaPerm = await requestHandlePermission(qa.handle, 'readwrite');
+        }
+        if (qaPerm !== 'granted') {
+          addToast({
+            type: 'warning',
+            title: 'Permissão necessária para abrir projeto',
+            description: `Autorize o acesso à pasta "${qa.name}" quando solicitado pelo navegador.`,
+          });
+          return;
+        }
+
+        const existingWorkspaces = await deduplicateSavedWorkspaces();
+        const overlap = await resolveWorkspaceOverlap(
+          qa.handle,
+          existingWorkspaces
+        );
+
+        let targetWs: WorkspaceRecord;
+        let targetPath = '';
+
+        if (overlap.kind === 'same') {
+          targetWs = await upsertWorkspace(qa.handle);
+        } else if (overlap.kind === 'child-of-existing') {
+          targetWs = overlap.workspace;
+          targetPath = normalizeFolderPath(overlap.relativePath);
+        } else if (overlap.kind === 'parent-of-existing') {
+          targetWs = await upsertWorkspace(qa.handle);
+          const childMap = new Map(
+            overlap.children.map((c) => [c.workspace.id, c.relativePath])
+          );
+          for (const child of overlap.children) {
+            await removeWorkspace(child.workspace.id);
+          }
+          setTabs((prev) =>
+            deduplicateAndOrderTabs(
+              prev.map((tab) => {
+                if (!tab.workspaceId || !childMap.has(tab.workspaceId)) return tab;
+                const prefix = normalizeFolderPath(
+                  childMap.get(tab.workspaceId) || ''
+                );
+                const sub = normalizeFolderPath(tab.path);
+                const combined =
+                  prefix && sub ? `${prefix}/${sub}` : prefix || sub;
+                const leaf =
+                  combined.split('/').filter(Boolean).pop() || targetWs.name;
+                return {
+                  ...tab,
+                  workspaceId: targetWs.id,
+                  workspaceName: targetWs.name,
+                  path: combined,
+                  title: leaf,
+                };
+              })
+            )
+          );
+        } else {
+          targetWs = await upsertWorkspace(qa.handle);
+        }
+
+        const sameActiveWorkspace =
+          targetWs.id === activeWorkspaceIdRef.current &&
+          !fallbackTreeRef.current &&
+          !opts?.newTab;
+
+        if (sameActiveWorkspace) {
+          setActiveSection('drive');
+          setActiveFilter('all');
+          setActiveTagId(null);
+          setActiveSmartFolderId(null);
+          setSearchQuery('');
+          setSelectedPaths(new Set());
+          setFocusedEntryPath(null);
+
+          let wsPerm = await checkHandlePermission(targetWs.handle, 'readwrite');
+          if (wsPerm !== 'granted') {
+            wsPerm = await requestHandlePermission(targetWs.handle, 'readwrite');
+          }
+          if (wsPerm === 'granted') {
+            setPermissionMode('granted');
+            focusOrOpenWorkspaceTab(targetWs.id, targetWs.name, targetPath);
+            await loadDirectoryContents(targetPath, targetWs.handle, null);
+          } else {
+            setPermissionMode(wsPerm === 'denied' ? 'denied' : 'prompt');
+          }
+          return;
+        }
+
+        if (opts?.newTab) {
+          const prevWorkspaceId = activeWorkspaceIdRef.current;
+          const prevRootHandle = rootHandleRef.current;
+          const prevFallbackTree = fallbackTreeRef.current;
+          const prevTabId = activeTabIdRef.current;
+          setTabs((prev) =>
+            prev.map((tab) =>
+              tab.id === prevTabId
+                ? {
+                    ...tab,
+                    workspaceId: prevFallbackTree
+                      ? null
+                      : (tab.workspaceId ?? prevWorkspaceId),
+                    workspaceName:
+                      tab.workspaceName ??
+                      prevRootHandle?.name ??
+                      prevFallbackTree?.rootName ??
+                      null,
+                    fallbackTree: tab.fallbackTree ?? prevFallbackTree ?? null,
+                    history: [...navHistoryRef.current],
+                    historyIdx: navIdxRef.current,
+                  }
+                : tab
+            )
+          );
+        }
+
+        const updatedWorkspaces = await deduplicateSavedWorkspaces();
+        await saveActiveWorkspaceId(targetWs.id);
+        await saveRootDirectoryHandle(targetWs.handle);
+
+        setWorkspaces(updatedWorkspaces);
+        const tabId = focusOrOpenWorkspaceTab(
+          targetWs.id,
+          targetWs.name,
+          targetPath,
+          opts?.newTab ? { preferNewTab: true } : undefined
+        );
+        publishFsSyncEvent({
+          type: 'workspace-connected',
+          sourceTabId: tabId,
+          workspaceId: targetWs.id,
+          workspaceName: targetWs.name,
+        });
+        setFallbackTree(null);
+        setActiveWorkspaceId(targetWs.id);
+        setRootHandle(targetWs.handle);
+        setCurrentPath(targetPath);
+        setActiveSection('drive');
+        setActiveFilter('all');
+        setActiveTagId(null);
+        setActiveSmartFolderId(null);
+        setSearchQuery('');
+        setSelectedPaths(new Set());
+        setFocusedEntryPath(null);
+
+        let perm = await checkHandlePermission(targetWs.handle, 'readwrite');
+        if (perm !== 'granted') {
+          perm = await requestHandlePermission(targetWs.handle, 'readwrite');
+        }
+        if (perm === 'granted') {
+          setPermissionMode('granted');
+          await loadDirectoryContents(targetPath, targetWs.handle, null);
+          void refreshRecursiveIndex(targetWs.handle);
+          void refreshTrashItems(targetWs.handle);
+        } else {
+          setCurrentEntries([]);
+          setIndexedEntries([]);
+          setTrashItems([]);
+          contentSearchRef.current?.clear();
+          setPermissionMode(perm === 'denied' ? 'denied' : 'prompt');
+        }
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: `Não foi possível abrir "${qa.name}"`,
+          description:
+            err instanceof Error
+              ? err.message
+              : 'Verifique se a pasta ainda existe neste caminho do HD.',
+        });
+      }
+    },
+    [
+      addToast,
+      focusOrOpenWorkspaceTab,
+      loadDirectoryContents,
+      refreshRecursiveIndex,
+      refreshTrashItems,
+    ]
+  );
+
+  const pinDirectoryToQuickAccess = useCallback(
+    async (
+      dirHandle: ExtendedFileSystemDirectoryHandle,
+      meta?: {
+        parentWorkspaceName?: string;
+        relativePath?: string;
+        autoOpenIfEmpty?: boolean;
+        toggleIfExists?: boolean;
+      }
+    ) => {
+      const currentList = quickAccessFoldersRef.current;
+      let existingItem: QuickAccessFolder | null = null;
+      for (const item of currentList) {
+        try {
+          if (await item.handle.isSameEntry(dirHandle)) {
+            existingItem = item;
+            break;
+          }
+        } catch {
+          // ignore stale comparison
+        }
+      }
+
+      if (existingItem) {
+        if (meta?.toggleIfExists) {
+          const next = currentList.filter((i) => i.id !== existingItem.id);
+          setQuickAccessFolders(next);
+          await saveQuickAccessFolders(next);
+          addToast({
+            type: 'info',
+            title: 'Removido do Acesso Rápido',
+            description: `"${existingItem.name}" foi desafixado da barra lateral.`,
+          });
+          return;
+        }
+        addToast({
+          type: 'info',
+          title: 'Pasta já fixada no Acesso Rápido',
+          description: `"${existingItem.name}" já está disponível na barra lateral.`,
+          action: {
+            label: 'Abrir agora',
+            onClick: () => void handleSelectQuickAccessFolder(existingItem),
+          },
+        });
+        return;
+      }
+
+      let parentWorkspaceName = meta?.parentWorkspaceName;
+      let relativePath = meta?.relativePath;
+      if (parentWorkspaceName === undefined && relativePath === undefined) {
+        try {
+          const overlap = await resolveWorkspaceOverlap(dirHandle);
+          if (overlap.kind === 'child-of-existing') {
+            parentWorkspaceName = overlap.workspace.name;
+            relativePath = normalizeFolderPath(overlap.relativePath);
+          }
+        } catch {
+          // ignore overlap lookup
+        }
+      }
+
+      const created: QuickAccessFolder = {
+        id: `qa-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: dirHandle.name,
+        handle: dirHandle,
+        parentWorkspaceName,
+        relativePath,
+        pinnedAt: Date.now(),
+      };
+
+      const next = [created, ...currentList].slice(0, 30);
+      setQuickAccessFolders(next);
+      await saveQuickAccessFolders(next);
+
+      if (meta?.autoOpenIfEmpty && !rootHandleRef.current) {
+        await handleSelectQuickAccessFolder(created);
+        addToast({
+          type: 'success',
+          title: 'Projeto fixado e aberto',
+          description: `"${created.name}" adicionado ao Acesso Rápido.`,
+        });
+        return;
+      }
+
+      addToast({
+        type: 'success',
+        title: 'Pasta fixada no Acesso Rápido',
+        description: `Clique em "${created.name}" na barra lateral para alternar a qualquer momento.`,
+        action: {
+          label: 'Abrir agora',
+          onClick: () => void handleSelectQuickAccessFolder(created),
+        },
+      });
+    },
+    [addToast, handleSelectQuickAccessFolder]
+  );
+
+  const handlePinHdFolder = useCallback(async () => {
+    if (!fsApiSupported) {
+      addToast({
+        type: 'warning',
+        title: 'Seletor direto indisponível neste navegador',
+        description:
+          'Use Chrome, Edge ou Opera para fixar pastas reais do HD no Acesso Rápido.',
+      });
+      return;
+    }
+    try {
+      const { handle } = await pickLocalDirectory();
+      await pinDirectoryToQuickAccess(handle, { autoOpenIfEmpty: true });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (
+        err instanceof DOMException &&
+        (err.name === 'SecurityError' || err.name === 'NotAllowedError')
+      ) {
+        addToast({
+          type: 'warning',
+          title: 'Acesso direto restrito neste contexto',
+          description:
+            'O navegador restringiu showDirectoryPicker neste frame.',
+        });
+        return;
+      }
+      addToast({
+        type: 'error',
+        title: 'Não foi possível fixar a pasta do HD',
+        description:
+          err instanceof Error ? err.message : 'Tente novamente.',
+      });
+    }
+  }, [addToast, fsApiSupported, pinDirectoryToQuickAccess]);
+
+  const handleTogglePinCurrentFolderQuickAccess = useCallback(async () => {
+    const activeRoot = rootHandleRef.current;
+    if (!activeRoot || fallbackTreeRef.current) return;
+    const norm = normalizeFolderPath(currentPathRef.current);
+    try {
+      const targetHandle = norm
+        ? await resolveDirectoryByPath(activeRoot, norm)
+        : activeRoot;
+      await pinDirectoryToQuickAccess(targetHandle, {
+        parentWorkspaceName: norm ? activeRoot.name : undefined,
+        relativePath: norm || undefined,
+        toggleIfExists: true,
+      });
+    } catch (err) {
+      addToast({
+        type: 'error',
+        title: 'Não foi possível fixar esta pasta',
+        description:
+          err instanceof Error ? err.message : 'Pasta inacessível no disco.',
+      });
+    }
+  }, [addToast, pinDirectoryToQuickAccess]);
+
+  const handleToggleEntryQuickAccess = useCallback(
+    async (entry: LocalEntry) => {
+      if (entry.kind !== 'directory') return;
+      const activeRoot = rootHandleRef.current;
+      if (!activeRoot || fallbackTreeRef.current) return;
+      try {
+        const dirHandle =
+          entry.handle && entry.handle.kind === 'directory'
+            ? (entry.handle as ExtendedFileSystemDirectoryHandle)
+            : await resolveDirectoryByPath(activeRoot, entry.path);
+        await pinDirectoryToQuickAccess(dirHandle, {
+          parentWorkspaceName: activeRoot.name,
+          relativePath: normalizeFolderPath(entry.path),
+          toggleIfExists: true,
+        });
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: `Não foi possível fixar "${entry.name}"`,
+          description:
+            err instanceof Error ? err.message : 'Pasta inacessível no disco.',
+        });
+      }
+    },
+    [addToast, pinDirectoryToQuickAccess]
+  );
+
+  const handleRemoveQuickAccessFolder = useCallback(
+    async (id: string) => {
+      const target = quickAccessFoldersRef.current.find((q) => q.id === id);
+      const next = quickAccessFoldersRef.current.filter((q) => q.id !== id);
+      setQuickAccessFolders(next);
+      await saveQuickAccessFolders(next);
+      if (target) {
+        addToast({
+          type: 'info',
+          title: 'Removido do Acesso Rápido',
+          description: `"${target.name}" foi removido da barra lateral (os arquivos no HD permanecem intactos).`,
+        });
+      }
+    },
+    [addToast]
+  );
+
   const handleConvertVideoToMp3 = useCallback(
     async (entry: LocalEntry) => {
       const baseName = entry.name.replace(/\.[^.]+$/, '') || entry.name;
@@ -9482,6 +10011,23 @@ export default function App() {
         onSelectPinnedFolder={handleSelectPinnedFolder}
         onPinFolderToTab={handlePinFolderToTab}
         onUnpinFolder={(path) => handleTogglePinFolder(path)}
+        quickAccessFolders={quickAccessFolders}
+        activeQuickAccessId={activeQuickAccessId}
+        isCurrentFolderInQuickAccess={Boolean(activeQuickAccessId)}
+        fsApiSupported={fsApiSupported}
+        onSelectQuickAccessFolder={(qa) =>
+          void handleSelectQuickAccessFolder(qa)
+        }
+        onOpenQuickAccessInNewTab={(qa) =>
+          void handleSelectQuickAccessFolder(qa, { newTab: true })
+        }
+        onPinHdFolder={() => void handlePinHdFolder()}
+        onTogglePinCurrentFolderQuickAccess={() =>
+          void handleTogglePinCurrentFolderQuickAccess()
+        }
+        onRemoveQuickAccessFolder={(id) =>
+          void handleRemoveQuickAccessFolder(id)
+        }
         onOpenStorageAnalyzer={() => setStorageAnalyzerOpen(true)}
         onConnectFolder={() => void handleConnectLocalFolder()}
         onFallbackFolder={() => fallbackDirInputRef.current?.click()}
@@ -9733,6 +10279,7 @@ export default function App() {
                 onOpenWorkspaceInNewTab={(ws) => void handleOpenWorkspaceInNewTab(ws)}
                 onCloseTab={handleCloseTab}
                 onTogglePinTab={handleTogglePinTab}
+                onReorderTabs={handleReorderTabs}
                 onPinFolderToTab={handlePinFolderToTab}
                 onTogglePinCurrentFolderTab={handleTogglePinCurrentFolderTab}
                 isCurrentFolderPinnedAsTab={isCurrentFolderPinnedAsTab}
@@ -9824,6 +10371,10 @@ export default function App() {
                 onOpenDiskTreemap={() => setDiskTreemapOpen(true)}
                 pinnedFolderPaths={pinnedFolderPathSet}
                 onTogglePinFolder={handleTogglePinFolder}
+                quickAccessFolderPaths={quickAccessPathSet}
+                onToggleQuickAccessFolder={(entry) =>
+                  void handleToggleEntryQuickAccess(entry)
+                }
                 lockedFolderPaths={lockedFolderPathSet}
                 unlockedFolderPaths={unlockedFolderPaths}
                 activeProtectedFolderPath={activeProtectedFolderPath}
@@ -9949,6 +10500,7 @@ export default function App() {
           musicState={musicState}
           musicControls={musicControls}
           canMutate={permissionMode === 'granted'}
+          onMoveTrack={(entry) => setSingleMoveEntry(entry)}
           onDeleteTrack={handleDeleteEntryRequest}
         />
       )}
@@ -9978,6 +10530,7 @@ export default function App() {
           }}
           workspaceKey={workspaceKey}
           permissionMode={permissionMode}
+          onRequestMoveEntry={(entry) => setSingleMoveEntry(entry)}
           onRequestDeleteEntry={handleDeleteEntryRequest}
           onClose={() => {
             setOpenHistoryOnMount(false);
@@ -10760,6 +11313,7 @@ export default function App() {
         musicControls={musicControls}
         videoPip={videoPip}
         canMutate={permissionMode === 'granted'}
+        onMoveTrack={(entry) => setSingleMoveEntry(entry)}
         onDeleteTrack={handleDeleteEntryRequest}
         onDeleteVideoPipEntry={handleDeleteEntryRequest}
         autoPlayNextVideo={autoPlayNextVideo}

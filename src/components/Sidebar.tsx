@@ -19,6 +19,8 @@ import {
   PanelLeftOpen,
   PieChart as PieChartIcon,
   Pin,
+  PinOff,
+  Plus,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
@@ -27,6 +29,7 @@ import {
   Tag,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   FileTag,
@@ -34,6 +37,7 @@ import type {
   LocalEntry,
   PermissionMode,
   PinnedFolderShortcut,
+  QuickAccessFolder,
   SidebarSection,
   SmartFolder,
   WorkspaceRecord,
@@ -79,6 +83,15 @@ interface SidebarProps {
   onSelectPinnedFolder?: (path: string) => void;
   onPinFolderToTab?: (path: string) => void;
   onUnpinFolder?: (path: string) => void;
+  quickAccessFolders?: QuickAccessFolder[];
+  activeQuickAccessId?: string | null;
+  isCurrentFolderInQuickAccess?: boolean;
+  fsApiSupported?: boolean;
+  onSelectQuickAccessFolder?: (folder: QuickAccessFolder) => void;
+  onOpenQuickAccessInNewTab?: (folder: QuickAccessFolder) => void;
+  onPinHdFolder?: () => void;
+  onTogglePinCurrentFolderQuickAccess?: () => void;
+  onRemoveQuickAccessFolder?: (id: string) => void;
   onOpenStorageAnalyzer: () => void;
   onConnectFolder: () => void;
   onFallbackFolder: () => void;
@@ -180,11 +193,21 @@ export const Sidebar = memo(function Sidebar({
   onSelectPinnedFolder,
   onPinFolderToTab,
   onUnpinFolder,
+  quickAccessFolders = [],
+  activeQuickAccessId = null,
+  isCurrentFolderInQuickAccess = false,
+  fsApiSupported = true,
+  onSelectQuickAccessFolder,
+  onOpenQuickAccessInNewTab,
+  onPinHdFolder,
+  onTogglePinCurrentFolderQuickAccess,
+  onRemoveQuickAccessFolder,
   onOpenStorageAnalyzer,
   onConnectFolder,
   onFallbackFolder,
   onReauthorize,
 }: SidebarProps) {
+  const [openQuickAccess, setOpenQuickAccess] = useState(true);
   const [openWorkspaces, setOpenWorkspaces] = useState(false);
   const [openHdSubfolders, setOpenHdSubfolders] = useState(true);
   const [expandedFolderPaths, setExpandedFolderPaths] = useState<Set<string>>(
@@ -465,6 +488,49 @@ export const Sidebar = memo(function Sidebar({
 
       <div className="w-8 border-t border-slate-200 dark:border-slate-800 my-1" />
 
+      {quickAccessFolders.length > 0 && (
+        <div className="flex flex-col items-center gap-1 w-full px-2">
+          {quickAccessFolders.slice(0, 5).map((qa) => {
+            const isActive = activeQuickAccessId === qa.id;
+            const initials = qa.name
+              .trim()
+              .split(/[\s_-]+/)
+              .filter(Boolean)
+              .slice(0, 2)
+              .map((w) => w[0]?.toUpperCase() ?? '')
+              .join('') || qa.name.slice(0, 2).toUpperCase();
+            return (
+              <button
+                key={qa.id}
+                type="button"
+                onClick={() => onSelectQuickAccessFolder?.(qa)}
+                title={`Acesso Rápido: ${qa.name}${qa.relativePath ? ` (${qa.relativePath})` : ''}`}
+                aria-label={`Alternar para projeto ${qa.name}`}
+                className={`w-10 h-9 rounded-lg text-[11px] font-bold tracking-tight flex items-center justify-center transition-colors ${
+                  isActive
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'bg-slate-200/70 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 hover:text-blue-700 dark:hover:text-blue-300'
+                }`}
+              >
+                {initials}
+              </button>
+            );
+          })}
+          {fsApiSupported && onPinHdFolder && (
+            <button
+              type="button"
+              onClick={onPinHdFolder}
+              title="Fixar pasta do HD no Acesso Rápido"
+              aria-label="Fixar pasta do HD no Acesso Rápido"
+              className="w-10 h-7 rounded-lg text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center justify-center transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <div className="w-8 border-t border-slate-200 dark:border-slate-800 my-1" />
+        </div>
+      )}
+
       <nav className="flex-1 flex flex-col items-center gap-1 overflow-y-auto w-full px-2">
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -621,6 +687,187 @@ export const Sidebar = memo(function Sidebar({
 
       {/* Navigation */}
       <nav className="flex-1 overflow-y-auto px-3 space-y-4 pb-3">
+        {/* Quick Access Pinned HD Folders Selector */}
+        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800/90 bg-white/70 dark:bg-slate-900/60 p-2">
+          <div className="flex items-center justify-between gap-1 px-1">
+            <button
+              type="button"
+              onClick={() => setOpenQuickAccess((o) => !o)}
+              className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 transition-colors min-w-0"
+            >
+              <Zap className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span className="truncate">Acesso Rápido</span>
+              {quickAccessFolders.length > 0 && (
+                <span className="text-[11px] font-normal text-slate-400 dark:text-slate-500 tabular-nums">
+                  ({quickAccessFolders.length})
+                </span>
+              )}
+              {openQuickAccess ? (
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              )}
+            </button>
+
+            <div className="flex items-center gap-0.5 shrink-0">
+              {rootName &&
+                permissionMode !== 'fallback' &&
+                onTogglePinCurrentFolderQuickAccess && (
+                  <button
+                    type="button"
+                    onClick={() => onTogglePinCurrentFolderQuickAccess()}
+                    className={`p-1 rounded-md transition-colors ${
+                      isCurrentFolderInQuickAccess
+                        ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/50'
+                        : 'text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-200/60 dark:hover:bg-slate-800'
+                    }`}
+                    title={
+                      isCurrentFolderInQuickAccess
+                        ? 'Remover pasta atual do Acesso Rápido'
+                        : `Fixar pasta atual (${currentPath ? currentPath.split('/').pop() : rootName}) no Acesso Rápido`
+                    }
+                    aria-label={
+                      isCurrentFolderInQuickAccess
+                        ? 'Remover pasta atual do Acesso Rápido'
+                        : 'Fixar pasta atual no Acesso Rápido'
+                    }
+                  >
+                    {isCurrentFolderInQuickAccess ? (
+                      <PinOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Pin className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                )}
+
+              {fsApiSupported && onPinHdFolder && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onPinHdFolder();
+                    onCloseMobile();
+                  }}
+                  className="p-1 rounded-md text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
+                  title="Fixar pasta específica do HD no Acesso Rápido"
+                  aria-label="Fixar pasta do HD no Acesso Rápido"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {openQuickAccess && (
+            <div className="mt-1.5 space-y-0.5 max-h-48 overflow-y-auto pr-0.5">
+              {quickAccessFolders.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (fsApiSupported && onPinHdFolder) {
+                      onPinHdFolder();
+                      onCloseMobile();
+                    } else {
+                      onConnectFolder();
+                      onCloseMobile();
+                    }
+                  }}
+                  className="w-full flex items-center gap-2 px-2 py-2 rounded-lg border border-dashed border-slate-300/90 dark:border-slate-700/90 text-left text-[11px] text-slate-500 dark:text-slate-400 hover:border-blue-400 dark:hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50/40 dark:hover:bg-blue-950/30 transition-colors"
+                >
+                  <FolderPlus className="w-3.5 h-3.5 shrink-0 text-blue-500 dark:text-blue-400" />
+                  <span className="leading-tight">
+                    Fixar pasta do HD para alternar entre projetos
+                  </span>
+                </button>
+              ) : (
+                quickAccessFolders.map((qa) => {
+                  const isActive = activeQuickAccessId === qa.id;
+                  const subtitle = qa.relativePath
+                    ? `${qa.parentWorkspaceName ? `${qa.parentWorkspaceName}/` : ''}${qa.relativePath}`
+                    : qa.parentWorkspaceName || '';
+                  return (
+                    <div
+                      key={qa.id}
+                      className={`group flex items-center justify-between gap-1 px-2 py-1.5 rounded-lg text-xs transition-colors ${
+                        isActive
+                          ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 font-medium'
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectQuickAccessFolder?.(qa);
+                          onCloseMobile();
+                        }}
+                        className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                        title={
+                          subtitle
+                            ? `Alternar para "${qa.name}" (${subtitle})`
+                            : `Alternar para "${qa.name}"`
+                        }
+                      >
+                        {isActive ? (
+                          <FolderOpen className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                        ) : (
+                          <Folder className="w-3.5 h-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+                        )}
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate leading-tight">
+                            {qa.name}
+                          </span>
+                          {subtitle && subtitle !== qa.name && (
+                            <span className="block truncate text-[10px] text-slate-400 dark:text-slate-500 leading-tight">
+                              {subtitle}
+                            </span>
+                          )}
+                        </span>
+                        {isActive && (
+                          <span
+                            className="w-1.5 h-1.5 rounded-full bg-blue-600 dark:bg-blue-400 shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </button>
+
+                      <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                        {onOpenQuickAccessInNewTab && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenQuickAccessInNewTab(qa);
+                              onCloseMobile();
+                            }}
+                            className="p-0.5 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-400"
+                            title={`Abrir "${qa.name}" em nova aba`}
+                            aria-label={`Abrir ${qa.name} em nova aba`}
+                          >
+                            <FolderPlus className="w-3 h-3" />
+                          </button>
+                        )}
+                        {onRemoveQuickAccessFolder && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onRemoveQuickAccessFolder(qa.id);
+                            }}
+                            className="p-0.5 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                            title="Remover do Acesso Rápido (não apaga do HD)"
+                            aria-label={`Remover ${qa.name} do Acesso Rápido`}
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+
         <div className="space-y-0.5">
           {navItems.map((item) => {
             const Icon = item.icon;
