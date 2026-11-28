@@ -1,6 +1,5 @@
 import {
   forwardRef,
-  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -53,7 +52,6 @@ import {
   Save,
   Scaling,
   Scissors,
-  Search,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -147,395 +145,28 @@ import {
   loadCachedThumbnail,
   saveCachedThumbnail,
 } from '../../services/storage';
-import { enqueueThumbnailTask } from '../../services/thumbnailQueue';
 import type { LocalEntry } from '../../types/files';
 import type { EditorHandle, MediaViewerProps } from './types';
+import {
+  areFiltersDefault,
+  buildCssFilterString,
+  CROP_RATIOS,
+  DEFAULT_FILTERS,
+  EDITABLE_IMAGE_EXTENSIONS,
+  FILTER_PRESETS,
+  formatMediaTime,
+  parseJpegExif,
+  VIDEO_SPEEDS,
+  type BackdropMode,
+  type CropBox,
+  type ExifMetadata,
+  type ImageFilters,
+  type PlayerResizeEdge,
+} from './mediaViewerHelpers';
+import { VideoQueuePanel } from './VideoQueuePanel';
+import { MediaTrimPanel, VideoStoryboardStrip } from './MediaTrimPanel';
 
-interface CropBox {
-  xPct: number;
-  yPct: number;
-  wPct: number;
-  hPct: number;
-}
 
-interface ImageFilters {
-  brightness: number; // 20 - 200 (default 100)
-  contrast: number; // 20 - 200 (default 100)
-  saturate: number; // 0 - 250 (default 100)
-  grayscale: number; // 0 - 100 (default 0)
-  sepia: number; // 0 - 100 (default 0)
-  blur: number; // 0 - 8 (default 0)
-  invert: boolean;
-}
-
-interface ExifMetadata {
-  make?: string;
-  model?: string;
-  software?: string;
-  dateTime?: string;
-  orientation?: number;
-}
-
-type BackdropMode = 'checker' | 'light' | 'dark' | 'black';
-
-const DEFAULT_FILTERS: ImageFilters = {
-  brightness: 100,
-  contrast: 100,
-  saturate: 100,
-  grayscale: 0,
-  sepia: 0,
-  blur: 0,
-  invert: false,
-};
-
-const FILTER_PRESETS: { name: string; filters: ImageFilters }[] = [
-  { name: 'Original', filters: DEFAULT_FILTERS },
-  {
-    name: 'Vívido',
-    filters: { ...DEFAULT_FILTERS, contrast: 112, saturate: 132, brightness: 104 },
-  },
-  {
-    name: 'P&B',
-    filters: { ...DEFAULT_FILTERS, grayscale: 100, contrast: 115 },
-  },
-  {
-    name: 'Documento',
-    filters: { ...DEFAULT_FILTERS, grayscale: 100, contrast: 160, brightness: 112 },
-  },
-  {
-    name: 'Quente',
-    filters: { ...DEFAULT_FILTERS, sepia: 32, saturate: 118, brightness: 103 },
-  },
-  {
-    name: 'Suave',
-    filters: { ...DEFAULT_FILTERS, contrast: 92, saturate: 88, brightness: 106 },
-  },
-];
-
-const CROP_RATIOS: { label: string; ratio: number | null }[] = [
-  { label: 'Livre', ratio: null },
-  { label: '1:1', ratio: 1 },
-  { label: '4:3', ratio: 4 / 3 },
-  { label: '16:9', ratio: 16 / 9 },
-  { label: 'A4', ratio: 210 / 297 },
-];
-
-const VIDEO_SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
-
-const EDITABLE_IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp']);
-
-function formatMediaTime(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
-  const total = Math.floor(seconds);
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  if (h > 0) {
-    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  }
-  return `${m}:${String(s).padStart(2, '0')}`;
-}
-
-function buildCssFilterString(f: ImageFilters): string {
-  const parts: string[] = [];
-  if (f.brightness !== 100) parts.push(`brightness(${f.brightness}%)`);
-  if (f.contrast !== 100) parts.push(`contrast(${f.contrast}%)`);
-  if (f.saturate !== 100) parts.push(`saturate(${f.saturate}%)`);
-  if (f.grayscale > 0) parts.push(`grayscale(${f.grayscale}%)`);
-  if (f.sepia > 0) parts.push(`sepia(${f.sepia}%)`);
-  if (f.blur > 0) parts.push(`blur(${f.blur}px)`);
-  if (f.invert) parts.push('invert(100%)');
-  return parts.length > 0 ? parts.join(' ') : 'none';
-}
-
-function areFiltersDefault(f: ImageFilters): boolean {
-  return (
-    f.brightness === 100 &&
-    f.contrast === 100 &&
-    f.saturate === 100 &&
-    f.grayscale === 0 &&
-    f.sepia === 0 &&
-    f.blur === 0 &&
-    !f.invert
-  );
-}
-
-// Lightweight zero-dependency JPEG EXIF parser (reads IFD0 Make, Model, Software, DateTime, Orientation)
-function parseJpegExif(buffer: ArrayBuffer): ExifMetadata | null {
-  try {
-    const view = new DataView(buffer);
-    if (view.byteLength < 12 || view.getUint16(0, false) !== 0xffd8) {
-      return null;
-    }
-    let offset = 2;
-    while (offset + 4 < view.byteLength) {
-      const marker = view.getUint16(offset, false);
-      offset += 2;
-      if (marker === 0xffe1) {
-        const segLen = view.getUint16(offset, false);
-        if (offset + segLen > view.byteLength) return null;
-        if (
-          view.getUint32(offset + 2, false) !== 0x45786966 ||
-          view.getUint16(offset + 6, false) !== 0x0000
-        ) {
-          return null;
-        }
-        const tiffStart = offset + 8;
-        const littleEndian = view.getUint16(tiffStart, false) === 0x4949;
-        const firstIfdOffset = view.getUint32(tiffStart + 4, littleEndian);
-        const ifdStart = tiffStart + firstIfdOffset;
-        if (ifdStart + 2 > view.byteLength) return null;
-
-        const entriesCount = view.getUint16(ifdStart, littleEndian);
-        const meta: ExifMetadata = {};
-
-        const readAscii = (valOffset: number, count: number): string => {
-          const start =
-            count <= 4
-              ? valOffset
-              : tiffStart + view.getUint32(valOffset, littleEndian);
-          if (start < 0 || start + count > view.byteLength) return '';
-          let str = '';
-          for (let i = 0; i < count; i++) {
-            const code = view.getUint8(start + i);
-            if (code === 0) break;
-            str += String.fromCharCode(code);
-          }
-          return str.trim();
-        };
-
-        for (let i = 0; i < entriesCount; i++) {
-          const entryOff = ifdStart + 2 + i * 12;
-          if (entryOff + 12 > view.byteLength) break;
-          const tag = view.getUint16(entryOff, littleEndian);
-          const count = view.getUint32(entryOff + 4, littleEndian);
-          if (tag === 0x010f) meta.make = readAscii(entryOff + 8, count);
-          else if (tag === 0x0110) meta.model = readAscii(entryOff + 8, count);
-          else if (tag === 0x0131) meta.software = readAscii(entryOff + 8, count);
-          else if (tag === 0x0132) meta.dateTime = readAscii(entryOff + 8, count);
-          else if (tag === 0x0112) {
-            meta.orientation = view.getUint16(entryOff + 8, littleEndian);
-          }
-        }
-        return Object.keys(meta).length > 0 ? meta : null;
-      } else if ((marker & 0xff00) !== 0xff00) {
-        break;
-      } else {
-        const size = view.getUint16(offset, false);
-        if (size < 2) break;
-        offset += size;
-      }
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-const QUEUE_THUMB_MAX_DIM = 220;
-
-const VideoQueueThumbnail = memo(function VideoQueueThumbnail({
-  item,
-  workspaceKey,
-  isCurrent,
-  progressPct,
-}: {
-  item: LocalEntry;
-  workspaceKey?: string;
-  isCurrent?: boolean;
-  progressPct?: number;
-}) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const itemRef = useRef(item);
-  itemRef.current = item;
-  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
-  const [durationSec, setDurationSec] = useState<number | null>(null);
-
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const ac = new AbortController();
-    let cancelled = false;
-    let loaded = false;
-    setThumbUrl(null);
-    setDurationSec(null);
-
-    const loadThumb = async () => {
-      if (loaded || cancelled) return;
-      loaded = true;
-      const current = itemRef.current;
-      try {
-        if (workspaceKey) {
-          const cached = await loadCachedThumbnail(
-            workspaceKey,
-            `vid:${current.path}`,
-            current.size,
-            current.lastModified
-          );
-          if (cancelled) return;
-          if (cached) {
-            setThumbUrl(cached);
-            return;
-          }
-        }
-
-        // Evita decodificação pesada (FFmpeg/WASM) para gerar miniaturas de formatos legados (.flv, .mkv, .avi)
-        if (isTranscodeRecommendedVideoExtension(current.extension)) {
-          return;
-        }
-
-        await enqueueThumbnailTask(async () => {
-          if (cancelled || ac.signal.aborted) return;
-          const file = await readEntryFile(current);
-          if (cancelled || ac.signal.aborted) return;
-          const tempUrl = URL.createObjectURL(file);
-          try {
-            const vid = document.createElement('video');
-            vid.muted = true;
-            vid.playsInline = true;
-            vid.preload = 'metadata';
-            vid.src = tempUrl;
-
-            await new Promise<void>((resolve, reject) => {
-              const timeout = window.setTimeout(
-                () => reject(new Error('timeout')),
-                3200
-              );
-              vid.onloadedmetadata = () => {
-                if (Number.isFinite(vid.duration) && vid.duration > 0) {
-                  setDurationSec(vid.duration);
-                }
-                vid.currentTime = Math.min(
-                  1.5,
-                  Math.max(0.1, (vid.duration || 2) * 0.15)
-                );
-              };
-              vid.onseeked = () => {
-                window.clearTimeout(timeout);
-                resolve();
-              };
-              vid.onerror = () => {
-                window.clearTimeout(timeout);
-                reject(new Error('video decode err'));
-              };
-            });
-
-            if (cancelled) return;
-            if (vid.videoWidth > 0 && vid.videoHeight > 0) {
-              const scale = Math.min(
-                1,
-                QUEUE_THUMB_MAX_DIM / Math.max(vid.videoWidth, vid.videoHeight)
-              );
-              const canvas = document.createElement('canvas');
-              canvas.width = Math.max(1, Math.round(vid.videoWidth * scale));
-              canvas.height = Math.max(1, Math.round(vid.videoHeight * scale));
-              const ctx = canvas.getContext('2d');
-              if (ctx) {
-                ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
-                const dataUrl = canvas.toDataURL('image/jpeg', 0.76);
-                setThumbUrl(dataUrl);
-                if (workspaceKey) {
-                  void saveCachedThumbnail(
-                    workspaceKey,
-                    `vid:${current.path}`,
-                    current.size,
-                    current.lastModified,
-                    dataUrl
-                  );
-                }
-              }
-            }
-          } finally {
-            URL.revokeObjectURL(tempUrl);
-          }
-        }, ac.signal);
-      } catch {
-        // Mantém fallback visual com ícone de vídeo + extensão
-      }
-    };
-
-    if (typeof IntersectionObserver === 'undefined') {
-      void loadThumb();
-      return () => {
-        cancelled = true;
-        ac.abort();
-      };
-    }
-
-    const observer = new IntersectionObserver(
-      (obsEntries) => {
-        if (obsEntries.some((oe) => oe.isIntersecting)) {
-          void loadThumb();
-          observer.disconnect();
-        }
-      },
-      { rootMargin: '120px' }
-    );
-    observer.observe(el);
-
-    return () => {
-      cancelled = true;
-      ac.abort();
-      observer.disconnect();
-    };
-  }, [item.path, item.size, item.lastModified, workspaceKey]);
-
-  const extLabel = item.extension.toUpperCase();
-
-  return (
-    <div
-      ref={containerRef}
-      className="relative w-24 aspect-video rounded-md overflow-hidden bg-slate-900 border border-slate-200/70 dark:border-slate-700/80 flex items-center justify-center shrink-0"
-    >
-      {thumbUrl ? (
-        <img
-          src={thumbUrl}
-          alt=""
-          loading="lazy"
-          className="w-full h-full object-cover"
-        />
-      ) : (
-        <div className="flex flex-col items-center justify-center gap-0.5 text-slate-400">
-          <Film className="w-4 h-4 text-blue-400/90" />
-          {extLabel && (
-            <span className="text-[9px] font-mono font-semibold uppercase tracking-wide text-slate-300">
-              {extLabel}
-            </span>
-          )}
-        </div>
-      )}
-
-      {isCurrent ? (
-        <span className="absolute inset-0 bg-blue-950/35 flex items-center justify-center">
-          <span className="w-6 h-6 rounded-full bg-blue-600/95 text-white flex items-center justify-center shadow">
-            <Play className="w-3 h-3 fill-current ml-0.5" />
-          </span>
-        </span>
-      ) : (
-        <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute inset-0 bg-black/35 flex items-center justify-center">
-          <span className="w-6 h-6 rounded-full bg-white/90 text-slate-900 flex items-center justify-center shadow">
-            <Play className="w-3 h-3 fill-current ml-0.5" />
-          </span>
-        </span>
-      )}
-
-      {durationSec !== null && durationSec > 0 && (
-        <span className="absolute bottom-1 right-1 px-1 py-px rounded bg-black/80 text-[9px] font-mono tabular-nums text-white leading-tight">
-          {formatMediaTime(durationSec)}
-        </span>
-      )}
-
-      {typeof progressPct === 'number' && progressPct > 1 && (
-        <span className="absolute bottom-0 inset-x-0 h-0.5 bg-black/50">
-          <span
-            className="block h-full bg-blue-500"
-            style={{ width: `${Math.min(100, Math.max(2, progressPct))}%` }}
-          />
-        </span>
-      )}
-    </div>
-  );
-});
 
 export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
   function MediaViewer(
@@ -630,20 +261,55 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     const timelineRef = useRef<HTMLDivElement>(null);
     const hudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-    const [playbackRate, setPlaybackRate] = useState(1);
+    const [playbackRate, setPlaybackRate] = useState<number>(() => {
+      try {
+        const stored = Number(localStorage.getItem('localdrive_video_playback_rate'));
+        if (VIDEO_SPEEDS.includes(stored as (typeof VIDEO_SPEEDS)[number])) {
+          return stored;
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return 1;
+    });
     const [loopMedia, setLoopMedia] = useState(false);
     const [isPlaying, setIsPlaying] = useState(false);
     const [currentTime, setCurrentTime] = useState(0);
     const [duration, setDuration] = useState(0);
     const [bufferedEnd, setBufferedEnd] = useState(0);
-    const [volume, setVolume] = useState(1);
-    const [muted, setMuted] = useState(false);
+    const [volume, setVolume] = useState<number>(() => {
+      try {
+        const raw = localStorage.getItem('localdrive_video_volume');
+        if (raw !== null) {
+          const parsed = Number(raw);
+          if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) {
+            return parsed;
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return 1;
+    });
+    const [muted, setMuted] = useState<boolean>(() => {
+      try {
+        return localStorage.getItem('localdrive_video_muted') === 'true';
+      } catch {
+        return false;
+      }
+    });
     const [showRemaining, setShowRemaining] = useState(false);
     const [isFullscreen, setIsFullscreen] = useState(false);
     const [hudVisible, setHudVisible] = useState(true);
     const [hoverTime, setHoverTime] = useState<{ pct: number; time: number } | null>(
       null
     );
+    const [hoverPreviewUrl, setHoverPreviewUrl] = useState<string | null>(null);
+    const previewVideoRef = useRef<HTMLVideoElement>(null);
+    const previewFrameCacheRef = useRef<Map<number, string>>(new Map());
+    const previewSeekBusyRef = useRef(false);
+    const [thumbRefreshTick, setThumbRefreshTick] = useState(0);
+    const capturedActiveThumbRef = useRef<string | null>(null);
     const [isScrubbing, setIsScrubbing] = useState(false);
     const [videoDims, setVideoDims] = useState<{ w: number; h: number } | null>(
       null
@@ -656,7 +322,6 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     const [loopB, setLoopB] = useState<number | null>(null);
 
     // Interactive edge/corner player resizing
-    type PlayerResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
     const playerShellRef = useRef<HTMLDivElement>(null);
     const [playerCustomSize, setPlayerCustomSize] = useState<{
       width: number;
@@ -744,12 +409,19 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       { timeSec: number; dataUrl: string }[]
     >([]);
 
-    // Side Video Queue Panel ("Próximos vídeos na pasta")
+    // Side Video Queue Panel ("Próximos vídeos na pasta") & Shuffle mode
     const [showVideoQueuePanel, setShowVideoQueuePanel] = useState<boolean>(() => {
       try {
         return localStorage.getItem('localdrive_show_video_queue') !== 'false';
       } catch {
         return true;
+      }
+    });
+    const [shuffleVideoQueue, setShuffleVideoQueue] = useState<boolean>(() => {
+      try {
+        return localStorage.getItem('localdrive_video_shuffle') === 'true';
+      } catch {
+        return false;
       }
     });
     const [queueSearchQuery, setQueueSearchQuery] = useState('');
@@ -758,6 +430,17 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         const next = !prev;
         try {
           localStorage.setItem('localdrive_show_video_queue', String(next));
+        } catch {
+          // ignore storage errors
+        }
+        return next;
+      });
+    }, []);
+    const toggleShuffleVideoQueue = useCallback(() => {
+      setShuffleVideoQueue((prev) => {
+        const next = !prev;
+        try {
+          localStorage.setItem('localdrive_video_shuffle', String(next));
         } catch {
           // ignore storage errors
         }
@@ -1630,13 +1313,27 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       return videoQueue[(idx + 1) % videoQueue.length] ?? null;
     }, [currentVideoIndex, videoQueue]);
 
+    const pickQueueTarget = useCallback(
+      (direction: -1 | 1): LocalEntry | null => {
+        if (videoQueue.length <= 1) return null;
+        if (shuffleVideoQueue) {
+          const pool = videoQueue.filter((item) => item.path !== entry.path);
+          if (pool.length > 0) {
+            return pool[Math.floor(Math.random() * pool.length)] ?? null;
+          }
+        }
+        return direction === -1 ? prevVideoEntry : nextVideoEntry;
+      },
+      [entry.path, nextVideoEntry, prevVideoEntry, shuffleVideoQueue, videoQueue]
+    );
+
     const handleStepVideoQueue = useCallback(
       (direction: -1 | 1) => {
-        const target = direction === -1 ? prevVideoEntry : nextVideoEntry;
+        const target = pickQueueTarget(direction);
         if (!target || !onNavigateMediaEntry) return;
         onNavigateMediaEntry(target, { autoPlay: true });
       },
-      [nextVideoEntry, onNavigateMediaEntry, prevVideoEntry]
+      [onNavigateMediaEntry, pickQueueTarget]
     );
 
     const { upcomingVideos, previousVideos } = useMemo(() => {
@@ -1666,7 +1363,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       return { upcomingVideos: upcoming, previousVideos: previous };
     }, [currentVideoIndex, isVideo, queueSearchQuery, videoQueue]);
 
-    // Sync video/audio speed & loop & volume
+    // Sync video/audio speed & loop & volume and persist preferences
     useEffect(() => {
       if (videoRef.current) {
         videoRef.current.playbackRate = playbackRate;
@@ -1679,6 +1376,139 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         audioRef.current.loop = loopMedia;
       }
     }, [loopMedia, muted, playbackRate, volume]);
+
+    useEffect(() => {
+      try {
+        localStorage.setItem('localdrive_video_volume', String(volume));
+        localStorage.setItem('localdrive_video_muted', String(muted));
+        localStorage.setItem('localdrive_video_playback_rate', String(playbackRate));
+      } catch {
+        // ignore storage errors
+      }
+    }, [muted, playbackRate, volume]);
+
+    const activeVideoPlayableUrl = !mpegtsSource
+      ? (universalStream?.streamUrl ?? wasmVideoResult?.blobUrl ?? sourceUrl ?? null)
+      : null;
+
+    // Reset timeline hover preview cache whenever active video or URL changes
+    useEffect(() => {
+      previewFrameCacheRef.current.clear();
+      previewSeekBusyRef.current = false;
+      setHoverPreviewUrl(null);
+    }, [entry.path, activeVideoPlayableUrl]);
+
+    // Capture a crisp timeline hover thumbnail into 2-second buckets
+    useEffect(() => {
+      if (!hoverTime || !isVideo || !activeVideoPlayableUrl || duration <= 0) {
+        setHoverPreviewUrl(null);
+        return;
+      }
+      const bucketSec = Math.max(
+        0,
+        Math.min(Math.max(0, duration - 0.1), Math.round(hoverTime.time / 2) * 2)
+      );
+      const cached = previewFrameCacheRef.current.get(bucketSec);
+      if (cached) {
+        setHoverPreviewUrl(cached);
+        return;
+      }
+
+      const timer = window.setTimeout(() => {
+        const pv = previewVideoRef.current;
+        if (!pv || previewSeekBusyRef.current || pv.readyState < 1) return;
+        previewSeekBusyRef.current = true;
+        let settled = false;
+
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          pv.removeEventListener('seeked', onSeeked);
+          previewSeekBusyRef.current = false;
+        };
+
+        const onSeeked = () => {
+          try {
+            if (pv.videoWidth > 0 && pv.videoHeight > 0) {
+              const canvas = document.createElement('canvas');
+              canvas.width = 144;
+              canvas.height = Math.max(
+                48,
+                Math.round((pv.videoHeight / pv.videoWidth) * 144)
+              );
+              const ctx = canvas.getContext('2d');
+              if (ctx) {
+                ctx.drawImage(pv, 0, 0, canvas.width, canvas.height);
+                const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+                previewFrameCacheRef.current.set(bucketSec, dataUrl);
+                setHoverPreviewUrl(dataUrl);
+              }
+            }
+          } catch {
+            // ignore canvas capture failures
+          }
+          finish();
+        };
+
+        const timeout = window.setTimeout(finish, 900);
+        pv.addEventListener(
+          'seeked',
+          () => {
+            window.clearTimeout(timeout);
+            onSeeked();
+          },
+          { once: true }
+        );
+        try {
+          pv.currentTime = bucketSec;
+        } catch {
+          window.clearTimeout(timeout);
+          finish();
+        }
+      }, 90);
+
+      return () => window.clearTimeout(timer);
+    }, [activeVideoPlayableUrl, duration, hoverTime, isVideo]);
+
+    // Capture a real thumbnail for the currently playing video (especially .flv/.mkv/.avi) once decoded
+    const captureActiveVideoFrameToThumbCache = useCallback(
+      async (videoEl: HTMLVideoElement) => {
+        if (!workspaceKey || capturedActiveThumbRef.current === entry.path) return;
+        if (!videoEl.videoWidth || !videoEl.videoHeight) return;
+        capturedActiveThumbRef.current = entry.path;
+        try {
+          const existing = await loadCachedThumbnail(
+            workspaceKey,
+            `vid:${entry.path}`,
+            entry.size,
+            entry.lastModified
+          );
+          if (existing) return;
+          const scale = Math.min(
+            1,
+            220 / Math.max(videoEl.videoWidth, videoEl.videoHeight)
+          );
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(videoEl.videoWidth * scale));
+          canvas.height = Math.max(1, Math.round(videoEl.videoHeight * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
+          ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+          await saveCachedThumbnail(
+            workspaceKey,
+            `vid:${entry.path}`,
+            entry.size,
+            entry.lastModified,
+            dataUrl
+          );
+          setThumbRefreshTick((t) => t + 1);
+        } catch {
+          // ignore non-critical thumbnail capture failure
+        }
+      },
+      [entry.lastModified, entry.path, entry.size, workspaceKey]
+    );
 
     // Track browser fullscreen state
     useEffect(() => {
@@ -3922,19 +3752,20 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     setIsPlaying(false);
                     setHudVisible(true);
                   }}
+                  onLoadedData={(e) => {
+                    void captureActiveVideoFrameToThumbCache(e.currentTarget);
+                  }}
                   onEnded={() => {
                     setIsPlaying(false);
                     setHudVisible(true);
                     if (onSaveMediaResume) {
                       onSaveMediaResume({ path: entry.path, remove: true });
                     }
-                    if (
-                      !loopMedia &&
-                      autoPlayNextVideo &&
-                      nextVideoEntry &&
-                      onNavigateMediaEntry
-                    ) {
-                      onNavigateMediaEntry(nextVideoEntry, { autoPlay: true });
+                    if (!loopMedia && autoPlayNextVideo && onNavigateMediaEntry) {
+                      const target = pickQueueTarget(1);
+                      if (target) {
+                        onNavigateMediaEntry(target, { autoPlay: true });
+                      }
                     }
                   }}
                   onLoadedMetadata={(e) => {
@@ -4032,6 +3863,19 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   }}
                   className="w-full h-full object-contain cursor-pointer transition-transform duration-200"
                 />
+
+                {/* Offscreen helper video for instant timeline hover frame previews */}
+                {activeVideoPlayableUrl && (
+                  <video
+                    ref={previewVideoRef}
+                    src={activeVideoPlayableUrl}
+                    muted
+                    playsInline
+                    preload="metadata"
+                    className="hidden"
+                    aria-hidden="true"
+                  />
+                )}
 
                 {/* Interactive Multi-Engine Video Decoder Selector + Save MP4/WebM copy button */}
                 {!universalDecoding && (
@@ -4560,13 +4404,30 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     onPointerLeave={() => setHoverTime(null)}
                     className="group relative h-5 flex items-center cursor-pointer touch-none"
                   >
-                    {/* Hover timestamp pill */}
+                    {/* Hover timestamp + frame preview pill */}
                     {hoverTime && (
                       <div
-                        style={{ left: `${hoverTime.pct}%` }}
-                        className="pointer-events-none absolute -top-7 -translate-x-1/2 px-1.5 py-0.5 rounded bg-black/90 border border-white/15 text-[10px] font-mono tabular-nums text-white"
+                        style={{
+                          left: `${
+                            hoverPreviewUrl
+                              ? Math.max(10, Math.min(90, hoverTime.pct))
+                              : hoverTime.pct
+                          }%`,
+                        }}
+                        className={`pointer-events-none absolute -translate-x-1/2 rounded-lg bg-black/92 border border-white/15 shadow-2xl overflow-hidden flex flex-col items-center ${
+                          hoverPreviewUrl ? '-top-[108px] p-1 gap-1' : '-top-7 px-1.5 py-0.5'
+                        }`}
                       >
-                        {formatMediaTime(hoverTime.time)}
+                        {hoverPreviewUrl && (
+                          <img
+                            src={hoverPreviewUrl}
+                            alt=""
+                            className="w-36 aspect-video object-cover rounded"
+                          />
+                        )}
+                        <span className="text-[10px] font-mono tabular-nums text-white leading-tight px-1">
+                          {formatMediaTime(hoverTime.time)}
+                        </span>
                       </div>
                     )}
 
@@ -4800,6 +4661,27 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         >
                           <ListVideo className="w-3.5 h-3.5" />
                           <span className="hidden sm:inline">Auto</span>
+                        </button>
+                      )}
+
+                      {videoQueue.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={toggleShuffleVideoQueue}
+                          className={`p-1.5 rounded-lg transition-colors shrink-0 ${
+                            shuffleVideoQueue
+                              ? 'bg-violet-600 text-white'
+                              : 'bg-white/10 hover:bg-white/20 text-slate-200'
+                          }`}
+                          title={
+                            shuffleVideoQueue
+                              ? 'Modo aleatório ativado'
+                              : 'Ativar modo aleatório na pasta'
+                          }
+                          aria-label="Modo aleatório"
+                          aria-pressed={shuffleVideoQueue}
+                        >
+                          <Shuffle className="w-3.5 h-3.5" />
                         </button>
                       )}
 
@@ -5292,474 +5174,68 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
 
               {/* Video Storyboard Strip (Cenas) */}
               {showStoryboard && (
-                <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5">
-                      <Film className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                      <span>Tira de cenas (clique para ir ao momento)</span>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowStoryboard(false)}
-                      className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                      aria-label="Fechar tira de cenas"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  {storyboardLoading ? (
-                    <div className="py-5 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                      <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
-                      <span>Capturando quadros ao longo do vídeo...</span>
-                    </div>
-                  ) : storyboardFrames.length === 0 ? (
-                    <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
-                      Não foi possível gerar miniaturas de cenas para este vídeo.
-                    </p>
-                  ) : (
-                    <div className="grid grid-cols-4 sm:grid-cols-8 gap-2">
-                      {storyboardFrames.map((frame) => (
-                        <button
-                          key={frame.timeSec}
-                          type="button"
-                          onClick={() => {
-                            if (videoRef.current) {
-                              videoRef.current.currentTime = frame.timeSec;
-                            }
-                            setCurrentTime(frame.timeSec);
-                          }}
-                          className="group relative rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 hover:border-blue-500 transition-colors bg-black text-left"
-                          title={`Ir para ${formatMediaTime(frame.timeSec)}`}
-                        >
-                          <img
-                            src={frame.dataUrl}
-                            alt={`Cena ${formatMediaTime(frame.timeSec)}`}
-                            className="w-full aspect-video object-cover group-hover:scale-105 transition-transform"
-                          />
-                          <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/75 text-[10px] font-mono tabular-nums text-white">
-                            {formatMediaTime(frame.timeSec)}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <VideoStoryboardStrip
+                  loading={storyboardLoading}
+                  frames={storyboardFrames}
+                  onSeekToFrame={(timeSec) => {
+                    if (videoRef.current) {
+                      videoRef.current.currentTime = timeSec;
+                    }
+                    setCurrentTime(timeSec);
+                  }}
+                  onClose={() => setShowStoryboard(false)}
+                />
               )}
 
               {(showMediaTrimPanel || mediaExportBusy || mediaExportDoneMsg) && (
-                <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
-                  {showMediaTrimPanel && (
-                    <div className="flex flex-wrap items-end justify-between gap-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
-                          <span>Início (seg)</span>
-                          <div className="flex items-center gap-1">
-                            <input
-                              type="number"
-                              min={0}
-                              max={Math.max(0, activeMediaDuration)}
-                              step={0.1}
-                              value={trimStartSec}
-                              onChange={(e) =>
-                                setTrimStartSec(Math.max(0, Number(e.target.value) || 0))
-                              }
-                              className="w-20 h-7 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono tabular-nums"
-                            />
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setTrimStartSec(Math.round(currentTime * 10) / 10)
-                              }
-                              className="h-7 px-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-[11px]"
-                              title="Usar tempo atual do vídeo como início"
-                            >
-                              Atual
-                            </button>
-                          </div>
-                        </label>
-
-                        <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
-                          <span>Fim (seg)</span>
-                          <div className="flex items-center gap-1">
-                            <input
-                              type="number"
-                              min={0}
-                              max={Math.max(0, activeMediaDuration)}
-                              step={0.1}
-                              value={trimEndSec || Math.round(activeMediaDuration * 10) / 10}
-                              onChange={(e) =>
-                                setTrimEndSec(Math.max(0, Number(e.target.value) || 0))
-                              }
-                              className="w-20 h-7 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono tabular-nums"
-                            />
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setTrimEndSec(Math.round(currentTime * 10) / 10)
-                              }
-                              className="h-7 px-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-[11px]"
-                              title="Usar tempo atual do vídeo como fim"
-                            >
-                              Atual
-                            </button>
-                          </div>
-                        </label>
-
-                        <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
-                          <span>Bitrate MP3</span>
-                          <select
-                            value={trimBitrate}
-                            onChange={(e) =>
-                              setTrimBitrate(Number(e.target.value) as 128 | 192 | 320)
-                            }
-                            className="h-7 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono"
-                          >
-                            <option value={128}>128 kbps</option>
-                            <option value={192}>192 kbps</option>
-                            <option value={320}>320 kbps</option>
-                          </select>
-                        </label>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={mediaExportBusy}
-                          onClick={() => void runMediaConversionOrTrim('trim-mp4')}
-                          className="h-7 px-2.5 rounded-lg bg-violet-600 hover:bg-violet-700 disabled:opacity-45 text-white font-medium"
-                          title="Salvar trecho recortado em .MP4 (FFmpeg / WASM) direto na pasta"
-                        >
-                          Salvar trecho .MP4
-                        </button>
-                        <button
-                          type="button"
-                          disabled={mediaExportBusy}
-                          onClick={() => void runMediaConversionOrTrim('trim-mp3')}
-                          className="h-7 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white font-medium"
-                        >
-                          Extrair trecho .MP3
-                        </button>
-                        <button
-                          type="button"
-                          disabled={mediaExportBusy}
-                          onClick={() => void runMediaConversionOrTrim('trim-wav')}
-                          className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 font-medium"
-                        >
-                          Trecho .WAV
-                        </button>
-                        <button
-                          type="button"
-                          disabled={mediaExportBusy}
-                          onClick={() => void runMediaConversionOrTrim('trim-webm')}
-                          className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 font-medium"
-                        >
-                          Clipe .WebM
-                        </button>
-                        <button
-                          type="button"
-                          disabled={mediaExportBusy}
-                          onClick={() => void runMediaConversionOrTrim('trim-gif')}
-                          className="h-7 px-2.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 font-medium"
-                          title="Gerar GIF animado (.gif) do trecho selecionado (até 15s) direto na pasta"
-                        >
-                          Criar GIF (.gif)
-                        </button>
-                        <button
-                          type="button"
-                          disabled={mediaExportBusy}
-                          onClick={() => void runMediaConversionOrTrim('trim-mute')}
-                          className="h-7 px-2.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 font-medium"
-                          title="Remover faixa de áudio e salvar vídeo mudo (.mp4) na pasta"
-                        >
-                          Vídeo sem áudio (Mudo)
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {mediaExportBusy && (
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
-                        <span>{mediaExportLabel}</span>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono">{mediaExportPct}%</span>
-                          <button
-                            type="button"
-                            onClick={() => mediaExportAbortRef.current?.abort()}
-                            className="text-red-600 hover:underline"
-                          >
-                            Cancelar
-                          </button>
-                        </div>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                        <div
-                          className="h-full bg-emerald-600 transition-[width] duration-150"
-                          style={{ width: `${Math.max(4, mediaExportPct)}%` }}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {mediaExportDoneMsg && !mediaExportBusy && (
-                    <div className="flex items-center justify-between text-[11px] text-emerald-700 dark:text-emerald-400">
-                      <span>{mediaExportDoneMsg}</span>
-                      <button
-                        type="button"
-                        onClick={() => setMediaExportDoneMsg(null)}
-                        className="text-slate-400 hover:text-slate-700"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
-                </div>
+                <MediaTrimPanel
+                  variant="video"
+                  showPanel={showMediaTrimPanel}
+                  maxDuration={activeMediaDuration}
+                  currentTime={currentTime}
+                  trimStartSec={trimStartSec}
+                  trimEndSec={trimEndSec}
+                  trimBitrate={trimBitrate}
+                  exportBusy={mediaExportBusy}
+                  exportPct={mediaExportPct}
+                  exportLabel={mediaExportLabel}
+                  exportDoneMsg={mediaExportDoneMsg}
+                  onChangeTrimStart={setTrimStartSec}
+                  onChangeTrimEnd={setTrimEndSec}
+                  onChangeTrimBitrate={setTrimBitrate}
+                  onRunAction={(mode) => void runMediaConversionOrTrim(mode)}
+                  onCancelExport={() => mediaExportAbortRef.current?.abort()}
+                  onDismissDoneMsg={() => setMediaExportDoneMsg(null)}
+                />
               )}
               </div>
 
               {/* Side Panel: Próximos vídeos na pasta */}
               {videoQueue.length > 1 && showVideoQueuePanel && !isFullscreen && (
-                <aside
-                  aria-label="Próximos vídeos na pasta"
-                  className="w-full lg:w-80 xl:w-[22rem] shrink-0 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden flex flex-col max-h-[380px] lg:max-h-[calc(70vh+58px)]"
-                >
-                  <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-900/90 shrink-0">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <ListVideo className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                      <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
-                        Próximos vídeos
-                      </h3>
-                      <span className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-[10px] font-mono tabular-nums text-slate-700 dark:text-slate-300 shrink-0">
-                        {currentVideoIndex >= 0 ? currentVideoIndex + 1 : 1}/
-                        {videoQueue.length}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {onToggleAutoPlayNextVideo && (
-                        <button
-                          type="button"
-                          onClick={onToggleAutoPlayNextVideo}
-                          className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-colors ${
-                            autoPlayNextVideo
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700'
-                          }`}
-                          title={
-                            autoPlayNextVideo
-                              ? 'Reprodução automática ativada'
-                              : 'Reprodução automática desativada'
-                          }
-                          aria-pressed={autoPlayNextVideo}
-                        >
-                          Auto {autoPlayNextVideo ? 'ON' : 'OFF'}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={toggleVideoQueuePanel}
-                        className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                        title="Ocultar fila de vídeos"
-                        aria-label="Ocultar fila de vídeos"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  {videoQueue.length > 6 && (
-                    <div className="px-3 py-2 border-b border-slate-100 dark:border-slate-800 shrink-0">
-                      <div className="relative flex items-center">
-                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
-                        <input
-                          type="text"
-                          value={queueSearchQuery}
-                          onChange={(e) => setQueueSearchQuery(e.target.value)}
-                          placeholder="Filtrar vídeos na pasta..."
-                          className="w-full h-7 pl-8 pr-7 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
-                        />
-                        {queueSearchQuery && (
-                          <button
-                            type="button"
-                            onClick={() => setQueueSearchQuery('')}
-                            className="absolute right-1.5 p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                            aria-label="Limpar filtro"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70">
-                    {/* Vídeo atual */}
-                    <div className="p-2.5 bg-blue-50/75 dark:bg-blue-950/35 border-l-2 border-l-blue-600">
-                      <div className="flex items-center justify-between gap-2 mb-1.5">
-                        <span className="text-[10px] font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-400">
-                          Reproduzindo agora
-                        </span>
-                        <span className="text-[10px] font-mono tabular-nums text-blue-700/80 dark:text-blue-300/80">
-                          {formatMediaTime(currentTime)}
-                          {duration > 0 ? ` / ${formatMediaTime(duration)}` : ''}
-                        </span>
-                      </div>
-                      <div className="flex items-start gap-2.5">
-                        <VideoQueueThumbnail
-                          item={entry}
-                          workspaceKey={workspaceKey}
-                          isCurrent
-                          progressPct={progressPct}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p
-                            className="text-xs font-semibold text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug"
-                            title={entry.name}
-                          >
-                            {entry.name}
-                          </p>
-                          <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-                            <span className="px-1 py-px rounded bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300 font-mono font-medium uppercase">
-                              {entry.extension}
-                            </span>
-                            <span>{formatBytes(entry.size)}</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Próximos vídeos na pasta */}
-                    {upcomingVideos.length > 0 ? (
-                      <div>
-                        <div className="px-3 py-1.5 bg-slate-50/80 dark:bg-slate-800/40 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                          A seguir na pasta ({upcomingVideos.length})
-                        </div>
-                        <div className="divide-y divide-slate-100 dark:divide-slate-800/60">
-                          {upcomingVideos.map(({ item, folderIndex }, idx) => {
-                            const savedResume = mediaResumeMap[item.path];
-                            const savedPct =
-                              savedResume && savedResume.duration > 0
-                                ? (savedResume.position / savedResume.duration) * 100
-                                : 0;
-                            const isImmediateNext =
-                              nextVideoEntry?.path === item.path && idx === 0;
-                            return (
-                              <button
-                                key={item.path}
-                                type="button"
-                                onClick={() =>
-                                  onNavigateMediaEntry?.(item, { autoPlay: true })
-                                }
-                                className="group w-full text-left p-2.5 flex items-start gap-2.5 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors"
-                                title={`Reproduzir ${item.name}`}
-                              >
-                                <VideoQueueThumbnail
-                                  item={item}
-                                  workspaceKey={workspaceKey}
-                                  progressPct={savedPct}
-                                />
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1.5 mb-0.5">
-                                    <span className="text-[10px] font-mono tabular-nums text-slate-400">
-                                      #{folderIndex + 1}
-                                    </span>
-                                    {isImmediateNext && (
-                                      <span className="px-1.5 py-px rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[9px] font-semibold uppercase">
-                                        Próximo
-                                      </span>
-                                    )}
-                                  </div>
-                                  <p className="text-xs font-medium text-slate-800 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 line-clamp-2 leading-snug transition-colors">
-                                    {item.name}
-                                  </p>
-                                  <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-                                    <span className="font-mono uppercase">
-                                      {item.extension}
-                                    </span>
-                                    <span aria-hidden="true">·</span>
-                                    <span>{formatBytes(item.size)}</span>
-                                    {savedResume && savedResume.duration > 0 && (
-                                      <>
-                                        <span aria-hidden="true">·</span>
-                                        <span className="font-mono text-blue-600 dark:text-blue-400">
-                                          {formatMediaTime(savedResume.position)}
-                                        </span>
-                                      </>
-                                    )}
-                                  </div>
-                                </div>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ) : (
-                      !queueSearchQuery.trim() && (
-                        <div className="px-3.5 py-2.5 text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50/60 dark:bg-slate-800/30">
-                          Último vídeo da pasta. Ao terminar, reinicia do primeiro vídeo se o modo Auto estiver ativo.
-                        </div>
-                      )
-                    )}
-
-                    {/* Vídeos anteriores na pasta */}
-                    {previousVideos.length > 0 && (
-                      <div>
-                        <div className="px-3 py-1.5 bg-slate-50/80 dark:bg-slate-800/40 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                          Anteriores na pasta ({previousVideos.length})
-                        </div>
-                        <div className="divide-y divide-slate-100 dark:divide-slate-800/60">
-                          {previousVideos.map(({ item, folderIndex }) => {
-                            const savedResume = mediaResumeMap[item.path];
-                            const savedPct =
-                              savedResume && savedResume.duration > 0
-                                ? (savedResume.position / savedResume.duration) * 100
-                                : 0;
-                            return (
-                              <button
-                                key={item.path}
-                                type="button"
-                                onClick={() =>
-                                  onNavigateMediaEntry?.(item, { autoPlay: true })
-                                }
-                                className="group w-full text-left p-2.5 flex items-start gap-2.5 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors"
-                                title={`Reproduzir ${item.name}`}
-                              >
-                                <VideoQueueThumbnail
-                                  item={item}
-                                  workspaceKey={workspaceKey}
-                                  progressPct={savedPct}
-                                />
-                                <div className="min-w-0 flex-1">
-                                  <span className="text-[10px] font-mono tabular-nums text-slate-400">
-                                    #{folderIndex + 1}
-                                  </span>
-                                  <p className="text-xs font-medium text-slate-700 dark:text-slate-200 group-hover:text-blue-600 dark:group-hover:text-blue-400 line-clamp-2 leading-snug transition-colors">
-                                    {item.name}
-                                  </p>
-                                  <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-                                    <span className="font-mono uppercase">
-                                      {item.extension}
-                                    </span>
-                                    <span aria-hidden="true">·</span>
-                                    <span>{formatBytes(item.size)}</span>
-                                  </div>
-                                </div>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                    {queueSearchQuery.trim() &&
-                      upcomingVideos.length === 0 &&
-                      previousVideos.length === 0 && (
-                        <div className="p-4 text-center text-xs text-slate-500 dark:text-slate-400">
-                          Nenhum vídeo encontrado para “{queueSearchQuery}”.
-                        </div>
-                      )}
-                  </div>
-                </aside>
+                <VideoQueuePanel
+                  entry={entry}
+                  videoQueue={videoQueue}
+                  currentVideoIndex={currentVideoIndex}
+                  nextVideoEntry={nextVideoEntry}
+                  upcomingVideos={upcomingVideos}
+                  previousVideos={previousVideos}
+                  queueSearchQuery={queueSearchQuery}
+                  onQueueSearchQueryChange={setQueueSearchQuery}
+                  currentTime={currentTime}
+                  duration={duration}
+                  progressPct={progressPct}
+                  workspaceKey={workspaceKey}
+                  thumbRefreshTick={thumbRefreshTick}
+                  mediaResumeMap={mediaResumeMap}
+                  autoPlayNextVideo={autoPlayNextVideo}
+                  onToggleAutoPlayNextVideo={onToggleAutoPlayNextVideo}
+                  shuffleQueue={shuffleVideoQueue}
+                  onToggleShuffleQueue={toggleShuffleVideoQueue}
+                  onToggleQueuePanel={toggleVideoQueuePanel}
+                  onSelectVideo={(item) =>
+                    onNavigateMediaEntry?.(item, { autoPlay: true })
+                  }
+                />
               )}
             </div>
           ) : isAudio ? (
@@ -6157,132 +5633,25 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
 
                   {/* Collapsible Audio Trim & MP3/WAV Export Drawer */}
                   {(showMediaTrimPanel || mediaExportBusy || mediaExportDoneMsg) && (
-                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-3 text-xs">
-                      {showMediaTrimPanel && (
-                        <div className="flex flex-wrap items-end justify-between gap-2.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
-                              <span>Início (s)</span>
-                              <div className="flex items-center gap-1">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={Math.max(0, musicState.duration)}
-                                  step={0.1}
-                                  value={trimStartSec}
-                                  onChange={(e) =>
-                                    setTrimStartSec(Math.max(0, Number(e.target.value) || 0))
-                                  }
-                                  className="w-16 h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setTrimStartSec(
-                                      Math.round(musicState.currentTime * 10) / 10
-                                    )
-                                  }
-                                  className="h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
-                                >
-                                  Atual
-                                </button>
-                              </div>
-                            </label>
-                            <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
-                              <span>Fim (s)</span>
-                              <div className="flex items-center gap-1">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={Math.max(0, musicState.duration)}
-                                  step={0.1}
-                                  value={
-                                    trimEndSec ||
-                                    Math.round(musicState.duration * 10) / 10
-                                  }
-                                  onChange={(e) =>
-                                    setTrimEndSec(Math.max(0, Number(e.target.value) || 0))
-                                  }
-                                  className="w-16 h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono tabular-nums"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setTrimEndSec(
-                                      Math.round(musicState.currentTime * 10) / 10
-                                    )
-                                  }
-                                  className="h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
-                                >
-                                  Atual
-                                </button>
-                              </div>
-                            </label>
-                            <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
-                              <span>Qualidade</span>
-                              <select
-                                value={trimBitrate}
-                                onChange={(e) =>
-                                  setTrimBitrate(Number(e.target.value) as 128 | 192 | 320)
-                                }
-                                className="h-7 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono"
-                              >
-                                <option value={128}>128k</option>
-                                <option value={192}>192k</option>
-                                <option value={320}>320k</option>
-                              </select>
-                            </label>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              disabled={mediaExportBusy}
-                              onClick={() => void runMediaConversionOrTrim('trim-mp3')}
-                              className="h-7 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white font-medium"
-                            >
-                              Salvar trecho .MP3
-                            </button>
-                            <button
-                              type="button"
-                              disabled={mediaExportBusy}
-                              onClick={() => void runMediaConversionOrTrim('trim-wav')}
-                              className="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 font-medium"
-                            >
-                              Trecho .WAV
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {mediaExportBusy && (
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
-                            <span>{mediaExportLabel}</span>
-                            <span className="font-mono">{mediaExportPct}%</span>
-                          </div>
-                          <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                            <div
-                              className="h-full bg-blue-600 transition-[width] duration-150"
-                              style={{ width: `${Math.max(4, mediaExportPct)}%` }}
-                            />
-                          </div>
-                        </div>
-                      )}
-
-                      {mediaExportDoneMsg && !mediaExportBusy && (
-                        <div className="flex items-center justify-between text-[11px] text-emerald-700 dark:text-emerald-400">
-                          <span>{mediaExportDoneMsg}</span>
-                          <button
-                            type="button"
-                            onClick={() => setMediaExportDoneMsg(null)}
-                            className="text-slate-400 hover:text-slate-700"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      )}
-                    </div>
+                    <MediaTrimPanel
+                      variant="audio"
+                      showPanel={showMediaTrimPanel}
+                      maxDuration={musicState.duration}
+                      currentTime={musicState.currentTime}
+                      trimStartSec={trimStartSec}
+                      trimEndSec={trimEndSec}
+                      trimBitrate={trimBitrate}
+                      exportBusy={mediaExportBusy}
+                      exportPct={mediaExportPct}
+                      exportLabel={mediaExportLabel}
+                      exportDoneMsg={mediaExportDoneMsg}
+                      onChangeTrimStart={setTrimStartSec}
+                      onChangeTrimEnd={setTrimEndSec}
+                      onChangeTrimBitrate={setTrimBitrate}
+                      onRunAction={(mode) => void runMediaConversionOrTrim(mode)}
+                      onCancelExport={() => mediaExportAbortRef.current?.abort()}
+                      onDismissDoneMsg={() => setMediaExportDoneMsg(null)}
+                    />
                   )}
 
                   {/* Collapsible 5-Band Equalizer Panel */}

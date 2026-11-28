@@ -676,36 +676,84 @@ async function fetchYouTubeVideoInfoClientFallback(
   let metadataSource: YouTubeVideoInfo['metadataSource'] = 'oembed';
   let metadataProvider = 'YouTube oEmbed (Navegador)';
 
-  // 1. Try Piped public CORS API for full metadata including duration
-  try {
-    const pipedRes = await fetch(`https://api.piped.private.coffee/streams/${videoId}`, {
-      mode: 'cors',
-      credentials: 'omit',
-      cache: 'no-store',
-      signal,
-    });
-    if (pipedRes.ok) {
-      const data = (await pipedRes.json()) as {
-        title?: string;
-        uploader?: string;
-        duration?: number;
-        thumbnailUrl?: string;
-      };
-      if (data.title) {
-        title = data.title.trim();
-        if (data.uploader) author = data.uploader.trim();
-        if (typeof data.duration === 'number' && data.duration > 0) {
-          durationSeconds = Math.round(data.duration);
+  // 1. Try multiple Piped & Invidious public CORS APIs for full metadata including duration
+  const pipedOrigins = [
+    'https://api.piped.private.coffee',
+    'https://pipedapi.kavin.rocks',
+    'https://pipedapi.adminforge.de',
+  ];
+  for (const origin of pipedOrigins) {
+    if (title) break;
+    try {
+      const pipedRes = await fetch(`${origin}/streams/${videoId}`, {
+        mode: 'cors',
+        credentials: 'omit',
+        cache: 'no-store',
+        signal,
+      });
+      if (pipedRes.ok) {
+        const data = (await pipedRes.json()) as {
+          title?: string;
+          uploader?: string;
+          duration?: number;
+          thumbnailUrl?: string;
+        };
+        if (data.title) {
+          title = data.title.trim();
+          if (data.uploader) author = data.uploader.trim();
+          if (typeof data.duration === 'number' && data.duration > 0) {
+            durationSeconds = Math.round(data.duration);
+          }
+          if (data.thumbnailUrl && data.thumbnailUrl.startsWith('https://')) {
+            thumbnailUrl = data.thumbnailUrl;
+          }
+          metadataSource = 'invidious';
+          metadataProvider = 'Piped Public API (Cliente)';
         }
-        if (data.thumbnailUrl && data.thumbnailUrl.startsWith('https://')) {
-          thumbnailUrl = data.thumbnailUrl;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') throw err;
+    }
+  }
+
+  if (!title) {
+    for (const origin of ['https://invidious.nerdvpn.de', 'https://inv.nadeko.net']) {
+      if (title) break;
+      try {
+        const invRes = await fetch(
+          `${origin}/api/v1/videos/${videoId}?fields=title,author,lengthSeconds,videoThumbnails`,
+          {
+            mode: 'cors',
+            credentials: 'omit',
+            cache: 'no-store',
+            signal,
+          }
+        );
+        if (invRes.ok) {
+          const data = (await invRes.json()) as {
+            title?: string;
+            author?: string;
+            lengthSeconds?: number;
+            videoThumbnails?: { url?: string }[];
+          };
+          if (data.title) {
+            title = data.title.trim();
+            if (data.author) author = data.author.trim();
+            if (typeof data.lengthSeconds === 'number' && data.lengthSeconds > 0) {
+              durationSeconds = Math.round(data.lengthSeconds);
+            }
+            const tUrl = data.videoThumbnails?.[0]?.url;
+            if (tUrl && tUrl.startsWith('https://')) {
+              thumbnailUrl = tUrl;
+            }
+            metadataSource = 'invidious';
+            metadataProvider = 'Invidious Public API (Cliente)';
+          }
         }
-        metadataSource = 'invidious';
-        metadataProvider = 'Piped Public API (Cliente)';
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') throw err;
       }
     }
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') throw err;
   }
 
   // 2. Try YouTube official oEmbed directly from browser
@@ -932,6 +980,251 @@ async function encodeRawAudioBlobToMp3Client(params: {
   }
 }
 
+async function downloadYouTubeViaBrowserFallback(params: {
+  url: string;
+  format: 'mp3' | 'mp4';
+  bitrate: '128' | '192' | '320';
+  videoQuality: '360' | '480' | '720' | '1080';
+  customFileName?: string;
+  startTime?: number;
+  endTime?: number;
+  signal?: AbortSignal;
+  onProgress?: (statusText: string) => void;
+}): Promise<YouTubeDownloadResult | null> {
+  const {
+    url,
+    format,
+    bitrate,
+    videoQuality,
+    customFileName,
+    startTime = 0,
+    endTime = 0,
+    signal,
+    onProgress,
+  } = params;
+  const videoId = extractClientVideoIdForFallback(url);
+  if (!videoId) return null;
+
+  const maxH = Number(videoQuality) || 720;
+  onProgress?.('Tentando extração direta sem cookies no navegador (Piped / Invidious)...');
+
+  const endpoints = [
+    ...['https://api.piped.private.coffee', 'https://pipedapi.kavin.rocks', 'https://pipedapi.adminforge.de'].map(
+      (origin) => ({ kind: 'piped' as const, origin, apiUrl: `${origin}/streams/${videoId}` })
+    ),
+    ...['https://invidious.nerdvpn.de', 'https://inv.nadeko.net'].map(
+      (origin) => ({ kind: 'invidious' as const, origin, apiUrl: `${origin}/api/v1/videos/${videoId}?local=true` })
+    ),
+  ];
+
+  interface BrowserCandidate {
+    url: string;
+    mimeType: string;
+    score: number;
+  }
+
+  for (const ep of endpoints) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    try {
+      const metaRes = await fetch(ep.apiUrl, {
+        mode: 'cors',
+        credentials: 'omit',
+        cache: 'no-store',
+        signal,
+      });
+      if (!metaRes.ok) continue;
+      const data = (await metaRes.json()) as Record<string, unknown>;
+      if (data.error) continue;
+
+      let title = customFileName?.trim() || '';
+      let author = 'YouTube';
+      const candidates: BrowserCandidate[] = [];
+
+      const isValidDirectUrl = (u: string, mime: string) => {
+        const lu = u.toLowerCase();
+        const lm = mime.toLowerCase();
+        if (!lu.startsWith('https://')) return false;
+        if (lu.includes('odycdn.com')) return false;
+        if (lu.includes('.m3u8') || lm.includes('mpegurl')) return false;
+        return true;
+      };
+
+      if (ep.kind === 'piped') {
+        if (!title && typeof data.title === 'string') title = data.title.trim();
+        if (typeof data.uploader === 'string' && data.uploader.trim()) {
+          author = data.uploader.trim();
+        }
+        const audioStreams = Array.isArray(data.audioStreams)
+          ? (data.audioStreams as Record<string, unknown>[])
+          : [];
+        const videoStreams = Array.isArray(data.videoStreams)
+          ? (data.videoStreams as Record<string, unknown>[])
+          : [];
+
+        if (format === 'mp3') {
+          for (const s of audioStreams) {
+            const streamUrl = typeof s.url === 'string' ? s.url : '';
+            const mime = typeof s.mimeType === 'string' ? s.mimeType : 'audio/mp4';
+            if (!isValidDirectUrl(streamUrl, mime)) continue;
+            const br = Number(s.bitrate || 0);
+            candidates.push({
+              url: streamUrl,
+              mimeType: mime.split(';')[0] || 'audio/mp4',
+              score: 2000 + (/mp4|m4a/i.test(mime) ? 1000 : 0) + Math.min(900, Math.round(br / 1000)),
+            });
+          }
+          for (const s of videoStreams) {
+            if (s.videoOnly === true) continue;
+            const streamUrl = typeof s.url === 'string' ? s.url : '';
+            const mime = typeof s.mimeType === 'string' ? s.mimeType : 'video/mp4';
+            if (!isValidDirectUrl(streamUrl, mime)) continue;
+            candidates.push({
+              url: streamUrl,
+              mimeType: mime.split(';')[0] || 'video/mp4',
+              score: 500 + (/mp4/i.test(mime) ? 100 : 0),
+            });
+          }
+        } else {
+          for (const s of videoStreams) {
+            if (s.videoOnly === true) continue;
+            const streamUrl = typeof s.url === 'string' ? s.url : '';
+            const mime = typeof s.mimeType === 'string' ? s.mimeType : 'video/mp4';
+            if (!isValidDirectUrl(streamUrl, mime)) continue;
+            const h = Number(s.height || 0);
+            candidates.push({
+              url: streamUrl,
+              mimeType: mime.split(';')[0] || 'video/mp4',
+              score: (h <= maxH ? 2000 : 0) + (/mp4/i.test(mime) ? 500 : 0) + Math.min(1080, h),
+            });
+          }
+        }
+      } else {
+        if (!title && typeof data.title === 'string') title = data.title.trim();
+        if (typeof data.author === 'string' && data.author.trim()) author = data.author.trim();
+        const formatStreams = Array.isArray(data.formatStreams)
+          ? (data.formatStreams as Record<string, unknown>[])
+          : [];
+        const adaptiveFormats = Array.isArray(data.adaptiveFormats)
+          ? (data.adaptiveFormats as Record<string, unknown>[])
+          : [];
+        const normUrl = (u: string) => (u.startsWith('/') ? `${ep.origin}${u}` : u);
+
+        if (format === 'mp3') {
+          for (const s of adaptiveFormats) {
+            const type = typeof s.type === 'string' ? s.type : '';
+            if (!type.startsWith('audio/')) continue;
+            const rawU = typeof s.url === 'string' ? normUrl(s.url) : '';
+            if (!isValidDirectUrl(rawU, type)) continue;
+            const br = Number(s.bitrate || 0);
+            candidates.push({
+              url: rawU,
+              mimeType: type.split(';')[0] || 'audio/mp4',
+              score: 2000 + (/mp4/i.test(type) ? 1000 : 0) + Math.min(900, Math.round(br / 1000)),
+            });
+          }
+          for (const s of formatStreams) {
+            const type = typeof s.type === 'string' ? s.type : 'video/mp4';
+            const rawU = typeof s.url === 'string' ? normUrl(s.url) : '';
+            if (!isValidDirectUrl(rawU, type)) continue;
+            candidates.push({
+              url: rawU,
+              mimeType: type.split(';')[0] || 'video/mp4',
+              score: 600,
+            });
+          }
+        } else {
+          for (const s of formatStreams) {
+            const type = typeof s.type === 'string' ? s.type : 'video/mp4';
+            const rawU = typeof s.url === 'string' ? normUrl(s.url) : '';
+            if (!isValidDirectUrl(rawU, type)) continue;
+            const h = Number.parseInt(typeof s.resolution === 'string' ? s.resolution : '360', 10) || 360;
+            candidates.push({
+              url: rawU,
+              mimeType: type.split(';')[0] || 'video/mp4',
+              score: (h <= maxH ? 2000 : 0) + (/mp4/i.test(type) ? 500 : 0) + h,
+            });
+          }
+        }
+      }
+
+      candidates.sort((a, b) => b.score - a.score);
+      for (const cand of candidates.slice(0, 3)) {
+        try {
+          onProgress?.(
+            `Baixando stream direto via ${ep.kind === 'piped' ? 'Piped' : 'Invidious'} (sem cookies)...`
+          );
+          const streamRes = await fetch(cand.url, {
+            mode: 'cors',
+            credentials: 'omit',
+            cache: 'no-store',
+            signal,
+          });
+          if (!streamRes.ok) continue;
+          const ct = (streamRes.headers.get('content-type') || cand.mimeType).toLowerCase();
+          if (ct.includes('text/html') || ct.includes('application/json')) continue;
+
+          const total = Number(streamRes.headers.get('content-length') || 0);
+          let rawBlob: Blob;
+          if (streamRes.body && total > 0) {
+            const reader = streamRes.body.getReader();
+            const chunks: BlobPart[] = [];
+            let loaded = 0;
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value) {
+                chunks.push(value);
+                loaded += value.byteLength;
+                const pct = Math.min(99, Math.round((loaded / total) * 100));
+                onProgress?.(`Baixando stream sem cookies (${pct}%)...`);
+              }
+            }
+            rawBlob = new Blob(chunks, { type: ct.split(';')[0] || cand.mimeType });
+          } else {
+            rawBlob = await streamRes.blob();
+          }
+
+          if (rawBlob.size < 2048) continue;
+
+          const finalBlob =
+            format === 'mp3'
+              ? await encodeRawAudioBlobToMp3Client({
+                  rawBlob,
+                  bitrate,
+                  startTime,
+                  endTime,
+                  signal,
+                  onProgress,
+                })
+              : rawBlob;
+
+          const cleanTitle = (title || `YouTube_${videoId}`)
+            .replace(/[<>:"/\\|?*\x00-\x1F]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 110) || `YouTube_${videoId}`;
+          const fileName = `${cleanTitle}.${format}`;
+
+          return {
+            blob: finalBlob,
+            fileName,
+            mimeType: format === 'mp3' ? 'audio/mpeg' : ct.split(';')[0] || 'video/mp4',
+            title: title || cleanTitle,
+            author,
+            source: ep.kind === 'piped' ? 'piped-navegador' : 'invidious-navegador',
+          };
+        } catch (streamErr) {
+          if (streamErr instanceof Error && streamErr.name === 'AbortError') throw streamErr;
+        }
+      }
+    } catch (epErr) {
+      if (epErr instanceof Error && epErr.name === 'AbortError') throw epErr;
+    }
+  }
+
+  return null;
+}
+
 export async function downloadYouTubeMediaOnServer({
   url,
   format = 'mp3',
@@ -961,7 +1254,8 @@ export async function downloadYouTubeMediaOnServer({
     ...(cookie ? { cookie } : {}),
   };
 
-  let res: Response;
+  let res: Response | null = null;
+  let networkFailure = false;
   try {
     res = await fetch(endpoint, {
       method: 'POST',
@@ -974,36 +1268,68 @@ export async function downloadYouTubeMediaOnServer({
     });
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') throw err;
-    throw new YouTubeApiError(
-      'Falha de conexão com o servidor de download. Verifique sua rede ou a URL do servidor em "Opções avançadas".',
-      { status: 0, errorCode: 'NETWORK_ERROR' }
-    );
+    networkFailure = true;
   }
 
-  if (!res.ok) {
-    const rawText = await res.text().catch(() => '');
-    let payload: Record<string, unknown> = {};
-    try {
-      if (rawText) payload = JSON.parse(rawText) as Record<string, unknown>;
-    } catch {
-      // Non-JSON error response from proxy/host
+  if (networkFailure || !res || !res.ok) {
+    let parsedMessage: string | undefined;
+    let parsedCode: string | undefined;
+    let parsedDiagnostics: string[] | undefined;
+
+    if (res) {
+      const rawText = await res.text().catch(() => '');
+      let payload: Record<string, unknown> = {};
+      try {
+        if (rawText) payload = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        // Non-JSON error response from proxy/host
+      }
+      parsedMessage = extractApiErrorMessage(payload);
+      parsedCode = typeof payload.errorCode === 'string' ? payload.errorCode : undefined;
+      parsedDiagnostics = Array.isArray(payload.diagnostics)
+        ? payload.diagnostics.filter((d): d is string => typeof d === 'string')
+        : undefined;
     }
-    const parsedMessage = extractApiErrorMessage(payload);
-    const parsedCode =
-      typeof payload.errorCode === 'string' ? payload.errorCode : undefined;
-    const parsedDiagnostics = Array.isArray(payload.diagnostics)
-      ? payload.diagnostics.filter((d): d is string => typeof d === 'string')
-      : undefined;
 
     const isStaticRoute404 =
-      res.status === 404 &&
+      Boolean(res && res.status === 404) &&
       parsedCode !== 'NOT_FOUND' &&
       (!parsedMessage ||
         /page could not be found|not found|cannot post/i.test(parsedMessage));
 
+    const canTryBrowserFallback =
+      networkFailure ||
+      isStaticRoute404 ||
+      parsedCode === 'BOT_CHECK' ||
+      (res && [429, 502, 503].includes(res.status));
+
+    if (canTryBrowserFallback) {
+      const browserResult = await downloadYouTubeViaBrowserFallback({
+        url,
+        format,
+        bitrate,
+        videoQuality,
+        customFileName,
+        startTime,
+        endTime,
+        signal,
+        onProgress,
+      });
+      if (browserResult) {
+        return browserResult;
+      }
+    }
+
+    if (networkFailure || !res) {
+      throw new YouTubeApiError(
+        'Falha de conexão com o servidor de download e rotas alternativas sem cookies indisponíveis no momento.',
+        { status: 0, errorCode: 'NETWORK_ERROR' }
+      );
+    }
+
     if (isStaticRoute404) {
       throw new YouTubeApiError(
-        'O servidor de download (/api/media/youtube-download) não está ativo nesta hospedagem estática (HTTP 404). Faça o redeploy com as funções /api, ou informe a URL do seu servidor em "Opções avançadas", ou use o conversor local de áudio/vídeo para MP3 abaixo.',
+        'O servidor de download (/api/media/youtube-download) não está ativo nesta hospedagem estática (HTTP 404) e os mirrors públicos não responderam. Informe a URL do servidor em "Opções avançadas" ou use o conversor local.',
         {
           status: 404,
           errorCode: 'BACKEND_ROUTE_404',

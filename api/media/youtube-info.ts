@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { GetPoToken } from '@distube/ytdl-core';
 
 type VercelRequest = IncomingMessage & {
   body?: unknown;
@@ -25,6 +26,81 @@ const ALLOWED_YT_HOSTS = new Set([
   'youtube-nocookie.com',
   'www.youtube-nocookie.com',
 ]);
+
+const PIPED_INSTANCES = [
+  'https://api.piped.private.coffee',
+  'https://pipedapi.kavin.rocks',
+  'https://pipedapi.adminforge.de',
+] as const;
+
+const FALLBACK_INVIDIOUS_INSTANCES = [
+  'https://invidious.nerdvpn.de',
+  'https://inv.nadeko.net',
+  'https://invidious.protokolla.fi',
+] as const;
+
+let cachedPoToken: { token: string; expiresAt: number } | null = null;
+let cachedInvidiousList: { origins: string[]; expiresAt: number } | null = null;
+
+async function getCachedPoTokenProvider(): Promise<GetPoToken | undefined> {
+  const now = Date.now();
+  if (cachedPoToken && cachedPoToken.expiresAt > now) {
+    const token = cachedPoToken.token;
+    return async () => token;
+  }
+  try {
+    const mod = await import('youtube-po-token-generator');
+    if (typeof mod.generate !== 'function') return undefined;
+    const generated = await Promise.race([
+      mod.generate(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('poToken timeout')), 4500)
+      ),
+    ]);
+    if (generated?.poToken) {
+      cachedPoToken = {
+        token: generated.poToken,
+        expiresAt: now + 10 * 60_000,
+      };
+      return async () => generated.poToken;
+    }
+  } catch {
+    // Optional anti-bot helper; fall back gracefully if unavailable in serverless
+  }
+  return undefined;
+}
+
+async function getInvidiousOrigins(ua: string): Promise<string[]> {
+  const now = Date.now();
+  if (cachedInvidiousList && cachedInvidiousList.expiresAt > now) {
+    return cachedInvidiousList.origins;
+  }
+  const origins = new Set<string>(FALLBACK_INVIDIOUS_INSTANCES);
+  try {
+    const res = await fetch('https://api.invidious.io/instances.json?sort_by=api,health', {
+      signal: AbortSignal.timeout(3000),
+      headers: { 'User-Agent': ua, Accept: 'application/json' },
+    });
+    if (res.ok) {
+      const data = (await res.json()) as unknown;
+      if (Array.isArray(data)) {
+        for (const item of data) {
+          if (!Array.isArray(item) || item.length < 2) continue;
+          const meta = item[1] as { type?: string; api?: boolean; uri?: string } | undefined;
+          if (meta?.type === 'https' && meta.api && typeof meta.uri === 'string' && meta.uri.startsWith('https://')) {
+            origins.add(meta.uri.replace(/\/+$/, ''));
+            if (origins.size >= 8) break;
+          }
+        }
+      }
+    }
+  } catch {
+    // use defaults
+  }
+  const result = Array.from(origins);
+  cachedInvidiousList = { origins: result, expiresAt: now + 10 * 60_000 };
+  return result;
+}
 
 function extractYouTubeVideoId(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
@@ -80,6 +156,42 @@ function createPatchedFetch(ua: string): typeof fetch {
     }
     return res;
   };
+}
+
+function normalizeCookieForYtdl(rawCookie?: string): string | undefined {
+  const trimmed = (rawCookie || '').trim();
+  if (!trimmed) return undefined;
+  const pairs = new Map<string, string>();
+  const isNetscape =
+    trimmed.includes('\t') &&
+    trimmed.split(/\r?\n/).some((l) => !l.startsWith('#') && l.split('\t').length >= 7);
+  if (isNetscape) {
+    for (const rawLine of trimmed.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const cols = line.split('\t');
+      if (cols.length < 7) continue;
+      const domain = cols[0].toLowerCase();
+      if (cols[5].trim() && cols[6].trim() && (domain.includes('youtube.com') || domain.includes('google.com'))) {
+        pairs.set(cols[5].trim(), cols[6].trim());
+      }
+    }
+  } else {
+    const cleaned = trimmed.replace(/^cookie\s*:\s*/i, '').replace(/[\r\n]+/g, '; ');
+    for (const part of cleaned.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx <= 0) continue;
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      if (k && v) pairs.set(k, v);
+    }
+  }
+  if (!pairs.get('SAPISID') && !pairs.get('__Secure-3PAPISID') && !pairs.get('__Secure-1PAPISID')) {
+    return undefined;
+  }
+  return Array.from(pairs.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
 }
 
 async function readJsonBody(req: VercelRequest): Promise<Record<string, unknown>> {
@@ -144,52 +256,21 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   let metadataProvider = 'ytdl-core (Serverless)';
   let notFound = false;
 
-function normalizeCookieForYtdl(rawCookie?: string): string | undefined {
-  const trimmed = (rawCookie || '').trim();
-  if (!trimmed) return undefined;
-  const pairs = new Map<string, string>();
-  const isNetscape =
-    trimmed.includes('\t') &&
-    trimmed.split(/\r?\n/).some((l) => !l.startsWith('#') && l.split('\t').length >= 7);
-  if (isNetscape) {
-    for (const rawLine of trimmed.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith('#')) continue;
-      const cols = line.split('\t');
-      if (cols.length < 7) continue;
-      const domain = cols[0].toLowerCase();
-      if (cols[5].trim() && cols[6].trim() && (domain.includes('youtube.com') || domain.includes('google.com'))) {
-        pairs.set(cols[5].trim(), cols[6].trim());
-      }
-    }
-  } else {
-    const cleaned = trimmed.replace(/^cookie\s*:\s*/i, '').replace(/[\r\n]+/g, '; ');
-    for (const part of cleaned.split(';')) {
-      const idx = part.indexOf('=');
-      if (idx <= 0) continue;
-      const k = part.slice(0, idx).trim();
-      const v = part.slice(idx + 1).trim();
-      if (k && v) pairs.set(k, v);
-    }
-  }
-  if (!pairs.get('SAPISID') && !pairs.get('__Secure-3PAPISID') && !pairs.get('__Secure-1PAPISID')) {
-    return undefined;
-  }
-  return Array.from(pairs.entries())
-    .map(([k, v]) => `${k}=${v}`)
-    .join('; ');
-}
-
-  // 1. Primary @distube/ytdl-core unless user explicitly selected invidious
+  // 1. Primary @distube/ytdl-core with PO token unless user explicitly selected invidious
   const safeYtdlCookie = normalizeCookieForYtdl(cookie);
   if (strategy !== 'invidious') {
     try {
-      const mod = await import('@distube/ytdl-core');
-      const YtdlCtor = mod.Ytdl ?? (mod as unknown as { default?: { Ytdl?: typeof mod.Ytdl } }).default?.Ytdl;
+      const [mod, poProvider] = await Promise.all([
+        import('@distube/ytdl-core'),
+        getCachedPoTokenProvider(),
+      ]);
+      const YtdlCtor =
+        mod.Ytdl ?? (mod as unknown as { default?: { Ytdl?: typeof mod.Ytdl } }).default?.Ytdl;
       if (YtdlCtor) {
         const ytdl = new YtdlCtor({
           fetch: createPatchedFetch(ua),
           timeoutMs: 18000,
+          ...(poProvider ? { getPoToken: poProvider } : {}),
           ...(safeYtdlCookie ? { cookie: safeYtdlCookie } : {}),
         });
         const info = await ytdl.getInfo(canonicalUrl);
@@ -204,7 +285,7 @@ function normalizeCookieForYtdl(rawCookie?: string): string | undefined {
           }
           found = true;
           metadataSource = 'ytdl-core';
-          metadataProvider = 'ytdl-core (Serverless)';
+          metadataProvider = poProvider ? 'ytdl-core + PO Token' : 'ytdl-core (Serverless)';
         }
       }
     } catch (err) {
@@ -213,35 +294,62 @@ function normalizeCookieForYtdl(rawCookie?: string): string | undefined {
     }
   }
 
-  // 2. Public Piped / Noembed API fallback
+  // 2. Concurrent Piped + Invidious public API fallback
   if (!found) {
     try {
-      const pipedRes = await fetch(`https://api.piped.private.coffee/streams/${videoId}`, {
-        signal: AbortSignal.timeout(4500),
-        headers: { 'User-Agent': ua, Accept: 'application/json' },
-      });
-      if (pipedRes.ok) {
-        const data = (await pipedRes.json()) as {
-          title?: string;
-          uploader?: string;
-          duration?: number;
-          thumbnailUrl?: string;
-        };
-        if (data.title) {
-          title = data.title;
-          if (data.uploader) author = data.uploader;
-          if (typeof data.duration === 'number' && data.duration > 0) {
-            durationSeconds = Math.round(data.duration);
-          }
-          if (data.thumbnailUrl && data.thumbnailUrl.startsWith('https://')) {
-            thumbnailUrl = data.thumbnailUrl;
-          }
-          found = true;
-          notFound = false;
-          metadataSource = 'invidious';
-          metadataProvider = 'Piped Public API';
-        }
-      }
+      const invidiousOrigins = await getInvidiousOrigins(ua);
+      const candidates = [
+        ...PIPED_INSTANCES.map((origin) => ({ kind: 'piped' as const, origin })),
+        ...invidiousOrigins.slice(0, 4).map((origin) => ({ kind: 'invidious' as const, origin })),
+      ];
+
+      const resolved = await Promise.any(
+        candidates.map(async (cand) => {
+          const endpoint =
+            cand.kind === 'piped'
+              ? `${cand.origin}/streams/${videoId}`
+              : `${cand.origin}/api/v1/videos/${videoId}?fields=title,author,lengthSeconds,videoThumbnails`;
+          const r = await fetch(endpoint, {
+            signal: AbortSignal.timeout(4500),
+            headers: { 'User-Agent': ua, Accept: 'application/json' },
+          });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          const data = (await r.json()) as {
+            title?: string;
+            uploader?: string;
+            author?: string;
+            duration?: number;
+            lengthSeconds?: number;
+            thumbnailUrl?: string;
+            videoThumbnails?: { url?: string }[];
+            error?: string;
+          };
+          if (data.error || !data.title) throw new Error('Empty metadata');
+          const resolvedThumb =
+            data.thumbnailUrl && data.thumbnailUrl.startsWith('https://')
+              ? data.thumbnailUrl
+              : data.videoThumbnails?.[0]?.url && data.videoThumbnails[0].url.startsWith('https://')
+                ? data.videoThumbnails[0].url
+                : undefined;
+          const rawLen = typeof data.duration === 'number' ? data.duration : data.lengthSeconds;
+          return {
+            title: data.title.trim(),
+            author: (data.uploader || data.author || 'YouTube').trim(),
+            duration: typeof rawLen === 'number' && rawLen > 0 ? Math.round(rawLen) : 0,
+            thumb: resolvedThumb,
+            provider: cand.kind === 'piped' ? 'Piped Public API' : 'Invidious Public API',
+          };
+        })
+      );
+
+      title = resolved.title;
+      author = resolved.author || author;
+      if (resolved.duration > 0) durationSeconds = resolved.duration;
+      if (resolved.thumb) thumbnailUrl = resolved.thumb;
+      found = true;
+      notFound = false;
+      metadataSource = 'invidious';
+      metadataProvider = resolved.provider;
     } catch {
       // continue to oEmbed / Noembed
     }
