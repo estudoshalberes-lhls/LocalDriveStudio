@@ -1825,7 +1825,7 @@ function useDraggablePipPosition(
     [pos.x, pos.y]
   );
 
-  return { pos, startDrag };
+  return { pos, setPos, startDrag };
 }
 
 export function FloatingMediaPip({
@@ -1864,8 +1864,106 @@ export function FloatingMediaPip({
     };
   }, [pipCtxMenu]);
 
-  const musicDrag = useDraggablePipPosition(344, 210, showVideoPip ? 420 : 20);
-  const videoDrag = useDraggablePipPosition(384, 300, 20);
+  const [pipVideoWidth, setPipVideoWidth] = useState<number>(() => {
+    try {
+      const stored = Number(localStorage.getItem('localdrive_pip_video_width') || 0);
+      if (Number.isFinite(stored) && stored >= 280 && stored <= 960) {
+        return Math.round(stored);
+      }
+    } catch {
+      // ignore storage error
+    }
+    return 384;
+  });
+  const [isResizingPipVideo, setIsResizingPipVideo] = useState(false);
+  const pipResizeRef = useRef<{
+    edge: 'w' | 'e' | 's' | 'sw' | 'se';
+    startX: number;
+    startY: number;
+    startW: number;
+    startPosX: number;
+  } | null>(null);
+  const latestPipWidthRef = useRef(pipVideoWidth);
+  latestPipWidthRef.current = pipVideoWidth;
+
+  const musicDrag = useDraggablePipPosition(344, 210, showVideoPip ? pipVideoWidth + 36 : 20);
+  const videoDrag = useDraggablePipPosition(pipVideoWidth, 300, 20);
+
+  const setVideoPipPos = videoDrag.setPos;
+
+  useEffect(() => {
+    if (!isResizingPipVideo) return;
+    const onMove = (e: PointerEvent) => {
+      const drag = pipResizeRef.current;
+      if (!drag) return;
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+      const maxW = Math.max(300, Math.min(960, window.innerWidth - 24));
+      const minW = 280;
+
+      let nextW = drag.startW;
+      if (drag.edge === 'e' || drag.edge === 'se') {
+        nextW = Math.max(drag.startW + dx, drag.edge === 'se' ? drag.startW + dy * (16 / 9) : 0);
+      } else if (drag.edge === 'w' || drag.edge === 'sw') {
+        nextW = Math.max(drag.startW - dx, drag.edge === 'sw' ? drag.startW + dy * (16 / 9) : 0);
+      } else if (drag.edge === 's') {
+        nextW = drag.startW + dy * (16 / 9);
+      }
+
+      const clampedW = Math.max(minW, Math.min(maxW, Math.round(nextW)));
+      latestPipWidthRef.current = clampedW;
+      setPipVideoWidth(clampedW);
+
+      if (drag.edge === 'w' || drag.edge === 'sw') {
+        const rightAnchor = drag.startPosX + drag.startW;
+        const nextX = Math.max(12, Math.min(window.innerWidth - clampedW - 12, rightAnchor - clampedW));
+        setVideoPipPos((prev) => ({ ...prev, x: nextX }));
+      }
+    };
+    const onUp = () => {
+      pipResizeRef.current = null;
+      setIsResizingPipVideo(false);
+      try {
+        localStorage.setItem('localdrive_pip_video_width', String(latestPipWidthRef.current));
+      } catch {
+        // ignore storage error
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [isResizingPipVideo, setVideoPipPos]);
+
+  const startPipVideoResize = useCallback(
+    (edge: 'w' | 'e' | 's' | 'sw' | 'se', e: React.PointerEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      pipResizeRef.current = {
+        edge,
+        startX: e.clientX,
+        startY: e.clientY,
+        startW: pipVideoWidth,
+        startPosX: videoDrag.pos.x,
+      };
+      setIsResizingPipVideo(true);
+    },
+    [pipVideoWidth, videoDrag.pos.x]
+  );
+
+  const resetPipVideoSize = useCallback(() => {
+    setPipVideoWidth(384);
+    latestPipWidthRef.current = 384;
+    try {
+      localStorage.removeItem('localdrive_pip_video_width');
+    } catch {
+      // ignore storage error
+    }
+  }, []);
 
   // Floating Video PiP player state
   const pipVideoRef = useRef<HTMLVideoElement>(null);
@@ -2285,7 +2383,7 @@ export function FloatingMediaPip({
         );
       })()}
 
-      {/* Draggable Floating Video PiP Window */}
+      {/* Draggable & Resizable Floating Video PiP Window */}
       {showVideoPip && videoPip && (
         <aside
           aria-label="Picture-in-Picture de Vídeo"
@@ -2293,8 +2391,8 @@ export function FloatingMediaPip({
             e.preventDefault();
             setPipCtxMenu({ kind: 'video', x: e.clientX, y: e.clientY });
           }}
-          style={{ left: videoDrag.pos.x, top: videoDrag.pos.y }}
-          className="fixed z-[60] w-[384px] max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-700 bg-slate-950 text-white shadow-2xl overflow-hidden select-none"
+          style={{ left: videoDrag.pos.x, top: videoDrag.pos.y, width: pipVideoWidth }}
+          className="fixed z-[60] max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-700 bg-slate-950 text-white shadow-2xl overflow-hidden select-none group/pip"
         >
           {/* Drag Header */}
           <div
@@ -2507,6 +2605,40 @@ export function FloatingMediaPip({
                 </button>
               </div>
             </div>
+          </div>
+
+          {/* Edge & Corner Resize Handles for Floating Video PiP */}
+          <div
+            onPointerDown={(e) => startPipVideoResize('w', e)}
+            onDoubleClick={resetPipVideoSize}
+            title="Arraste para redimensionar largura (clique duplo para restaurar)"
+            className="absolute inset-y-4 left-0 w-2 z-20 cursor-ew-resize touch-none"
+          />
+          <div
+            onPointerDown={(e) => startPipVideoResize('e', e)}
+            onDoubleClick={resetPipVideoSize}
+            title="Arraste para redimensionar largura (clique duplo para restaurar)"
+            className="absolute inset-y-4 right-0 w-2 z-20 cursor-ew-resize touch-none"
+          />
+          <div
+            onPointerDown={(e) => startPipVideoResize('s', e)}
+            onDoubleClick={resetPipVideoSize}
+            title="Arraste para redimensionar (clique duplo para restaurar)"
+            className="absolute inset-x-4 bottom-0 h-2 z-20 cursor-ns-resize touch-none"
+          />
+          <div
+            onPointerDown={(e) => startPipVideoResize('sw', e)}
+            onDoubleClick={resetPipVideoSize}
+            title="Arraste o canto para redimensionar (clique duplo para restaurar)"
+            className="absolute bottom-0 left-0 w-3.5 h-3.5 z-30 cursor-nesw-resize touch-none"
+          />
+          <div
+            onPointerDown={(e) => startPipVideoResize('se', e)}
+            onDoubleClick={resetPipVideoSize}
+            title="Arraste o canto para redimensionar (clique duplo para restaurar)"
+            className="absolute bottom-0 right-0 w-3.5 h-3.5 z-30 cursor-nwse-resize flex items-end justify-end p-0.5 touch-none"
+          >
+            <span className="w-2 h-2 border-r-2 border-b-2 border-slate-400/80 group-hover/pip:border-blue-400 rounded-br-xs" />
           </div>
         </aside>
       )}

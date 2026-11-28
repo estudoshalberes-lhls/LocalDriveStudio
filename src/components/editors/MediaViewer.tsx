@@ -655,6 +655,48 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     const [loopA, setLoopA] = useState<number | null>(null);
     const [loopB, setLoopB] = useState<number | null>(null);
 
+    // Interactive edge/corner player resizing
+    type PlayerResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+    const playerShellRef = useRef<HTMLDivElement>(null);
+    const [playerCustomSize, setPlayerCustomSize] = useState<{
+      width: number;
+      height: number;
+    } | null>(() => {
+      try {
+        const raw = localStorage.getItem('localdrive_video_player_size');
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as { width?: number; height?: number };
+        if (
+          typeof parsed.width === 'number' &&
+          typeof parsed.height === 'number' &&
+          parsed.width >= 320 &&
+          parsed.height >= 180
+        ) {
+          return {
+            width: Math.round(parsed.width),
+            height: Math.round(parsed.height),
+          };
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return null;
+    });
+    const [isResizingPlayer, setIsResizingPlayer] = useState(false);
+    const playerResizeDragRef = useRef<{
+      edge: PlayerResizeEdge;
+      startX: number;
+      startY: number;
+      startW: number;
+      startH: number;
+      symmetricX: boolean;
+      aspect: number;
+    } | null>(null);
+    const latestPlayerSizeRef = useRef<{ width: number; height: number } | null>(
+      playerCustomSize
+    );
+    latestPlayerSizeRef.current = playerCustomSize;
+
     // Subtitles (.srt / .vtt) & video auto-resume
     const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>([]);
     const [subtitleSourceLabel, setSubtitleSourceLabel] = useState<string | null>(
@@ -1646,6 +1688,113 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       document.addEventListener('fullscreenchange', onFsChange);
       return () => document.removeEventListener('fullscreenchange', onFsChange);
     }, []);
+
+    // Edge/corner drag-to-resize for the main video player stage
+    useEffect(() => {
+      if (!isResizingPlayer) return;
+      const onMove = (e: PointerEvent) => {
+        const drag = playerResizeDragRef.current;
+        if (!drag) return;
+        const dx = e.clientX - drag.startX;
+        const dy = e.clientY - drag.startY;
+        const multX = drag.symmetricX ? 2 : 1;
+
+        const maxW = Math.max(420, window.innerWidth - 48);
+        const maxH = Math.max(240, window.innerHeight - 130);
+        const minW = 320;
+        const minH = 180;
+
+        let nextW = drag.startW;
+        let nextH = drag.startH;
+
+        const hasE = drag.edge.includes('e');
+        const hasW = drag.edge.includes('w');
+        const hasS = drag.edge.includes('s');
+        const hasN = drag.edge.includes('n');
+
+        if (hasE) {
+          nextW = drag.startW + dx * multX;
+        } else if (hasW) {
+          nextW = drag.startW - dx * multX;
+        }
+        nextW = Math.max(minW, Math.min(maxW, Math.round(nextW)));
+
+        if (hasS) {
+          nextH = drag.startH + dy;
+        } else if (hasN) {
+          nextH = drag.startH - dy;
+        } else if (hasE || hasW) {
+          // Pure horizontal edge drag scales height proportionally
+          nextH = nextW / drag.aspect;
+        }
+        nextH = Math.max(minH, Math.min(maxH, Math.round(nextH)));
+
+        const updated = { width: nextW, height: nextH };
+        latestPlayerSizeRef.current = updated;
+        setPlayerCustomSize(updated);
+      };
+      const onUp = () => {
+        playerResizeDragRef.current = null;
+        setIsResizingPlayer(false);
+        const latest = latestPlayerSizeRef.current;
+        if (latest) {
+          try {
+            localStorage.setItem(
+              'localdrive_video_player_size',
+              JSON.stringify(latest)
+            );
+          } catch {
+            // ignore storage errors
+          }
+        }
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+      return () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+    }, [isResizingPlayer]);
+
+    const resetPlayerSize = useCallback(() => {
+      setPlayerCustomSize(null);
+      latestPlayerSizeRef.current = null;
+      try {
+        localStorage.removeItem('localdrive_video_player_size');
+      } catch {
+        // ignore storage errors
+      }
+    }, []);
+
+    const startPlayerResize = useCallback(
+      (edge: PlayerResizeEdge, e: React.PointerEvent) => {
+        if (isFullscreen) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const rect = playerShellRef.current?.getBoundingClientRect();
+        const startW = Math.round(rect?.width || 800);
+        const startH = Math.round(rect?.height || 450);
+        const hasSideQueue =
+          isVideo && videoQueue.length > 1 && showVideoQueuePanel && !isFullscreen;
+        const aspect =
+          videoDims && videoDims.w > 0 && videoDims.h > 0
+            ? videoDims.w / videoDims.h
+            : startW / Math.max(1, startH);
+        playerResizeDragRef.current = {
+          edge,
+          startX: e.clientX,
+          startY: e.clientY,
+          startW,
+          startH,
+          symmetricX: !hasSideQueue,
+          aspect: aspect > 0.2 ? aspect : 16 / 9,
+        };
+        setIsResizingPlayer(true);
+      },
+      [isFullscreen, isVideo, showVideoQueuePanel, videoDims, videoQueue.length]
+    );
 
     // Pointer listeners for interactive crop box move/resize
     useEffect(() => {
@@ -2681,6 +2830,8 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
 
     const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
     const bufferedPct = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
+    const hasSideVideoQueue =
+      isVideo && videoQueue.length > 1 && showVideoQueuePanel && !isFullscreen;
 
     return (
       <div className="flex flex-col h-full bg-slate-100 dark:bg-slate-950">
@@ -3682,13 +3833,34 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           ) : isVideo ? (
             <div
               className={`w-full my-auto ${
-                videoQueue.length > 1 && showVideoQueuePanel && !isFullscreen
-                  ? 'max-w-7xl flex flex-col lg:flex-row items-start gap-4'
-                  : 'max-w-5xl'
+                hasSideVideoQueue
+                  ? `${playerCustomSize ? 'max-w-[96vw]' : 'max-w-7xl'} flex flex-col lg:flex-row items-start gap-4`
+                  : playerCustomSize
+                    ? 'max-w-full'
+                    : 'max-w-5xl'
               }`}
             >
               <div className="flex-1 min-w-0 w-full space-y-2.5">
-              {/* Pro Cinema Video Stage */}
+              {/* Resizable Pro Cinema Video Stage Wrapper */}
+              <div
+                ref={playerShellRef}
+                style={
+                  playerCustomSize && !isFullscreen
+                    ? {
+                        width: playerCustomSize.width,
+                        height: playerCustomSize.height,
+                        maxWidth: '100%',
+                      }
+                    : undefined
+                }
+                className={`relative group/player-resize ${
+                  playerCustomSize && !isFullscreen
+                    ? hasSideVideoQueue
+                      ? 'max-w-full'
+                      : 'mx-auto max-w-full'
+                    : 'w-full'
+                }`}
+              >
               <div
                 ref={videoStageRef}
                 onMouseMove={revealVideoHud}
@@ -3698,7 +3870,9 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                 className={`relative bg-black overflow-hidden select-none flex items-center justify-center ${
                   isFullscreen
                     ? 'w-screen h-screen rounded-none'
-                    : 'w-full aspect-video max-h-[70vh] rounded-xl border border-slate-200 dark:border-slate-800 shadow-lg'
+                    : playerCustomSize
+                      ? 'w-full h-full rounded-xl border border-slate-200 dark:border-slate-800 shadow-lg'
+                      : 'w-full aspect-video max-h-[70vh] rounded-xl border border-slate-200 dark:border-slate-800 shadow-lg'
                 }`}
               >
                 <video
@@ -4811,6 +4985,129 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                 </div>
               </div>
 
+              {/* Live size badge while dragging */}
+              {isResizingPlayer && playerCustomSize && !isFullscreen && (
+                <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 px-2.5 py-1 rounded-lg bg-slate-950/90 border border-blue-500/70 text-white text-[11px] font-mono tabular-nums shadow-lg">
+                  {playerCustomSize.width} × {playerCustomSize.height} px
+                </div>
+              )}
+
+              {/* Edge & Corner Drag-to-Resize Handles */}
+              {!isFullscreen && (
+                <>
+                  {/* Left edge */}
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Redimensionar pela borda esquerda"
+                    onPointerDown={(e) => startPlayerResize('w', e)}
+                    onDoubleClick={resetPlayerSize}
+                    title="Arraste para redimensionar largura (clique duplo para restaurar)"
+                    className="group/edge absolute inset-y-3 -left-1.5 w-3 z-30 cursor-ew-resize flex items-center justify-center touch-none"
+                  >
+                    <span
+                      className={`w-1 h-10 rounded-full transition-all ${
+                        isResizingPlayer
+                          ? 'bg-blue-500 opacity-100 scale-y-110'
+                          : 'bg-slate-400/70 dark:bg-slate-500/70 opacity-0 group-hover/player-resize:opacity-100 group-hover/edge:bg-blue-500'
+                      }`}
+                    />
+                  </div>
+
+                  {/* Right edge */}
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Redimensionar pela borda direita"
+                    onPointerDown={(e) => startPlayerResize('e', e)}
+                    onDoubleClick={resetPlayerSize}
+                    title="Arraste para redimensionar largura (clique duplo para restaurar)"
+                    className="group/edge absolute inset-y-3 -right-1.5 w-3 z-30 cursor-ew-resize flex items-center justify-center touch-none"
+                  >
+                    <span
+                      className={`w-1 h-10 rounded-full transition-all ${
+                        isResizingPlayer
+                          ? 'bg-blue-500 opacity-100 scale-y-110'
+                          : 'bg-slate-400/70 dark:bg-slate-500/70 opacity-0 group-hover/player-resize:opacity-100 group-hover/edge:bg-blue-500'
+                      }`}
+                    />
+                  </div>
+
+                  {/* Top edge */}
+                  <div
+                    role="separator"
+                    aria-orientation="horizontal"
+                    aria-label="Redimensionar pela borda superior"
+                    onPointerDown={(e) => startPlayerResize('n', e)}
+                    onDoubleClick={resetPlayerSize}
+                    title="Arraste para redimensionar altura (clique duplo para restaurar)"
+                    className="group/edge absolute inset-x-3 -top-1.5 h-3 z-30 cursor-ns-resize flex items-center justify-center touch-none"
+                  >
+                    <span
+                      className={`h-1 w-12 rounded-full transition-all ${
+                        isResizingPlayer
+                          ? 'bg-blue-500 opacity-100 scale-x-110'
+                          : 'bg-slate-400/70 dark:bg-slate-500/70 opacity-0 group-hover/player-resize:opacity-100 group-hover/edge:bg-blue-500'
+                      }`}
+                    />
+                  </div>
+
+                  {/* Bottom edge */}
+                  <div
+                    role="separator"
+                    aria-orientation="horizontal"
+                    aria-label="Redimensionar pela borda inferior"
+                    onPointerDown={(e) => startPlayerResize('s', e)}
+                    onDoubleClick={resetPlayerSize}
+                    title="Arraste para redimensionar altura (clique duplo para restaurar)"
+                    className="group/edge absolute inset-x-3 -bottom-1.5 h-3 z-30 cursor-ns-resize flex items-center justify-center touch-none"
+                  >
+                    <span
+                      className={`h-1 w-12 rounded-full transition-all ${
+                        isResizingPlayer
+                          ? 'bg-blue-500 opacity-100 scale-x-110'
+                          : 'bg-slate-400/70 dark:bg-slate-500/70 opacity-0 group-hover/player-resize:opacity-100 group-hover/edge:bg-blue-500'
+                      }`}
+                    />
+                  </div>
+
+                  {/* 4 Corner handles */}
+                  <div
+                    onPointerDown={(e) => startPlayerResize('nw', e)}
+                    onDoubleClick={resetPlayerSize}
+                    title="Arraste o canto para redimensionar (clique duplo para restaurar)"
+                    className="absolute -top-1.5 -left-1.5 w-3.5 h-3.5 z-30 cursor-nwse-resize flex items-center justify-center touch-none"
+                  >
+                    <span className="w-2 h-2 rounded-full bg-blue-500 border border-white shadow opacity-0 group-hover/player-resize:opacity-100 transition-opacity" />
+                  </div>
+                  <div
+                    onPointerDown={(e) => startPlayerResize('ne', e)}
+                    onDoubleClick={resetPlayerSize}
+                    title="Arraste o canto para redimensionar (clique duplo para restaurar)"
+                    className="absolute -top-1.5 -right-1.5 w-3.5 h-3.5 z-30 cursor-nesw-resize flex items-center justify-center touch-none"
+                  >
+                    <span className="w-2 h-2 rounded-full bg-blue-500 border border-white shadow opacity-0 group-hover/player-resize:opacity-100 transition-opacity" />
+                  </div>
+                  <div
+                    onPointerDown={(e) => startPlayerResize('sw', e)}
+                    onDoubleClick={resetPlayerSize}
+                    title="Arraste o canto para redimensionar (clique duplo para restaurar)"
+                    className="absolute -bottom-1.5 -left-1.5 w-3.5 h-3.5 z-30 cursor-nesw-resize flex items-center justify-center touch-none"
+                  >
+                    <span className="w-2 h-2 rounded-full bg-blue-500 border border-white shadow opacity-0 group-hover/player-resize:opacity-100 transition-opacity" />
+                  </div>
+                  <div
+                    onPointerDown={(e) => startPlayerResize('se', e)}
+                    onDoubleClick={resetPlayerSize}
+                    title="Arraste o canto para redimensionar (clique duplo para restaurar)"
+                    className="absolute -bottom-1.5 -right-1.5 w-3.5 h-3.5 z-30 cursor-nwse-resize flex items-center justify-center touch-none"
+                  >
+                    <span className="w-2.5 h-2.5 rounded-full bg-blue-600 border border-white shadow opacity-75 group-hover/player-resize:opacity-100 transition-opacity" />
+                  </div>
+                </>
+              )}
+              </div>
+
               {/* Clean Video Info, Foto da Cena, Storyboard, Trim & MP3 Extract Strip */}
               <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
                 <div className="flex flex-wrap items-center gap-2 tabular-nums">
@@ -4819,6 +5116,22 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       <span className="font-medium text-slate-700 dark:text-slate-200">
                         {videoDims.w} × {videoDims.h} px
                       </span>
+                      <span aria-hidden="true">·</span>
+                    </>
+                  )}
+                  {playerCustomSize && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={resetPlayerSize}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-[11px] font-mono hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors"
+                        title="Restaurar tamanho padrão automático do player"
+                      >
+                        <span>
+                          Player {playerCustomSize.width}×{playerCustomSize.height}
+                        </span>
+                        <RotateCcw className="w-3 h-3" />
+                      </button>
                       <span aria-hidden="true">·</span>
                     </>
                   )}
