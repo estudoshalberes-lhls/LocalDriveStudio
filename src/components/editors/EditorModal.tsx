@@ -14,10 +14,12 @@ import {
   FileCode2,
   FileSpreadsheet,
   FileText,
+  FolderOpen,
   GitCompareArrows,
   History,
   Image as ImageIcon,
   Loader2,
+  Minimize2,
   PenTool,
   RefreshCw,
   RotateCcw,
@@ -170,7 +172,9 @@ interface EditorModalProps {
   onConnectFolder?: () => void;
   browseFolderPaths?: string[];
   allAudioEntries?: LocalEntry[];
+  allVideoEntries?: LocalEntry[];
   onBrowseAudioDirectory?: (dirPath: string) => Promise<LocalEntry[]>;
+  onMinimizeToExplorer?: () => void;
 }
 
 const EDITABLE_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
@@ -213,7 +217,9 @@ export function EditorModal({
   onConnectFolder,
   browseFolderPaths = [],
   allAudioEntries = [],
+  allVideoEntries = [],
   onBrowseAudioDirectory,
+  onMinimizeToExplorer,
 }: EditorModalProps) {
   const editorRef = useRef<EditorHandle>(null);
   const splitContainerRef = useRef<HTMLDivElement>(null);
@@ -941,69 +947,123 @@ export function EditorModal({
       aria-modal="true"
       aria-label={`Editor de ${activeHeaderEntry.name}`}
     >
-      {/* Multi-file open tabs bar */}
-      {openTabs && openTabs.length > 1 && (
-        <div className="flex items-center gap-1 px-3 pt-1.5 bg-slate-100 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar shrink-0">
-          {openTabs.map((tab) => {
-            const isActive = tab.path === entry.path;
-            return (
-              <div
-                key={tab.path}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setTabCtxMenu({ tab, x: e.clientX, y: e.clientY });
-                }}
-                className={`group inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-t-lg border-t border-x text-xs font-medium transition-colors shrink-0 max-w-[230px] ${
-                  isActive
-                    ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-blue-600 dark:text-blue-400 shadow-2xs'
-                    : 'bg-slate-200/60 dark:bg-slate-900/40 border-transparent text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800/70'
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() => requestSwitchTab(tab)}
-                  className="flex items-center gap-1.5 truncate text-left flex-1 min-w-0"
-                  title={tab.path}
+      {/* Always-accessible Open File Tabs Bar (visible even with 1 open file) */}
+      {openTabs && openTabs.length >= 1 && (
+        <div className="flex items-center justify-between gap-2 px-3 pt-1.5 pb-1 bg-slate-100 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 shrink-0">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => {
+                if (onMinimizeToExplorer) {
+                  onMinimizeToExplorer();
+                } else {
+                  requestClose();
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-2xs transition-colors shrink-0 mr-1"
+              title="Voltar para o explorador de pastas mantendo todas as guias abertas no topo"
+            >
+              <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+              <span>Explorar Pastas</span>
+              <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] font-mono tabular-nums">
+                {openTabs.length}
+              </span>
+            </button>
+
+            {openTabs.map((tab) => {
+              const isActive = tab.path === entry.path;
+              const isTabAudio =
+                tab.editorKind === 'media' && isAudioExtension(tab.extension);
+              const displayTabName =
+                isTabAudio && musicState?.activeTrack
+                  ? musicState.activeTrack.name
+                  : tab.name;
+              return (
+                <div
+                  key={tab.path}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTabCtxMenu({ tab, x: e.clientX, y: e.clientY });
+                  }}
+                  className={`group inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-lg border text-xs font-medium transition-colors shrink-0 max-w-[240px] ${
+                    isActive
+                      ? 'bg-white dark:bg-slate-900 border-blue-500/60 dark:border-blue-500/60 text-blue-600 dark:text-blue-400 shadow-xs ring-1 ring-blue-500/20'
+                      : 'bg-slate-200/70 dark:bg-slate-900/50 border-slate-300/70 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
+                  }`}
                 >
-                  <FileTypeIcon
-                    category={tab.category}
-                    extension={tab.extension}
-                    className="w-3.5 h-3.5 shrink-0"
-                  />
-                  <span className="truncate">
-                    {isActive && isAudioEntry
-                      ? activeHeaderEntry.name
-                      : tab.name}
-                  </span>
-                  {isActive && isDirty && (
-                    <span
-                      className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
-                      title="Alterações não salvas"
-                    />
-                  )}
-                </button>
-                {onCloseTabEntry && (
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (isActive && isDirty) {
-                        requestClose();
-                        return;
-                      }
-                      onCloseTabEntry(tab.path);
-                    }}
-                    className="p-0.5 rounded hover:bg-slate-300/70 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors shrink-0"
-                    title="Fechar guia"
-                    aria-label={`Fechar guia ${tab.name}`}
+                    onClick={() => requestSwitchTab(tab)}
+                    className="flex items-center gap-1.5 truncate text-left flex-1 min-w-0"
+                    title={`${displayTabName} (${tab.path})`}
                   >
-                    <X className="w-3 h-3" />
+                    <FileTypeIcon
+                      category={tab.category}
+                      extension={tab.extension}
+                      className="w-3.5 h-3.5 shrink-0"
+                    />
+                    <span className="truncate">{displayTabName}</span>
+                    {isActive && isDirty && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
+                        title="Alterações não salvas"
+                      />
+                    )}
                   </button>
-                )}
-              </div>
-            );
-          })}
+                  {onCloseTabEntry && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (isActive && isDirty) {
+                          requestClose();
+                          return;
+                        }
+                        onCloseTabEntry(tab.path);
+                      }}
+                      className="p-0.5 rounded hover:bg-slate-300/70 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors shrink-0"
+                      title="Fechar esta guia"
+                      aria-label={`Fechar guia ${tab.name}`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onMinimizeToExplorer && (
+              <button
+                type="button"
+                onClick={onMinimizeToExplorer}
+                className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-medium text-slate-700 dark:text-slate-300 transition-colors"
+                title="Minimizar janela do arquivo e manter a barra de guias aberta no explorador"
+              >
+                <Minimize2 className="w-3 h-3" />
+                <span>Minimizar guia</span>
+              </button>
+            )}
+            {onCloseAllTabs && openTabs.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isDirty) {
+                    requestClose();
+                    return;
+                  }
+                  onCloseAllTabs();
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
+                title="Fechar todas as guias abertas"
+              >
+                <X className="w-3 h-3" />
+                <span className="hidden md:inline">Fechar todas</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -1638,6 +1698,7 @@ export function EditorModal({
                   rootName={rootName}
                   browseFolderPaths={browseFolderPaths}
                   allAudioEntries={allAudioEntries}
+                  allVideoEntries={allVideoEntries}
                   onBrowseAudioDirectory={onBrowseAudioDirectory}
                 />
               ) : entry.editorKind === 'zip' ? (

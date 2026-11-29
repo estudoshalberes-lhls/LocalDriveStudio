@@ -23,6 +23,7 @@ import {
 import type { LocalEntry } from '../types/files';
 import { ENCODING_LABELS } from '../utils/encoding';
 import {
+  DOCX_MAMMOTH_STYLE_MAP,
   formatBytes,
   formatDate,
   getCategoryLabel,
@@ -221,7 +222,10 @@ export function QuickLookModal({
         // 4. Word .docx quick preview
         if (entry.editorKind === 'docx') {
           const buf = await readEntryAsArrayBuffer(entry);
-          const res = await mammoth.convertToHtml({ arrayBuffer: buf });
+          const res = await mammoth.convertToHtml(
+            { arrayBuffer: buf },
+            { styleMap: DOCX_MAMMOTH_STYLE_MAP }
+          );
           if (cancelled) return;
           setPreview({
             kind: 'html',

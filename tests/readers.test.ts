@@ -7,7 +7,12 @@ import {
 } from '../src/utils/encoding';
 import { detectFileSignature } from '../src/utils/magicBytes';
 import { parseJsonOrYamlTree } from '../src/utils/structuredTree';
-import { classifyFile, guessMimeType } from '../src/utils/fileHelpers';
+import {
+  classifyFile,
+  DOCX_MAMMOTH_STYLE_MAP,
+  filterDocxMammothWarnings,
+  guessMimeType,
+} from '../src/utils/fileHelpers';
 
 function asciiBytes(str: string): Uint8Array {
   const out = new Uint8Array(str.length);
@@ -114,4 +119,26 @@ describe('fileHelpers & structuredTree', () => {
     assert.equal(yamlRes.root?.children?.[0].key, 'nome');
     assert.equal(yamlRes.root?.children?.[0].displayValue, 'Teste');
   });
+
+  it('maps Word Title/Subtitle styles and filters benign Mammoth style warnings', () => {
+    assert.ok(DOCX_MAMMOTH_STYLE_MAP.includes("p[style-name='Title'] => h1:fresh"));
+    assert.ok(DOCX_MAMMOTH_STYLE_MAP.includes('p.Title => h1:fresh'));
+
+    const filtered = filterDocxMammothWarnings([
+      {
+        type: 'warning',
+        message: "Unrecognised paragraph style: 'Title' (Style ID: Title)",
+      },
+      {
+        type: 'warning',
+        message: "Unrecognised character style: 'CustomChar' (Style ID: CustomChar)",
+      },
+      {
+        type: 'warning',
+        message: 'Image could not be decoded',
+      },
+    ]);
+    assert.deepEqual(filtered, ['Image could not be decoded']);
+  });
 });
+

@@ -84,7 +84,11 @@ import {
   downloadBlobAsFile,
   readEntryAsArrayBuffer,
 } from '../../services/fileSystem';
-import { sanitizeDocxHtml } from '../../utils/fileHelpers';
+import {
+  DOCX_MAMMOTH_STYLE_MAP,
+  filterDocxMammothWarnings,
+  sanitizeDocxHtml,
+} from '../../utils/fileHelpers';
 import type { BaseEditorProps, EditorHandle } from './types';
 
 type PaperTheme = 'white' | 'sepia' | 'night';
@@ -1303,11 +1307,12 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const editorRef = useRef<HTMLDivElement>(null);
     const faithfulPreviewRef = useRef<HTMLDivElement>(null);
     const rawArrayBufferRef = useRef<ArrayBuffer | null>(null);
+    const hydratedHtmlRef = useRef<string>('<p><br></p>');
     const editHydratedRef = useRef(false);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const savedSelectionRef = useRef<Range | null>(null);
 
-    const [docMode, setDocMode] = useState<'read' | 'edit'>('read');
+    const [docMode, setDocMode] = useState<'read' | 'edit'>('edit');
     const [loading, setLoading] = useState(true);
     const [hydratingEdit, setHydratingEdit] = useState(false);
     const [exportingPdf, setExportingPdf] = useState(false);
@@ -1504,10 +1509,15 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
     const hydrateEditableMammoth = useCallback(
       async (arrayBuffer: ArrayBuffer) => {
-        const result = await mammoth.convertToHtml({ arrayBuffer });
-        const cleanHtml = sanitizeDocxHtml(result.value || '<p><br></p>');
+        const result = await mammoth.convertToHtml(
+          { arrayBuffer: arrayBuffer.slice(0) },
+          { styleMap: DOCX_MAMMOTH_STYLE_MAP }
+        );
+        const cleanHtml =
+          sanitizeDocxHtml(result.value || '<p><br></p>') || '<p><br></p>';
+        hydratedHtmlRef.current = cleanHtml;
         if (editorRef.current) {
-          editorRef.current.innerHTML = cleanHtml || '<p><br></p>';
+          editorRef.current.innerHTML = cleanHtml;
           ensureParagraphWrapper(editorRef.current);
         }
         try {
@@ -1515,12 +1525,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         } catch {
           // Best-effort
         }
-        setWarnings(
-          result.messages
-            .filter((m) => m.type === 'warning')
-            .slice(0, 3)
-            .map((m) => m.message)
-        );
+        setWarnings(filterDocxMammothWarnings(result.messages));
         editHydratedRef.current = true;
         updateDocumentStats();
       },
@@ -1530,26 +1535,34 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const handleSwitchDocMode = useCallback(
       async (nextMode: 'read' | 'edit') => {
         if (nextMode === docMode) return;
-        if (nextMode === 'edit' && !editHydratedRef.current && rawArrayBufferRef.current) {
-          setHydratingEdit(true);
-          try {
-            await hydrateEditableMammoth(rawArrayBufferRef.current);
-          } catch (err) {
-            onError(
-              err instanceof Error
-                ? `Não foi possível preparar edição: ${err.message}`
-                : 'Erro ao preparar editor de texto.'
-            );
-          } finally {
-            setHydratingEdit(false);
-          }
-        }
         setDocMode(nextMode);
         if (nextMode === 'edit') {
+          if (!editHydratedRef.current && rawArrayBufferRef.current) {
+            setHydratingEdit(true);
+            try {
+              await hydrateEditableMammoth(rawArrayBufferRef.current);
+            } catch (err) {
+              onError(
+                err instanceof Error
+                  ? `Não foi possível preparar edição: ${err.message}`
+                  : 'Erro ao preparar editor de texto.'
+              );
+            } finally {
+              setHydratingEdit(false);
+            }
+          } else if (
+            editorRef.current &&
+            !editorRef.current.innerHTML.trim() &&
+            hydratedHtmlRef.current
+          ) {
+            editorRef.current.innerHTML = hydratedHtmlRef.current;
+            ensureParagraphWrapper(editorRef.current);
+            updateDocumentStats();
+          }
           window.requestAnimationFrame(() => editorRef.current?.focus());
         }
       },
-      [docMode, hydrateEditableMammoth, onError]
+      [docMode, hydrateEditableMammoth, onError, updateDocumentStats]
     );
 
     useEffect(() => {
@@ -1558,23 +1571,26 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         setLoading(true);
         setWarnings([]);
         rawArrayBufferRef.current = null;
+        hydratedHtmlRef.current = '<p><br></p>';
         editHydratedRef.current = false;
         try {
           const arrayBuffer = await readEntryAsArrayBuffer(entry);
           if (cancelled) return;
           rawArrayBufferRef.current = arrayBuffer;
 
-          // Empty files open directly in Edit mode; existing documents open in Faithful Read mode
           if (arrayBuffer.byteLength === 0) {
-            setDocMode('edit');
+            hydratedHtmlRef.current = '<p><br></p>';
             if (editorRef.current) {
               editorRef.current.innerHTML = '<p><br></p>';
               ensureParagraphWrapper(editorRef.current);
             }
             editHydratedRef.current = true;
+            setDocMode('edit');
             updateDocumentStats();
           } else {
-            setDocMode('read');
+            await hydrateEditableMammoth(arrayBuffer);
+            if (cancelled) return;
+            setDocMode('edit');
           }
           onDirtyChange(false);
         } catch (err) {
@@ -1596,7 +1612,17 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       return () => {
         cancelled = true;
       };
-    }, [entry, onDirtyChange, onError, updateDocumentStats]);
+    }, [entry, hydrateEditableMammoth, onDirtyChange, onError, updateDocumentStats]);
+
+    // Ensure editorRef DOM always has hydrated HTML whenever Edit mode is active
+    useEffect(() => {
+      if (docMode !== 'edit' || loading || !editorRef.current) return;
+      if (!editorRef.current.innerHTML.trim() && hydratedHtmlRef.current) {
+        editorRef.current.innerHTML = hydratedHtmlRef.current;
+        ensureParagraphWrapper(editorRef.current);
+        updateDocumentStats();
+      }
+    }, [docMode, loading, updateDocumentStats]);
 
     // Render faithful .docx layout via docx-preview whenever Read mode is active
     useEffect(() => {
@@ -1606,17 +1632,22 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       let cancelled = false;
       container.innerHTML = '';
 
-      void renderAsync(rawArrayBufferRef.current, container, undefined, {
-        className: 'ld-docx-faithful',
-        inWrapper: true,
-        ignoreWidth: false,
-        ignoreHeight: false,
-        breakPages: true,
-        renderHeaders: true,
-        renderFooters: true,
-        renderFootnotes: true,
-        useBase64URL: true,
-      })
+      void renderAsync(
+        rawArrayBufferRef.current.slice(0),
+        container,
+        undefined,
+        {
+          className: 'ld-docx-faithful',
+          inWrapper: true,
+          ignoreWidth: false,
+          ignoreHeight: false,
+          breakPages: true,
+          renderHeaders: true,
+          renderFooters: true,
+          renderFootnotes: true,
+          useBase64URL: true,
+        }
+      )
         .then(() => {
           if (cancelled) return;
           const text = container.innerText ?? '';
@@ -3601,8 +3632,18 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         )}
 
         {warnings.length > 0 && (
-          <div className="px-4 py-1.5 text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200/80 dark:border-amber-900/60 shrink-0">
-            Aviso de conversão Mammoth: {warnings.join(' · ')}
+          <div className="flex items-center justify-between gap-2 px-4 py-1.5 text-xs text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200/80 dark:border-amber-900/60 shrink-0">
+            <span className="truncate">
+              Aviso de conversão Mammoth: {warnings.join(' · ')}
+            </span>
+            <button
+              type="button"
+              onClick={() => setWarnings([])}
+              className="p-0.5 text-amber-700 hover:text-amber-950 dark:text-amber-300 dark:hover:text-amber-100 shrink-0"
+              aria-label="Fechar aviso"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
@@ -3823,24 +3864,31 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
               </div>
             )}
 
-            {docMode === 'read' ? (
-              <div className="mx-auto max-w-5xl">
-                {loading ? (
-                  <div className="flex flex-col items-center justify-center py-28 gap-2 text-sm text-slate-500 dark:text-slate-400">
-                    <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
-                    <span>Renderizando layout fiel do Word...</span>
-                  </div>
-                ) : null}
-                <div
-                  ref={faithfulPreviewRef}
-                  className={`overflow-x-auto [&_.docx-wrapper]:bg-transparent [&_.docx-wrapper]:p-0 [&_section.docx]:mx-auto [&_section.docx]:shadow-md [&_section.docx]:mb-6 [&_section.docx]:bg-white [&_section.docx]:text-slate-900 ${
-                    loading ? 'hidden' : 'block'
-                  }`}
-                />
-              </div>
-            ) : (
+            {/* Faithful Read Mode Container (always mounted so refs are never null) */}
             <div
-              className={`relative mx-auto min-h-[1056px] flex flex-col border shadow-[0_1px_3px_rgba(15,23,42,0.08),0_4px_16px_rgba(15,23,42,0.04)] rounded-[2px] ${
+              className={
+                docMode === 'read' ? 'mx-auto max-w-5xl block' : 'hidden'
+              }
+            >
+              {loading ? (
+                <div className="flex flex-col items-center justify-center py-28 gap-2 text-sm text-slate-500 dark:text-slate-400">
+                  <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+                  <span>Renderizando layout fiel do Word...</span>
+                </div>
+              ) : null}
+              <div
+                ref={faithfulPreviewRef}
+                className={`overflow-x-auto [&_.docx-wrapper]:bg-transparent [&_.docx-wrapper]:p-0 [&_section.docx]:mx-auto [&_section.docx]:shadow-md [&_section.docx]:mb-6 [&_section.docx]:bg-white [&_section.docx]:text-slate-900 ${
+                  loading ? 'hidden' : 'block'
+                }`}
+              />
+            </div>
+
+            {/* Editable A4 Paper Sheet (always mounted so editorRef.current is never null and edits persist across mode toggles) */}
+            <div
+              className={`${
+                docMode === 'edit' ? 'flex' : 'hidden'
+              } relative mx-auto min-h-[1056px] flex-col border shadow-[0_1px_3px_rgba(15,23,42,0.08),0_4px_16px_rgba(15,23,42,0.04)] rounded-[2px] ${
                 paperTheme === 'sepia'
                   ? 'bg-[#fbf7ee] border-[#e6dcc6] text-[#2c2216]'
                   : paperTheme === 'night'
@@ -3926,7 +3974,6 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 </div>
               )}
             </div>
-            )}
           </div>
         </div>
 

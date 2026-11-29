@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   AudioLines,
+  Bookmark,
   BookmarkPlus,
   Camera,
   Captions,
@@ -32,6 +33,7 @@ import {
   FolderInput,
   FolderOpen,
   GripVertical,
+  Heart,
   ImageDown,
   ImagePlus,
   Info,
@@ -175,8 +177,17 @@ import {
 import { VideoQueuePanel } from './VideoQueuePanel';
 import { MediaTrimPanel, VideoStoryboardStrip } from './MediaTrimPanel';
 import { OpusAudioReaderPanel } from './OpusAudioReaderPanel';
-
-
+import {
+  AudioSmartFilterChips,
+  AudioWaveformScrubber,
+  DEFAULT_SUBTITLE_APPEARANCE,
+  MusicStudioDspBar,
+  useAudioFavoritesAndStats,
+  useVideoBookmarks,
+  VideoProControlsDrawer,
+  type AudioSmartFilterId,
+  type SubtitleAppearanceSettings,
+} from './MediaPlayerProTools';
 
 export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
   function MediaViewer(
@@ -208,6 +219,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       rootName = null,
       browseFolderPaths = [],
       allAudioEntries = [],
+      allVideoEntries = [],
       onBrowseAudioDirectory,
     },
     ref
@@ -394,12 +406,31 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       null
     );
     const lastResumeSavedAtRef = useRef<number>(0);
+    const [subtitleAppearance, setSubtitleAppearance] =
+      useState<SubtitleAppearanceSettings>(DEFAULT_SUBTITLE_APPEARANCE);
+    const [showVideoProDrawer, setShowVideoProDrawer] = useState(false);
+    const [videoOsdHud, setVideoOsdHud] = useState<string | null>(null);
+    const videoOsdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const [temp2xBoost, setTemp2xBoost] = useState(false);
+    const holdSpeedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const spaceHoldActiveRef = useRef(false);
+    const longPressTriggeredRef = useRef(false);
 
-    // Music Studio controls (EQ, Sleep Timer, Playlists, Spectrum)
+    const flashVideoOsd = useCallback((msg: string) => {
+      setVideoOsdHud(msg);
+      if (videoOsdTimerRef.current) clearTimeout(videoOsdTimerRef.current);
+      videoOsdTimerRef.current = setTimeout(() => {
+        setVideoOsdHud(null);
+      }, 900);
+    }, []);
+
+    // Music Studio controls (EQ, Sleep Timer, Playlists, Spectrum, Smart Filters)
     const spectrumCanvasRef = useRef<HTMLCanvasElement>(null);
     const [showEqPanel, setShowEqPanel] = useState(false);
     const [showPlaylistsPanel, setShowPlaylistsPanel] = useState(false);
     const [newPlaylistName, setNewPlaylistName] = useState('');
+    const [audioSmartFilter, setAudioSmartFilter] =
+      useState<AudioSmartFilterId>('all');
     const [draggedQueueIdx, setDraggedQueueIdx] = useState<number | null>(null);
     const [queueDropTarget, setQueueDropTarget] = useState<{
       index: number;
@@ -624,6 +655,17 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     const isActiveAudioOpus =
       isAudio && isOpusExtension(activeAudioEntry.extension);
 
+    const {
+      likedPaths,
+      playStats: audioStatsMap,
+      toggleLikeTrack,
+    } = useAudioFavoritesAndStats(isAudio ? activeAudioEntry.path : null);
+    const {
+      bookmarks: videoBookmarks,
+      addBookmark: addVideoBookmark,
+      removeBookmark: removeVideoBookmark,
+    } = useVideoBookmarks(entry.path);
+
     // Load directory contents inside the right sidebar "Pastas" browser tab
     useEffect(() => {
       if (!isAudio || spotifyRightTab !== 'folders' || !onBrowseAudioDirectory) {
@@ -807,15 +849,20 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       return () => cancelAnimationFrame(rafId);
     }, [isAudio, musicControls, musicState, musicState?.isPlaying]);
 
+    const effectiveSubtitleOffsetSec =
+      subtitleAppearance.delaySec !== 0
+        ? subtitleAppearance.delaySec
+        : subtitleOffsetSec;
+
     const activeSubtitleCue = useMemo(
       () =>
         isVideo
           ? findActiveSubtitleCue(
               subtitleCues,
-              Math.max(0, currentTime + subtitleOffsetSec)
+              Math.max(0, currentTime - effectiveSubtitleOffsetSec)
             )
           : null,
-      [currentTime, isVideo, subtitleCues, subtitleOffsetSec]
+      [currentTime, effectiveSubtitleOffsetSec, isVideo, subtitleCues]
     );
 
     const activeAudioTime =
@@ -1455,7 +1502,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     // Sync video/audio speed & loop & volume and persist preferences
     useEffect(() => {
       if (videoRef.current) {
-        videoRef.current.playbackRate = playbackRate;
+        videoRef.current.playbackRate = temp2xBoost ? 2 : playbackRate;
         videoRef.current.loop = loopMedia;
         videoRef.current.volume = volume;
         videoRef.current.muted = muted;
@@ -1464,7 +1511,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         audioRef.current.playbackRate = playbackRate;
         audioRef.current.loop = loopMedia;
       }
-    }, [loopMedia, muted, playbackRate, volume]);
+    }, [loopMedia, muted, playbackRate, temp2xBoost, volume]);
 
     useEffect(() => {
       try {
@@ -2166,6 +2213,17 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
 
         if (isVideo) {
           const k = e.key.toLowerCase();
+          if (e.key === ' ' && e.repeat) {
+            e.preventDefault();
+            if (!spaceHoldActiveRef.current) {
+              spaceHoldActiveRef.current = true;
+              setTemp2xBoost(true);
+              if (videoRef.current && videoRef.current.paused) {
+                void videoRef.current.play().catch(() => {});
+              }
+            }
+            return;
+          }
           if (e.shiftKey && k === 'n' && nextVideoEntry) {
             e.preventDefault();
             handleStepVideoQueue(1);
@@ -2177,20 +2235,36 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
             toggleVideoPlay();
           } else if (e.key === 'ArrowLeft' || k === 'j') {
             e.preventDefault();
-            seekVideoRelative(k === 'j' ? -10 : -5);
+            const delta = k === 'j' ? -10 : -5;
+            seekVideoRelative(delta);
+            flashVideoOsd(`⏪ ${delta}s`);
           } else if (e.key === 'ArrowRight' || k === 'l') {
             e.preventDefault();
-            seekVideoRelative(k === 'l' ? 10 : 5);
+            const delta = k === 'l' ? 10 : 5;
+            seekVideoRelative(delta);
+            flashVideoOsd(`⏩ +${delta}s`);
           } else if (e.key === 'ArrowUp') {
             e.preventDefault();
             setMuted(false);
-            setVolume((vol) => Math.min(1, Math.round((vol + 0.1) * 10) / 10));
+            setVolume((vol) => {
+              const next = Math.min(1, Math.round((vol + 0.05) * 20) / 20);
+              flashVideoOsd(`🔊 Volume ${Math.round(next * 100)}%`);
+              return next;
+            });
           } else if (e.key === 'ArrowDown') {
             e.preventDefault();
-            setVolume((vol) => Math.max(0, Math.round((vol - 0.1) * 10) / 10));
+            setVolume((vol) => {
+              const next = Math.max(0, Math.round((vol - 0.05) * 20) / 20);
+              flashVideoOsd(`🔉 Volume ${Math.round(next * 100)}%`);
+              return next;
+            });
           } else if (k === 'm') {
             e.preventDefault();
-            setMuted((m) => !m);
+            setMuted((m) => {
+              const next = !m;
+              flashVideoOsd(next ? '🔇 Silenciado' : '🔊 Som ativado');
+              return next;
+            });
           } else if (k === 'f') {
             e.preventDefault();
             void toggleFullscreen();
@@ -2200,6 +2274,26 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           } else if (e.key === '.') {
             e.preventDefault();
             stepVideoFrame(1);
+          } else if (k === 'g') {
+            e.preventDefault();
+            setSubtitleAppearance((prev) => {
+              const next = Math.round((prev.delaySec - 0.5) * 10) / 10;
+              setSubtitleOffsetSec(next);
+              flashVideoOsd(`Legenda ${next >= 0 ? '+' : ''}${next.toFixed(1)}s`);
+              return { ...prev, delaySec: next };
+            });
+          } else if (k === 'h') {
+            e.preventDefault();
+            setSubtitleAppearance((prev) => {
+              const next = Math.round((prev.delaySec + 0.5) * 10) / 10;
+              setSubtitleOffsetSec(next);
+              flashVideoOsd(`Legenda ${next >= 0 ? '+' : ''}${next.toFixed(1)}s`);
+              return { ...prev, delaySec: next };
+            });
+          } else if (k === 'b') {
+            e.preventDefault();
+            addVideoBookmark(currentTime);
+            flashVideoOsd(`🔖 Capítulo em ${formatMediaTime(currentTime)}`);
           }
         } else if (isImage) {
           const k = e.key.toLowerCase();
@@ -2226,9 +2320,23 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           }
         }
       };
+      const onKeyUp = (e: KeyboardEvent) => {
+        if (e.key === ' ' && spaceHoldActiveRef.current) {
+          e.preventDefault();
+          spaceHoldActiveRef.current = false;
+          setTemp2xBoost(false);
+        }
+      };
       window.addEventListener('keydown', onKeyDown);
-      return () => window.removeEventListener('keydown', onKeyDown);
+      window.addEventListener('keyup', onKeyUp);
+      return () => {
+        window.removeEventListener('keydown', onKeyDown);
+        window.removeEventListener('keyup', onKeyUp);
+      };
     }, [
+      addVideoBookmark,
+      currentTime,
+      flashVideoOsd,
       handleStepVideoQueue,
       isImage,
       isVideo,
@@ -2750,7 +2858,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
     const bufferedPct = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
     const hasSideVideoQueue =
-      isVideo && videoQueue.length > 1 && showVideoQueuePanel && !isFullscreen;
+      isVideo && showVideoQueuePanel && !isFullscreen;
 
     return (
       <div className="flex flex-col h-full bg-slate-100 dark:bg-slate-950">
@@ -3809,8 +3917,71 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                           undefined)
                   }
                   playsInline
-                  onClick={toggleVideoPlay}
-                  onDoubleClick={() => void toggleFullscreen()}
+                  onPointerDown={() => {
+                    longPressTriggeredRef.current = false;
+                    if (holdSpeedTimerRef.current) {
+                      clearTimeout(holdSpeedTimerRef.current);
+                    }
+                    holdSpeedTimerRef.current = setTimeout(() => {
+                      longPressTriggeredRef.current = true;
+                      setTemp2xBoost(true);
+                      if (videoRef.current && videoRef.current.paused) {
+                        void videoRef.current.play().catch(() => {});
+                      }
+                    }, 360);
+                  }}
+                  onPointerUp={() => {
+                    if (holdSpeedTimerRef.current) {
+                      clearTimeout(holdSpeedTimerRef.current);
+                      holdSpeedTimerRef.current = null;
+                    }
+                    if (temp2xBoost) {
+                      setTemp2xBoost(false);
+                    }
+                  }}
+                  onPointerLeave={() => {
+                    if (holdSpeedTimerRef.current) {
+                      clearTimeout(holdSpeedTimerRef.current);
+                      holdSpeedTimerRef.current = null;
+                    }
+                    if (temp2xBoost) {
+                      setTemp2xBoost(false);
+                    }
+                  }}
+                  onClick={() => {
+                    if (longPressTriggeredRef.current) {
+                      longPressTriggeredRef.current = false;
+                      return;
+                    }
+                    toggleVideoPlay();
+                  }}
+                  onDoubleClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const relX =
+                      rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+                    if (relX < 0.28) {
+                      seekVideoRelative(-10);
+                      flashVideoOsd('⏪ -10s');
+                    } else if (relX > 0.72) {
+                      seekVideoRelative(10);
+                      flashVideoOsd('⏩ +10s');
+                    } else {
+                      void toggleFullscreen();
+                    }
+                  }}
+                  onWheel={(e) => {
+                    e.preventDefault();
+                    const delta = e.deltaY < 0 ? 0.05 : -0.05;
+                    setMuted(false);
+                    setVolume((vol) => {
+                      const next = Math.max(
+                        0,
+                        Math.min(1, Math.round((vol + delta) * 20) / 20)
+                      );
+                      flashVideoOsd(`🔊 Volume ${Math.round(next * 100)}%`);
+                      return next;
+                    });
+                  }}
                   onError={() => {
                     if (universalDecoding || universalError) return;
                     if (universalStream) {
@@ -4282,6 +4453,20 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   </div>
                 )}
 
+                {/* 2x Speed Boost & MPV Gesture OSD Pill */}
+                {(temp2xBoost || videoOsdHud) && (
+                  <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-black/85 border border-white/15 text-white text-xs font-bold shadow-xl backdrop-blur-md">
+                    {temp2xBoost ? (
+                      <>
+                        <FastForward className="w-3.5 h-3.5 text-amber-400 animate-pulse" />
+                        <span>Velocidade 2x</span>
+                      </>
+                    ) : (
+                      <span className="font-mono tabular-nums">{videoOsdHud}</span>
+                    )}
+                  </div>
+                )}
+
                 {/* Active Subtitle Cue Overlay */}
                 {activeSubtitleCue && (
                   <div
@@ -4289,7 +4474,27 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       hudVisible || !isPlaying ? 'bottom-24' : 'bottom-8'
                     }`}
                   >
-                    <div className="max-w-[85%] px-3.5 py-1.5 rounded-md bg-black/78 text-white text-sm sm:text-base font-medium leading-snug text-center whitespace-pre-line shadow-lg">
+                    <div
+                      className={`max-w-[85%] px-3.5 py-1.5 rounded-md font-medium leading-snug text-center whitespace-pre-line ${
+                        subtitleAppearance.fontSize === 'lg'
+                          ? 'text-base sm:text-xl'
+                          : subtitleAppearance.fontSize === 'sm'
+                            ? 'text-xs sm:text-sm'
+                            : 'text-sm sm:text-base'
+                      } ${
+                        subtitleAppearance.textColor === 'yellow'
+                          ? 'text-amber-300'
+                          : subtitleAppearance.textColor === 'cyan'
+                            ? 'text-cyan-300'
+                            : 'text-white'
+                      } ${
+                        subtitleAppearance.bgMode === 'dark'
+                          ? 'bg-black/85 shadow-lg'
+                          : subtitleAppearance.bgMode === 'translucent'
+                            ? 'bg-black/45 backdrop-blur-xs shadow-md'
+                            : 'bg-transparent drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]'
+                      }`}
+                    >
                       {activeSubtitleCue.text}
                     </div>
                   </div>
@@ -4547,6 +4752,31 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         style={{ width: `${progressPct}%` }}
                       />
                     </div>
+
+                    {/* Chapter / Bookmark Gold Pins on Timeline */}
+                    {duration > 0 &&
+                      videoBookmarks.map((bm) => {
+                        const pct = Math.max(
+                          0,
+                          Math.min(100, (bm.timeSec / duration) * 100)
+                        );
+                        return (
+                          <button
+                            key={bm.id}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (videoRef.current) {
+                                videoRef.current.currentTime = bm.timeSec;
+                              }
+                              setCurrentTime(bm.timeSec);
+                            }}
+                            style={{ left: `${pct}%` }}
+                            title={`${bm.label} (${formatMediaTime(bm.timeSec)})`}
+                            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2 h-3 rounded-xs bg-amber-400 hover:bg-amber-300 border border-slate-950 shadow-sm z-10 transition-transform hover:scale-125"
+                          />
+                        );
+                      })}
 
                     {/* Scrubber Thumb */}
                     <div
@@ -5183,26 +5413,41 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     <span>Foto da cena (.png)</span>
                   </button>
 
-                  {videoQueue.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={toggleVideoQueuePanel}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
-                        showVideoQueuePanel
-                          ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
-                      }`}
-                      title={
-                        showVideoQueuePanel
-                          ? 'Ocultar painel de próximos vídeos'
-                          : 'Mostrar próximos vídeos da pasta ao lado'
-                      }
-                      aria-pressed={showVideoQueuePanel}
-                    >
-                      <ListVideo className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                      <span>Próximos ({videoQueue.length})</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={toggleVideoQueuePanel}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                      showVideoQueuePanel
+                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                    title={
+                      showVideoQueuePanel
+                        ? 'Ocultar painel de fila e pastas de vídeos'
+                        : 'Mostrar fila e navegador de pastas de vídeos ao lado'
+                    }
+                    aria-pressed={showVideoQueuePanel}
+                  >
+                    <ListVideo className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <span>Fila &amp; Pastas ({videoQueue.length})</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowVideoProDrawer((s) => !s)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                      showVideoProDrawer || videoBookmarks.length > 0
+                        ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                    }`}
+                    title="Marcar capítulos no vídeo, ajustar atraso/estilo da legenda e exportar trecho Loop A-B"
+                  >
+                    <Bookmark className="w-3.5 h-3.5 text-amber-500" />
+                    <span>
+                      Capítulos &amp; Legenda
+                      {videoBookmarks.length > 0 ? ` (${videoBookmarks.length})` : ''}
+                    </span>
+                  </button>
 
                   <button
                     type="button"
@@ -5265,6 +5510,45 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                 </div>
               </div>
 
+              {/* Video Chapters, Subtitle Sync & Loop A-B Clip Export Drawer */}
+              {showVideoProDrawer && (
+                <VideoProControlsDrawer
+                  currentTime={currentTime}
+                  bookmarks={videoBookmarks}
+                  onAddBookmark={(timeSec, label) =>
+                    addVideoBookmark(timeSec, label)
+                  }
+                  onRemoveBookmark={removeVideoBookmark}
+                  onSeekTo={(timeSec) => {
+                    if (videoRef.current) {
+                      videoRef.current.currentTime = timeSec;
+                    }
+                    setCurrentTime(timeSec);
+                  }}
+                  subtitleSettings={subtitleAppearance}
+                  onChangeSubtitleSettings={(next) => {
+                    setSubtitleAppearance(next);
+                    setSubtitleOffsetSec(next.delaySec);
+                  }}
+                  hasSubtitles={subtitleCues.length > 0}
+                  abLoopA={loopA}
+                  abLoopB={loopB}
+                  onExportAbLoopClip={
+                    loopA !== null && loopB !== null && loopB > loopA + 0.5
+                      ? () => {
+                          setTrimStartSec(Math.round(loopA * 10) / 10);
+                          setTrimEndSec(Math.round(loopB * 10) / 10);
+                          setShowMediaTrimPanel(true);
+                          setTimeout(() => {
+                            void runMediaConversionOrTrim('trim-mp4');
+                          }, 50);
+                        }
+                      : undefined
+                  }
+                  exportingAbClip={mediaExportBusy}
+                />
+              )}
+
               {/* Video Storyboard Strip (Cenas) */}
               {showStoryboard && (
                 <VideoStoryboardStrip
@@ -5303,8 +5587,8 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
               )}
               </div>
 
-              {/* Side Panel: Próximos vídeos na pasta */}
-              {videoQueue.length > 1 && showVideoQueuePanel && !isFullscreen && (
+              {/* Side Panel: Fila & Navegador de Pastas de Vídeos */}
+              {showVideoQueuePanel && !isFullscreen && (
                 <VideoQueuePanel
                   entry={entry}
                   videoQueue={videoQueue}
@@ -5328,6 +5612,10 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   onSelectVideo={(item) =>
                     onNavigateMediaEntry?.(item, { autoPlay: true })
                   }
+                  rootName={rootName}
+                  browseFolderPaths={browseFolderPaths}
+                  allVideoEntries={allVideoEntries}
+                  onBrowseDirectory={onBrowseAudioDirectory}
                 />
               )}
             </div>
@@ -5345,13 +5633,30 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                 (q) => q.path === activeTrackItem.path
               );
               const normalizedSearch = audioQueueSearch.trim().toLowerCase();
-              const filteredQueue = normalizedSearch
+              const searchFilteredQueue = normalizedSearch
                 ? musicState.queue.filter(
                     (item) =>
                       item.name.toLowerCase().includes(normalizedSearch) ||
                       (item.parentPath ?? '').toLowerCase().includes(normalizedSearch)
                   )
                 : musicState.queue;
+              const filteredQueue =
+                audioSmartFilter === 'liked'
+                  ? searchFilteredQueue.filter((t) => likedPaths.has(t.path))
+                  : audioSmartFilter === 'most-played'
+                    ? [...searchFilteredQueue].sort(
+                        (a, b) =>
+                          (audioStatsMap[b.path]?.count ?? 0) -
+                          (audioStatsMap[a.path]?.count ?? 0)
+                      )
+                    : audioSmartFilter === 'recent'
+                      ? [...searchFilteredQueue].sort(
+                          (a, b) =>
+                            (audioStatsMap[b.path]?.lastPlayedAt ?? 0) -
+                            (audioStatsMap[a.path]?.lastPlayedAt ?? 0)
+                        )
+                      : searchFilteredQueue;
+              const isActiveTrackLiked = likedPaths.has(activeTrackItem.path);
 
               return (
                 <div className="w-full h-full flex flex-col lg:flex-row bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white overflow-hidden">
@@ -5491,6 +5796,29 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                               <PictureInPicture2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[var(--ld-player-accent)]" />
                               <span>Miniplayer PiP</span>
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => toggleLikeTrack(activeTrackItem.path)}
+                              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                                isActiveTrackLiked
+                                  ? 'bg-rose-500/15 border-rose-500/40 text-rose-600 dark:text-rose-400'
+                                  : 'bg-white dark:bg-white/10 hover:bg-rose-50 dark:hover:bg-rose-500/15 border-slate-200 dark:border-white/10 text-slate-700 dark:text-white'
+                              }`}
+                              title={
+                                isActiveTrackLiked
+                                  ? 'Remover das músicas curtidas'
+                                  : 'Adicionar às músicas curtidas'
+                              }
+                            >
+                              <Heart
+                                className={`w-3.5 h-3.5 ${
+                                  isActiveTrackLiked
+                                    ? 'fill-rose-500 text-rose-500'
+                                    : ''
+                                }`}
+                              />
+                              <span>{isActiveTrackLiked ? 'Curtida' : 'Curtir'}</span>
+                            </button>
                             {canMutate && onRequestMoveEntry && (
                               <button
                                 type="button"
@@ -5523,8 +5851,15 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
 
                       {/* Spotify Primary Transport & Scrubber Console */}
                       <div className="rounded-2xl bg-white dark:bg-slate-900/95 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4 shadow-sm dark:shadow-xl">
-                        {/* Scrubber */}
-                        <div className="space-y-1">
+                        {/* Interactive Waveform Scrubber + Linear Slider */}
+                        <div className="space-y-2">
+                          <AudioWaveformScrubber
+                            entry={activeTrackItem}
+                            currentTime={musicState.currentTime}
+                            duration={musicState.duration}
+                            onSeek={(val) => musicControls.seekTo(val)}
+                            skipSilenceEnabled={musicState.dsp.skipSilenceEnabled}
+                          />
                           <SpotifySlider
                             value={Math.min(
                               musicState.currentTime,
@@ -5685,6 +6020,13 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             aria-label="Espectro de frequências em tempo real"
                           />
                         </div>
+
+                        {/* Studio DSP Effects Bar (Sub-Bass, 8D Spatial, Nightcore, Slowed, Auto-Gain, Crossfade, Skip Silence) */}
+                        <MusicStudioDspBar
+                          dsp={musicState.dsp}
+                          onChangeDsp={musicControls.setDsp}
+                          onChangePlaybackRate={musicControls.setPlaybackRate}
+                        />
                       </div>
 
                       {/* Dedicated Opus Audio Reader */}
@@ -6236,9 +6578,18 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
 
                     {spotifyRightTab === 'queue' ? (
                       <div className="flex-1 flex flex-col min-h-0">
+                        {/* Smart Filter Chips (Todas / Curtidas / Mais Tocadas / Recentes) */}
+                        <div className="px-3.5 pt-2.5 pb-1 shrink-0">
+                          <AudioSmartFilterChips
+                            activeFilter={audioSmartFilter}
+                            onSelectFilter={setAudioSmartFilter}
+                            likedCount={likedPaths.size}
+                          />
+                        </div>
+
                         {/* Queue Filter Input */}
                         {musicState.queue.length > 4 && (
-                          <div className="px-3.5 pt-3 pb-2 shrink-0">
+                          <div className="px-3.5 pt-1.5 pb-2 shrink-0">
                             <div className="relative">
                               <Search className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                               <input
@@ -6262,12 +6613,14 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                           </div>
                         )}
 
-                        {musicState.queue.length > 1 && !normalizedSearch && (
-                          <div className="px-4 py-1.5 text-[10px] font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between shrink-0">
-                            <span>PRÓXIMAS NA FILA</span>
-                            <span>Arraste para reordenar</span>
-                          </div>
-                        )}
+                        {musicState.queue.length > 1 &&
+                          !normalizedSearch &&
+                          audioSmartFilter === 'all' && (
+                            <div className="px-4 py-1.5 text-[10px] font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between shrink-0">
+                              <span>PRÓXIMAS NA FILA</span>
+                              <span>Arraste para reordenar</span>
+                            </div>
+                          )}
 
                         <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-0.5">
                           {filteredQueue.length === 0 ? (
@@ -6439,6 +6792,32 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                       {trackItem.parentPath || 'Pasta raiz'}
                                     </p>
                                   </div>
+
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleLikeTrack(trackItem.path);
+                                    }}
+                                    className={`p-1 rounded-full transition-colors shrink-0 ${
+                                      likedPaths.has(trackItem.path)
+                                        ? 'text-rose-500'
+                                        : 'text-slate-300 dark:text-slate-600 opacity-0 group-hover/row:opacity-100 hover:text-rose-500'
+                                    }`}
+                                    title={
+                                      likedPaths.has(trackItem.path)
+                                        ? 'Remover das curtidas'
+                                        : 'Curtir faixa'
+                                    }
+                                  >
+                                    <Heart
+                                      className={`w-3.5 h-3.5 ${
+                                        likedPaths.has(trackItem.path)
+                                          ? 'fill-rose-500'
+                                          : ''
+                                      }`}
+                                    />
+                                  </button>
 
                                   <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
                                     {formatBytes(trackItem.size)}

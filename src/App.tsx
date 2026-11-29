@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Undo2 } from 'lucide-react';
+import { Undo2, X } from 'lucide-react';
+import { FileTypeIcon } from './components/FileTypeIcon';
 import {
   BatchImageModal,
   type BatchImageOptions,
@@ -2756,6 +2757,16 @@ export default function App() {
           if (existingAudioIdx >= 0) {
             return prev.map((t, idx) =>
               idx === existingAudioIdx ? resolvedEntry : t
+            );
+          }
+        }
+        if (isVideoExtension(resolvedEntry.extension)) {
+          const existingVideoIdx = prev.findIndex((t) =>
+            isVideoExtension(t.extension)
+          );
+          if (existingVideoIdx >= 0) {
+            return prev.map((t, idx) =>
+              idx === existingVideoIdx ? resolvedEntry : t
             );
           }
         }
@@ -10458,6 +10469,15 @@ export default function App() {
       );
   }, [currentEntries, indexedEntries]);
 
+  const allWorkspaceVideoEntries = useMemo(() => {
+    const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
+    return source
+      .filter((item) => item.kind === 'file' && isVideoExtension(item.extension))
+      .sort((a, b) =>
+        a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
+      );
+  }, [currentEntries, indexedEntries]);
+
   const handleBrowseAudioDirectory = useCallback(
     async (dirPath: string): Promise<LocalEntry[]> => {
       const cleaned = dirPath
@@ -10721,6 +10741,91 @@ export default function App() {
           uiProfile={uiProfile}
           onChangeUiProfile={handleChangeUiProfile}
         />
+
+        {/* Persistent Open File Tabs Strip in Main Explorer (always visible when any file tab is open) */}
+        {openEditorTabs.length > 0 && (
+          <div
+            className="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-100/90 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 shrink-0"
+            role="navigation"
+            aria-label="Guias de arquivos abertos"
+          >
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1.5 shrink-0">
+                Guias abertas ({openEditorTabs.length})
+              </span>
+              {openEditorTabs.map((tab) => {
+                const isTabAudio =
+                  tab.editorKind === 'media' && isAudioExtension(tab.extension);
+                const displayTabName =
+                  isTabAudio && musicState.activeTrack
+                    ? musicState.activeTrack.name
+                    : tab.name;
+                const isCurrentlyOpen = openEntry?.path === tab.path;
+                return (
+                  <div
+                    key={tab.path}
+                    className={`group inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-lg border text-xs font-medium transition-colors shrink-0 max-w-[240px] ${
+                      isCurrentlyOpen
+                        ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-500/60 text-blue-700 dark:text-blue-300 shadow-2xs'
+                        : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-400 dark:hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-300 shadow-2xs'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenHistoryOnMount(false);
+                        setMediaLaunchOpts({});
+                        setOpenEntry(tab);
+                      }}
+                      className="flex items-center gap-1.5 truncate text-left flex-1 min-w-0"
+                      title={`Clique para voltar a ${displayTabName} (${tab.path})`}
+                    >
+                      <FileTypeIcon
+                        category={tab.category}
+                        extension={tab.extension}
+                        className="w-3.5 h-3.5 shrink-0"
+                      />
+                      <span className="truncate">{displayTabName}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenEditorTabs((prev) => {
+                          const next = prev.filter((t) => t.path !== tab.path);
+                          if (openEntry?.path === tab.path) {
+                            setOpenEntry(next[next.length - 1] ?? null);
+                          }
+                          return next;
+                        });
+                      }}
+                      className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors shrink-0"
+                      title={`Fechar guia ${displayTabName}`}
+                      aria-label={`Fechar guia ${displayTabName}`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            {openEditorTabs.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenEditorTabs([]);
+                  setOpenEntry(null);
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors shrink-0"
+                title="Fechar todas as guias abertas"
+              >
+                <X className="w-3 h-3" />
+                <span className="hidden sm:inline">Fechar todas</span>
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
           {activeSection === 'dashboard' ? (
@@ -11218,7 +11323,13 @@ export default function App() {
           onConnectFolder={handleConnectFolderStable}
           browseFolderPaths={allFolderPaths}
           allAudioEntries={allWorkspaceAudioEntries}
+          allVideoEntries={allWorkspaceVideoEntries}
           onBrowseAudioDirectory={handleBrowseAudioDirectory}
+          onMinimizeToExplorer={() => {
+            setOpenHistoryOnMount(false);
+            setMediaLaunchOpts({});
+            setOpenEntry(null);
+          }}
         />
       )}
 

@@ -59,6 +59,11 @@ import type {
   MusicPlaylist,
 } from '../types/files';
 import { isTranscodeRecommendedVideoExtension } from '../utils/fileHelpers';
+import {
+  loadStudioDspSettings,
+  saveStudioDspSettings,
+  type MusicStudioDspSettings,
+} from './editors/MediaPlayerProTools';
 
 export type MusicSurfaceMode = 'dock' | 'pip' | 'closed';
 
@@ -212,6 +217,7 @@ export interface PersistentMusicState {
   playlists: MusicPlaylist[];
   resumedFromSec: number | null;
   activeTrackMeta: Mp3Id3Metadata | null;
+  dsp: MusicStudioDspSettings;
 }
 
 export interface PersistentMusicControls {
@@ -259,6 +265,7 @@ export interface PersistentMusicControls {
   deletePlaylist: (playlistId: string) => Promise<void>;
   dismissResumedHint: () => void;
   getFrequencyBins: () => Uint8Array | null;
+  setDsp: (next: MusicStudioDspSettings) => void;
 }
 
 export interface VideoPipState {
@@ -339,11 +346,14 @@ export function usePersistentMusicPlayer({
   const explicitSeekTimeRef = useRef<number | null>(null);
   const lastResumeSavedAtRef = useRef<number>(0);
 
-  // Web Audio API 10-Band ISO EQ, Pre-Amp, Anti-Clipping Limiter & Spectrum Analyser
+  // Web Audio API 10-Band ISO EQ, Pre-Amp, Anti-Clipping Limiter, DSP & Spectrum Analyser
   const audioCtxRef = useRef<AudioContext | null>(null);
   const mediaSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
   const preampNodeRef = useRef<GainNode | null>(null);
   const eqFiltersRef = useRef<BiquadFilterNode[]>([]);
+  const bassBoostFilterRef = useRef<BiquadFilterNode | null>(null);
+  const stereoPannerRef = useRef<StereoPannerNode | null>(null);
+  const crossfadeGainRef = useRef<GainNode | null>(null);
   const limiterNodeRef = useRef<DynamicsCompressorNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const freqBinsRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
@@ -371,6 +381,9 @@ export function usePersistentMusicPlayer({
   const [error, setError] = useState<string | null>(null);
   const [systemPipActive, setSystemPipActive] = useState(false);
   const [eq, setEq] = useState<AudioEqSettings>(DEFAULT_EQ_SETTINGS);
+  const [dsp, setDspState] = useState<MusicStudioDspSettings>(() =>
+    loadStudioDspSettings()
+  );
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
   const [playlists, setPlaylists] = useState<MusicPlaylist[]>([]);
   const [resumedFromSec, setResumedFromSec] = useState<number | null>(null);
@@ -380,11 +393,14 @@ export function usePersistentMusicPlayer({
   const opusWavFallbackAttemptedRef = useRef<string | null>(null);
   const suppressAudioReloadForPathRef = useRef<string | null>(null);
   const suppressMetaReloadForPathRef = useRef<string | null>(null);
+  const crossfadeAdvancedTrackRef = useRef<string | null>(null);
 
   const mediaResumeMapRef = useRef(mediaResumeMap);
   mediaResumeMapRef.current = mediaResumeMap;
   const eqRef = useRef(eq);
   eqRef.current = eq;
+  const dspRef = useRef(dsp);
+  dspRef.current = dsp;
 
   // Refs for callbacks inside native DOM / MediaSession listeners
   const stateSnapshotRef = useRef({
@@ -417,48 +433,67 @@ export function usePersistentMusicPlayer({
     void loadMusicPlaylists(workspaceKey).then((list) => setPlaylists(list));
   }, [workspaceKey]);
 
-  const applyEqToFilters = useCallback((settings: AudioEqSettings) => {
-    const ctx = audioCtxRef.current;
-    const filters = eqFiltersRef.current;
-    const now = ctx ? ctx.currentTime : 0;
+  const applyEqToFilters = useCallback(
+    (settings: AudioEqSettings, dspSettings: MusicStudioDspSettings) => {
+      const ctx = audioCtxRef.current;
+      const filters = eqFiltersRef.current;
+      const now = ctx ? ctx.currentTime : 0;
 
-    if (preampNodeRef.current) {
-      const preampDb = settings.enabled ? (settings.preamp ?? 0) : 0;
-      const linearGain = Math.pow(10, preampDb / 20);
-      if (ctx) {
-        preampNodeRef.current.gain.setTargetAtTime(linearGain, now, 0.015);
-      } else {
-        preampNodeRef.current.gain.value = linearGain;
-      }
-    }
-
-    if (filters.length === EQ_BANDS.length) {
-      for (let i = 0; i < EQ_BANDS.length; i++) {
-        const target = settings.enabled ? (settings.bands[i] ?? 0) : 0;
+      if (preampNodeRef.current) {
+        const basePreampDb = settings.enabled ? (settings.preamp ?? 0) : 0;
+        const normMakeupDb = dspSettings.normalizerEnabled ? 3.5 : 0;
+        const linearGain = Math.pow(10, (basePreampDb + normMakeupDb) / 20);
         if (ctx) {
-          filters[i].gain.setTargetAtTime(target, now, 0.015);
+          preampNodeRef.current.gain.setTargetAtTime(linearGain, now, 0.015);
         } else {
-          filters[i].gain.value = target;
+          preampNodeRef.current.gain.value = linearGain;
         }
       }
-    }
 
-    if (limiterNodeRef.current) {
-      const limActive = settings.enabled && settings.limiter !== false;
-      const threshold = limActive ? -2.5 : 0;
-      const ratio = limActive ? 6 : 1;
-      const knee = limActive ? 8 : 0;
-      if (ctx) {
-        limiterNodeRef.current.threshold.setTargetAtTime(threshold, now, 0.02);
-        limiterNodeRef.current.ratio.setTargetAtTime(ratio, now, 0.02);
-        limiterNodeRef.current.knee.setTargetAtTime(knee, now, 0.02);
-      } else {
-        limiterNodeRef.current.threshold.value = threshold;
-        limiterNodeRef.current.ratio.value = ratio;
-        limiterNodeRef.current.knee.value = knee;
+      if (filters.length === EQ_BANDS.length) {
+        for (let i = 0; i < EQ_BANDS.length; i++) {
+          const target = settings.enabled ? (settings.bands[i] ?? 0) : 0;
+          if (ctx) {
+            filters[i].gain.setTargetAtTime(target, now, 0.015);
+          } else {
+            filters[i].gain.value = target;
+          }
+        }
       }
-    }
-  }, []);
+
+      if (bassBoostFilterRef.current) {
+        const boostDb = dspSettings.bassBoostDb ?? 0;
+        if (ctx) {
+          bassBoostFilterRef.current.gain.setTargetAtTime(boostDb, now, 0.02);
+        } else {
+          bassBoostFilterRef.current.gain.value = boostDb;
+        }
+      }
+
+      if (limiterNodeRef.current) {
+        const limActive =
+          dspSettings.normalizerEnabled ||
+          (settings.enabled && settings.limiter !== false);
+        const threshold = dspSettings.normalizerEnabled
+          ? -14
+          : limActive
+            ? -2.5
+            : 0;
+        const ratio = dspSettings.normalizerEnabled ? 4.5 : limActive ? 6 : 1;
+        const knee = dspSettings.normalizerEnabled ? 12 : limActive ? 8 : 0;
+        if (ctx) {
+          limiterNodeRef.current.threshold.setTargetAtTime(threshold, now, 0.02);
+          limiterNodeRef.current.ratio.setTargetAtTime(ratio, now, 0.02);
+          limiterNodeRef.current.knee.setTargetAtTime(knee, now, 0.02);
+        } else {
+          limiterNodeRef.current.threshold.value = threshold;
+          limiterNodeRef.current.ratio.value = ratio;
+          limiterNodeRef.current.knee.value = knee;
+        }
+      }
+    },
+    []
+  );
 
   const ensureAudioGraph = useCallback(() => {
     const audio = audioRef.current;
@@ -474,9 +509,9 @@ export function usePersistentMusicPlayer({
         const ctx = new AudioCtxCtor();
         const source = ctx.createMediaElementSource(audio);
         const preamp = ctx.createGain();
-        const initPreampDb = eqRef.current.enabled
-          ? (eqRef.current.preamp ?? 0)
-          : 0;
+        const initPreampDb =
+          (eqRef.current.enabled ? (eqRef.current.preamp ?? 0) : 0) +
+          (dspRef.current.normalizerEnabled ? 3.5 : 0);
         preamp.gain.value = Math.pow(10, initPreampDb / 20);
 
         const filters = EQ_BANDS.map((band, idx) => {
@@ -497,11 +532,38 @@ export function usePersistentMusicPlayer({
           return filter;
         });
 
+        const bassBoost = ctx.createBiquadFilter();
+        bassBoost.type = 'lowshelf';
+        bassBoost.frequency.value = 68;
+        bassBoost.gain.value = dspRef.current.bassBoostDb ?? 0;
+
+        const stereoPanner =
+          typeof ctx.createStereoPanner === 'function'
+            ? ctx.createStereoPanner()
+            : null;
+
+        const crossfadeGain = ctx.createGain();
+        crossfadeGain.gain.value = 1;
+
         const limiter = ctx.createDynamicsCompressor();
-        const limActive = eqRef.current.enabled && eqRef.current.limiter !== false;
-        limiter.threshold.value = limActive ? -2.5 : 0;
-        limiter.knee.value = limActive ? 8 : 0;
-        limiter.ratio.value = limActive ? 6 : 1;
+        const limActive =
+          dspRef.current.normalizerEnabled ||
+          (eqRef.current.enabled && eqRef.current.limiter !== false);
+        limiter.threshold.value = dspRef.current.normalizerEnabled
+          ? -14
+          : limActive
+            ? -2.5
+            : 0;
+        limiter.knee.value = dspRef.current.normalizerEnabled
+          ? 12
+          : limActive
+            ? 8
+            : 0;
+        limiter.ratio.value = dspRef.current.normalizerEnabled
+          ? 4.5
+          : limActive
+            ? 6
+            : 1;
         limiter.attack.value = 0.003;
         limiter.release.value = 0.14;
 
@@ -516,6 +578,14 @@ export function usePersistentMusicPlayer({
           node.connect(f);
           node = f;
         }
+        node.connect(bassBoost);
+        node = bassBoost;
+        if (stereoPanner) {
+          node.connect(stereoPanner);
+          node = stereoPanner;
+        }
+        node.connect(crossfadeGain);
+        node = crossfadeGain;
         node.connect(limiter);
         limiter.connect(analyser);
         analyser.connect(ctx.destination);
@@ -524,6 +594,9 @@ export function usePersistentMusicPlayer({
         mediaSourceRef.current = source;
         preampNodeRef.current = preamp;
         eqFiltersRef.current = filters;
+        bassBoostFilterRef.current = bassBoost;
+        stereoPannerRef.current = stereoPanner;
+        crossfadeGainRef.current = crossfadeGain;
         limiterNodeRef.current = limiter;
         analyserRef.current = analyser;
         freqBinsRef.current = new Uint8Array(
@@ -540,8 +613,30 @@ export function usePersistentMusicPlayer({
   }, []);
 
   useEffect(() => {
-    applyEqToFilters(eq);
-  }, [applyEqToFilters, eq]);
+    applyEqToFilters(eq, dsp);
+  }, [applyEqToFilters, dsp, eq]);
+
+  // 8D Spatial Audio LFO Panner
+  useEffect(() => {
+    const panner = stereoPannerRef.current;
+    if (!dsp.spatial8dEnabled || !isPlaying) {
+      if (panner) panner.pan.value = 0;
+      return;
+    }
+    let phase = 0;
+    const id = window.setInterval(() => {
+      phase += 0.07;
+      if (stereoPannerRef.current) {
+        stereoPannerRef.current.pan.value = Math.sin(phase) * 0.82;
+      }
+    }, 60);
+    return () => {
+      window.clearInterval(id);
+      if (stereoPannerRef.current) {
+        stereoPannerRef.current.pan.value = 0;
+      }
+    };
+  }, [dsp.spatial8dEnabled, isPlaying]);
 
   // Sleep Timer 1s countdown
   useEffect(() => {
@@ -724,7 +819,7 @@ export function usePersistentMusicPlayer({
     };
   }, []);
 
-  // Sync volume, mute, rate, and loop on root <audio>
+  // Sync volume, mute, rate, preservesPitch and loop on root <audio>
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -732,7 +827,15 @@ export function usePersistentMusicPlayer({
     audio.muted = muted;
     audio.playbackRate = playbackRate;
     audio.loop = loopTrack;
-  }, [loopTrack, muted, playbackRate, volume, audioSrc]);
+    const anyAudio = audio as HTMLAudioElement & {
+      preservesPitch?: boolean;
+      mozPreservesPitch?: boolean;
+      webkitPreservesPitch?: boolean;
+    };
+    anyAudio.preservesPitch = dsp.preservePitch;
+    anyAudio.mozPreservesPitch = dsp.preservePitch;
+    anyAudio.webkitPreservesPitch = dsp.preservePitch;
+  }, [dsp.preservePitch, loopTrack, muted, playbackRate, volume, audioSrc]);
 
   const playTrack = useCallback(
     (
@@ -1501,6 +1604,15 @@ export function usePersistentMusicPlayer({
     setResumedFromSec(null);
   }, []);
 
+  const setDsp = useCallback(
+    (next: MusicStudioDspSettings) => {
+      ensureAudioGraph();
+      setDspState(next);
+      saveStudioDspSettings(next);
+    },
+    [ensureAudioGraph]
+  );
+
   const getFrequencyBins = useCallback((): Uint8Array | null => {
     const analyser = analyserRef.current;
     const bins = freqBinsRef.current;
@@ -1531,12 +1643,14 @@ export function usePersistentMusicPlayer({
       playlists,
       resumedFromSec,
       activeTrackMeta,
+      dsp,
     }),
     [
       activeTrack,
       activeTrackMeta,
       autoPlayNext,
       currentTime,
+      dsp,
       duration,
       eq,
       error,
@@ -1591,6 +1705,7 @@ export function usePersistentMusicPlayer({
       deletePlaylist,
       dismissResumedHint,
       getFrequencyBins,
+      setDsp,
     }),
     [
       addTrackToPlaylist,
@@ -1611,6 +1726,7 @@ export function usePersistentMusicPlayer({
       resetEq,
       saveCurrentQueueAsPlaylist,
       seekTo,
+      setDsp,
       setEqBandGain,
       setEqEnabled,
       setEqLimiter,
@@ -1644,6 +1760,10 @@ export function usePersistentMusicPlayer({
         audio.muted = muted;
         audio.playbackRate = playbackRate;
         audio.loop = loopTrack;
+        crossfadeAdvancedTrackRef.current = null;
+        if (crossfadeGainRef.current) {
+          crossfadeGainRef.current.gain.value = 1;
+        }
 
         const track = stateSnapshotRef.current.activeTrack;
         if (
@@ -1671,7 +1791,36 @@ export function usePersistentMusicPlayer({
         }
       }}
       onTimeUpdate={(e) => {
-        setCurrentTime(e.currentTarget.currentTime);
+        const cur = e.currentTarget.currentTime;
+        setCurrentTime(cur);
+        // Smooth Crossfade gain envelope at track boundaries
+        const cfSec = dspRef.current.crossfadeSec;
+        const snap = stateSnapshotRef.current;
+        if (cfSec > 0 && snap.duration > cfSec * 2 && crossfadeGainRef.current) {
+          const rem = snap.duration - cur;
+          if (cur < cfSec) {
+            crossfadeGainRef.current.gain.value = Math.max(
+              0.15,
+              Math.min(1, cur / cfSec)
+            );
+          } else if (rem <= cfSec && !snap.loopTrack && snap.autoPlayNext) {
+            crossfadeGainRef.current.gain.value = Math.max(
+              0.08,
+              Math.min(1, rem / cfSec)
+            );
+            if (
+              rem <= 0.35 &&
+              snap.queue.length > 1 &&
+              snap.activeTrack &&
+              crossfadeAdvancedTrackRef.current !== snap.activeTrack.path
+            ) {
+              crossfadeAdvancedTrackRef.current = snap.activeTrack.path;
+              stepQueue(1, true);
+            }
+          } else {
+            crossfadeGainRef.current.gain.value = 1;
+          }
+        }
       }}
       onPlay={() => {
         ensureAudioGraph();

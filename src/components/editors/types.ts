@@ -68,6 +68,8 @@ export interface MediaViewerProps extends BaseEditorProps {
   rootName?: string | null;
   browseFolderPaths?: string[];
   allAudioEntries?: LocalEntry[];
+  allVideoEntries?: LocalEntry[];
   onBrowseAudioDirectory?: (dirPath: string) => Promise<LocalEntry[]>;
 }
+
 

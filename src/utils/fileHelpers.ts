@@ -427,3 +427,79 @@ export function guessMimeType(fileName: string): string {
   };
   return map[ext] || 'application/octet-stream';
 }
+
+/**
+ * Comprehensive Mammoth style map covering standard English & Portuguese
+ * Word/Google Docs paragraph and character styles so documents convert cleanly
+ * without "Unrecognised paragraph style: 'Title'" warnings.
+ */
+export const DOCX_MAMMOTH_STYLE_MAP: string[] = [
+  "p[style-name='Title'] => h1:fresh",
+  'p.Title => h1:fresh',
+  "p[style-name='Título'] => h1:fresh",
+  "p[style-name='Titulo'] => h1:fresh",
+  "p[style-name='Subtitle'] => h2:fresh",
+  'p.Subtitle => h2:fresh',
+  "p[style-name='Subtítulo'] => h2:fresh",
+  "p[style-name='Subtitulo'] => h2:fresh",
+  "p[style-name='Heading 1'] => h1:fresh",
+  "p[style-name='Heading 2'] => h2:fresh",
+  "p[style-name='Heading 3'] => h3:fresh",
+  "p[style-name='Heading 4'] => h4:fresh",
+  "p[style-name='Heading 5'] => h5:fresh",
+  "p[style-name='Heading 6'] => h6:fresh",
+  "p[style-name='Título 1'] => h1:fresh",
+  "p[style-name='Título 2'] => h2:fresh",
+  "p[style-name='Título 3'] => h3:fresh",
+  "p[style-name='Título 4'] => h4:fresh",
+  "p[style-name='Titulo 1'] => h1:fresh",
+  "p[style-name='Titulo 2'] => h2:fresh",
+  "p[style-name='Titulo 3'] => h3:fresh",
+  "p[style-name='Titulo 4'] => h4:fresh",
+  "p[style-name='Quote'] => blockquote:fresh",
+  "p[style-name='Intense Quote'] => blockquote:fresh",
+  "p[style-name='Block Text'] => blockquote:fresh",
+  "p[style-name='Citação'] => blockquote:fresh",
+  "p[style-name='Citacao'] => blockquote:fresh",
+  "p[style-name='List Paragraph'] => p:fresh",
+  "p[style-name='Parágrafo da Lista'] => p:fresh",
+  "p[style-name='Body Text'] => p:fresh",
+  "p[style-name='Body Text 2'] => p:fresh",
+  "p[style-name='Body Text 3'] => p:fresh",
+  "p[style-name='First Line Indent'] => p:fresh",
+  "p[style-name='No Spacing'] => p:fresh",
+  "p[style-name='Sem Espaçamento'] => p:fresh",
+  "p[style-name='Caption'] => p:fresh",
+  "p[style-name='Legenda'] => p:fresh",
+  "p[style-name='Header'] => p:fresh",
+  "p[style-name='Footer'] => p:fresh",
+  "p[style-name='Cabeçalho'] => p:fresh",
+  "p[style-name='Rodapé'] => p:fresh",
+  "p[style-name='TOC Heading'] => h2:fresh",
+  "p[style-name='TOC 1'] => p:fresh",
+  "p[style-name='TOC 2'] => p:fresh",
+  "p[style-name='TOC 3'] => p:fresh",
+  "r[style-name='Strong'] => strong",
+  "r[style-name='Emphasis'] => em",
+  "r[style-name='Subtle Emphasis'] => em",
+  "r[style-name='Intense Emphasis'] => strong",
+  "r[style-name='Book Title'] => em",
+];
+
+/**
+ * Filters out benign unrecognised style warnings (which Mammoth already falls
+ * back to normal paragraphs/runs for) so they don't clutter the editor UI.
+ */
+export function filterDocxMammothWarnings(
+  messages: ReadonlyArray<{ type: string; message: string }>
+): string[] {
+  return messages
+    .filter(
+      (m) =>
+        m.type === 'warning' &&
+        !/^Unrecognised (?:paragraph|character) style:/i.test(m.message)
+    )
+    .slice(0, 3)
+    .map((m) => m.message);
+}
+

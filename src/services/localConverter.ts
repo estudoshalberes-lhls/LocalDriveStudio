@@ -1,4 +1,5 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont } from 'pdf-lib';
+import { DOCX_MAMMOTH_STYLE_MAP } from '../utils/fileHelpers';
 
 export interface LocalConvertParams {
   file: Blob;
@@ -466,7 +467,10 @@ export async function tryLocalConvert({
     const mammoth = await import('mammoth');
     const arrayBuffer = await file.arrayBuffer();
     if (dstExt === 'html') {
-      const res = await mammoth.convertToHtml({ arrayBuffer });
+      const res = await mammoth.convertToHtml(
+        { arrayBuffer },
+        { styleMap: DOCX_MAMMOTH_STYLE_MAP }
+      );
       const fullHtml = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>${fileName}</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:820px;margin:40px auto;padding:0 20px;line-height:1.65;color:#1e293b}</style></head><body>${res.value}</body></html>`;
       onProgress?.(100, 'Concluído');
       return {
@@ -476,7 +480,10 @@ export async function tryLocalConvert({
       };
     }
     if (dstExt === 'md') {
-      const res = await mammoth.convertToHtml({ arrayBuffer });
+      const res = await mammoth.convertToHtml(
+        { arrayBuffer },
+        { styleMap: DOCX_MAMMOTH_STYLE_MAP }
+      );
       const mdOut = htmlToSimpleMarkdown(res.value);
       onProgress?.(100, 'Concluído');
       return {
