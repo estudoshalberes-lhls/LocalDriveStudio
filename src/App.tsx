@@ -8,6 +8,14 @@ import {
 import { BatchRenameModal } from './components/BatchRenameModal';
 import { BatchVideoModal } from './components/BatchVideoModal';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { AppShortcutsModal } from './components/AppShortcutsModal';
+import {
+  loadCustomShortcuts,
+  matchesShortcutCombo,
+  saveCustomShortcuts,
+  type AppShortcutId,
+  type ShortcutMap,
+} from './utils/appShortcuts';
 import { DashboardPanel } from './components/DashboardPanel';
 import { DetailsPanel } from './components/DetailsPanel';
 import {
@@ -222,6 +230,20 @@ import type {
 import type { SyncDiffEntry } from './components/FolderSyncModal';
 import { buildSearchRegex } from './components/BatchFindReplaceModal';
 import { isDossierCompatibleEntry } from './components/PdfDossierModal';
+import { AppSplashIntro } from './components/AppSplashIntro';
+import { FileShelfDrawer } from './components/FileShelfDrawer';
+import {
+  buildWatchedRuleGroups,
+  findMatchingWatchedRules,
+  loadWatchedFolderRules,
+  saveWatchedFolderRules,
+  type WatchedFolderRule,
+} from './services/watchedFolders';
+import {
+  buildSmartFolderDraftFromQuery,
+  matchesSmartSearchEntry,
+  parseSmartSearchQuery,
+} from './utils/smartSearchParser';
 import {
   classifyFile,
   formatBytes,
@@ -295,6 +317,26 @@ const SpatialCanvasModal = lazy(() =>
 const DiskTreemapModal = lazy(() =>
   import('./components/DiskTreemapModal').then((m) => ({
     default: m.DiskTreemapModal,
+  }))
+);
+const BatchPdfModal = lazy(() =>
+  import('./components/BatchPdfModal').then((m) => ({
+    default: m.BatchPdfModal,
+  }))
+);
+const BatchAudioTagsModal = lazy(() =>
+  import('./components/BatchAudioTagsModal').then((m) => ({
+    default: m.BatchAudioTagsModal,
+  }))
+);
+const PhotoGalleryLightboxModal = lazy(() =>
+  import('./components/PhotoGalleryLightboxModal').then((m) => ({
+    default: m.PhotoGalleryLightboxModal,
+  }))
+);
+const PrivacySanitizerModal = lazy(() =>
+  import('./components/PrivacySanitizerModal').then((m) => ({
+    default: m.PrivacySanitizerModal,
   }))
 );
 
@@ -466,6 +508,28 @@ export default function App() {
   const taskThrottleMapRef = useRef<Map<string, number>>(new Map());
   const [openHistoryOnMount, setOpenHistoryOnMount] = useState(false);
   const [batchImageEntries, setBatchImageEntries] = useState<LocalEntry[]>([]);
+  const [showSplashIntro, setShowSplashIntro] = useState(true);
+  const [watchedRules, setWatchedRules] = useState<WatchedFolderRule[]>([]);
+  const watchedRulesRef = useRef<WatchedFolderRule[]>([]);
+  watchedRulesRef.current = watchedRules;
+  const runningWatchedRulesRef = useRef<boolean>(false);
+  const runWatchedRulesForFolderRef = useRef<
+    ((folderPath: string, candidateFiles: LocalEntry[]) => Promise<void>) | null
+  >(null);
+  const [shelfPaths, setShelfPaths] = useState<string[]>([]);
+  const [batchPdfEntries, setBatchPdfEntries] = useState<LocalEntry[]>([]);
+  const [batchAudioEntries, setBatchAudioEntries] = useState<LocalEntry[]>([]);
+  const [photoGalleryState, setPhotoGalleryState] = useState<{
+    images: LocalEntry[];
+    initialPath?: string;
+  } | null>(null);
+  const [privacySanitizerEntries, setPrivacySanitizerEntries] = useState<
+    LocalEntry[]
+  >([]);
+
+  useEffect(() => {
+    setWatchedRules(loadWatchedFolderRules(workspaceKey));
+  }, [workspaceKey]);
 
   const archiveTaskToHistory = useCallback(
     (
@@ -908,6 +972,14 @@ export default function App() {
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [spatialBoardOpen, setSpatialBoardOpen] = useState(false);
   const [diskTreemapOpen, setDiskTreemapOpen] = useState(false);
+  const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
+  const [appShortcuts, setAppShortcuts] = useState<ShortcutMap>(() =>
+    loadCustomShortcuts()
+  );
+  const handleUpdateAppShortcuts = useCallback((next: ShortcutMap) => {
+    setAppShortcuts(next);
+    saveCustomShortcuts(next);
+  }, []);
   const [pinnedFolders, setPinnedFolders] = useState<PinnedFolderShortcut[]>([]);
   const [quickAccessFolders, setQuickAccessFolders] = useState<
     QuickAccessFolder[]
@@ -1618,6 +1690,13 @@ export default function App() {
         void refreshRecursiveIndex(rootHandle);
         void refreshTrashItems(rootHandle);
 
+        if (diff.added.length > 0 && runWatchedRulesForFolderRef.current) {
+          void runWatchedRulesForFolderRef.current(
+            dirPath,
+            currentEntriesRef.current
+          );
+        }
+
         publishFsSyncEvent({
           type: 'mutated',
           sourceTabId: activeTabIdRef.current,
@@ -2216,6 +2295,9 @@ export default function App() {
                 'created',
                 `Importado (${formatBytes(imp.size)})`
               );
+            }
+            if (runWatchedRulesForFolderRef.current) {
+              void runWatchedRulesForFolderRef.current(currentPath, imported);
             }
           }
 
@@ -4058,10 +4140,12 @@ export default function App() {
       if (searchMode === 'content' && q.length >= 2) {
         list = list.filter((e) => contentHitMap.has(e.path));
       } else {
-        list = list.filter(
-          (e) =>
-            e.name.toLowerCase().includes(q) ||
-            e.path.toLowerCase().includes(q)
+        const parsedQuery = parseSmartSearchQuery(searchQuery);
+        list = list.filter((e) =>
+          matchesSmartSearchEntry(e, parsedQuery, {
+            entryTagIds: annotationsMap[e.path]?.tags,
+            allTags: customTags,
+          })
         );
       }
     }
@@ -4104,6 +4188,7 @@ export default function App() {
     annotationsMap,
     contentHitMap,
     currentEntries,
+    customTags,
     favorites,
     hasAdvancedFilters,
     indexedByPath,
@@ -6888,6 +6973,93 @@ export default function App() {
     [activeFilter, addToast, advancedFilters, searchQuery]
   );
 
+  const handleSaveSmartSearchAsFolder = useCallback(
+    (rawQuery: string) => {
+      const trimmed = rawQuery.trim();
+      if (!trimmed) return;
+      const parsed = parseSmartSearchQuery(trimmed);
+      const draft = buildSmartFolderDraftFromQuery(trimmed, parsed);
+      const folder: SmartFolder = {
+        id: `smart-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: draft.name,
+        query: draft.searchQuery,
+        category: draft.filter,
+        filters: draft.advancedFilters,
+        createdAt: Date.now(),
+      };
+      setSmartFolders((prev) => {
+        const next = [folder, ...prev];
+        void saveSmartFolders(next);
+        return next;
+      });
+      setActiveSmartFolderId(folder.id);
+      addToast({
+        type: 'success',
+        title: 'Busca salva como Pasta Inteligente',
+        description: `"${folder.name}" agora aparece em Pastas Inteligentes na barra lateral.`,
+      });
+    },
+    [addToast]
+  );
+
+  runWatchedRulesForFolderRef.current = async (
+    folderPath: string,
+    candidateFiles: LocalEntry[]
+  ) => {
+    if (
+      runningWatchedRulesRef.current ||
+      permissionMode !== 'granted' ||
+      !rootHandle ||
+      folderPath !== currentPathRef.current
+    ) {
+      return;
+    }
+    const matching = findMatchingWatchedRules(
+      watchedRulesRef.current,
+      folderPath
+    );
+    if (matching.length === 0) return;
+
+    runningWatchedRulesRef.current = true;
+    try {
+      let totalAutoMoved = 0;
+      const updatedRules = [...watchedRulesRef.current];
+      for (const rule of matching) {
+        const groups = buildWatchedRuleGroups(rule, candidateFiles);
+        const count = groups.reduce((acc, g) => acc + g.files.length, 0);
+        if (count === 0) continue;
+        lastInternalMutationAtRef.current = Date.now();
+        await handleOrganizeCurrentFolder(groups, {
+          mode: rule.mode,
+          operation: rule.operation,
+          conflictMode: rule.conflictMode,
+        });
+        totalAutoMoved += count;
+        const idx = updatedRules.findIndex((r) => r.id === rule.id);
+        if (idx >= 0) {
+          updatedRules[idx] = {
+            ...updatedRules[idx],
+            lastRunAt: Date.now(),
+            lastMovedCount: count,
+          };
+        }
+      }
+      if (totalAutoMoved > 0) {
+        setWatchedRules(updatedRules);
+        saveWatchedFolderRules(workspaceKeyRef.current, updatedRules);
+        addToast({
+          type: 'info',
+          title: 'Pasta Vigiada aplicada automaticamente',
+          description: `${totalAutoMoved} arquivo(s) organizado(s) em tempo real pelas regras ativas.`,
+        });
+      }
+    } finally {
+      window.setTimeout(() => {
+        runningWatchedRulesRef.current = false;
+      }, 900);
+    }
+  };
+
   const handleSelectSmartFolder = useCallback((folder: SmartFolder) => {
     setActiveSection('drive');
     setActiveTagId(null);
@@ -8870,10 +9042,11 @@ export default function App() {
     onSelectTab: handleSelectTab,
   });
 
-  // Global keyboard shortcuts: Ctrl+K Command Palette, Alt+C chords, Alt+Left/Right/Up, Backspace, F2 Rename, Ctrl+V Paste, Space Details, Arrows/Enter/Delete
+  // Global keyboard shortcuts: customizable shortcuts (Ctrl+K, Ctrl+F, F2, Alt+C, Batch Rename/Find/Images, etc.)
   useEffect(() => {
     const anyModalOpen = Boolean(
       openEntry ||
+        shortcutsModalOpen ||
         creatingFolder ||
         creatingProject ||
         creatingFileType ||
@@ -8898,27 +9071,38 @@ export default function App() {
         spatialBoardOpen ||
         diskTreemapOpen ||
         batchVideoEntries.length > 0 ||
+        batchPdfEntries.length > 0 ||
+        batchAudioEntries.length > 0 ||
+        Boolean(photoGalleryState) ||
+        privacySanitizerEntries.length > 0 ||
         Boolean(quickLookEntry) ||
         Boolean(activeConflict)
     );
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ctrl+K / Cmd+K toggles Command Palette
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      // Open/toggle App Shortcuts Modal (default Ctrl+/)
+      if (
+        matchesShortcutCombo(e, appShortcuts.openShortcutsModal) &&
+        !openEntry
+      ) {
+        e.preventDefault();
+        setCommandPaletteOpen(false);
+        setShortcutsModalOpen((o) => !o);
+        return;
+      }
+
+      // Command Palette (default Ctrl+K / Cmd+K)
+      if (matchesShortcutCombo(e, appShortcuts.commandPalette)) {
         e.preventDefault();
         if (!openEntry) {
+          setShortcutsModalOpen(false);
           setCommandPaletteOpen((o) => !o);
         }
         return;
       }
 
-      // Ctrl+Shift+F / Cmd+Shift+F toggles Modo Foco
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        e.shiftKey &&
-        e.key.toLowerCase() === 'f' &&
-        !openEntry
-      ) {
+      // Toggle Focus Mode (default Ctrl+Shift+F)
+      if (matchesShortcutCombo(e, appShortcuts.focusMode) && !openEntry) {
         e.preventDefault();
         setFocusMode((prev) => {
           const next = !prev;
@@ -8940,13 +9124,11 @@ export default function App() {
         return;
       }
 
-      // Ctrl+F / Cmd+F focuses LocalDrive search bar when no modal/editor is open
+      // Search files focus (default Ctrl+F / Cmd+F) when no modal/editor is open
       if (
-        (e.ctrlKey || e.metaKey) &&
-        !e.shiftKey &&
-        !e.altKey &&
-        e.key.toLowerCase() === 'f' &&
-        !openEntry
+        matchesShortcutCombo(e, appShortcuts.searchFiles) &&
+        !openEntry &&
+        !anyModalOpen
       ) {
         e.preventDefault();
         searchInputRef.current?.focus();
@@ -8955,6 +9137,25 @@ export default function App() {
       }
 
       if (commandPaletteOpen || anyModalOpen) return;
+
+      // Batch Operations global shortcuts (work even when search input isn't focused, or with Ctrl+Shift)
+      if (matchesShortcutCombo(e, appShortcuts.batchRename)) {
+        e.preventDefault();
+        latestActionsRef.current.handleLaunchBatchRename?.();
+        return;
+      }
+
+      if (matchesShortcutCombo(e, appShortcuts.batchFindReplace)) {
+        e.preventDefault();
+        latestActionsRef.current.handleLaunchBatchFindReplace?.();
+        return;
+      }
+
+      if (matchesShortcutCombo(e, appShortcuts.batchImageProcess)) {
+        e.preventDefault();
+        latestActionsRef.current.handleLaunchBatchImageProcess?.();
+        return;
+      }
 
       const activeEl = document.activeElement as HTMLElement | null;
       if (
@@ -8967,13 +9168,9 @@ export default function App() {
         return;
       }
 
-      // F5 refreshes current local folder without reloading the whole browser page
+      // Refresh current local folder (default F5)
       if (
-        e.key === 'F5' &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        !e.shiftKey &&
+        matchesShortcutCombo(e, appShortcuts.refreshFolder) &&
         permissionMode !== 'disconnected'
       ) {
         e.preventDefault();
@@ -8985,12 +9182,9 @@ export default function App() {
         return;
       }
 
-      // Ctrl+Shift+N / Cmd+Shift+N creates a new folder (Windows Explorer standard)
+      // Create new folder (default Ctrl+Shift+N)
       if (
-        (e.ctrlKey || e.metaKey) &&
-        e.shiftKey &&
-        !e.altKey &&
-        e.key.toLowerCase() === 'n' &&
+        matchesShortcutCombo(e, appShortcuts.newFolder) &&
         permissionMode === 'granted'
       ) {
         e.preventDefault();
@@ -8999,12 +9193,9 @@ export default function App() {
         return;
       }
 
-      // Ctrl+A / Cmd+A selects all visible files and folders
+      // Select all visible files and folders (default Ctrl+A)
       if (
-        (e.ctrlKey || e.metaKey) &&
-        !e.shiftKey &&
-        !e.altKey &&
-        e.key.toLowerCase() === 'a' &&
+        matchesShortcutCombo(e, appShortcuts.selectAll) &&
         activeSection !== 'dashboard' &&
         activeSection !== 'notes' &&
         displayedEntries.length > 0
@@ -9014,12 +9205,9 @@ export default function App() {
         return;
       }
 
-      // Ctrl+C / Cmd+C copies selected or focused entries (preserves native copy if text is highlighted)
+      // Copy selected or focused entries (default Ctrl+C)
       if (
-        (e.ctrlKey || e.metaKey) &&
-        !e.shiftKey &&
-        !e.altKey &&
-        e.key.toLowerCase() === 'c' &&
+        matchesShortcutCombo(e, appShortcuts.copyEntries) &&
         permissionMode === 'granted' &&
         activeSection !== 'dashboard' &&
         activeSection !== 'notes'
@@ -9041,19 +9229,16 @@ export default function App() {
                 targets.length === 1
                   ? `"${targets[0].name}" copiado`
                   : `${targets.length} itens copiados`,
-              description: 'Pressione Ctrl+V na pasta de destino para colar.',
+              description: `Pressione ${appShortcuts.pasteEntries} na pasta de destino para colar.`,
             });
             return;
           }
         }
       }
 
-      // Ctrl+X / Cmd+X cuts selected or focused entries
+      // Cut selected or focused entries (default Ctrl+X)
       if (
-        (e.ctrlKey || e.metaKey) &&
-        !e.shiftKey &&
-        !e.altKey &&
-        e.key.toLowerCase() === 'x' &&
+        matchesShortcutCombo(e, appShortcuts.cutEntries) &&
         permissionMode === 'granted' &&
         activeSection !== 'dashboard' &&
         activeSection !== 'notes'
@@ -9073,7 +9258,7 @@ export default function App() {
               targets.length === 1
                 ? `"${targets[0].name}" recortado`
                 : `${targets.length} itens recortados`,
-            description: 'Pressione Ctrl+V na pasta de destino para mover.',
+            description: `Pressione ${appShortcuts.pasteEntries} na pasta de destino para mover.`,
           });
           return;
         }
@@ -9114,7 +9299,7 @@ export default function App() {
       }
 
       // Alt+C chord prefix (Drive-style: Alt+C then F = Nova pasta, U = Carregar arquivo, I = Carregar pasta)
-      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'c') {
+      if (matchesShortcutCombo(e, appShortcuts.altCChord)) {
         e.preventDefault();
         altCChordRef.current = Date.now();
         return;
@@ -9149,11 +9334,9 @@ export default function App() {
         }
       }
 
-      // Ctrl+Z / Cmd+Z executes multi-step real Undo (Trash restore, Rename revert, Move revert)
+      // Undo (default Ctrl+Z / Cmd+Z)
       if (
-        (e.ctrlKey || e.metaKey) &&
-        !e.shiftKey &&
-        e.key.toLowerCase() === 'z' &&
+        matchesShortcutCombo(e, appShortcuts.undoOperation) &&
         permissionMode === 'granted' &&
         (undoOp || undoStack.length > 0)
       ) {
@@ -9162,10 +9345,9 @@ export default function App() {
         return;
       }
 
-      // Ctrl+V / Cmd+V pastes internal clipboard into active directory
+      // Paste internal clipboard into active directory (default Ctrl+V / Cmd+V)
       if (
-        (e.ctrlKey || e.metaKey) &&
-        e.key.toLowerCase() === 'v' &&
+        matchesShortcutCombo(e, appShortcuts.pasteEntries) &&
         permissionMode === 'granted' &&
         clipboard &&
         clipboard.entries.length > 0
@@ -9175,8 +9357,8 @@ export default function App() {
         return;
       }
 
-      // Press '/' to jump directly into the top search bar
-      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      // Quick search focus (default '/')
+      if (matchesShortcutCombo(e, appShortcuts.quickSearchSlash)) {
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
@@ -9213,12 +9395,9 @@ export default function App() {
 
       if (displayedEntries.length === 0) return;
 
-      // F2 renames focused (or single selected) entry
+      // Rename focused (or single selected) entry (default F2)
       if (
-        e.key === 'F2' &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
+        matchesShortcutCombo(e, appShortcuts.renameEntry) &&
         permissionMode === 'granted'
       ) {
         const target =
@@ -9232,7 +9411,8 @@ export default function App() {
         return;
       }
 
-      if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      // Quick Look / Details toggle (default Space)
+      if (matchesShortcutCombo(e, appShortcuts.quickLookSpace)) {
         e.preventDefault();
         const target =
           (focusedEntryPath
@@ -9390,7 +9570,9 @@ export default function App() {
     activeConflict,
     activeSection,
     addToast,
+    appShortcuts,
     batchDeleteOpen,
+    batchFindReplaceOpen,
     batchMacroEntries.length,
     batchMoveOpen,
     batchRenameOpen,
@@ -9406,6 +9588,7 @@ export default function App() {
     displayedEntries,
     focusedEntryPath,
     folderOrganizerOpen,
+    folderSyncOpen,
     handleExecuteUndo,
     handleGoBack,
     handleGoForward,
@@ -9426,6 +9609,7 @@ export default function App() {
     searchQuery,
     selectedEntries,
     selectedPaths.size,
+    shortcutsModalOpen,
     singleMoveEntry,
     undoOp,
     undoStack.length,
@@ -9472,6 +9656,545 @@ export default function App() {
     [displayedEntries, focusedEntryPath]
   );
 
+  const handleLaunchBatchRename = useCallback(() => {
+    if (permissionMode === 'disconnected') {
+      addToast({
+        type: 'warning',
+        title: 'Nenhuma pasta conectada',
+        description:
+          'Conecte uma pasta local primeiro para usar Renomear em Lote.',
+      });
+      return;
+    }
+    if (selectedEntries.length === 0) {
+      const candidates =
+        displayedEntries.length > 0 ? displayedEntries : currentEntries;
+      if (candidates.length === 0) {
+        addToast({
+          type: 'info',
+          title: 'Nenhum item na pasta atual',
+          description:
+            'Abra uma pasta com arquivos ou selecione itens para renomear em lote.',
+        });
+        return;
+      }
+      setSelectedPaths(new Set(candidates.map((item) => item.path)));
+    }
+    setBatchRenameOpen(true);
+  }, [
+    addToast,
+    currentEntries,
+    displayedEntries,
+    permissionMode,
+    selectedEntries.length,
+  ]);
+
+  const handleLaunchBatchFindReplace = useCallback(() => {
+    if (permissionMode === 'disconnected') {
+      addToast({
+        type: 'warning',
+        title: 'Nenhuma pasta conectada',
+        description:
+          'Conecte uma pasta local primeiro para usar Busca e Substituição em Lote.',
+      });
+      return;
+    }
+    setBatchFindReplaceOpen(true);
+  }, [addToast, permissionMode]);
+
+  const handleLaunchBatchImageProcess = useCallback(() => {
+    if (permissionMode === 'disconnected') {
+      addToast({
+        type: 'warning',
+        title: 'Nenhuma pasta conectada',
+        description:
+          'Conecte uma pasta local primeiro para usar Processamento de Imagens em Lote.',
+      });
+      return;
+    }
+    if (selectedImageEntries.length > 0) {
+      setBatchImageEntries(selectedImageEntries);
+      return;
+    }
+    const visibleImages = displayedEntries.filter(
+      (item) => item.kind === 'file' && isImageExtension(item.extension)
+    );
+    if (visibleImages.length > 0) {
+      setBatchImageEntries(visibleImages);
+      return;
+    }
+    const workspaceImages = (
+      indexedEntries.length > 0 ? indexedEntries : currentEntries
+    ).filter(
+      (item) => item.kind === 'file' && isImageExtension(item.extension)
+    );
+    if (workspaceImages.length > 0) {
+      setBatchImageEntries(workspaceImages.slice(0, 100));
+      return;
+    }
+    addToast({
+      type: 'info',
+      title: 'Nenhuma imagem encontrada',
+      description:
+        'Selecione ou navegue até uma pasta com imagens (PNG, JPG, WEBP, AVIF, etc.) para processar em lote.',
+    });
+  }, [
+    addToast,
+    currentEntries,
+    displayedEntries,
+    indexedEntries,
+    permissionMode,
+    selectedImageEntries,
+  ]);
+
+  const shelfEntries = useMemo(() => {
+    const out: LocalEntry[] = [];
+    for (const p of shelfPaths) {
+      const found =
+        indexedByPath.get(p) ?? currentEntries.find((e) => e.path === p);
+      if (found) out.push(found);
+    }
+    return out;
+  }, [currentEntries, indexedByPath, shelfPaths]);
+
+  const handleAddPathsToShelf = useCallback(
+    (paths: string[]) => {
+      if (paths.length === 0) return;
+      setShelfPaths((prev) => Array.from(new Set([...prev, ...paths])));
+      addToast({
+        type: 'info',
+        title: 'Adicionado à Prateleira',
+        description: `${paths.length} item(ns) guardado(s) na Prateleira persistente.`,
+      });
+    },
+    [addToast]
+  );
+
+  const handleAddEntriesToShelf = useCallback(
+    (entriesToAdd: LocalEntry[]) => {
+      handleAddPathsToShelf(entriesToAdd.map((e) => e.path));
+    },
+    [handleAddPathsToShelf]
+  );
+
+  const handleZipShelfEntries = useCallback(async () => {
+    if (shelfEntries.length === 0) return;
+    const { taskId } = createTask(
+      `Compactando ${shelfEntries.length} itens da Prateleira`,
+      false
+    );
+    try {
+      const zipBlob = await createZipFromEntries(
+        rootHandle,
+        shelfEntries,
+        fallbackTree,
+        {
+          onProgress: (p) =>
+            updateTask(taskId, { progress: p.progress, detail: p.detail }),
+        }
+      );
+      const fileName = `Prateleira_${shelfEntries.length}_itens.zip`;
+      updateTask(taskId, {
+        status: 'done',
+        progress: 100,
+        detail: `${fileName} (${formatBytes(zipBlob.size)})`,
+      });
+      if (permissionMode === 'granted' && rootHandle) {
+        await handleSaveCompanionFile(
+          fileName,
+          zipBlob,
+          'application/zip',
+          currentPath,
+          { trackTask: false }
+        );
+      } else {
+        downloadBlobAsFile(zipBlob, fileName, 'application/zip');
+      }
+      addToast({
+        type: 'success',
+        title: 'ZIP da Prateleira criado',
+        description: `${fileName} (${formatBytes(zipBlob.size)})`,
+      });
+    } catch (err) {
+      updateTask(taskId, {
+        status: 'error',
+        detail: err instanceof Error ? err.message : 'Falha ao gerar ZIP.',
+      });
+      addToast({
+        type: 'error',
+        title: 'Erro ao compactar Prateleira',
+        description: err instanceof Error ? err.message : 'Erro inesperado.',
+      });
+    }
+  }, [
+    addToast,
+    createTask,
+    currentPath,
+    fallbackTree,
+    handleSaveCompanionFile,
+    permissionMode,
+    rootHandle,
+    shelfEntries,
+    updateTask,
+  ]);
+
+  const handleLaunchBatchPdf = useCallback(
+    (override?: LocalEntry[]) => {
+      if (permissionMode === 'disconnected') {
+        addToast({
+          type: 'warning',
+          title: 'Nenhuma pasta conectada',
+          description: 'Conecte uma pasta local primeiro para usar PDF em Lote.',
+        });
+        return;
+      }
+      const candidates =
+        override && override.length > 0
+          ? override.filter(
+              (e) => e.kind === 'file' && e.extension.toLowerCase() === 'pdf'
+            )
+          : selectedPdfEntries.length > 0
+            ? selectedPdfEntries
+            : displayedEntries.filter(
+                (e) => e.kind === 'file' && e.extension.toLowerCase() === 'pdf'
+              );
+      const finalList =
+        candidates.length > 0
+          ? candidates
+          : (indexedEntries.length > 0 ? indexedEntries : currentEntries)
+              .filter(
+                (e) => e.kind === 'file' && e.extension.toLowerCase() === 'pdf'
+              )
+              .slice(0, 60);
+      if (finalList.length === 0) {
+        addToast({
+          type: 'info',
+          title: 'Nenhum PDF encontrado',
+          description:
+            'Selecione ou navegue até uma pasta com arquivos PDF para usar PDF em Lote.',
+        });
+        return;
+      }
+      setBatchPdfEntries(finalList);
+    },
+    [
+      addToast,
+      currentEntries,
+      displayedEntries,
+      indexedEntries,
+      permissionMode,
+      selectedPdfEntries,
+    ]
+  );
+
+  const handleLaunchBatchAudioTags = useCallback(
+    (override?: LocalEntry[]) => {
+      if (permissionMode === 'disconnected') {
+        addToast({
+          type: 'warning',
+          title: 'Nenhuma pasta conectada',
+          description:
+            'Conecte uma pasta local primeiro para editar Tags MP3 em Lote.',
+        });
+        return;
+      }
+      const isMp3 = (e: LocalEntry) =>
+        e.kind === 'file' && e.extension.toLowerCase() === 'mp3';
+      const selectedMp3 = selectedEntries.filter(isMp3);
+      const candidates =
+        override && override.length > 0
+          ? override.filter(isMp3)
+          : selectedMp3.length > 0
+            ? selectedMp3
+            : displayedEntries.filter(isMp3);
+      const finalList =
+        candidates.length > 0
+          ? candidates
+          : (indexedEntries.length > 0 ? indexedEntries : currentEntries)
+              .filter(isMp3)
+              .slice(0, 80);
+      if (finalList.length === 0) {
+        addToast({
+          type: 'info',
+          title: 'Nenhum arquivo MP3 encontrado',
+          description:
+            'Selecione ou abra uma pasta com faixas .mp3 para editar tags ID3 em massa.',
+        });
+        return;
+      }
+      setBatchAudioEntries(finalList);
+    },
+    [
+      addToast,
+      currentEntries,
+      displayedEntries,
+      indexedEntries,
+      permissionMode,
+      selectedEntries,
+    ]
+  );
+
+  const handleLaunchPhotoGallery = useCallback(
+    (initialPath?: string) => {
+      if (permissionMode === 'disconnected') {
+        addToast({
+          type: 'warning',
+          title: 'Nenhuma pasta conectada',
+          description:
+            'Conecte uma pasta com fotos para abrir a Galeria Profissional.',
+        });
+        return;
+      }
+      const visibleImages = displayedEntries.filter(
+        (e) => e.kind === 'file' && isImageExtension(e.extension)
+      );
+      const pool =
+        visibleImages.length > 0
+          ? visibleImages
+          : (indexedEntries.length > 0 ? indexedEntries : currentEntries)
+              .filter((e) => e.kind === 'file' && isImageExtension(e.extension))
+              .slice(0, 160);
+      if (pool.length === 0) {
+        addToast({
+          type: 'info',
+          title: 'Nenhuma imagem encontrada',
+          description:
+            'Navegue até uma pasta com fotos para abrir a Galeria Profissional.',
+        });
+        return;
+      }
+      setPhotoGalleryState({ images: pool, initialPath });
+    },
+    [
+      addToast,
+      currentEntries,
+      displayedEntries,
+      indexedEntries,
+      permissionMode,
+    ]
+  );
+
+  const handleLaunchPrivacySanitizer = useCallback(
+    (override?: LocalEntry[]) => {
+      if (permissionMode === 'disconnected') {
+        addToast({
+          type: 'warning',
+          title: 'Nenhuma pasta conectada',
+          description:
+            'Conecte uma pasta local primeiro para usar o Sanitizador de Privacidade.',
+        });
+        return;
+      }
+      const isSupported = (e: LocalEntry) =>
+        e.kind === 'file' &&
+        ['jpg', 'jpeg', 'png', 'webp', 'pdf', 'docx'].includes(
+          e.extension.toLowerCase()
+        );
+      const selectedSupported = selectedEntries.filter(isSupported);
+      const candidates =
+        override && override.length > 0
+          ? override.filter(isSupported)
+          : selectedSupported.length > 0
+            ? selectedSupported
+            : displayedEntries.filter(isSupported);
+      const finalList =
+        candidates.length > 0
+          ? candidates
+          : (indexedEntries.length > 0 ? indexedEntries : currentEntries)
+              .filter(isSupported)
+              .slice(0, 80);
+      if (finalList.length === 0) {
+        addToast({
+          type: 'info',
+          title: 'Nenhum arquivo compatível encontrado',
+          description:
+            'O sanitizador suporta imagens (JPG, PNG, WEBP), PDFs e documentos Word (.docx).',
+        });
+        return;
+      }
+      setPrivacySanitizerEntries(finalList);
+    },
+    [
+      addToast,
+      currentEntries,
+      displayedEntries,
+      indexedEntries,
+      permissionMode,
+      selectedEntries,
+    ]
+  );
+
+  const handleExecuteAppShortcut = useCallback(
+    (shortcutId: AppShortcutId) => {
+      switch (shortcutId) {
+        case 'commandPalette':
+          setCommandPaletteOpen(true);
+          break;
+        case 'searchFiles':
+        case 'quickSearchSlash':
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+          break;
+        case 'openShortcutsModal':
+          setShortcutsModalOpen(true);
+          break;
+        case 'batchRename':
+          handleLaunchBatchRename();
+          break;
+        case 'batchFindReplace':
+          handleLaunchBatchFindReplace();
+          break;
+        case 'batchImageProcess':
+          handleLaunchBatchImageProcess();
+          break;
+        case 'renameEntry': {
+          const target =
+            (focusedEntryPath
+              ? displayedEntries.find((item) => item.path === focusedEntryPath)
+              : null) ??
+            (selectedEntries.length === 1 ? selectedEntries[0] : null) ??
+            displayedEntries[0];
+          if (target && permissionMode === 'granted') {
+            setRenamingEntry(target);
+          } else {
+            addToast({
+              type: 'info',
+              title: 'Selecione um item para renomear',
+              description:
+                'Clique em um arquivo ou pasta na lista para renomear individualmente.',
+            });
+          }
+          break;
+        }
+        case 'newFolder':
+          if (permissionMode === 'granted') {
+            setActiveSection('drive');
+            setCreatingFolder(true);
+          }
+          break;
+        case 'altCChord':
+          altCChordRef.current = Date.now();
+          addToast({
+            type: 'info',
+            title: 'Acorde Alt+C ativado (1,5s)',
+            description:
+              'Pressione F para Nova Pasta, U para Carregar Arquivo ou I para Carregar Pasta.',
+          });
+          break;
+        case 'selectAll':
+          if (displayedEntries.length > 0) {
+            setSelectedPaths(new Set(displayedEntries.map((i) => i.path)));
+          }
+          break;
+        case 'copyEntries': {
+          const targets =
+            selectedEntries.length > 0
+              ? selectedEntries
+              : focusedEntryPath
+                ? displayedEntries.filter((i) => i.path === focusedEntryPath)
+                : [];
+          if (targets.length > 0) {
+            setClipboard({ entries: targets, mode: 'copy' });
+            addToast({
+              type: 'info',
+              title: `${targets.length} item(ns) copiado(s)`,
+              description: `Use ${appShortcuts.pasteEntries} para colar na pasta de destino.`,
+            });
+          }
+          break;
+        }
+        case 'cutEntries': {
+          const targets =
+            selectedEntries.length > 0
+              ? selectedEntries
+              : focusedEntryPath
+                ? displayedEntries.filter((i) => i.path === focusedEntryPath)
+                : [];
+          if (targets.length > 0) {
+            setClipboard({ entries: targets, mode: 'cut' });
+            addToast({
+              type: 'info',
+              title: `${targets.length} item(ns) recortado(s)`,
+              description: `Use ${appShortcuts.pasteEntries} para mover para a pasta de destino.`,
+            });
+          }
+          break;
+        }
+        case 'pasteEntries':
+          if (clipboard && clipboard.entries.length > 0) {
+            void handlePasteClipboard();
+          }
+          break;
+        case 'undoOperation':
+          if (undoOp || undoStack.length > 0) {
+            void handleExecuteUndo();
+          }
+          break;
+        case 'quickLookSpace': {
+          const target =
+            (focusedEntryPath
+              ? displayedEntries.find((i) => i.path === focusedEntryPath)
+              : null) ??
+            selectedEntries[0] ??
+            displayedEntries[0];
+          if (target && target.kind === 'file') {
+            setQuickLookEntry(target);
+          } else {
+            setDetailsOpen((o) => !o);
+          }
+          break;
+        }
+        case 'focusMode':
+          setFocusMode((prev) => {
+            const next = !prev;
+            if (next) {
+              focusPrevLayoutRef.current = {
+                sidebarCollapsed: latestActionsRef.current.sidebarCollapsed,
+                detailsOpen: latestActionsRef.current.detailsOpen,
+              };
+              setSidebarCollapsed(true);
+              setDetailsOpen(false);
+            } else {
+              const saved = focusPrevLayoutRef.current;
+              focusPrevLayoutRef.current = null;
+              setSidebarCollapsed(saved?.sidebarCollapsed ?? false);
+              setDetailsOpen(saved?.detailsOpen ?? false);
+            }
+            return next;
+          });
+          break;
+        case 'refreshFolder':
+          if (permissionMode !== 'disconnected') {
+            void loadDirectoryContents(currentPathRef.current);
+            if (rootHandleRef.current) {
+              void refreshRecursiveIndex(rootHandleRef.current);
+              void refreshTrashItems(rootHandleRef.current);
+            }
+          }
+          break;
+      }
+    },
+    [
+      addToast,
+      appShortcuts.pasteEntries,
+      clipboard,
+      displayedEntries,
+      focusedEntryPath,
+      handleExecuteUndo,
+      handleLaunchBatchFindReplace,
+      handleLaunchBatchImageProcess,
+      handleLaunchBatchRename,
+      handlePasteClipboard,
+      loadDirectoryContents,
+      permissionMode,
+      refreshRecursiveIndex,
+      refreshTrashItems,
+      selectedEntries,
+      undoOp,
+      undoStack.length,
+    ]
+  );
+
   // Stable refs & memoized callbacks so React.memo(FileExplorer/Sidebar) skip unrelated re-renders
   const latestActionsRef = useRef({
     handleConnectLocalFolder,
@@ -9480,6 +10203,9 @@ export default function App() {
     handleBatchDownloadZip,
     handleBatchFavorite,
     handleDownloadEntry,
+    handleLaunchBatchRename,
+    handleLaunchBatchFindReplace,
+    handleLaunchBatchImageProcess,
     comparablePair,
     detailsOpen,
     focusedEntryPath,
@@ -9497,6 +10223,9 @@ export default function App() {
     handleBatchDownloadZip,
     handleBatchFavorite,
     handleDownloadEntry,
+    handleLaunchBatchRename,
+    handleLaunchBatchFindReplace,
+    handleLaunchBatchImageProcess,
     comparablePair,
     detailsOpen,
     focusedEntryPath,
@@ -10559,6 +11288,11 @@ export default function App() {
         className="hidden"
       />
 
+      {/* Startup Brand Splash Intro */}
+      {showSplashIntro && (
+        <AppSplashIntro onComplete={() => setShowSplashIntro(false)} />
+      )}
+
       {/* Left Sidebar */}
       <Sidebar
         rootName={rootName}
@@ -10645,6 +11379,15 @@ export default function App() {
         uiProfile={uiProfile}
         canMutate={permissionMode === 'granted'}
         onDropEntriesOnFolder={handleDropEntriesOnSidebarFolder}
+        shortcuts={appShortcuts}
+        onOpenBatchRename={handleLaunchBatchRename}
+        onOpenBatchFindReplace={handleLaunchBatchFindReplace}
+        onOpenBatchImageModal={handleLaunchBatchImageProcess}
+        onOpenBatchPdf={() => handleLaunchBatchPdf()}
+        onOpenBatchAudioTags={() => handleLaunchBatchAudioTags()}
+        onOpenPhotoGallery={() => handleLaunchPhotoGallery()}
+        onOpenPrivacySanitizer={() => handleLaunchPrivacySanitizer()}
+        onOpenShortcutsModal={() => setShortcutsModalOpen(true)}
       />
 
       {/* Main Column */}
@@ -10740,6 +11483,10 @@ export default function App() {
           onToggleFocusMode={handleToggleFocusMode}
           uiProfile={uiProfile}
           onChangeUiProfile={handleChangeUiProfile}
+          shortcuts={appShortcuts}
+          onOpenShortcutsModal={() => setShortcutsModalOpen(true)}
+          tags={customTags}
+          onSaveSmartSearchAsFolder={handleSaveSmartSearchAsFolder}
         />
 
         {/* Persistent Open File Tabs Strip in Main Explorer (always visible when any file tab is open) */}
@@ -11091,6 +11838,9 @@ export default function App() {
                 onBatchCutSelected={handleBatchCutSelected}
                 onMoveAllCurrentEntries={handleMoveAllCurrentEntries}
                 onSelectFilesOnly={handleSelectFilesOnly}
+                onAddEntriesToShelf={handleAddEntriesToShelf}
+                onOpenPhotoGallery={handleLaunchPhotoGallery}
+                onOpenPrivacySanitizer={handleLaunchPrivacySanitizer}
               />
 
               {/* Secondary Split View Folder Pane (supports independent cross-workspace browsing & transfers) */}
@@ -11409,7 +12159,15 @@ export default function App() {
             setActiveSection('drive');
             setFolderSyncOpen(true);
           }}
-          onOpenBatchFindReplace={() => setBatchFindReplaceOpen(true)}
+          onOpenBatchRename={handleLaunchBatchRename}
+          onOpenBatchFindReplace={handleLaunchBatchFindReplace}
+          onOpenBatchImageModal={handleLaunchBatchImageProcess}
+          onOpenBatchPdf={() => handleLaunchBatchPdf()}
+          onOpenBatchAudioTags={() => handleLaunchBatchAudioTags()}
+          onOpenPhotoGallery={() => handleLaunchPhotoGallery()}
+          onOpenPrivacySanitizer={() => handleLaunchPrivacySanitizer()}
+          onOpenShortcutsModal={() => setShortcutsModalOpen(true)}
+          shortcuts={appShortcuts}
           onOpenPdfDossier={() => {
             const selectedCompatible = selectedEntries.filter(
               isDossierCompatibleEntry
@@ -11452,8 +12210,18 @@ export default function App() {
         />
       )}
 
+      {/* App Shortcuts Modal (Dynamic Display & Key Rebinding) */}
+      {shortcutsModalOpen && (
+        <AppShortcutsModal
+          shortcuts={appShortcuts}
+          onUpdateShortcuts={handleUpdateAppShortcuts}
+          onClose={() => setShortcutsModalOpen(false)}
+          onTriggerShortcutAction={handleExecuteAppShortcut}
+        />
+      )}
+
       {/* Batch Rename Modal */}
-      {batchRenameOpen && selectedEntries.length >= 2 && (
+      {batchRenameOpen && selectedEntries.length >= 1 && (
         <BatchRenameModal
           entries={selectedEntries}
           onConfirm={handleBatchRename}
@@ -11468,6 +12236,7 @@ export default function App() {
             entries={indexedEntries.length > 0 ? indexedEntries : currentEntries}
             workspaceKey={workspaceKey}
             canMutate={permissionMode === 'granted'}
+            recentPaths={new Set(recents.map((r) => r.path))}
             onClose={() => {
               setStorageAnalyzerOpen(false);
               if (analyzerDirtyRef.current) {
@@ -11536,6 +12305,103 @@ export default function App() {
             selectedEntries={selectedEntries}
             onClose={() => setFolderOrganizerOpen(false)}
             onOrganize={handleOrganizeCurrentFolder}
+            onWatchedRulesChanged={setWatchedRules}
+          />
+        </Suspense>
+      )}
+
+      {/* Batch PDF Operations Modal */}
+      {batchPdfEntries.length > 0 && (
+        <Suspense fallback={null}>
+          <BatchPdfModal
+            entries={batchPdfEntries}
+            currentFolderLabel={currentPath || rootName || 'Raiz'}
+            canWriteDirect={permissionMode === 'granted'}
+            onClose={() => setBatchPdfEntries([])}
+            onSaveOutputFile={async (fileName, data, mimeType, parentPath) => {
+              await handleSaveCompanionFile(
+                fileName,
+                data,
+                mimeType,
+                parentPath ?? currentPath
+              );
+            }}
+            onNotify={addToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Batch Audio / MP3 ID3 Tag Editor Modal */}
+      {batchAudioEntries.length > 0 && (
+        <Suspense fallback={null}>
+          <BatchAudioTagsModal
+            entries={batchAudioEntries}
+            canWriteDirect={permissionMode === 'granted'}
+            onClose={() => setBatchAudioEntries([])}
+            onSaveAudioEntry={async (entry, updatedBlob) => {
+              if (permissionMode === 'granted' && rootHandle) {
+                lastInternalMutationAtRef.current = Date.now();
+                await writeEntryToDisk(entry, updatedBlob);
+                await loadDirectoryContents(currentPath);
+                void refreshRecursiveIndex(rootHandle);
+              } else {
+                downloadBlobAsFile(updatedBlob, entry.name, 'audio/mpeg');
+              }
+            }}
+            onNotify={addToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Pro Photo Gallery Lightbox Modal (EXIF, GPS, Before/After, Triage) */}
+      {photoGalleryState && (
+        <Suspense fallback={null}>
+          <PhotoGalleryLightboxModal
+            workspaceKey={workspaceKey}
+            images={photoGalleryState.images}
+            initialPath={photoGalleryState.initialPath}
+            canWriteDirect={permissionMode === 'granted'}
+            onClose={() => setPhotoGalleryState(null)}
+            onSaveCleanImage={async (fileName, blob, parentPath) => {
+              await handleSaveCompanionFile(
+                fileName,
+                blob,
+                blob.type || 'image/jpeg',
+                parentPath ?? currentPath
+              );
+            }}
+            onNotify={addToast}
+          />
+        </Suspense>
+      )}
+
+      {/* Privacy & Metadata Sanitizer Modal */}
+      {privacySanitizerEntries.length > 0 && (
+        <Suspense fallback={null}>
+          <PrivacySanitizerModal
+            entries={privacySanitizerEntries}
+            canWriteDirect={permissionMode === 'granted'}
+            onClose={() => setPrivacySanitizerEntries([])}
+            onSaveSanitized={async (entry, blob, mode) => {
+              if (mode === 'overwrite' && permissionMode === 'granted' && rootHandle) {
+                lastInternalMutationAtRef.current = Date.now();
+                await writeEntryToDisk(entry, blob);
+                await loadDirectoryContents(currentPath);
+                void refreshRecursiveIndex(rootHandle);
+              } else {
+                const dotIdx = entry.name.lastIndexOf('.');
+                const base = dotIdx > 0 ? entry.name.slice(0, dotIdx) : entry.name;
+                const ext = dotIdx > 0 ? entry.name.slice(dotIdx) : '';
+                const copyName = `${base}_limpo${ext}`;
+                await handleSaveCompanionFile(
+                  copyName,
+                  blob,
+                  entry.mimeType || blob.type || 'application/octet-stream',
+                  entry.parentPath
+                );
+              }
+            }}
+            onNotify={addToast}
           />
         </Suspense>
       )}
@@ -12115,6 +12981,46 @@ export default function App() {
         onCloseVideoPip={() => setVideoPip(null)}
         onNotify={addToast}
       />
+
+      {/* Persistent File Shelf Drawer (cross-folder staging tray) */}
+      {rootName && !openEntry && (
+        <FileShelfDrawer
+          items={shelfEntries}
+          currentFolderLabel={currentPath || rootName}
+          canMutate={permissionMode === 'granted'}
+          bottomOffsetClass={isMusicDockVisible ? 'bottom-20' : 'bottom-4'}
+          onAddPaths={handleAddPathsToShelf}
+          onRemovePath={(p) =>
+            setShelfPaths((prev) => prev.filter((item) => item !== p))
+          }
+          onClear={() => setShelfPaths([])}
+          onMoveAllHere={() => {
+            if (shelfEntries.length === 0) return;
+            void handleMoveOrCopyEntries(shelfEntries, currentPath, 'move').then(
+              () => setShelfPaths([])
+            );
+          }}
+          onCopyAllHere={() => {
+            if (shelfEntries.length === 0) return;
+            void handleMoveOrCopyEntries(shelfEntries, currentPath, 'copy');
+          }}
+          onZipAll={() => void handleZipShelfEntries()}
+          onBuildPdfDossier={() => {
+            const compatible = shelfEntries.filter(isDossierCompatibleEntry);
+            if (compatible.length === 0) {
+              addToast({
+                type: 'info',
+                title: 'Nenhum item compatível com Dossiê PDF',
+                description:
+                  'Adicione PDFs, imagens ou arquivos de texto/Markdown na Prateleira.',
+              });
+              return;
+            }
+            setPdfDossierEntries(compatible);
+          }}
+          onSanitizeAll={() => handleLaunchPrivacySanitizer(shelfEntries)}
+        />
+      )}
 
       {/* Floating Background Task Center */}
       <TaskCenter

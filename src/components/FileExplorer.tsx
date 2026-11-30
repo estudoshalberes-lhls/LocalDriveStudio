@@ -330,6 +330,9 @@ export interface FileExplorerProps {
   onBatchCutSelected?: () => void;
   onMoveAllCurrentEntries?: () => void;
   onSelectFilesOnly?: () => void;
+  onAddEntriesToShelf?: (entries: LocalEntry[]) => void;
+  onOpenPhotoGallery?: (initialPath?: string) => void;
+  onOpenPrivacySanitizer?: (targetEntries?: LocalEntry[]) => void;
   uiProfile?: UiProfileMode;
 }
 
@@ -924,6 +927,9 @@ export const FileExplorer = memo(function FileExplorer({
   onBatchCutSelected,
   onMoveAllCurrentEntries,
   onSelectFilesOnly,
+  onAddEntriesToShelf,
+  onOpenPhotoGallery,
+  onOpenPrivacySanitizer,
   uiProfile = 'studio',
 }: FileExplorerProps) {
   const [floatingMenu, setFloatingMenu] = useState<ContextMenuState | null>(
@@ -4041,6 +4047,63 @@ export const FileExplorer = memo(function FileExplorer({
                 <span>SHA-256</span>
               </button>
             )}
+
+            {onAddEntriesToShelf && (
+              <button
+                type="button"
+                onClick={() => {
+                  const list = entries.filter((e) => selectedPaths.has(e.path));
+                  if (list.length > 0) onAddEntriesToShelf(list);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-sky-200 dark:border-sky-800 bg-white dark:bg-slate-900 text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/60 whitespace-nowrap"
+                title="Adicionar selecionados à Prateleira persistente (para mover/copiar/compactar entre pastas)"
+              >
+                <PackagePlus className="w-3.5 h-3.5" />
+                <span>Prateleira</span>
+              </button>
+            )}
+
+            {onOpenPrivacySanitizer && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenPrivacySanitizer(
+                    entries.filter((e) => e.kind === 'file' && selectedPaths.has(e.path))
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900 text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950/60 whitespace-nowrap"
+                title="Inspecionar e limpar metadados ocultos (EXIF, GPS, PDF, DOCX) dos selecionados"
+              >
+                <ShieldAlert className="w-3.5 h-3.5" />
+                <span>Sanitizar</span>
+              </button>
+            )}
+
+            {onOpenPhotoGallery &&
+              entries.some(
+                (e) =>
+                  e.kind === 'file' &&
+                  selectedPaths.has(e.path) &&
+                  isImageExtension(e.extension)
+              ) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const firstImg = entries.find(
+                      (e) =>
+                        e.kind === 'file' &&
+                        selectedPaths.has(e.path) &&
+                        isImageExtension(e.extension)
+                    );
+                    onOpenPhotoGallery(firstImg?.path);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 whitespace-nowrap"
+                  title="Abrir fotos selecionadas na Galeria Profissional (Lightbox / EXIF / Antes e Depois)"
+                >
+                  <FileImage className="w-3.5 h-3.5" />
+                  <span>Galeria</span>
+                </button>
+              )}
 
             {canMutate && onOpenFolderOrganizer && (
               <button

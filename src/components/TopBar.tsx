@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  BookmarkPlus,
   Check,
   CheckCircle2,
   Command,
@@ -9,6 +10,7 @@ import {
   FileText,
   FolderPlus,
   History,
+  Keyboard,
   Maximize2,
   Menu,
   Minimize2,
@@ -22,6 +24,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
+  FileTag,
   NewFileType,
   OperationHistoryItem,
   SearchMode,
@@ -29,7 +32,12 @@ import type {
   UiProfileMode,
 } from '../types/files';
 import { formatBytes } from '../utils/fileHelpers';
+import {
+  getSmartSearchSuggestions,
+  parseSmartSearchQuery,
+} from '../utils/smartSearchParser';
 import { PWAInstallButton } from './PWAControls';
+import type { ShortcutMap } from '../utils/appShortcuts';
 
 interface TopBarProps {
   searchQuery: string;
@@ -63,6 +71,10 @@ interface TopBarProps {
   onToggleFocusMode?: () => void;
   uiProfile?: UiProfileMode;
   onChangeUiProfile?: (mode: UiProfileMode) => void;
+  shortcuts?: ShortcutMap;
+  onOpenShortcutsModal?: () => void;
+  tags?: FileTag[];
+  onSaveSmartSearchAsFolder?: (query: string) => void;
 }
 
 const QUICK_SEARCH_CHIPS: Array<{
@@ -108,6 +120,10 @@ export function TopBar({
   onToggleFocusMode,
   uiProfile = 'studio',
   onChangeUiProfile,
+  shortcuts,
+  onOpenShortcutsModal,
+  tags = [],
+  onSaveSmartSearchAsFolder,
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -116,6 +132,43 @@ export function TopBar({
   const menuRef = useRef<HTMLDivElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
   const themeMenuRef = useRef<HTMLDivElement>(null);
+
+  const parsedSearch = useMemo(
+    () => parseSmartSearchQuery(searchQuery),
+    [searchQuery]
+  );
+  const smartSuggestions = useMemo(
+    () => getSmartSearchSuggestions(searchQuery, tags),
+    [searchQuery, tags]
+  );
+
+  const appendSearchToken = (token: string) => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      onSearchChange(`${token} `);
+      return;
+    }
+    const parts = trimmed.split(/\s+/);
+    const last = parts[parts.length - 1] ?? '';
+    if (
+      token.toLowerCase().startsWith(last.toLowerCase()) &&
+      last.length > 0 &&
+      last !== token
+    ) {
+      parts[parts.length - 1] = token;
+      onSearchChange(`${parts.join(' ')} `);
+    } else if (!trimmed.toLowerCase().includes(token.toLowerCase())) {
+      onSearchChange(`${trimmed} ${token} `);
+    }
+  };
+
+  const removeSearchToken = (token: string) => {
+    const next = searchQuery
+      .replace(token, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    onSearchChange(next);
+  };
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -185,7 +238,7 @@ export function TopBar({
               placeholder={
                 searchMode === 'content'
                   ? 'Buscar palavras dentro de textos, .md, .docx e .pdf...'
-                  : 'Buscar arquivos e pastas por nome...'
+                  : 'Buscar arquivos ou usar ext:pdf, maior:10mb, hoje, -rascunho...'
               }
               className="flex-1 min-w-0 h-10 px-2.5 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none"
               aria-label="Buscar arquivos"
@@ -195,8 +248,19 @@ export function TopBar({
                 className="hidden md:inline-flex items-center justify-center h-5 min-w-5 px-1.5 mr-1.5 rounded border border-slate-300/80 dark:border-slate-600 bg-white/70 dark:bg-slate-800 text-[10px] font-mono text-slate-400 dark:text-slate-400 pointer-events-none select-none shrink-0"
                 aria-hidden="true"
               >
-                /
+                {shortcuts?.quickSearchSlash || '/'}
               </kbd>
+            )}
+            {searchQuery.trim() && onSaveSmartSearchAsFolder && searchMode === 'name' && (
+              <button
+                type="button"
+                onClick={() => onSaveSmartSearchAsFolder(searchQuery)}
+                className="hidden sm:inline-flex items-center gap-1 px-2 py-1 mr-1 rounded-md text-[11px] font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200/80 dark:border-blue-800/80 transition-colors shrink-0"
+                title="Salvar esta busca como Pasta Inteligente na barra lateral"
+              >
+                <BookmarkPlus className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">Salvar Pasta</span>
+              </button>
             )}
             {searchQuery && (
               <button
@@ -245,27 +309,87 @@ export function TopBar({
             </div>
           </div>
 
-          {searchFocused && onQuickSearchChip && (
+          {searchFocused && (
             <div
               onMouseDown={(e) => e.preventDefault()}
-              className="absolute left-0 right-0 top-full mt-1.5 z-40 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg px-3 py-2 flex flex-wrap items-center gap-1.5"
+              className="absolute left-0 right-0 top-full mt-1.5 z-40 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg px-3 py-2.5 space-y-2"
             >
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
-                Filtros rápidos:
-              </span>
-              {QUICK_SEARCH_CHIPS.map((chip) => (
-                <button
-                  key={chip.id}
-                  type="button"
-                  onClick={() => {
-                    onQuickSearchChip(chip.id);
-                    setSearchFocused(false);
-                  }}
-                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/60 hover:border-blue-300 dark:hover:border-blue-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors"
-                >
-                  {chip.label}
-                </button>
-              ))}
+              {parsedSearch.chips.length > 0 && searchMode === 'name' && (
+                <div className="flex flex-wrap items-center gap-1.5 pb-1.5 border-b border-slate-100 dark:border-slate-800">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400 mr-1">
+                    Filtros ativos:
+                  </span>
+                  {parsedSearch.chips.map((chip) => (
+                    <span
+                      key={chip.id}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-[11px] font-medium text-blue-700 dark:text-blue-300"
+                    >
+                      <span>{chip.label}</span>
+                      <button
+                        type="button"
+                        onClick={() => removeSearchToken(chip.token)}
+                        className="hover:text-red-500"
+                        aria-label={`Remover filtro ${chip.label}`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                  {onSaveSmartSearchAsFolder && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSaveSmartSearchAsFolder(searchQuery);
+                        setSearchFocused(false);
+                      }}
+                      className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] font-medium hover:opacity-90"
+                    >
+                      <BookmarkPlus className="w-3 h-3" />
+                      <span>Salvar como Pasta Inteligente</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {searchMode === 'name' && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
+                    Operadores:
+                  </span>
+                  {smartSuggestions.map((sug) => (
+                    <button
+                      key={sug.label}
+                      type="button"
+                      onClick={() => appendSearchToken(sug.insertToken)}
+                      title={sug.hint}
+                      className="px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 hover:bg-blue-50 dark:hover:bg-blue-950/60 hover:border-blue-300 dark:hover:border-blue-700 text-[11px] font-mono text-slate-700 dark:text-slate-200 transition-colors"
+                    >
+                      {sug.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {onQuickSearchChip && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
+                    Atalhos:
+                  </span>
+                  {QUICK_SEARCH_CHIPS.map((chip) => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => {
+                        onQuickSearchChip(chip.id);
+                        setSearchFocused(false);
+                      }}
+                      className="px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/60 hover:border-blue-300 dark:hover:border-blue-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors"
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -276,13 +400,29 @@ export function TopBar({
           type="button"
           onClick={onOpenCommandPalette}
           className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
-          title="Abrir Paleta de Comandos (Ctrl+K)"
+          title={`Abrir Paleta de Comandos (${shortcuts?.commandPalette || 'Ctrl+K'})`}
         >
           <Command className="w-3.5 h-3.5 text-slate-400" />
           <kbd className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-            Ctrl+K
+            {shortcuts?.commandPalette || 'Ctrl+K'}
           </kbd>
         </button>
+
+        {onOpenShortcutsModal && (
+          <button
+            type="button"
+            onClick={onOpenShortcutsModal}
+            className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+            title={`Atalhos do Aplicativo — Personalizar Teclas (${shortcuts?.openShortcutsModal || 'Ctrl+/'})`}
+            aria-label="Atalhos do Aplicativo"
+          >
+            <Keyboard className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+            <span className="hidden lg:inline">Atalhos</span>
+            <kbd className="hidden xl:inline font-mono text-[10px] text-slate-400 dark:text-slate-500">
+              {shortcuts?.openShortcutsModal || 'Ctrl+/'}
+            </kbd>
+          </button>
+        )}
 
         {onToggleFocusMode && (
           <button
@@ -295,8 +435,8 @@ export function TopBar({
             }`}
             title={
               focusMode
-                ? 'Sair do Modo Foco (Ctrl+Shift+F)'
-                : 'Modo Foco: expandir área de arquivos (Ctrl+Shift+F)'
+                ? `Sair do Modo Foco (${shortcuts?.focusMode || 'Ctrl+Shift+F'})`
+                : `Modo Foco: expandir área de arquivos (${shortcuts?.focusMode || 'Ctrl+Shift+F'})`
             }
             aria-label={focusMode ? 'Sair do Modo Foco' : 'Ativar Modo Foco'}
             aria-pressed={focusMode}

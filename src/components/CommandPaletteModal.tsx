@@ -2,19 +2,25 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Calendar,
+  Camera,
+  Edit3,
   FileCode2,
   FileSpreadsheet,
+  FileStack,
   FileText,
   Folder,
   FolderPlus,
   FolderSync,
   FolderTree,
   HardDrive,
+  Image as ImageIcon,
+  Keyboard,
   LayoutDashboard,
   LayoutGrid,
   Maximize2,
   Minimize2,
   Moon,
+  Music2,
   Palette,
   PanelRight,
   PenTool,
@@ -23,6 +29,7 @@ import {
   Replace,
   ScanText,
   Search,
+  Shield,
   ShieldCheck,
   SlidersHorizontal,
   Sun,
@@ -37,14 +44,23 @@ import type {
   ViewMode,
   WorkspaceRecord,
 } from '../types/files';
+import {
+  getDefaultShortcutMap,
+  type ShortcutMap,
+} from '../utils/appShortcuts';
 import { formatBytes } from '../utils/fileHelpers';
 import { FileTypeIcon } from './FileTypeIcon';
 
 interface CommandItem {
   id: string;
-  group: 'Ações rápidas' | 'Espaços de Trabalho' | 'Arquivos e Pastas';
+  group:
+    | 'Operações em Lote'
+    | 'Ações rápidas'
+    | 'Espaços de Trabalho'
+    | 'Arquivos e Pastas';
   label: string;
   subtitle?: string;
+  shortcut?: string;
   icon: React.ReactNode;
   onRun: () => void;
 }
@@ -66,7 +82,15 @@ interface CommandPaletteModalProps {
   onOpenFolderOrganizer?: () => void;
   onOpenIntegrityChecker?: () => void;
   onOpenFolderSync?: () => void;
+  onOpenBatchRename?: () => void;
   onOpenBatchFindReplace?: () => void;
+  onOpenBatchImageModal?: () => void;
+  onOpenBatchPdf?: () => void;
+  onOpenBatchAudioTags?: () => void;
+  onOpenPhotoGallery?: () => void;
+  onOpenPrivacySanitizer?: () => void;
+  onOpenShortcutsModal?: () => void;
+  shortcuts?: ShortcutMap;
   onOpenPdfDossier?: () => void;
   onOpenOcr?: () => void;
   onOpenWhiteboard?: () => void;
@@ -102,7 +126,15 @@ export function CommandPaletteModal({
   onOpenFolderOrganizer,
   onOpenIntegrityChecker,
   onOpenFolderSync,
+  onOpenBatchRename,
   onOpenBatchFindReplace,
+  onOpenBatchImageModal,
+  onOpenBatchPdf,
+  onOpenBatchAudioTags,
+  onOpenPhotoGallery,
+  onOpenPrivacySanitizer,
+  onOpenShortcutsModal,
+  shortcuts: customShortcuts,
   onOpenPdfDossier,
   onOpenOcr,
   onOpenWhiteboard,
@@ -123,6 +155,10 @@ export function CommandPaletteModal({
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const shortcuts = useMemo(
+    () => customShortcuts ?? getDefaultShortcutMap(),
+    [customShortcuts]
+  );
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -132,7 +168,128 @@ export function CommandPaletteModal({
     const q = query.trim().toLowerCase();
     const list: CommandItem[] = [];
 
+    // Dedicated Batch Operations section aggregating batch renaming, batch find/replace, and bulk image processing
+    const batchOperations: CommandItem[] = [];
+
+    if (onOpenBatchRename) {
+      batchOperations.push({
+        id: 'batch-rename',
+        group: 'Operações em Lote',
+        label: 'Renomear em Lote (Batch Rename)',
+        subtitle:
+          'Renomear múltiplos arquivos com prefixo, sufixo, numeração sequencial ou busca/substituição',
+        shortcut: shortcuts.batchRename,
+        icon: <Edit3 className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+        onRun: onOpenBatchRename,
+      });
+    }
+
+    if (onOpenBatchFindReplace) {
+      batchOperations.push({
+        id: 'batch-find-replace',
+        group: 'Operações em Lote',
+        label: 'Busca e Substituição em Lote (Batch Find & Replace / Regex)',
+        subtitle:
+          'Pesquisar e substituir padrões de texto ou Regex simultaneamente em vários arquivos',
+        shortcut: shortcuts.batchFindReplace,
+        icon: <Replace className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+        onRun: onOpenBatchFindReplace,
+      });
+    }
+
+    if (onOpenBatchImageModal) {
+      batchOperations.push({
+        id: 'batch-image-process',
+        group: 'Operações em Lote',
+        label: 'Processamento de Imagens em Lote (Bulk Image Processing)',
+        subtitle:
+          'Converter formatos (WebP, PNG, JPEG), redimensionar e comprimir imagens em massa',
+        shortcut: shortcuts.batchImageProcess,
+        icon: (
+          <ImageIcon className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+        ),
+        onRun: onOpenBatchImageModal,
+      });
+    }
+
+    if (onOpenBatchPdf) {
+      batchOperations.push({
+        id: 'batch-pdf-ops',
+        group: 'Operações em Lote',
+        label: 'PDF em Lote (Unir, Dividir, Girar, Marca d’Água, Otimizar)',
+        subtitle:
+          'Manipular múltiplos arquivos PDF diretamente no navegador sem enviar nada',
+        icon: <FileStack className="w-4 h-4 text-rose-600 dark:text-rose-400" />,
+        onRun: onOpenBatchPdf,
+      });
+    }
+
+    if (onOpenBatchAudioTags) {
+      batchOperations.push({
+        id: 'batch-audio-tags',
+        group: 'Operações em Lote',
+        label: 'Editor de Tags MP3 / ID3 em Lote',
+        subtitle:
+          'Aplicar Artista, Álbum, Ano, Capa e numeração automática de faixas (1/N)',
+        icon: <Music2 className="w-4 h-4 text-violet-600 dark:text-violet-400" />,
+        onRun: onOpenBatchAudioTags,
+      });
+    }
+
+    if (onOpenPrivacySanitizer) {
+      batchOperations.push({
+        id: 'batch-privacy-sanitizer',
+        group: 'Operações em Lote',
+        label: 'Sanitizador de Privacidade e Metadados (EXIF, GPS, PDF, DOCX)',
+        subtitle:
+          'Inspecionar e limpar dados ocultos de câmera, GPS e autor em um ou vários arquivos',
+        icon: <Shield className="w-4 h-4 text-teal-600 dark:text-teal-400" />,
+        onRun: onOpenPrivacySanitizer,
+      });
+    }
+
+    if (canMutate && onOpenFolderOrganizer) {
+      batchOperations.push({
+        id: 'batch-organize-folder',
+        group: 'Operações em Lote',
+        label: 'Organizar Arquivos em Lote e Pastas Vigiadas (Auto-Regras)',
+        subtitle:
+          'Criar pastas por tipo/regras e ativar auto-organização em tempo real',
+        icon: (
+          <FolderTree className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+        ),
+        onRun: onOpenFolderOrganizer,
+      });
+    }
+
+    for (const bItem of batchOperations) {
+      if (
+        !q ||
+        bItem.label.toLowerCase().includes(q) ||
+        bItem.subtitle?.toLowerCase().includes(q) ||
+        bItem.shortcut?.toLowerCase().includes(q) ||
+        'operações em lote batch'.includes(q)
+      ) {
+        list.push(bItem);
+      }
+    }
+
     const actions: CommandItem[] = [
+      ...(onOpenShortcutsModal
+        ? [
+            {
+              id: 'act-shortcuts-modal',
+              group: 'Ações rápidas' as const,
+              label: 'Atalhos do Aplicativo (App Shortcuts — Personalizar Teclas)',
+              subtitle: `Consultar e editar atalhos (${shortcuts.commandPalette}, ${shortcuts.searchFiles}, ${shortcuts.renameEntry}, ${shortcuts.altCChord})`,
+              shortcut: shortcuts.openShortcutsModal,
+              icon: (
+                <Keyboard className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              ),
+              onRun: onOpenShortcutsModal,
+            },
+          ]
+        : []),
       {
         id: 'act-connect',
         group: 'Ações rápidas',
@@ -144,11 +301,23 @@ export function CommandPaletteModal({
       {
         id: 'act-analyzer',
         group: 'Ações rápidas',
-        label: 'Analisar armazenamento e duplicados (SHA-256)',
-        subtitle: 'Encontrar arquivos idênticos e maiores itens no HD',
+        label: 'Analisar armazenamento, Saúde do HD e duplicados (SHA-256)',
+        subtitle: 'Limpar arquivos 0 bytes, temporários (~$, .tmp), pastas vazias e duplicados',
         icon: <HardDrive className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
         onRun: onOpenStorageAnalyzer,
       },
+      ...(onOpenPhotoGallery
+        ? [
+            {
+              id: 'act-photo-gallery',
+              group: 'Ações rápidas' as const,
+              label: 'Galeria de Fotos Profissional (Lightbox, EXIF/GPS e Antes/Depois)',
+              subtitle: 'Triagem por estrelas, slideshow, comparação lado a lado e limpeza EXIF',
+              icon: <Camera className="w-4 h-4 text-sky-600 dark:text-sky-400" />,
+              onRun: onOpenPhotoGallery,
+            },
+          ]
+        : []),
       {
         id: 'act-theme',
         group: 'Ações rápidas',
@@ -200,7 +369,8 @@ export function CommandPaletteModal({
         id: 'act-details',
         group: 'Ações rápidas',
         label: 'Alternar painel de detalhes e prévia rápida',
-        subtitle: 'Atalho: Espaço',
+        subtitle: `Atalho: ${shortcuts.quickLookSpace}`,
+        shortcut: shortcuts.quickLookSpace,
         icon: <PanelRight className="w-4 h-4 text-slate-500" />,
         onRun: onToggleDetails,
       },
@@ -212,7 +382,8 @@ export function CommandPaletteModal({
               label: focusMode
                 ? 'Sair do Modo Foco (restaurar painéis)'
                 : 'Ativar Modo Foco (ocultar barra lateral e detalhes)',
-              subtitle: 'Atalho: Ctrl+Shift+F',
+              subtitle: `Atalho: ${shortcuts.focusMode}`,
+              shortcut: shortcuts.focusMode,
               icon: focusMode ? (
                 <Minimize2 className="w-4 h-4 text-blue-600 dark:text-blue-400" />
               ) : (
@@ -223,17 +394,6 @@ export function CommandPaletteModal({
           ]
         : []),
     ];
-
-    if (onOpenBatchFindReplace) {
-      actions.push({
-        id: 'act-batch-find-replace',
-        group: 'Ações rápidas',
-        label: 'Busca e substituição em lote (Regex multi-arquivos)',
-        subtitle: 'Pesquisar e substituir padrões em vários arquivos de texto e código',
-        icon: <Replace className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
-        onRun: onOpenBatchFindReplace,
-      });
-    }
 
     if (onOpenPdfDossier) {
       actions.push({
@@ -469,13 +629,23 @@ export function CommandPaletteModal({
     onCreateFile,
     onCreateFolder,
     onNavigatePath,
+    onOpenBatchAudioTags,
     onOpenBatchFindReplace,
+    onOpenBatchImageModal,
+    onOpenBatchPdf,
+    onOpenBatchRename,
+    onOpenCalendarTimeline,
+    onOpenDiskTreemap,
     onOpenEntry,
     onOpenFolderOrganizer,
     onOpenFolderSync,
     onOpenIntegrityChecker,
     onOpenOcr,
     onOpenPdfDossier,
+    onOpenPhotoGallery,
+    onOpenPrivacySanitizer,
+    onOpenShortcutsModal,
+    onOpenSpatialBoard,
     onOpenStorageAnalyzer,
     onOpenWhiteboard,
     onSelectTheme,
@@ -488,6 +658,7 @@ export function CommandPaletteModal({
     focusMode,
     pinnedFolders,
     query,
+    shortcuts,
     theme,
     uiProfile,
     viewMode,
@@ -539,9 +710,23 @@ export function CommandPaletteModal({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Ir para arquivo, pasta, espaço de trabalho ou comando..."
+            placeholder="Ir para arquivo, pasta, operação em lote ou comando..."
             className="flex-1 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
           />
+          {onOpenShortcutsModal && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenShortcutsModal();
+              }}
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+              title="Personalizar atalhos do aplicativo"
+            >
+              <Keyboard className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+              <span>Atalhos</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}
@@ -567,7 +752,7 @@ export function CommandPaletteModal({
               return (
                 <div key={item.id}>
                   {showGroupHeader && (
-                    <div className="px-3 pt-2.5 pb-1 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                    <div className="px-3 pt-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                       {item.group}
                     </div>
                   )}
@@ -595,6 +780,11 @@ export function CommandPaletteModal({
                         </div>
                       )}
                     </div>
+                    {item.shortcut && (
+                      <kbd className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-[10px] font-mono font-semibold text-slate-600 dark:text-slate-300 shrink-0 tabular-nums">
+                        {item.shortcut}
+                      </kbd>
+                    )}
                   </button>
                 </div>
               );
@@ -605,7 +795,7 @@ export function CommandPaletteModal({
         {/* Footer keyboard hints */}
         <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
           <span>↑↓ navegar · Enter executar · Esc fechar</span>
-          <span className="font-mono">Ctrl+K</span>
+          <span className="font-mono">{shortcuts.commandPalette}</span>
         </div>
       </div>
     </div>

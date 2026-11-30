@@ -13,6 +13,13 @@ import {
   filterDocxMammothWarnings,
   guessMimeType,
 } from '../src/utils/fileHelpers';
+import {
+  detectShortcutConflict,
+  formatKeyboardEventToCombo,
+  getDefaultShortcutMap,
+  matchesShortcutCombo,
+  normalizeComboString,
+} from '../src/utils/appShortcuts';
 
 function asciiBytes(str: string): Uint8Array {
   const out = new Uint8Array(str.length);
@@ -140,5 +147,136 @@ describe('fileHelpers & structuredTree', () => {
     ]);
     assert.deepEqual(filtered, ['Image could not be decoded']);
   });
+
+  it('normalizes, formats, matches, and detects conflicts for customizable app shortcuts', () => {
+    const defaults = getDefaultShortcutMap();
+    assert.equal(defaults.commandPalette, 'Ctrl+K');
+    assert.equal(defaults.searchFiles, 'Ctrl+F');
+    assert.equal(defaults.renameEntry, 'F2');
+    assert.equal(defaults.altCChord, 'Alt+C');
+    assert.equal(defaults.batchRename, 'Ctrl+Shift+R');
+    assert.equal(defaults.batchFindReplace, 'Ctrl+Shift+H');
+    assert.equal(defaults.batchImageProcess, 'Ctrl+Shift+I');
+
+    assert.equal(normalizeComboString('shift+ctrl+r'), 'Ctrl+Shift+R');
+    assert.equal(
+      formatKeyboardEventToCombo({
+        key: 'k',
+        code: 'KeyK',
+        ctrlKey: true,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+      }),
+      'Ctrl+K'
+    );
+    assert.equal(
+      matchesShortcutCombo(
+        {
+          key: 'R',
+          code: 'KeyR',
+          ctrlKey: true,
+          metaKey: false,
+          altKey: false,
+          shiftKey: true,
+        },
+        defaults.batchRename
+      ),
+      true
+    );
+
+    const conflict = detectShortcutConflict(
+      defaults,
+      'batchRename',
+      'Ctrl+K'
+    );
+    assert.equal(conflict?.id, 'commandPalette');
+  });
 });
+
+describe('smartSearchParser, exifTools & textDiff', () => {
+  it('parses natural-language and structured operators and matches entries accurately', async () => {
+    const { matchesSmartSearchEntry, parseSmartSearchQuery } = await import(
+      '../src/utils/smartSearchParser'
+    );
+    const parsed = parseSmartSearchQuery(
+      'relatorio ext:pdf maior:5mb hoje tag:trabalho -rascunho'
+    );
+    assert.equal(parsed.hasOperators, true);
+    assert.deepEqual(parsed.extensions, ['pdf']);
+    assert.equal(parsed.minBytes, 5 * 1024 * 1024);
+    assert.equal(parsed.datePreset, 'today');
+    assert.deepEqual(parsed.tagTerms, ['trabalho']);
+    assert.deepEqual(parsed.excludeTerms, ['rascunho']);
+    assert.deepEqual(parsed.includeTerms, ['relatorio']);
+
+    const now = Date.now();
+    const matchingEntry = {
+      name: 'Relatorio_Final.pdf',
+      path: 'Docs/Relatorio_Final.pdf',
+      parentPath: 'Docs',
+      kind: 'file' as const,
+      size: 8 * 1024 * 1024,
+      lastModified: now - 1000,
+      extension: 'pdf',
+      category: 'pdf' as const,
+      editorKind: 'pdf' as const,
+      mimeType: 'application/pdf',
+    };
+    const excludedEntry = {
+      ...matchingEntry,
+      name: 'Relatorio_Rascunho.pdf',
+      path: 'Docs/Relatorio_Rascunho.pdf',
+    };
+    const tags = [{ id: 't1', name: 'Trabalho', color: '#2563eb' }];
+
+    assert.equal(
+      matchesSmartSearchEntry(matchingEntry, parsed, {
+        entryTagIds: ['t1'],
+        allTags: tags,
+        now,
+      }),
+      true
+    );
+    assert.equal(
+      matchesSmartSearchEntry(excludedEntry, parsed, {
+        entryTagIds: ['t1'],
+        allTags: tags,
+        now,
+      }),
+      false
+    );
+  });
+
+  it('strips APP1 EXIF and COM segments losslessly from JPEG while preserving SOI and SOS image bytes', async () => {
+    const { stripJpegMetadataLossless } = await import('../src/utils/exifTools');
+    // Minimal JPEG: SOI (FF D8) + APP1 EXIF (FF E1, len 8) + COM (FF FE, len 6) + SOS (FF DA) + payload + EOI (FF D9)
+    const sample = new Uint8Array([
+      0xff, 0xd8,
+      0xff, 0xe1, 0x00, 0x08, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00,
+      0xff, 0xfe, 0x00, 0x06, 0x48, 0x69, 0x21, 0x21,
+      0xff, 0xda, 0x00, 0x04, 0x11, 0x22, 0xff, 0xd9,
+    ]);
+    const { cleaned, removedSegments } = stripJpegMetadataLossless(sample);
+    assert.equal(removedSegments, 2);
+    assert.deepEqual(
+      Array.from(cleaned),
+      [0xff, 0xd8, 0xff, 0xda, 0x00, 0x04, 0x11, 0x22, 0xff, 0xd9]
+    );
+  });
+
+  it('computes side-by-side line diff with added, removed, changed, and unchanged rows', async () => {
+    const { computeSideBySideDiff } = await import('../src/utils/textDiff');
+    const diff = computeSideBySideDiff(
+      'linha 1\nlinha antiga\nlinha 3',
+      'linha 1\nlinha nova\nlinha 3\nlinha extra'
+    );
+    assert.equal(diff.unchangedCount, 2);
+    assert.equal(diff.removedCount, 1);
+    assert.equal(diff.addedCount, 2);
+    assert.equal(diff.rows.some((r) => r.kind === 'changed'), true);
+    assert.equal(diff.rows.some((r) => r.kind === 'added'), true);
+  });
+});
+
 

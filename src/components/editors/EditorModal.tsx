@@ -65,6 +65,7 @@ import {
 } from '../../utils/fileHelpers';
 import { isLrcExtension } from '../../utils/lrc';
 import { isSubtitleExtension } from '../../utils/subtitles';
+import { computeSideBySideDiff } from '../../utils/textDiff';
 import { FileTypeIcon } from '../FileTypeIcon';
 import {
   KeepNotesSidePanel,
@@ -275,6 +276,7 @@ export function EditorModal({
     currentText: string | null;
     currentSize: number;
   } | null>(null);
+  const [diffOnlyChanges, setDiffOnlyChanges] = useState(false);
   const [contentCtxMenu, setContentCtxMenu] = useState<{
     x: number;
     y: number;
@@ -717,6 +719,8 @@ export function EditorModal({
       ext === 'txt' ||
       ext === 'json' ||
       ext === 'html';
+    const isDocxLike = ext === 'docx';
+    setDiffOnlyChanges(false);
     try {
       const currentAb = await readEntryAsArrayBuffer(entry);
       if (isTextLike) {
@@ -725,6 +729,18 @@ export function EditorModal({
           snap,
           oldText: decoder.decode(snap.data),
           currentText: decoder.decode(currentAb),
+          currentSize: currentAb.byteLength,
+        });
+      } else if (isDocxLike) {
+        const mammoth = await import('mammoth');
+        const [oldRes, curRes] = await Promise.all([
+          mammoth.extractRawText({ arrayBuffer: snap.data }),
+          mammoth.extractRawText({ arrayBuffer: currentAb }),
+        ]);
+        setComparingSnap({
+          snap,
+          oldText: oldRes.value || '',
+          currentText: curRes.value || '',
           currentSize: currentAb.byteLength,
         });
       } else {
@@ -1708,6 +1724,13 @@ export function EditorModal({
                   canExtractToDisk={permissionMode === 'granted'}
                   onError={setEditorError}
                   onExtractFiles={onExtractZipFiles}
+                  onSaveArchiveBlob={
+                    permissionMode === 'granted'
+                      ? async (blob) => {
+                          await commitWriteToDisk(blob, false);
+                        }
+                      : undefined
+                  }
                 />
               ) : entry.editorKind === 'epub' ? (
                 <EpubViewer
@@ -2049,82 +2072,173 @@ export function EditorModal({
         </div>
       )}
       {/* Snapshot Comparison Modal */}
-      {comparingSnap && (
-        <div
-          className="fixed inset-0 z-60 flex items-center justify-center bg-slate-950/60 p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Comparar versão anterior com atual"
-        >
-          <div className="w-full max-w-4xl max-h-[85vh] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden">
-            <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Comparação de versão — {entry.name}
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  Snapshot de {formatDate(comparingSnap.snap.savedAt)} ({formatBytes(comparingSnap.snap.size)}) vs. Atual no HD ({formatBytes(comparingSnap.currentSize)})
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const targetSnap = comparingSnap.snap;
-                    setComparingSnap(null);
-                    void handleRestoreSnapshot(targetSnap);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Restaurar esta versão</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setComparingSnap(null)}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                  aria-label="Fechar comparação"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
+      {comparingSnap && (() => {
+        const diffData =
+          comparingSnap.oldText !== null && comparingSnap.currentText !== null
+            ? computeSideBySideDiff(
+                comparingSnap.oldText,
+                comparingSnap.currentText
+              )
+            : null;
+        const visibleRows = diffData
+          ? diffOnlyChanges
+            ? diffData.rows.filter((r) => r.kind !== 'same')
+            : diffData.rows
+          : [];
 
-            {comparingSnap.oldText !== null && comparingSnap.currentText !== null ? (
-              <div className="flex-1 grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200 dark:divide-slate-800 min-h-0 overflow-hidden">
-                <div className="flex flex-col min-h-0">
-                  <div className="px-4 py-2 text-xs font-medium bg-amber-50/70 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-b border-slate-200 dark:border-slate-800">
-                    Versão salva ({formatDate(comparingSnap.snap.savedAt)})
+        return (
+          <div
+            className="fixed inset-0 z-60 flex items-center justify-center bg-slate-950/60 p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Comparar versão anterior com atual"
+          >
+            <div className="w-full max-w-5xl max-h-[86vh] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    Comparação visual de versão — {entry.name}
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-2 mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    <span>
+                      Snapshot de {formatDate(comparingSnap.snap.savedAt)} (
+                      {formatBytes(comparingSnap.snap.size)}) vs. Atual no HD (
+                      {formatBytes(comparingSnap.currentSize)})
+                    </span>
+                    {diffData && (
+                      <>
+                        <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                          +{diffData.addedCount}
+                        </span>
+                        <span className="font-mono font-semibold text-red-600 dark:text-red-400">
+                          -{diffData.removedCount}
+                        </span>
+                      </>
+                    )}
                   </div>
-                  <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words leading-relaxed">
-                    {comparingSnap.oldText}
-                  </pre>
                 </div>
-                <div className="flex flex-col min-h-0">
-                  <div className="px-4 py-2 text-xs font-medium bg-blue-50/70 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 border-b border-slate-200 dark:border-slate-800">
-                    Versão atual no HD
-                  </div>
-                  <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words leading-relaxed">
-                    {comparingSnap.currentText}
-                  </pre>
+                <div className="flex items-center gap-2 shrink-0">
+                  {diffData && (
+                    <button
+                      type="button"
+                      onClick={() => setDiffOnlyChanges((v) => !v)}
+                      className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                        diffOnlyChanges
+                          ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      Somente diferenças
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetSnap = comparingSnap.snap;
+                      setComparingSnap(null);
+                      void handleRestoreSnapshot(targetSnap);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Restaurar esta versão</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setComparingSnap(null)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    aria-label="Fechar comparação"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
               </div>
-            ) : (
-              <div className="p-8 text-center space-y-2">
-                <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                  Arquivo binário ({entry.extension.toUpperCase()})
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  Diferença de tamanho:{' '}
-                  {comparingSnap.currentSize - comparingSnap.snap.size >= 0 ? '+' : ''}
-                  {formatBytes(Math.abs(comparingSnap.currentSize - comparingSnap.snap.size))}.
-                  Você pode restaurar diretamente ou baixar a cópia do snapshot.
-                </p>
-              </div>
-            )}
+
+              {diffData ? (
+                <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+                  <div className="grid grid-cols-2 border-b border-slate-200 dark:border-slate-800 text-xs font-medium shrink-0">
+                    <div className="px-4 py-2 bg-amber-50/70 dark:bg-amber-950/35 text-amber-800 dark:text-amber-300 border-r border-slate-200 dark:border-slate-800">
+                      Versão salva ({formatDate(comparingSnap.snap.savedAt)})
+                    </div>
+                    <div className="px-4 py-2 bg-blue-50/70 dark:bg-blue-950/35 text-blue-800 dark:text-blue-300">
+                      Versão atual no HD
+                    </div>
+                  </div>
+                  <div className="flex-1 overflow-auto font-mono text-xs divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {visibleRows.length === 0 ? (
+                      <div className="p-8 text-center text-slate-500 dark:text-slate-400 font-sans">
+                        Nenhuma diferença textual encontrada entre o snapshot e o arquivo atual.
+                      </div>
+                    ) : (
+                      visibleRows.map((row, idx) => {
+                        const leftBg =
+                          row.kind === 'removed'
+                            ? 'bg-red-50/90 dark:bg-red-950/35 text-red-900 dark:text-red-200'
+                            : row.kind === 'changed'
+                              ? 'bg-amber-50/80 dark:bg-amber-950/30 text-amber-950 dark:text-amber-200'
+                              : 'text-slate-700 dark:text-slate-300';
+                        const rightBg =
+                          row.kind === 'added'
+                            ? 'bg-emerald-50/90 dark:bg-emerald-950/35 text-emerald-900 dark:text-emerald-200'
+                            : row.kind === 'changed'
+                              ? 'bg-blue-50/70 dark:bg-blue-950/30 text-blue-950 dark:text-blue-200'
+                              : 'text-slate-800 dark:text-slate-200';
+                        return (
+                          <div
+                            key={`${idx}-${row.leftLineNo ?? 'x'}-${row.rightLineNo ?? 'y'}`}
+                            className="grid grid-cols-2 divide-x divide-slate-200 dark:divide-slate-800"
+                          >
+                            <div className={`flex items-start gap-2 px-3 py-1 whitespace-pre-wrap break-words ${leftBg}`}>
+                              <span className="w-8 shrink-0 text-right text-[10px] text-slate-400 dark:text-slate-500 select-none tabular-nums">
+                                {row.leftLineNo ?? ''}
+                              </span>
+                              <span className="w-3 shrink-0 select-none font-bold opacity-70">
+                                {row.kind === 'removed'
+                                  ? '−'
+                                  : row.kind === 'changed'
+                                    ? '~'
+                                    : ''}
+                              </span>
+                              <span className="flex-1 min-w-0">{row.leftText || ' '}</span>
+                            </div>
+                            <div className={`flex items-start gap-2 px-3 py-1 whitespace-pre-wrap break-words ${rightBg}`}>
+                              <span className="w-8 shrink-0 text-right text-[10px] text-slate-400 dark:text-slate-500 select-none tabular-nums">
+                                {row.rightLineNo ?? ''}
+                              </span>
+                              <span className="w-3 shrink-0 select-none font-bold opacity-70">
+                                {row.kind === 'added'
+                                  ? '+'
+                                  : row.kind === 'changed'
+                                    ? '~'
+                                    : ''}
+                              </span>
+                              <span className="flex-1 min-w-0">{row.rightText || ' '}</span>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="p-8 text-center space-y-2">
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                    Arquivo binário ({entry.extension.toUpperCase()})
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    Diferença de tamanho:{' '}
+                    {comparingSnap.currentSize - comparingSnap.snap.size >= 0 ? '+' : ''}
+                    {formatBytes(
+                      Math.abs(comparingSnap.currentSize - comparingSnap.snap.size)
+                    )}
+                    . Você pode restaurar diretamente ou baixar a cópia do snapshot.
+                  </p>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
       {/* Right-click Context Menu inside any opened file */}
       {contentCtxMenu && (
         <div

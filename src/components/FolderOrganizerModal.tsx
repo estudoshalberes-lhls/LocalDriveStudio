@@ -14,6 +14,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Radio,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -32,6 +33,11 @@ import {
   loadFolderRoutines,
   saveFolderRoutines,
 } from '../services/storage';
+import {
+  loadWatchedFolderRules,
+  saveWatchedFolderRules,
+  type WatchedFolderRule,
+} from '../services/watchedFolders';
 import type {
   CustomOrganizeRule,
   ExtensionFolderFormat,
@@ -62,6 +68,7 @@ interface FolderOrganizerModalProps {
     groups: OrganizeFolderPlanGroup[],
     options: OrganizeExecutionOptions
   ) => Promise<void>;
+  onWatchedRulesChanged?: (rules: WatchedFolderRule[]) => void;
 }
 
 export function FolderOrganizerModal({
@@ -73,6 +80,7 @@ export function FolderOrganizerModal({
   selectedEntries = [],
   onClose,
   onOrganize,
+  onWatchedRulesChanged,
 }: FolderOrganizerModalProps) {
   const selectedDirectFiles = useMemo(
     () => selectedEntries.filter((e) => e.kind === 'file'),
@@ -98,6 +106,35 @@ export function FolderOrganizerModal({
   );
   const [newRuleExts, setNewRuleExts] = useState('');
   const [newRuleFolder, setNewRuleFolder] = useState('');
+  const [watchedRules, setWatchedRules] = useState<WatchedFolderRule[]>(() =>
+    workspaceKey ? loadWatchedFolderRules(workspaceKey) : []
+  );
+
+  const persistWatchedRules = (next: WatchedFolderRule[]) => {
+    setWatchedRules(next);
+    if (workspaceKey) {
+      saveWatchedFolderRules(workspaceKey, next);
+    }
+    onWatchedRulesChanged?.(next);
+  };
+
+  const handleCreateWatchedRule = () => {
+    const cleanPath = sanitizeFolderSubpath(currentFolderPath);
+    const rule: WatchedFolderRule = {
+      id: `watch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: `Vigia: ${currentFolderLabel} (${MODE_LABELS[mode] ?? mode})`,
+      folderPath: cleanPath,
+      enabled: true,
+      mode,
+      extensionFormat,
+      baseSubfolder: sanitizeFolderSubpath(baseSubfolder),
+      operation,
+      conflictMode,
+      customRules: [...customRules],
+      createdAt: Date.now(),
+    };
+    persistWatchedRules([rule, ...watchedRules]);
+  };
 
   const [customFolderNames, setCustomFolderNames] = useState<
     Record<string, string>
@@ -1022,6 +1059,91 @@ export function FolderOrganizerModal({
                       </div>
                     );
                   })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Watched Folder Auto-Rules (Pasta Vigiada) */}
+          {workspaceKey && (
+            <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5">
+                    <Radio className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>Pasta Vigiada (Auto-Regras em Tempo Real)</span>
+                  </span>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Sempre que novos arquivos entrarem em "{currentFolderLabel}",
+                    o monitor aplica esta regra automaticamente.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={running}
+                  onClick={handleCreateWatchedRule}
+                  className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium rounded-md bg-emerald-600 hover:bg-emerald-700 text-white whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Ativar vigia nesta pasta</span>
+                </button>
+              </div>
+
+              {watchedRules.length > 0 && (
+                <div className="space-y-1.5 max-h-32 overflow-y-auto">
+                  {watchedRules.map((rule) => (
+                    <div
+                      key={rule.id}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {rule.name}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                          Pasta: /{rule.folderPath || 'Raiz'} ·{' '}
+                          {MODE_LABELS[rule.mode] ?? rule.mode}
+                          {rule.baseSubfolder ? ` · /${rule.baseSubfolder}` : ''}
+                          {rule.lastRunAt
+                            ? ` · Última ação: ${formatDate(rule.lastRunAt)}`
+                            : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            persistWatchedRules(
+                              watchedRules.map((r) =>
+                                r.id === rule.id
+                                  ? { ...r, enabled: !r.enabled }
+                                  : r
+                              )
+                            )
+                          }
+                          className={`h-6 px-2 text-[11px] font-medium rounded border transition-colors ${
+                            rule.enabled
+                              ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {rule.enabled ? 'Ativa' : 'Pausada'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            persistWatchedRules(
+                              watchedRules.filter((r) => r.id !== rule.id)
+                            )
+                          }
+                          className="p-1 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                          title="Remover regra de vigia"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>

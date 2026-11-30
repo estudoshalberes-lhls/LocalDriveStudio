@@ -1,20 +1,25 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import {
   Bookmark,
+  Camera,
   ChevronDown,
   ChevronRight,
   Clock,
+  Edit3,
   FileCode2,
   FileSpreadsheet,
+  FileStack,
   FileText,
   Folder,
   FolderOpen,
   FolderPlus,
   HardDrive,
   Image as ImageIcon,
+  Keyboard,
   Layers,
   LayoutDashboard,
   Lock,
+  Music2,
   PanelLeftClose,
   PanelLeftOpen,
   PieChart as PieChartIcon,
@@ -22,6 +27,8 @@ import {
   PinOff,
   Plus,
   RefreshCw,
+  Replace,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   Star,
@@ -44,6 +51,7 @@ import type {
   WorkspaceRecord,
 } from '../types/files';
 import { StorageUsageChart } from './StorageUsageChart';
+import type { ShortcutMap } from '../utils/appShortcuts';
 
 interface SidebarProps {
   rootName: string | null;
@@ -104,6 +112,15 @@ interface SidebarProps {
     targetDirPath: string,
     operation: 'move' | 'copy'
   ) => void;
+  shortcuts?: ShortcutMap;
+  onOpenBatchRename?: () => void;
+  onOpenBatchFindReplace?: () => void;
+  onOpenBatchImageModal?: () => void;
+  onOpenBatchPdf?: () => void;
+  onOpenBatchAudioTags?: () => void;
+  onOpenPhotoGallery?: () => void;
+  onOpenPrivacySanitizer?: () => void;
+  onOpenShortcutsModal?: () => void;
 }
 
 interface HdFolderTreeNode {
@@ -217,6 +234,15 @@ export const Sidebar = memo(function Sidebar({
   uiProfile = 'studio',
   canMutate = false,
   onDropEntriesOnFolder,
+  shortcuts,
+  onOpenBatchRename,
+  onOpenBatchFindReplace,
+  onOpenBatchImageModal,
+  onOpenBatchPdf,
+  onOpenBatchAudioTags,
+  onOpenPhotoGallery,
+  onOpenPrivacySanitizer,
+  onOpenShortcutsModal,
 }: SidebarProps) {
   const [openQuickAccess, setOpenQuickAccess] = useState(true);
   const [openWorkspaces, setOpenWorkspaces] = useState(false);
@@ -225,6 +251,7 @@ export const Sidebar = memo(function Sidebar({
     () => new Set()
   );
   const [openFilters, setOpenFilters] = useState(true);
+  const [openBatchOps, setOpenBatchOps] = useState(true);
   const [openTags, setOpenTags] = useState(true);
   const [openSmartFolders, setOpenSmartFolders] = useState(false);
   const [openPinned, setOpenPinned] = useState(false);
@@ -1152,6 +1179,231 @@ export const Sidebar = memo(function Sidebar({
             </div>
           )}
         </div>
+
+        {/* Batch Operations Section (collapsible) */}
+        {(onOpenBatchRename ||
+          onOpenBatchFindReplace ||
+          onOpenBatchImageModal ||
+          onOpenShortcutsModal) && (
+          <div>
+            <div className="px-2.5 pb-1.5 flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
+              <button
+                type="button"
+                onClick={() => setOpenBatchOps((o) => !o)}
+                className="flex items-center gap-1.5 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+              >
+                <Zap className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>Operações em Lote</span>
+                {openBatchOps ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                )}
+              </button>
+              {onOpenShortcutsModal && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenShortcutsModal();
+                    onCloseMobile();
+                  }}
+                  title="Personalizar atalhos de teclado"
+                  className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
+                >
+                  <Keyboard className="w-3 h-3" />
+                  <span>Atalhos</span>
+                </button>
+              )}
+            </div>
+
+            {openBatchOps && (
+              <div className="space-y-0.5">
+                {onOpenBatchRename && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenBatchRename();
+                      onCloseMobile();
+                    }}
+                    disabled={!rootName}
+                    title={
+                      rootName
+                        ? `Renomear múltiplos arquivos (${shortcuts?.batchRename || 'Ctrl+Shift+R'})`
+                        : 'Conecte uma pasta primeiro para usar Renomear em Lote'
+                    }
+                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 disabled:opacity-45 disabled:pointer-events-none transition-colors"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Edit3 className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                      <span className="truncate">Renomear em Lote</span>
+                    </span>
+                    <kbd className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                      {shortcuts?.batchRename || 'Ctrl+Shift+R'}
+                    </kbd>
+                  </button>
+                )}
+
+                {onOpenBatchFindReplace && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenBatchFindReplace();
+                      onCloseMobile();
+                    }}
+                    disabled={!rootName}
+                    title={
+                      rootName
+                        ? `Buscar e substituir texto/Regex em múltiplos arquivos (${shortcuts?.batchFindReplace || 'Ctrl+Shift+H'})`
+                        : 'Conecte uma pasta primeiro para usar Busca e Substituição em Lote'
+                    }
+                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 disabled:opacity-45 disabled:pointer-events-none transition-colors"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Replace className="w-3.5 h-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                      <span className="truncate">Busca e Substituição</span>
+                    </span>
+                    <kbd className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                      {shortcuts?.batchFindReplace || 'Ctrl+Shift+H'}
+                    </kbd>
+                  </button>
+                )}
+
+                {onOpenBatchImageModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenBatchImageModal();
+                      onCloseMobile();
+                    }}
+                    disabled={!rootName}
+                    title={
+                      rootName
+                        ? `Converter e redimensionar imagens em lote (${shortcuts?.batchImageProcess || 'Ctrl+Shift+I'})`
+                        : 'Conecte uma pasta primeiro para usar Processamento de Imagens em Lote'
+                    }
+                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 disabled:opacity-45 disabled:pointer-events-none transition-colors"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <ImageIcon className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      <span className="truncate">Imagens em Lote</span>
+                    </span>
+                    <kbd className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                      {shortcuts?.batchImageProcess || 'Ctrl+Shift+I'}
+                    </kbd>
+                  </button>
+                )}
+
+                {onOpenBatchPdf && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenBatchPdf();
+                      onCloseMobile();
+                    }}
+                    disabled={!rootName}
+                    title={
+                      rootName
+                        ? 'Unir, dividir, girar e aplicar marca d’água em PDFs em lote'
+                        : 'Conecte uma pasta primeiro para usar PDF em Lote'
+                    }
+                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 disabled:opacity-45 disabled:pointer-events-none transition-colors"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <FileStack className="w-3.5 h-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                      <span className="truncate">PDF em Lote</span>
+                    </span>
+                  </button>
+                )}
+
+                {onOpenBatchAudioTags && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenBatchAudioTags();
+                      onCloseMobile();
+                    }}
+                    disabled={!rootName}
+                    title={
+                      rootName
+                        ? 'Editar artista, álbum, capa e numeração de faixas MP3 em massa'
+                        : 'Conecte uma pasta primeiro para editar tags MP3'
+                    }
+                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 disabled:opacity-45 disabled:pointer-events-none transition-colors"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Music2 className="w-3.5 h-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
+                      <span className="truncate">Tags MP3 em Lote</span>
+                    </span>
+                  </button>
+                )}
+
+                {onOpenPhotoGallery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenPhotoGallery();
+                      onCloseMobile();
+                    }}
+                    disabled={!rootName}
+                    title={
+                      rootName
+                        ? 'Abrir Galeria de Fotos Profissional (Lightbox, EXIF/GPS e Antes/Depois)'
+                        : 'Conecte uma pasta com fotos primeiro'
+                    }
+                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 disabled:opacity-45 disabled:pointer-events-none transition-colors"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Camera className="w-3.5 h-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                      <span className="truncate">Galeria de Fotos</span>
+                    </span>
+                  </button>
+                )}
+
+                {onOpenPrivacySanitizer && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenPrivacySanitizer();
+                      onCloseMobile();
+                    }}
+                    disabled={!rootName}
+                    title={
+                      rootName
+                        ? 'Inspecionar e limpar metadados EXIF/GPS/autor de fotos, PDFs e DOCX'
+                        : 'Conecte uma pasta primeiro para sanitizar arquivos'
+                    }
+                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 disabled:opacity-45 disabled:pointer-events-none transition-colors"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Shield className="w-3.5 h-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+                      <span className="truncate">Sanitizar Privacidade</span>
+                    </span>
+                  </button>
+                )}
+
+                {onOpenShortcutsModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenShortcutsModal();
+                      onCloseMobile();
+                    }}
+                    title={`Abrir painel de Atalhos do Aplicativo (${shortcuts?.openShortcutsModal || 'Ctrl+/'})`}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 transition-colors"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Keyboard className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span className="truncate">Atalhos do Aplicativo</span>
+                    </span>
+                    <kbd className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                      {shortcuts?.openShortcutsModal || 'Ctrl+/'}
+                    </kbd>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Custom Tags filter (collapsible) */}
         {rootName && tags.length > 0 && (
