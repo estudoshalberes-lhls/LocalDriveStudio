@@ -403,7 +403,7 @@ export function SplitPaneExplorer({
                   onChangePaneWorkspace(e.target.value);
                 }
               }}
-              aria-label="Workspace do painel secundário"
+              aria-label="Pasta do painel da direita"
               className="h-7 min-w-0 flex-1 max-w-[210px] px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
             >
               {workspaces.map((ws) => (

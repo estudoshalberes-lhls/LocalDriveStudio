@@ -30,7 +30,6 @@ import {
   Download,
   ExternalLink,
   Eye,
-  FileCode2,
   FileImage,
   FilePlus2,
   FileSpreadsheet,
@@ -1937,140 +1936,146 @@ export const FileExplorer = memo(function FileExplorer({
 
   // Disconnected welcome screen (no mock files!)
   if (permissionMode === 'disconnected') {
+    const pickPrimaryFolder = fsApiSupported ? onConnectFolder : onFallbackFolder;
     return (
       <div className="flex-1 overflow-y-auto bg-white dark:bg-slate-900">
-        <div className="max-w-4xl mx-auto px-6 py-14 sm:py-20">
-          <div className="max-w-2xl">
-            <p className="text-xs font-medium text-blue-600 dark:text-blue-400">
-              Armazenamento local-first no seu navegador
-            </p>
-            <h1 className="mt-2 font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-slate-100 [text-wrap:balance]">
-              Gerencie e edite arquivos diretamente no seu HD local
-            </h1>
-            <p className="mt-4 text-base text-slate-600 dark:text-slate-400 leading-relaxed">
-              Conecte qualquer pasta do seu computador para navegar, organizar e
-              editar documentos Word, planilhas Excel com fórmulas, PDFs
-              interativos, código, Markdown e mídia sem enviar arquivos para
-              servidores externos.
-            </p>
+        <div className="max-w-3xl px-6 sm:px-10 lg:px-14 py-14 sm:py-20">
+          <h1 className="font-display text-[2.25rem] sm:text-5xl leading-[1.05] font-semibold text-slate-900 dark:text-slate-50 [text-wrap:balance]">
+            Seus arquivos ficam onde estão.
+          </h1>
+          <p className="mt-5 max-w-[34rem] text-base sm:text-[1.0625rem] leading-relaxed text-slate-600 dark:text-slate-300">
+            Escolha uma pasta do computador. O LocalDrive abre, edita e salva
+            documentos, planilhas, PDFs e mídia direto nela, sem enviar nada
+            para a internet.
+          </p>
 
-            <div className="mt-8 flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={onConnectFolder}
-                className="inline-flex items-center gap-2 px-5 py-3 text-sm font-medium rounded-xl bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap"
-              >
-                <FolderPlus className="w-4 h-4" />
-                <span>Conectar Pasta do HD Local</span>
-              </button>
+          {/* The path bar: the chosen folder becomes the last segment of the path */}
+          <div className="ld-pathbar mt-10 flex flex-wrap items-center gap-x-1 gap-y-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/60 p-2 pl-4 font-mono text-sm sm:text-[0.95rem] text-slate-500 dark:text-slate-400">
+            <HardDrive className="ld-pathbar-seg w-4 h-4 mr-1.5 shrink-0 text-slate-400 dark:text-slate-500" aria-hidden="true" />
+            <span className="ld-pathbar-seg">Este computador</span>
+            <span className="ld-pathbar-seg text-slate-300 dark:text-slate-600" aria-hidden="true">/</span>
+            <span className="ld-pathbar-seg">Documentos</span>
+            <span className="ld-pathbar-seg text-slate-300 dark:text-slate-600" aria-hidden="true">/</span>
+            <button
+              type="button"
+              onClick={pickPrimaryFolder}
+              className="ld-pathbar-seg ld-pathbar-slot ml-1 inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2.5 font-sans text-sm font-semibold text-white shadow-sm transition-colors"
+            >
+              <FolderPlus className="w-4 h-4" aria-hidden="true" />
+              Escolher pasta…
+            </button>
+          </div>
+          <p className="mt-3 pl-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+            {fsApiSupported ? (
+              <>
+                Chrome e Edge não liberam a raiz do disco nem as pastas Documentos,
+                Downloads e Área de Trabalho inteiras. Escolha uma subpasta, como{' '}
+                <span className="font-mono text-slate-600 dark:text-slate-300">Documentos/Estudos</span>.
+              </>
+            ) : (
+              <>
+                Este navegador não permite gravar direto no disco, então a pasta
+                abre em modo cópia: ao salvar, você baixa um arquivo novo com as
+                alterações.
+              </>
+            )}
+          </p>
 
-              <button
-                type="button"
-                onClick={onFallbackFolder}
-                className="inline-flex items-center gap-2 px-4 py-3 text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
-              >
-                <FolderOpen className="w-4 h-4" />
-                <span>Abrir pasta em modo cópia</span>
-              </button>
+          {/* Recently connected folders */}
+          {workspaces.length > 0 && (
+            <section className="mt-12" aria-labelledby="ld-recent-folders">
+              <h2 id="ld-recent-folders" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Abrir de novo
+              </h2>
+              <ul className="mt-3 divide-y divide-slate-100 dark:divide-slate-800 border-y border-slate-100 dark:border-slate-800">
+                {workspaces.slice(0, 6).map((ws) => (
+                  <li key={ws.id}>
+                    <button
+                      type="button"
+                      onClick={() => onSelectWorkspace(ws)}
+                      className="group w-full flex items-center gap-3 px-1 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                    >
+                      <HardDrive className="w-4 h-4 shrink-0 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" aria-hidden="true" />
+                      <span className="font-mono text-sm text-slate-800 dark:text-slate-100 truncate">
+                        {ws.name}
+                      </span>
+                      <span className="ml-auto text-xs text-slate-500 dark:text-slate-400 shrink-0">
+                        Reconectar
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
 
+          {/* Other ways in, each with what makes it different */}
+          <section className="mt-12" aria-labelledby="ld-other-ways">
+            <h2 id="ld-other-ways" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Outras formas de abrir
+            </h2>
+            <div className="mt-3 grid gap-x-8 gap-y-4 sm:grid-cols-2">
+              {fsApiSupported && (
+                <button
+                  type="button"
+                  onClick={onFallbackFolder}
+                  className="group flex gap-3 text-left rounded-lg -m-2 p-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                >
+                  <FolderOpen className="w-5 h-5 mt-0.5 shrink-0 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" aria-hidden="true" />
+                  <span>
+                    <span className="block text-sm font-medium text-slate-900 dark:text-slate-100">
+                      Abrir pasta em modo cópia
+                    </span>
+                    <span className="mt-0.5 block text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                      Não pede permissão de escrita. Ao salvar, o navegador baixa
+                      uma cópia com as alterações.
+                    </span>
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onFallbackFiles}
-                className="inline-flex items-center gap-2 px-4 py-3 text-sm font-medium rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                className="group flex gap-3 text-left rounded-lg -m-2 p-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
               >
-                <FileUp className="w-4 h-4" />
-                <span>Abrir arquivos avulsos</span>
+                <FileUp className="w-5 h-5 mt-0.5 shrink-0 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" aria-hidden="true" />
+                <span>
+                  <span className="block text-sm font-medium text-slate-900 dark:text-slate-100">
+                    Abrir arquivos avulsos
+                  </span>
+                  <span className="mt-0.5 block text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                    Escolha um ou mais arquivos sem conectar uma pasta inteira.
+                  </span>
+                </span>
               </button>
             </div>
+          </section>
 
-            {fsApiSupported ? (
-              <p className="mt-4 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Dica do navegador: por segurança, Chrome e Edge bloqueiam a raiz do disco (<span className="font-mono">C:\</span>) e pastas de sistema (<span className="font-mono">Área de Trabalho</span>, <span className="font-mono">Documentos</span>, <span className="font-mono">Downloads</span>). Escolha uma subpasta (ex.: <span className="font-mono">Documentos/Estudos</span>) ou crie uma nova pasta no seletor.
-              </p>
-            ) : (
-              <p className="mt-4 text-xs text-amber-700 dark:text-amber-400">
-                Seu navegador não expõe a File System Access API diretamente.
-                Utilize a opção de seleção de pasta ou arquivos avulsos (modo
-                fallback com exportação via download).
-              </p>
-            )}
-          </div>
-
-          {/* Quick reconnect cards for previously connected local workspaces */}
-          {workspaces.length > 0 && (
-            <div className="mt-10 pt-8 border-t border-slate-200 dark:border-slate-800">
-              <h2 className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Pastas conectadas recentemente
-              </h2>
-              <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {workspaces.slice(0, 6).map((ws) => (
-                  <button
-                    key={ws.id}
-                    type="button"
-                    onClick={() => onSelectWorkspace(ws)}
-                    className="group flex items-center gap-3 p-3.5 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-blue-300 dark:hover:border-blue-700 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors text-left"
-                  >
-                    <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-                      <HardDrive className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-                        {ws.name}
-                      </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        Clique para reconectar
-                      </p>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 shrink-0 transition-colors" />
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Supported formats overview */}
-          <div className="mt-12 pt-10 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-            <div>
-              <FileText className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-              <h2 className="mt-3 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Word (.docx)
-              </h2>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Leitura fiel com Mammoth, edição rich-text e gravação de .docx
-                válido com histórico de versões.
-              </p>
-            </div>
-            <div>
-              <FileSpreadsheet className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-              <h2 className="mt-3 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Excel e CSV (.xlsx)
-              </h2>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Grade multi-aba com fórmulas (=SOMA, =MÉDIA, =MÍN, =MÁX),
-                congelamento e separador CSV.
-              </p>
-            </div>
-            <div>
-              <FileText className="w-5 h-5 text-red-600 dark:text-red-400" />
-              <h2 className="mt-3 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Documentos PDF
-              </h2>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Miniaturas reais, assinatura à mão livre, anotações arrastáveis,
-                rotação, reordenação e mesclagem.
-              </p>
-            </div>
-            <div>
-              <FileCode2 className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-              <h2 className="mt-3 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Código, Markdown e Busca
-              </h2>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Realce de sintaxe, localizar/substituir, comparador Diff e busca
-                por conteúdo em segundo plano.
-              </p>
-            </div>
-          </div>
+          {/* What it opens: the real icons the explorer uses */}
+          <section className="mt-12 pt-8 border-t border-slate-100 dark:border-slate-800" aria-labelledby="ld-formats">
+            <h2 id="ld-formats" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Abre e edita
+            </h2>
+            <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-3">
+              {(
+                [
+                  ['document', 'docx', 'Word'],
+                  ['spreadsheet', 'xlsx', 'Excel e CSV'],
+                  ['pdf', 'pdf', 'PDF'],
+                  ['text', 'md', 'Markdown e código'],
+                  ['document', 'epub', 'EPUB'],
+                  ['media', 'jpg', 'Fotos'],
+                  ['media', 'mp3', 'Músicas'],
+                  ['media', 'mp4', 'Vídeos'],
+                ] as const
+              ).map(([category, extension, label]) => (
+                <li key={label} className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300">
+                  <FileTypeIcon category={category} extension={extension} className="w-4 h-4" />
+                  {label}
+                </li>
+              ))}
+            </ul>
+          </section>
         </div>
       </div>
     );
@@ -2608,7 +2613,7 @@ export const FileExplorer = memo(function FileExplorer({
                   type="button"
                   onClick={() => onOpenFolderInNewTab()}
                   className="mb-1 ml-0.5 px-2.5 py-1 rounded-md text-[11px] font-medium text-blue-700 dark:text-blue-300 bg-blue-50/90 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200/80 dark:border-blue-800/70 inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap"
-                  title="Conectar uma nova pasta local em uma aba separada, mantendo seus workspaces existentes"
+                  title="Conectar outra pasta do computador em uma nova aba, sem fechar as atuais"
                   aria-label="Conectar nova pasta em outra aba"
                 >
                   <FolderPlus className="w-3.5 h-3.5 shrink-0" />
@@ -2719,7 +2724,7 @@ export const FileExplorer = memo(function FileExplorer({
                                 <p className="text-[10px] text-slate-400 dark:text-slate-500">
                                   {profile.tabs.length}{' '}
                                   {profile.tabs.length === 1 ? 'aba' : 'abas'}
-                                  {profile.splitViewOpen ? ' · Painel duplo' : ''}
+                                  {profile.splitViewOpen ? ' · lado a lado' : ''}
                                 </p>
                               </button>
                               {onDeleteSessionProfile && (
@@ -2833,7 +2838,7 @@ export const FileExplorer = memo(function FileExplorer({
 
                       <div className="border-t border-slate-100 dark:border-slate-800 pt-2">
                         <div className="flex items-center justify-between mb-1.5">
-                          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                          <span className="text-[11px] font-semibold text-slate-400">
                             Alterações externas detectadas
                           </span>
                           {osRecentExternalChanges.length > 0 &&
@@ -2910,10 +2915,10 @@ export const FileExplorer = memo(function FileExplorer({
                       ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
                       : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
                   }`}
-                  title="Alternar Modo Painel Duplo para mover/copiar entre pastas lado a lado"
+                  title="Abrir uma segunda pasta ao lado para mover ou copiar entre as duas"
                 >
                   <Columns2 className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Painel duplo</span>
+                  <span className="hidden sm:inline">Lado a lado</span>
                 </button>
               )}
             </div>
@@ -3007,7 +3012,7 @@ export const FileExplorer = memo(function FileExplorer({
 
             {historyMenuOpen && navHistory.length > 0 && onJumpToHistory && (
               <div className="absolute left-0 top-full mt-1.5 w-64 max-h-72 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
-                <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <div className="px-3 py-1 text-[11px] font-semiboldr text-slate-400">
                   Histórico desta aba
                 </div>
                 {navHistory
@@ -3148,8 +3153,8 @@ export const FileExplorer = memo(function FileExplorer({
                   }`}
                   title={
                     isCurrentFolderPinnedAsTab
-                      ? 'Desanexar esta pasta da barra de abas'
-                      : 'Anexar esta pasta na barra de abas para acesso rápido'
+                      ? 'Remover esta pasta da barra de abas'
+                      : 'Fixar esta pasta na barra de abas para voltar a ela com um clique'
                   }
                 >
                   {isCurrentFolderPinnedAsTab ? (
@@ -3158,7 +3163,7 @@ export const FileExplorer = memo(function FileExplorer({
                     <Pin className="w-3 h-3 shrink-0" />
                   )}
                   <span className="hidden sm:inline">
-                    {isCurrentFolderPinnedAsTab ? 'Anexada' : 'Anexar na aba'}
+                    {isCurrentFolderPinnedAsTab ? 'Fixada como aba' : 'Fixar como aba'}
                   </span>
                 </button>
               )}
@@ -3443,7 +3448,7 @@ export const FileExplorer = memo(function FileExplorer({
                   {toolsMenuOpen && (
                     <div className="absolute right-0 top-full mt-1.5 w-76 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
                       <div className="px-3 py-1.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        <span className="text-[11px] font-semiboldr text-slate-400">
                           Ferramentas & Estúdios ({availableTools.length})
                         </span>
                         <span className="text-[10px] text-slate-400">
@@ -3456,7 +3461,7 @@ export const FileExplorer = memo(function FileExplorer({
                           if (items.length === 0) return null;
                           return (
                             <div key={cat}>
-                              <div className="px-3 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                              <div className="px-3 pt-1 pb-0.5 text-[11px] font-semiboldr text-slate-400 dark:text-slate-500">
                                 {cat}
                               </div>
                               {items.map((tool) => {

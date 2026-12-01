@@ -4232,7 +4232,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                         {opt.label}
                                       </span>
                                       {opt.badge && (
-                                        <span className="px-1.5 py-0.5 rounded bg-white/10 text-[9px] font-semibold uppercase tracking-wide text-blue-200">
+                                        <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-semibold text-blue-200">
                                           {opt.badge}
                                         </span>
                                       )}
@@ -5723,7 +5723,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         </div>
 
                         <div className="min-w-0 flex-1 text-center sm:text-left space-y-2.5 w-full">
-                          <div className="flex items-center justify-center sm:justify-start gap-2 text-[11px] font-bold uppercase tracking-[0.14em] text-slate-500 dark:text-slate-400">
+                          <div className="flex items-center justify-center sm:justify-start gap-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                             <SpotifyEqBars isPlaying={musicState.isPlaying} />
                             <span>
                               {isActiveAudioOpus

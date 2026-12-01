@@ -2021,7 +2021,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
             <div className="space-y-4">
               {pinnedNotes.length > 0 && (
                 <div className="space-y-2">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-0.5">
+                  <div className="text-[11px] font-semiboldr text-slate-400 dark:text-slate-500 px-0.5">
                     Fixadas
                   </div>
                   <div
@@ -2039,7 +2039,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
               {otherNotes.length > 0 && (
                 <div className="space-y-2">
                   {pinnedNotes.length > 0 && (
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-0.5">
+                    <div className="text-[11px] font-semiboldr text-slate-400 dark:text-slate-500 px-0.5">
                       Outras
                     </div>
                   )}

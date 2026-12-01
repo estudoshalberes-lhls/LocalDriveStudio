@@ -230,7 +230,7 @@ export function BatchVideoModal({
         {/* Options */}
         <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white dark:bg-slate-900">
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
               Formato de Saída
             </label>
             <div className="grid grid-cols-2 gap-1.5">
@@ -265,7 +265,7 @@ export function BatchVideoModal({
 
           {targetFormat === 'mp3' ? (
             <div className="space-y-1">
-              <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                 Bitrate Áudio
               </label>
               <select
@@ -281,7 +281,7 @@ export function BatchVideoModal({
             </div>
           ) : (
             <div className="space-y-1">
-              <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                 Perfil de Vídeo
               </label>
               <div className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-xs text-slate-600 dark:text-slate-300 flex items-center">
@@ -291,7 +291,7 @@ export function BatchVideoModal({
           )}
 
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
               Motor
             </label>
             <select

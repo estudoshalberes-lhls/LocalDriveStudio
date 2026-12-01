@@ -60,6 +60,8 @@ interface CommandItem {
     | 'Arquivos e Pastas';
   label: string;
   subtitle?: string;
+  /** Extra search terms (e.g. English names) that are not shown. */
+  keywords?: string;
   shortcut?: string;
   icon: React.ReactNode;
   onRun: () => void;
@@ -175,7 +177,8 @@ export function CommandPaletteModal({
       batchOperations.push({
         id: 'batch-rename',
         group: 'Operações em Lote',
-        label: 'Renomear em Lote (Batch Rename)',
+        label: 'Renomear vários arquivos',
+        keywords: 'batch rename lote',
         subtitle:
           'Renomear múltiplos arquivos com prefixo, sufixo, numeração sequencial ou busca/substituição',
         shortcut: shortcuts.batchRename,
@@ -188,7 +191,8 @@ export function CommandPaletteModal({
       batchOperations.push({
         id: 'batch-find-replace',
         group: 'Operações em Lote',
-        label: 'Busca e Substituição em Lote (Batch Find & Replace / Regex)',
+        label: 'Buscar e substituir em vários arquivos',
+        keywords: 'batch find replace regex lote',
         subtitle:
           'Pesquisar e substituir padrões de texto ou Regex simultaneamente em vários arquivos',
         shortcut: shortcuts.batchFindReplace,
@@ -201,7 +205,8 @@ export function CommandPaletteModal({
       batchOperations.push({
         id: 'batch-image-process',
         group: 'Operações em Lote',
-        label: 'Processamento de Imagens em Lote (Bulk Image Processing)',
+        label: 'Converter e redimensionar imagens',
+        keywords: 'bulk image batch lote webp png jpeg',
         subtitle:
           'Converter formatos (WebP, PNG, JPEG), redimensionar e comprimir imagens em massa',
         shortcut: shortcuts.batchImageProcess,
@@ -216,7 +221,8 @@ export function CommandPaletteModal({
       batchOperations.push({
         id: 'batch-pdf-ops',
         group: 'Operações em Lote',
-        label: 'PDF em Lote (Unir, Dividir, Girar, Marca d’Água, Otimizar)',
+        label: 'Unir, dividir e girar PDFs',
+        keywords: 'pdf lote batch marca d’água marca dagua otimizar merge split',
         subtitle:
           'Manipular múltiplos arquivos PDF diretamente no navegador sem enviar nada',
         icon: <FileStack className="w-4 h-4 text-rose-600 dark:text-rose-400" />,
@@ -240,7 +246,8 @@ export function CommandPaletteModal({
       batchOperations.push({
         id: 'batch-privacy-sanitizer',
         group: 'Operações em Lote',
-        label: 'Sanitizador de Privacidade e Metadados (EXIF, GPS, PDF, DOCX)',
+        label: 'Remover metadados e dados de localização',
+        keywords: 'privacidade sanitizar exif gps pdf docx metadata',
         subtitle:
           'Inspecionar e limpar dados ocultos de câmera, GPS e autor em um ou vários arquivos',
         icon: <Shield className="w-4 h-4 text-teal-600 dark:text-teal-400" />,
@@ -252,7 +259,8 @@ export function CommandPaletteModal({
       batchOperations.push({
         id: 'batch-organize-folder',
         group: 'Operações em Lote',
-        label: 'Organizar Arquivos em Lote e Pastas Vigiadas (Auto-Regras)',
+        label: 'Organizar arquivos automaticamente',
+        keywords: 'pastas vigiadas regras auto organizer lote',
         subtitle:
           'Criar pastas por tipo/regras e ativar auto-organização em tempo real',
         icon: (
@@ -268,6 +276,7 @@ export function CommandPaletteModal({
         bItem.label.toLowerCase().includes(q) ||
         bItem.subtitle?.toLowerCase().includes(q) ||
         bItem.shortcut?.toLowerCase().includes(q) ||
+        bItem.keywords?.toLowerCase().includes(q) ||
         'operações em lote batch'.includes(q)
       ) {
         list.push(bItem);
@@ -280,7 +289,8 @@ export function CommandPaletteModal({
             {
               id: 'act-shortcuts-modal',
               group: 'Ações rápidas' as const,
-              label: 'Atalhos do Aplicativo (App Shortcuts — Personalizar Teclas)',
+              label: 'Ver e personalizar atalhos de teclado',
+        keywords: 'app shortcuts atalhos teclas keyboard',
               subtitle: `Consultar e editar atalhos (${shortcuts.commandPalette}, ${shortcuts.searchFiles}, ${shortcuts.renameEntry}, ${shortcuts.altCChord})`,
               shortcut: shortcuts.openShortcutsModal,
               icon: (
@@ -301,7 +311,8 @@ export function CommandPaletteModal({
       {
         id: 'act-analyzer',
         group: 'Ações rápidas',
-        label: 'Analisar armazenamento, Saúde do HD e duplicados (SHA-256)',
+        label: 'Analisar espaço e encontrar duplicados',
+        keywords: 'armazenamento saúde hd duplicados sha-256 storage',
         subtitle: 'Limpar arquivos 0 bytes, temporários (~$, .tmp), pastas vazias e duplicados',
         icon: <HardDrive className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
         onRun: onOpenStorageAnalyzer,
@@ -311,7 +322,8 @@ export function CommandPaletteModal({
             {
               id: 'act-photo-gallery',
               group: 'Ações rápidas' as const,
-              label: 'Galeria de Fotos Profissional (Lightbox, EXIF/GPS e Antes/Depois)',
+              label: 'Ver fotos em galeria',
+        keywords: 'lightbox exif gps antes depois fotos gallery',
               subtitle: 'Triagem por estrelas, slideshow, comparação lado a lado e limpeza EXIF',
               icon: <Camera className="w-4 h-4 text-sky-600 dark:text-sky-400" />,
               onRun: onOpenPhotoGallery,
@@ -399,7 +411,8 @@ export function CommandPaletteModal({
       actions.push({
         id: 'act-pdf-dossier',
         group: 'Ações rápidas',
-        label: 'Montar Dossiê PDF misto (PDF + Imagens + Markdown)',
+        label: 'Juntar PDFs, imagens e notas em um PDF',
+        keywords: 'dossiê dossie pdf imagens markdown',
         subtitle: 'Combinar múltiplos formatos com capa e sumário em PDF',
         icon: <BookOpen className="w-4 h-4 text-violet-600 dark:text-violet-400" />,
         onRun: onOpenPdfDossier,
@@ -410,7 +423,8 @@ export function CommandPaletteModal({
       actions.push({
         id: 'act-integrity',
         group: 'Ações rápidas',
-        label: 'Verificador de integridade SHA-256 (.sha256)',
+        label: 'Verificar integridade dos arquivos',
+        keywords: 'sha-256 sha256 hash checksum integridade',
         subtitle: 'Gerar ou conferir manifesto de arquivos locais',
         icon: <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
         onRun: onOpenIntegrityChecker,
@@ -432,7 +446,8 @@ export function CommandPaletteModal({
       actions.push({
         id: 'act-whiteboard',
         group: 'Ações rápidas',
-        label: 'Quadro Branco Vetorial (.svg)',
+        label: 'Abrir quadro branco',
+        keywords: 'whiteboard vetorial svg desenho',
         subtitle: 'Desenhar diagramas e fluxos com exportação SVG ou PNG',
         icon: <PenTool className="w-4 h-4 text-violet-600 dark:text-violet-400" />,
         onRun: onOpenWhiteboard,
@@ -443,7 +458,8 @@ export function CommandPaletteModal({
       actions.push({
         id: 'act-calendar-timeline',
         group: 'Ações rápidas',
-        label: 'Calendário & Linha do Tempo ("Achar pelo Dia em que Editei")',
+        label: 'Encontrar arquivos pela data de edição',
+        keywords: 'calendário linha do tempo timeline dia',
         subtitle: 'Encontrar arquivos pela data exata de modificação no HD',
         icon: <Calendar className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
         onRun: onOpenCalendarTimeline,
@@ -454,7 +470,8 @@ export function CommandPaletteModal({
       actions.push({
         id: 'act-spatial-board',
         group: 'Ações rápidas',
-        label: 'Mesa Infinita Visual de Projetos (Canvas Livre)',
+        label: 'Organizar projetos em uma mesa livre',
+        keywords: 'canvas mesa infinita spatial board',
         subtitle: 'Organizar arquivos reais, notas adesivas e conexões visualmente',
         icon: <LayoutDashboard className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
         onRun: onOpenSpatialBoard,
@@ -465,7 +482,8 @@ export function CommandPaletteModal({
       actions.push({
         id: 'act-disk-treemap',
         group: 'Ações rápidas',
-        label: 'Mapeador Visual de Espaço em Disco (Treemap Interativo)',
+        label: 'Ver mapa de espaço em disco',
+        keywords: 'treemap disco espaço disk map',
         subtitle: 'Visualizar blocos proporcionais ao tamanho de pastas e arquivos no HD',
         icon: <PieChart className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />,
         onRun: onOpenDiskTreemap,
@@ -570,7 +588,8 @@ export function CommandPaletteModal({
       if (
         !q ||
         act.label.toLowerCase().includes(q) ||
-        act.subtitle?.toLowerCase().includes(q)
+        act.subtitle?.toLowerCase().includes(q) ||
+        act.keywords?.toLowerCase().includes(q)
       ) {
         list.push(act);
       }
@@ -752,7 +771,7 @@ export function CommandPaletteModal({
               return (
                 <div key={item.id}>
                   {showGroupHeader && (
-                    <div className="px-3 pt-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                    <div className="px-3 pt-2.5 pb-1 text-[11px] font-semiboldr text-slate-400 dark:text-slate-500">
                       {item.group}
                     </div>
                   )}

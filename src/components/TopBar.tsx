@@ -316,7 +316,7 @@ export function TopBar({
             >
               {parsedSearch.chips.length > 0 && searchMode === 'name' && (
                 <div className="flex flex-wrap items-center gap-1.5 pb-1.5 border-b border-slate-100 dark:border-slate-800">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400 mr-1">
+                  <span className="text-[11px] font-semiboldr text-blue-600 dark:text-blue-400 mr-1">
                     Filtros ativos:
                   </span>
                   {parsedSearch.chips.map((chip) => (
@@ -353,7 +353,7 @@ export function TopBar({
 
               {searchMode === 'name' && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
+                  <span className="text-[11px] font-semiboldr text-slate-400 mr-1">
                     Operadores:
                   </span>
                   {smartSuggestions.map((sug) => (
@@ -372,7 +372,7 @@ export function TopBar({
 
               {onQuickSearchChip && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
+                  <span className="text-[11px] font-semiboldr text-slate-400 mr-1">
                     Atalhos:
                   </span>
                   {QUICK_SEARCH_CHIPS.map((chip) => (
@@ -695,7 +695,7 @@ export function TopBar({
               role="menu"
               aria-label="Escolher tema"
             >
-              <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-400">
+              <div className="px-3 py-1.5 text-[11px] font-semiboldr text-slate-400 dark:text-slate-400">
                 Aparência
               </div>
               {(
@@ -773,7 +773,7 @@ export function TopBar({
               {onChangeUiProfile && (
                 <>
                   <div className="my-1.5 border-t border-slate-200 dark:border-slate-800" />
-                  <div className="px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-400">
+                  <div className="px-3 py-1 text-[11px] font-semiboldr text-slate-400 dark:text-slate-400">
                     Perfil de Interface
                   </div>
                   <div className="px-2.5 pb-1.5 space-y-1">

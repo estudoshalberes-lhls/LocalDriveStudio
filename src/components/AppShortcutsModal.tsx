@@ -299,7 +299,7 @@ export function AppShortcutsModal({
             groupedDefinitions.map(([category, defs]) => (
               <section key={category} className="space-y-2">
                 <div className="flex items-center justify-between px-1">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <h3 className="text-xs font-semiboldr text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                     {category === 'Operações em Lote' && (
                       <Sparkles className="w-3.5 h-3.5 text-amber-500" />
                     )}
@@ -464,8 +464,8 @@ export function AppShortcutsModal({
 
           {/* Reference Chords & Built-in System Navigation */}
           <section className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-2.5">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Acordes e NavegaçãoComplementar
+            <h4 className="text-xs font-semiboldr text-slate-500 dark:text-slate-400">
+              Acordes e navegação complementar
             </h4>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-600 dark:text-slate-300">
               <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800">

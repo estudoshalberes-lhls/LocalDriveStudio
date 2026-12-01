@@ -622,7 +622,7 @@ export function VideoQueuePanel({
         {/* Vídeo atual */}
         <div className="p-2.5 bg-blue-50/75 dark:bg-blue-950/35 border-l-2 border-l-blue-600">
           <div className="flex items-center justify-between gap-2 mb-1.5">
-            <span className="text-[10px] font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-400">
+            <span className="text-[11px] font-semibold text-blue-700 dark:text-blue-400">
               Reproduzindo agora
             </span>
             <span className="text-[10px] font-mono tabular-nums text-blue-700/80 dark:text-blue-300/80">
@@ -658,7 +658,7 @@ export function VideoQueuePanel({
         {/* Próximos vídeos na pasta */}
         {upcomingVideos.length > 0 ? (
           <div>
-            <div className="px-3 py-1.5 bg-slate-50/80 dark:bg-slate-800/40 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 flex items-center justify-between">
+            <div className="px-3 py-1.5 bg-slate-50/80 dark:bg-slate-800/40 text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center justify-between">
               <span>A seguir na pasta ({upcomingVideos.length})</span>
               {shuffleQueue && (
                 <span className="text-violet-600 dark:text-violet-400 font-medium normal-case">
@@ -694,7 +694,7 @@ export function VideoQueuePanel({
                           #{folderIndex + 1}
                         </span>
                         {isImmediateNext && (
-                          <span className="px-1.5 py-px rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[9px] font-semibold uppercase">
+                          <span className="px-1.5 py-px rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
                             Próximo
                           </span>
                         )}
@@ -734,7 +734,7 @@ export function VideoQueuePanel({
         {/* Vídeos anteriores na pasta */}
         {previousVideos.length > 0 && (
           <div>
-            <div className="px-3 py-1.5 bg-slate-50/80 dark:bg-slate-800/40 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            <div className="px-3 py-1.5 bg-slate-50/80 dark:bg-slate-800/40 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
               Anteriores na pasta ({previousVideos.length})
             </div>
             <div className="divide-y divide-slate-100 dark:divide-slate-800/60">

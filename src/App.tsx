@@ -8275,7 +8275,7 @@ export default function App() {
       addToast({
         type: 'success',
         title: 'Perfil de sessão salvo',
-        description: `"${name}" (${persistableTabs.length} ${persistableTabs.length === 1 ? 'aba' : 'abas'}${splitViewOpen ? ' + Painel duplo' : ''}).`,
+        description: `"${name}" (${persistableTabs.length} ${persistableTabs.length === 1 ? 'aba' : 'abas'}${splitViewOpen ? ', lado a lado' : ''}).`,
       });
     },
     [activeTabId, addToast, splitPanePath, splitPaneWorkspaceId, splitViewOpen, tabs]
@@ -11351,7 +11351,7 @@ export default function App() {
             aria-label="Guias de arquivos abertos"
           >
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1.5 shrink-0">
+              <span className="text-[11px] font-semiboldr text-slate-500 dark:text-slate-400 px-1.5 shrink-0">
                 Guias abertas ({openEditorTabs.length})
               </span>
               {openEditorTabs.map((tab) => {

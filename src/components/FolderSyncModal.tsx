@@ -494,7 +494,7 @@ export function FolderSyncModal({
                               className="w-4 h-4 rounded accent-blue-600 shrink-0"
                             />
                             <span
-                              className={`text-[10px] font-semibold uppercase tracking-wide shrink-0 w-16 ${
+                              className={`text-[11px] font-semibold shrink-0 w-16 ${
                                 item.kind === 'new'
                                   ? 'text-emerald-600 dark:text-emerald-400'
                                   : item.kind === 'modified'

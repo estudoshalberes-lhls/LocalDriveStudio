@@ -471,7 +471,7 @@ export function PdfDossierModal({
                         className="w-full flex items-center justify-between gap-2 px-2 py-1.5 text-xs text-left hover:bg-white dark:hover:bg-slate-900 text-slate-700 dark:text-slate-200"
                       >
                         <span className="truncate font-mono">{cand.path}</span>
-                        <span className="text-[10px] uppercase font-semibold text-blue-600 dark:text-blue-400 shrink-0">
+                        <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 shrink-0">
                           + Adicionar
                         </span>
                       </button>

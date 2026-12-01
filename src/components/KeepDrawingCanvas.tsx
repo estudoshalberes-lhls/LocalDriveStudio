@@ -1811,7 +1811,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
 
             {openMenu === 'grid' && (
               <div className="absolute left-0 top-11 w-64 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-40">
-                <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                <div className="px-3 py-1 text-[11px] font-semibold text-slate-400">
                   Padrão da folha
                 </div>
                 {PAPER_OPTIONS.map((opt) => (
@@ -1838,7 +1838,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                 ))}
 
                 <div className="my-1.5 border-t border-slate-100 dark:border-slate-800" />
-                <div className="px-3 py-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                <div className="px-3 py-1 flex items-center justify-between text-[11px] font-semibold text-slate-400">
                   <span>Tamanho do papel</span>
                   {currentPage && (
                     <span className="font-mono normal-case text-slate-500 dark:text-slate-400">

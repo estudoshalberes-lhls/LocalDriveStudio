@@ -442,7 +442,7 @@ export function EpubViewer({ entry, workspaceKey, onError }: EpubViewerProps) {
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {tocOpen && (
           <aside className="w-64 sm:w-72 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-y-auto shrink-0 p-2.5 space-y-0.5">
-            <div className="px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+            <div className="px-2 py-1.5 text-[11px] font-semiboldr text-slate-400 flex items-center gap-1.5">
               <BookOpen className="w-3.5 h-3.5 text-violet-500" />
               <span>Capítulos</span>
             </div>
