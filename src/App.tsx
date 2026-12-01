@@ -228,8 +228,8 @@ import type {
   OrganizeFolderPlanGroup,
 } from './components/FolderOrganizerModal';
 import type { SyncDiffEntry } from './components/FolderSyncModal';
-import { buildSearchRegex } from './components/BatchFindReplaceModal';
-import { isDossierCompatibleEntry } from './components/PdfDossierModal';
+import { buildSearchRegex } from './utils/searchRegex';
+import { isDossierCompatibleEntry } from './utils/dossier';
 import { AppSplashIntro } from './components/AppSplashIntro';
 import { FileShelfDrawer } from './components/FileShelfDrawer';
 import {

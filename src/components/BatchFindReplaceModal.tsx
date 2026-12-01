@@ -9,6 +9,9 @@ import {
 import { readEntryAsText } from '../services/fileSystem';
 import type { LocalEntry } from '../types/files';
 import { formatBytes } from '../utils/fileHelpers';
+import { buildSearchRegex } from '../utils/searchRegex';
+
+export { buildSearchRegex };
 
 const SEARCHABLE_TEXT_EXTS = new Set([
   'txt',
@@ -57,18 +60,6 @@ interface BatchFindReplaceModalProps {
     caseSensitive: boolean;
     wholeWord: boolean;
   }) => Promise<void>;
-}
-
-export function buildSearchRegex(
-  pattern: string,
-  opts: { isRegex: boolean; caseSensitive: boolean; wholeWord: boolean }
-): RegExp {
-  const source = opts.isRegex
-    ? pattern
-    : pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const wrapped = opts.wholeWord ? `\\b(?:${source})\\b` : source;
-  const flags = opts.caseSensitive ? 'g' : 'gi';
-  return new RegExp(wrapped, flags);
 }
 
 export function BatchFindReplaceModal({

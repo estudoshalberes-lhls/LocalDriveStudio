@@ -17,19 +17,13 @@ import {
 } from '../services/fileSystem';
 import type { LocalEntry } from '../types/files';
 import { formatBytes } from '../utils/fileHelpers';
+import {
+  DOSSIER_IMAGE_EXTS,
+  DOSSIER_TEXT_EXTS,
+  isDossierCompatibleEntry,
+} from '../utils/dossier';
 
-const DOSSIER_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif']);
-const DOSSIER_TEXT_EXTS = new Set(['md', 'markdown', 'txt', 'log']);
-
-export function isDossierCompatibleEntry(entry: LocalEntry): boolean {
-  if (entry.kind !== 'file') return false;
-  const ext = entry.extension.toLowerCase();
-  return (
-    ext === 'pdf' ||
-    DOSSIER_IMAGE_EXTS.has(ext) ||
-    DOSSIER_TEXT_EXTS.has(ext)
-  );
-}
+export { isDossierCompatibleEntry };
 
 function toWinAnsiSafe(input: string): string {
   // Replace common smart punctuation and strip characters outside WinAnsi/Latin-1 range

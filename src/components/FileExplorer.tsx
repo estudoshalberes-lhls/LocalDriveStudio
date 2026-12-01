@@ -142,7 +142,7 @@ import {
 } from '../utils/fileHelpers';
 import { FileExplorerItem } from './FileExplorerItem';
 import { FileTypeIcon } from './FileTypeIcon';
-import { isDossierCompatibleEntry } from './PdfDossierModal';
+import { isDossierCompatibleEntry } from '../utils/dossier';
 
 export interface FileExplorerProps {
   rootName: string | null;
