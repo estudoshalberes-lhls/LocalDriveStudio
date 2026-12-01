@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import type {
   ExtendedFileSystemDirectoryHandle,
   FallbackTree,
@@ -579,6 +578,7 @@ export function createStudyNoteMarkdownBlob(note: StudyNote): Blob {
 }
 
 export async function exportStudyNotesBundleZip(notes: StudyNote[]): Promise<Blob> {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const folder = zip.folder(STUDY_NOTES_DIR_NAME) ?? zip;
   for (const note of notes) {

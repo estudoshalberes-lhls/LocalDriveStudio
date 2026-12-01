@@ -210,7 +210,7 @@ export const VideoQueueThumbnail = memo(function VideoQueueThumbnail({
       )}
 
       {durationSec !== null && durationSec > 0 && (
-        <span className="absolute bottom-1 right-1 px-1 py-px rounded bg-black/80 text-[9px] font-mono tabular-nums text-white leading-tight">
+        <span className="absolute bottom-1 right-1 px-1 py-px rounded bg-black/80 text-[9px] tabular-nums text-white leading-tight">
           {formatMediaTime(durationSec)}
         </span>
       )}
@@ -358,7 +358,7 @@ export function VideoQueuePanel({
           >
             <ListVideo className="w-3.5 h-3.5" />
             <span>Fila</span>
-            <span className="font-mono tabular-nums text-[10px] opacity-80">
+            <span className="tabular-nums text-[10px] opacity-80">
               {currentVideoIndex >= 0 ? currentVideoIndex + 1 : 1}/{videoQueue.length}
             </span>
           </button>
@@ -622,10 +622,10 @@ export function VideoQueuePanel({
         {/* Vídeo atual */}
         <div className="p-2.5 bg-blue-50/75 dark:bg-blue-950/35 border-l-2 border-l-blue-600">
           <div className="flex items-center justify-between gap-2 mb-1.5">
-            <span className="text-[10px] font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-400">
+            <span className="text-[11px] font-semibold text-blue-700 dark:text-blue-400">
               Reproduzindo agora
             </span>
-            <span className="text-[10px] font-mono tabular-nums text-blue-700/80 dark:text-blue-300/80">
+            <span className="text-[10px] tabular-nums text-blue-700/80 dark:text-blue-300/80">
               {formatMediaTime(currentTime)}
               {duration > 0 ? ` / ${formatMediaTime(duration)}` : ''}
             </span>
@@ -658,7 +658,7 @@ export function VideoQueuePanel({
         {/* Próximos vídeos na pasta */}
         {upcomingVideos.length > 0 ? (
           <div>
-            <div className="px-3 py-1.5 bg-slate-50/80 dark:bg-slate-800/40 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 flex items-center justify-between">
+            <div className="px-3 py-1.5 bg-slate-50/80 dark:bg-slate-800/40 text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center justify-between">
               <span>A seguir na pasta ({upcomingVideos.length})</span>
               {shuffleQueue && (
                 <span className="text-violet-600 dark:text-violet-400 font-medium normal-case">
@@ -690,11 +690,11 @@ export function VideoQueuePanel({
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 mb-0.5">
-                        <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                        <span className="text-[10px] tabular-nums text-slate-400">
                           #{folderIndex + 1}
                         </span>
                         {isImmediateNext && (
-                          <span className="px-1.5 py-px rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[9px] font-semibold uppercase">
+                          <span className="px-1.5 py-px rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
                             Próximo
                           </span>
                         )}
@@ -734,7 +734,7 @@ export function VideoQueuePanel({
         {/* Vídeos anteriores na pasta */}
         {previousVideos.length > 0 && (
           <div>
-            <div className="px-3 py-1.5 bg-slate-50/80 dark:bg-slate-800/40 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            <div className="px-3 py-1.5 bg-slate-50/80 dark:bg-slate-800/40 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
               Anteriores na pasta ({previousVideos.length})
             </div>
             <div className="divide-y divide-slate-100 dark:divide-slate-800/60">
@@ -758,7 +758,7 @@ export function VideoQueuePanel({
                       progressPct={savedPct}
                     />
                     <div className="min-w-0 flex-1">
-                      <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                      <span className="text-[10px] tabular-nums text-slate-400">
                         #{folderIndex + 1}
                       </span>
                       <p className="text-xs font-medium text-slate-700 dark:text-slate-200 group-hover:text-blue-600 dark:group-hover:text-blue-400 line-clamp-2 leading-snug transition-colors">

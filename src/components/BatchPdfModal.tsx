@@ -315,7 +315,7 @@ export function BatchPdfModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Operações em Lote para PDFs"
+      aria-label="Operações em lote para PDFs"
     >
       <div className="w-full max-w-3xl max-h-[88vh] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
@@ -326,7 +326,7 @@ export function BatchPdfModal({
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
-                PDF em Lote
+                PDF em lote
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 Unir, dividir, rotacionar, aplicar marca d'água ou otimizar em{' '}
@@ -338,7 +338,7 @@ export function BatchPdfModal({
             type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-            aria-label="Fechar PDF em Lote"
+            aria-label="Fechar PDF em lote"
           >
             <X className="w-4 h-4" />
           </button>
@@ -349,7 +349,7 @@ export function BatchPdfModal({
           {(
             [
               { id: 'merge', label: 'Unir PDFs', icon: Layers },
-              { id: 'split', label: 'Dividir Páginas', icon: Scissors },
+              { id: 'split', label: 'Dividir páginas', icon: Scissors },
               { id: 'rotate', label: 'Rotacionar', icon: RotateCw },
               { id: 'watermark', label: "Marca d'Água", icon: Stamp },
               { id: 'optimize', label: 'Otimizar', icon: Sparkles },

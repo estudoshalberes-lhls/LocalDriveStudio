@@ -158,21 +158,21 @@ const PAPER_SIZE_PRESETS: {
 }[] = [
   {
     id: 'standard',
-    label: 'Padrão Amplo',
+    label: 'Padrão amplo',
     desc: '2200 × 2800 px (~82 linhas)',
     width: 2200,
     height: 2800,
   },
   {
     id: 'tall',
-    label: 'Caderno Longo',
+    label: 'Caderno longo',
     desc: '2200 × 4200 px (~123 linhas)',
     width: 2200,
     height: 4200,
   },
   {
     id: 'wide',
-    label: 'Lousa Larga',
+    label: 'Lousa larga',
     desc: '3200 × 2600 px (mapas e diagramas)',
     width: 3200,
     height: 2600,
@@ -1369,7 +1369,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                 ? 'bg-blue-100/90 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300'
                 : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
-            title="Mover papel / navegar com zoom (atalho H ou segure Espaço)"
+            title="Mover papel / navegar com zoom (atalho H ou segure espaço)"
             aria-label="Mover papel"
           >
             <Hand className="w-4 h-4" />
@@ -1803,7 +1803,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                   ? 'bg-slate-200/85 dark:bg-slate-800 text-slate-950 dark:text-white'
                   : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
-              title="Tipo de folha (Pautado, Quadriculado, Pontilhado, Em branco)"
+              title="Tipo de folha (Pautado, quadriculado, pontilhado, em branco)"
             >
               <Grid3X3 className="w-4 h-4" />
               <ChevronDown className="w-3 h-3 opacity-70" />
@@ -1811,7 +1811,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
 
             {openMenu === 'grid' && (
               <div className="absolute left-0 top-11 w-64 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-40">
-                <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                <div className="px-3 py-1 text-[11px] font-semibold text-slate-400">
                   Padrão da folha
                 </div>
                 {PAPER_OPTIONS.map((opt) => (
@@ -1838,7 +1838,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                 ))}
 
                 <div className="my-1.5 border-t border-slate-100 dark:border-slate-800" />
-                <div className="px-3 py-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                <div className="px-3 py-1 flex items-center justify-between text-[11px] font-semibold text-slate-400">
                   <span>Tamanho do papel</span>
                   {currentPage && (
                     <span className="font-mono normal-case text-slate-500 dark:text-slate-400">
@@ -1980,7 +1980,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                     <button
                       type="button"
                       onClick={() => applyZoom(1)}
-                      className="px-1.5 py-0.5 rounded font-mono text-[11px] hover:bg-slate-100 dark:hover:bg-slate-800 tabular-nums"
+                      className="px-1.5 py-0.5 rounded text-[11px] hover:bg-slate-100 dark:hover:bg-slate-800 tabular-nums"
                       title="Resetar para 100%"
                     >
                       {Math.round(zoom * 100)}%
@@ -2289,7 +2289,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
           <button
             type="button"
             onClick={() => applyZoom(1)}
-            className="px-1.5 py-1 rounded-md font-mono text-[11px] font-medium tabular-nums hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="px-1.5 py-1 rounded-md text-[11px] font-medium tabular-nums hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             title="Zoom 100%"
           >
             {Math.round(zoom * 100)}%

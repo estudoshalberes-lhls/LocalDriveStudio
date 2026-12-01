@@ -351,7 +351,7 @@ export function SplitPaneExplorer({
 
   return (
     <section
-      aria-label="Painel secundário (Modo Dividido)"
+      aria-label="Painel secundário (Modo dividido)"
       onDragOver={(e) => {
         if (!canMutate) return;
         e.preventDefault();
@@ -403,7 +403,7 @@ export function SplitPaneExplorer({
                   onChangePaneWorkspace(e.target.value);
                 }
               }}
-              aria-label="Workspace do painel secundário"
+              aria-label="Pasta do painel da direita"
               className="h-7 min-w-0 flex-1 max-w-[210px] px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
             >
               {workspaces.map((ws) => (
@@ -534,7 +534,7 @@ export function SplitPaneExplorer({
                 title="Mover, recortar ou copiar selecionados diretamente para outra pasta"
               >
                 <FolderInput className="w-3 h-3 text-blue-600 dark:text-blue-400" />
-                <span>Mover / Copiar</span>
+                <span>Mover / copiar</span>
               </button>
             )}
             <button
@@ -762,7 +762,7 @@ export function SplitPaneExplorer({
                     </span>
                   ) : null}
                 </div>
-                <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                <span className="text-[11px] tabular-nums text-slate-400 shrink-0">
                   {item.kind === 'directory' ? 'Pasta' : formatBytes(item.size)}
                 </span>
               </div>

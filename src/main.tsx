@@ -1,6 +1,10 @@
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
+// Self-hosted fonts: no request to Google Fonts, and they work offline.
+import '@fontsource-variable/dm-sans/opsz.css';
+import '@fontsource-variable/dm-sans/opsz-italic.css';
+import '@fontsource-variable/jetbrains-mono/wght.css';
 import './index.css';
 
 if (import.meta.env.PROD) {

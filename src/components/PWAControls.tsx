@@ -19,7 +19,7 @@ export function PWAInstallButton() {
         title="Instalar LocalDrive Studio como aplicativo offline"
       >
         <Download className="w-3.5 h-3.5" />
-        <span className="hidden md:inline">Instalar App</span>
+        <span className="hidden md:inline">Instalar app</span>
       </button>
     );
   }
@@ -62,7 +62,7 @@ export function PWAInstallButton() {
                 </li>
                 <li>
                   Role para baixo e toque em{' '}
-                  <strong>Adicionar à Tela de Início</strong>.
+                  <strong>Adicionar à tela de início</strong>.
                 </li>
                 <li>
                   Confirme tocando em <strong>Adicionar</strong>.
@@ -97,7 +97,7 @@ export function OfflineIndicator() {
       aria-live="polite"
     >
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
-      <span>Modo Offline — Operando 100% no HD local</span>
+      <span>Modo offline — Operando 100% no HD local</span>
     </div>
   );
 }

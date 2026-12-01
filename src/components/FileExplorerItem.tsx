@@ -41,6 +41,7 @@ import {
   generateImageThumbnailInWorker,
 } from '../services/thumbnailQueue';
 import { FileTypeIcon } from './FileTypeIcon';
+import { loadPdfjs } from '../services/pdfjsLoader';
 
 const THUMB_MAX_DIM = 240;
 
@@ -368,7 +369,7 @@ const GridVideoThumbnail = memo(function GridVideoThumbnail({
         <Film className="w-7 h-7 text-blue-400 opacity-75" />
       )}
       {durationSec !== null && durationSec > 0 && (
-        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono tabular-nums text-white">
+        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] tabular-nums text-white">
           {Math.floor(durationSec / 60)}:
           {String(Math.floor(durationSec % 60)).padStart(2, '0')}
         </span>
@@ -420,11 +421,7 @@ const GridPdfThumbnail = memo(function GridPdfThumbnail({
         if (cancelled) return;
         const buf = await file.arrayBuffer();
         if (cancelled) return;
-        const pdfjsLib = await import('pdfjs-dist');
-        pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-          'pdfjs-dist/build/pdf.worker.min.mjs',
-          import.meta.url
-        ).toString();
+        const pdfjsLib = await loadPdfjs();
         const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
         const cleanupPdf = () => {
           void (pdf as unknown as { destroy?: () => Promise<void> }).destroy?.();
@@ -498,7 +495,7 @@ const GridPdfThumbnail = memo(function GridPdfThumbnail({
         />
       )}
       {pageCount !== null && pageCount > 0 && (
-        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-slate-900/80 text-[10px] font-mono tabular-nums text-white">
+        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-slate-900/80 text-[10px] tabular-nums text-white">
           {pageCount} pág.
         </span>
       )}
@@ -975,7 +972,7 @@ function HoverMediaPreviewPortal({
               style={{ width: `${progressPct}%` }}
             />
           </div>
-          <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+          <div className="flex items-center justify-between text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center gap-1">
               <Film className="w-3 h-3 text-blue-600 dark:text-blue-400" />
               <span>Prévia dos primeiros {Math.round(capSec)}s (sem áudio)</span>
@@ -997,7 +994,7 @@ function HoverMediaPreviewPortal({
           )}
           <span className="truncate">{entry.name}</span>
         </span>
-        <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+        <span className="text-[10px] tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
           {dims ? `${dims.w}×${dims.h} · ` : ''}
           {formatBytes(entry.size)}
         </span>
@@ -1354,7 +1351,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         </div>
 
         {/* Size */}
-        <div className="w-24 px-3 text-xs text-slate-500 dark:text-slate-400 text-right whitespace-nowrap font-mono tabular-nums hidden sm:block shrink-0">
+        <div className="w-24 px-3 text-xs text-slate-500 dark:text-slate-400 text-right whitespace-nowrap tabular-nums hidden sm:block shrink-0">
           {formattedSize}
         </div>
 

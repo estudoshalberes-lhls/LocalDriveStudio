@@ -39,7 +39,7 @@ export const VIDEO_DECODER_OPTIONS: VideoDecoderOption[] = [
   },
   {
     mode: 'wasm-transcode',
-    label: 'FFmpeg.wasm Universal (Legado)',
+    label: 'FFmpeg.wasm universal (Legado)',
     shortLabel: 'FFmpeg.wasm',
     description:
       'Decodificação completa em WebAssembly no navegador para FLV legado (FLV1/VP6), AVI, WMV, MKV, VOB e 3GP.',
@@ -47,7 +47,7 @@ export const VIDEO_DECODER_OPTIONS: VideoDecoderOption[] = [
   },
   {
     mode: 'wasm-remux',
-    label: 'FFmpeg.wasm Rápido (Remux)',
+    label: 'FFmpeg.wasm rápido (Remux)',
     shortLabel: 'WASM Remux',
     description:
       'Empacota vídeo H.264 de contêineres FLV/MKV/TS/MOV em MP4 no navegador com fallback automático.',
@@ -55,21 +55,21 @@ export const VIDEO_DECODER_OPTIONS: VideoDecoderOption[] = [
   },
   {
     mode: 'mpegts',
-    label: 'mpegts.js (MSE Instantâneo)',
+    label: 'mpegts.js (MSE instantâneo)',
     shortLabel: 'mpegts.js MSE',
     description:
       'Reprodução imediata sem upload para .flv, .f4v e .ts com vídeo H.264 e áudio AAC/MP3.',
   },
   {
     mode: 'server',
-    label: 'FFmpeg Servidor (Backend)',
+    label: 'FFmpeg servidor (Backend)',
     shortLabel: 'FFmpeg Servidor',
     description:
       'Usa o FFmpeg do servidor para arquivos grandes (> 450 MB) ou transcodificação acelerada.',
   },
   {
     mode: 'native',
-    label: 'Player Nativo HTML5',
+    label: 'Player nativo HTML5',
     shortLabel: 'Nativo HTML5',
     description:
       'Reprodução direta pelo navegador sem conversão (MP4, WebM, OGG).',

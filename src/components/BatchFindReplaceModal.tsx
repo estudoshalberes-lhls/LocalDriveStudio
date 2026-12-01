@@ -9,6 +9,9 @@ import {
 import { readEntryAsText } from '../services/fileSystem';
 import type { LocalEntry } from '../types/files';
 import { formatBytes } from '../utils/fileHelpers';
+import { buildSearchRegex } from '../utils/searchRegex';
+
+export { buildSearchRegex };
 
 const SEARCHABLE_TEXT_EXTS = new Set([
   'txt',
@@ -57,18 +60,6 @@ interface BatchFindReplaceModalProps {
     caseSensitive: boolean;
     wholeWord: boolean;
   }) => Promise<void>;
-}
-
-export function buildSearchRegex(
-  pattern: string,
-  opts: { isRegex: boolean; caseSensitive: boolean; wholeWord: boolean }
-): RegExp {
-  const source = opts.isRegex
-    ? pattern
-    : pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const wrapped = opts.wholeWord ? `\\b(?:${source})\\b` : source;
-  const flags = opts.caseSensitive ? 'g' : 'gi';
-  return new RegExp(wrapped, flags);
 }
 
 export function BatchFindReplaceModal({
@@ -304,7 +295,7 @@ export function BatchFindReplaceModal({
                       : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                   }`}
                 >
-                  Aa Maiúsc./Minúsc.
+                  Aa maiúsc./minúsc.
                 </button>
                 <button
                   type="button"
@@ -345,7 +336,7 @@ export function BatchFindReplaceModal({
 
           {!canMutate && (
             <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-800 dark:text-amber-200">
-              Modo fallback ativo: a visualização de ocorrências funciona, mas gravar alterações diretamente requer conectar a pasta via File System Access API.
+              Modo cópia: dá para ver as ocorrências, mas para gravar as alterações conecte a pasta com gravação direta.
             </div>
           )}
 
@@ -383,7 +374,7 @@ export function BatchFindReplaceModal({
                             {m.entry.path}
                           </span>
                         </div>
-                        <span className="text-[11px] font-mono tabular-nums text-blue-600 dark:text-blue-400 shrink-0">
+                        <span className="text-[11px] tabular-nums text-blue-600 dark:text-blue-400 shrink-0">
                           {m.matchCount}x · {formatBytes(m.entry.size)}
                         </span>
                       </div>

@@ -296,7 +296,7 @@ export function FolderSyncModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Backup e Espelhamento Incremental"
+      aria-label="Backup e espelhamento incremental"
       onClick={running ? undefined : onClose}
     >
       <div
@@ -494,7 +494,7 @@ export function FolderSyncModal({
                               className="w-4 h-4 rounded accent-blue-600 shrink-0"
                             />
                             <span
-                              className={`text-[10px] font-semibold uppercase tracking-wide shrink-0 w-16 ${
+                              className={`text-[11px] font-semibold shrink-0 w-16 ${
                                 item.kind === 'new'
                                   ? 'text-emerald-600 dark:text-emerald-400'
                                   : item.kind === 'modified'
@@ -512,7 +512,7 @@ export function FolderSyncModal({
                               {item.relativePath}
                             </span>
                           </div>
-                          <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                          <span className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
                             {item.kind === 'extra' ? (
                               <Trash2 className="w-3.5 h-3.5 text-red-500 inline" />
                             ) : (

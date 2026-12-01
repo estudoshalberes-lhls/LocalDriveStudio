@@ -10,12 +10,10 @@ import {
   FileText,
   FolderPlus,
   History,
-  Keyboard,
   Maximize2,
   Menu,
   Minimize2,
   Moon,
-  Palette,
   Plus,
   Search,
   Sun,
@@ -88,8 +86,8 @@ const QUICK_SEARCH_CHIPS: Array<{
     | 'sheets';
   label: string;
 }> = [
-  { id: 'today', label: 'Editados Hoje' },
-  { id: 'large_videos', label: 'Vídeos Grandes (> 10 MB)' },
+  { id: 'today', label: 'Editados hoje' },
+  { id: 'large_videos', label: 'Vídeos grandes (> 10 MB)' },
   { id: 'pdf', label: 'PDFs' },
   { id: 'docx', label: 'Word (.docx)' },
   { id: 'sheets', label: 'Planilhas' },
@@ -219,7 +217,7 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenMobileMenu}
-          className="lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+          className="hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
           aria-label="Abrir navegação"
         >
           <Menu className="w-5 h-5" />
@@ -256,10 +254,10 @@ export function TopBar({
                 type="button"
                 onClick={() => onSaveSmartSearchAsFolder(searchQuery)}
                 className="hidden sm:inline-flex items-center gap-1 px-2 py-1 mr-1 rounded-md text-[11px] font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200/80 dark:border-blue-800/80 transition-colors shrink-0"
-                title="Salvar esta busca como Pasta Inteligente na barra lateral"
+                title="Salvar esta busca como pasta inteligente na barra lateral"
               >
                 <BookmarkPlus className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">Salvar Pasta</span>
+                <span className="hidden xl:inline">Salvar pasta</span>
               </button>
             )}
             {searchQuery && (
@@ -316,7 +314,7 @@ export function TopBar({
             >
               {parsedSearch.chips.length > 0 && searchMode === 'name' && (
                 <div className="flex flex-wrap items-center gap-1.5 pb-1.5 border-b border-slate-100 dark:border-slate-800">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400 mr-1">
+                  <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 mr-1">
                     Filtros ativos:
                   </span>
                   {parsedSearch.chips.map((chip) => (
@@ -345,7 +343,7 @@ export function TopBar({
                       className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] font-medium hover:opacity-90"
                     >
                       <BookmarkPlus className="w-3 h-3" />
-                      <span>Salvar como Pasta Inteligente</span>
+                      <span>Salvar como pasta inteligente</span>
                     </button>
                   )}
                 </div>
@@ -353,7 +351,7 @@ export function TopBar({
 
               {searchMode === 'name' && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
+                  <span className="text-[11px] font-semibold text-slate-400 mr-1">
                     Operadores:
                   </span>
                   {smartSuggestions.map((sug) => (
@@ -372,7 +370,7 @@ export function TopBar({
 
               {onQuickSearchChip && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
+                  <span className="text-[11px] font-semibold text-slate-400 mr-1">
                     Atalhos:
                   </span>
                   {QUICK_SEARCH_CHIPS.map((chip) => (
@@ -399,8 +397,9 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenCommandPalette}
-          className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
-          title={`Abrir Paleta de Comandos (${shortcuts?.commandPalette || 'Ctrl+K'})`}
+          className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-200 dark:hover:border-slate-700 transition-colors whitespace-nowrap"
+          aria-label="Abrir paleta de comandos"
+          title={`Abrir paleta de comandos (${shortcuts?.commandPalette || 'Ctrl+K'})`}
         >
           <Command className="w-3.5 h-3.5 text-slate-400" />
           <kbd className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
@@ -408,21 +407,6 @@ export function TopBar({
           </kbd>
         </button>
 
-        {onOpenShortcutsModal && (
-          <button
-            type="button"
-            onClick={onOpenShortcutsModal}
-            className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
-            title={`Atalhos do Aplicativo — Personalizar Teclas (${shortcuts?.openShortcutsModal || 'Ctrl+/'})`}
-            aria-label="Atalhos do Aplicativo"
-          >
-            <Keyboard className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-            <span className="hidden lg:inline">Atalhos</span>
-            <kbd className="hidden xl:inline font-mono text-[10px] text-slate-400 dark:text-slate-500">
-              {shortcuts?.openShortcutsModal || 'Ctrl+/'}
-            </kbd>
-          </button>
-        )}
 
         {onToggleFocusMode && (
           <button
@@ -431,14 +415,14 @@ export function TopBar({
             className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
               focusMode
                 ? 'border-blue-400 dark:border-blue-600 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-200 dark:hover:border-slate-700'
             }`}
             title={
               focusMode
-                ? `Sair do Modo Foco (${shortcuts?.focusMode || 'Ctrl+Shift+F'})`
-                : `Modo Foco: expandir área de arquivos (${shortcuts?.focusMode || 'Ctrl+Shift+F'})`
+                ? `Sair do modo foco (${shortcuts?.focusMode || 'Ctrl+Shift+F'})`
+                : `Modo foco: expandir área de arquivos (${shortcuts?.focusMode || 'Ctrl+Shift+F'})`
             }
-            aria-label={focusMode ? 'Sair do Modo Foco' : 'Ativar Modo Foco'}
+            aria-label={focusMode ? 'Sair do modo foco' : 'Ativar modo foco'}
             aria-pressed={focusMode}
           >
             {focusMode ? (
@@ -447,22 +431,24 @@ export function TopBar({
               <Maximize2 className="w-3.5 h-3.5" />
             )}
             <span className="hidden xl:inline">
-              {focusMode ? 'Sair Foco' : 'Foco'}
+              {focusMode ? 'Sair do foco' : 'Foco'}
             </span>
           </button>
         )}
 
-        <PWAInstallButton />
+        <div className="hidden sm:block">
+          <PWAInstallButton />
+        </div>
 
         {/* Completed Operations History Popover */}
-        <div className="relative" ref={historyRef}>
+        <div className="relative hidden sm:block" ref={historyRef}>
           <button
             type="button"
             onClick={() => setHistoryOpen((o) => !o)}
             className={`relative p-2.5 rounded-lg border transition-colors ${
               historyOpen
                 ? 'border-blue-400 dark:border-blue-600 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-200 dark:hover:border-slate-700'
             }`}
             title={`Histórico de operações (${operationHistory.length})`}
             aria-label="Histórico de operações"
@@ -479,7 +465,7 @@ export function TopBar({
             <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl z-40 overflow-hidden">
               <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800">
                 <div className="flex items-center gap-2 min-w-0">
-                  <History className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <History className="w-4 h-4 shrink-0 text-slate-500 dark:text-slate-400" />
                   <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                     Histórico de operações ({operationHistory.length})
                   </span>
@@ -528,7 +514,7 @@ export function TopBar({
                           <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
                             {item.title}
                           </p>
-                          <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                          <span className="text-[10px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
                             {formatHistoryTime(item.finishedAt)}
                           </span>
                         </div>
@@ -539,7 +525,7 @@ export function TopBar({
                         )}
                         {((typeof item.totalBytes === 'number' && item.totalBytes > 0) ||
                           (typeof item.totalItems === 'number' && item.totalItems > 0)) && (
-                          <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums">
+                          <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums">
                             {typeof item.totalItems === 'number' && item.totalItems > 0
                               ? `${item.totalItems} ${item.totalItems === 1 ? 'item' : 'itens'}`
                               : ''}
@@ -569,7 +555,7 @@ export function TopBar({
             type="button"
             disabled={!canCreateInActiveDir}
             onClick={() => setMenuOpen((o) => !o)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
             title={
               canCreateInActiveDir
                 ? 'Criar novo arquivo ou pasta na pasta ativa'
@@ -604,7 +590,7 @@ export function TopBar({
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
               >
-                <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <FileText className="w-4 h-4 text-[#2a5bd7] dark:text-[#86a8f2]" />
                 <span>Documento Word (.docx)</span>
               </button>
               <button
@@ -615,7 +601,7 @@ export function TopBar({
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
               >
-                <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <FileSpreadsheet className="w-4 h-4 text-[#1f8a4f] dark:text-[#6fd09a]" />
                 <span>Planilha Excel (.xlsx)</span>
               </button>
               <button
@@ -626,7 +612,7 @@ export function TopBar({
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
               >
-                <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <FileSpreadsheet className="w-4 h-4 text-[#1f8a4f] dark:text-[#6fd09a]" />
                 <span>Planilha CSV (.csv)</span>
               </button>
               <button
@@ -637,7 +623,7 @@ export function TopBar({
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
               >
-                <FileCode2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                <FileCode2 className="w-4 h-4 text-[#5a55c9] dark:text-[#a9a5f2]" />
                 <span>Nota Markdown (.md)</span>
               </button>
               <button
@@ -665,24 +651,12 @@ export function TopBar({
                 onToggleTheme();
               }
             }}
-            className={`p-2.5 rounded-lg border transition-colors ${
-              theme === 'black-blue'
-                ? 'border-blue-600/70 bg-blue-950/60 text-blue-400 hover:bg-blue-900/60'
-                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-            title={
-              theme === 'black-blue'
-                ? 'Tema: Preto e Azul (clique para alterar)'
-                : theme === 'dark'
-                  ? 'Tema: Escuro (clique para alterar)'
-                  : 'Tema: Claro (clique para alterar)'
-            }
+            className="p-2.5 rounded-lg border transition-colors border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-200 dark:hover:border-slate-700"
+            title={theme === 'dark' ? 'Tema escuro (clique para alterar)' : 'Tema claro (clique para alterar)'}
             aria-label="Selecionar tema da interface"
             aria-expanded={themeMenuOpen}
           >
-            {theme === 'black-blue' ? (
-              <Palette className="w-4 h-4 text-blue-400" />
-            ) : theme === 'dark' ? (
+            {theme === 'dark' ? (
               <Moon className="w-4 h-4" />
             ) : (
               <Sun className="w-4 h-4" />
@@ -695,7 +669,7 @@ export function TopBar({
               role="menu"
               aria-label="Escolher tema"
             >
-              <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-400">
+              <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-400 dark:text-slate-400">
                 Aparência
               </div>
               {(
@@ -703,26 +677,18 @@ export function TopBar({
                   {
                     id: 'light' as ThemeMode,
                     label: 'Claro',
-                    desc: 'Claro suave · tons pastéis',
-                    swatchBg: '#f7f8fc',
-                    swatchAccent: '#7da8e6',
-                    swatchBorder: '#c8d2e3',
+                    desc: 'Papel claro, destaque petróleo',
+                    swatchBg: '#f6f8f8',
+                    swatchAccent: '#1b6c7b',
+                    swatchBorder: '#c3ced1',
                   },
                   {
                     id: 'dark' as ThemeMode,
                     label: 'Escuro',
-                    desc: 'Grafite suave · tons pastéis',
-                    swatchBg: '#151b26',
-                    swatchAccent: '#9ebae3',
-                    swatchBorder: '#2b364a',
-                  },
-                  {
-                    id: 'black-blue' as ThemeMode,
-                    label: 'Preto e Azul',
-                    desc: 'Preto OLED · azul pastel',
-                    swatchBg: '#03050a',
-                    swatchAccent: '#9ebce8',
-                    swatchBorder: '#243c63',
+                    desc: 'Grafite, para pouca luz',
+                    swatchBg: '#11181c',
+                    swatchAccent: '#4ea7b5',
+                    swatchBorder: '#263137',
                   },
                 ] as const
               ).map((opt) => {
@@ -773,14 +739,14 @@ export function TopBar({
               {onChangeUiProfile && (
                 <>
                   <div className="my-1.5 border-t border-slate-200 dark:border-slate-800" />
-                  <div className="px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-400">
-                    Perfil de Interface
+                  <div className="px-3 py-1 text-[11px] font-semibold text-slate-400 dark:text-slate-400">
+                    Perfil de interface
                   </div>
                   <div className="px-2.5 pb-1.5 space-y-1">
                     <div
                       className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800"
                       role="group"
-                      aria-label="Perfil de Interface"
+                      aria-label="Perfil de interface"
                     >
                       <button
                         type="button"

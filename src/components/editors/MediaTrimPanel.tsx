@@ -54,7 +54,7 @@ export function VideoStoryboardStrip({
                 alt={`Cena ${formatMediaTime(frame.timeSec)}`}
                 className="w-full aspect-video object-cover group-hover:scale-105 transition-transform"
               />
-              <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/75 text-[10px] font-mono tabular-nums text-white">
+              <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/75 text-[10px] tabular-nums text-white">
                 {formatMediaTime(frame.timeSec)}
               </span>
             </button>

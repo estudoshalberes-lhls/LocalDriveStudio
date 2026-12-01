@@ -1,6 +1,6 @@
-import { Document, HeadingLevel, Packer, Paragraph, TextRun } from 'docx';
-import JSZip from 'jszip';
-import * as XLSX from 'xlsx';
+import type { Paragraph } from 'docx';
+import type JSZip from 'jszip';
+import type * as XLSXTypes from 'xlsx';
 import type {
   ExtendedFileSystemDirectoryHandle,
   ExtendedFileSystemFileHandle,
@@ -739,9 +739,10 @@ export async function generateInitialFileContent(
     case 'csv':
       return 'Item;Categoria;Quantidade;Valor;Observações\n;;;;\n';
     case 'xlsx': {
+      const XLSX = await import('xlsx');
       const wb = XLSX.utils.book_new();
       if (template === 'budget') {
-        const ws: XLSX.WorkSheet = XLSX.utils.aoa_to_sheet([
+        const ws: XLSXTypes.WorkSheet = XLSX.utils.aoa_to_sheet([
           ['Descrição', 'Categoria', 'Data', 'Valor (R$)', 'Status'],
           ['Receita / Entrada', 'Receitas', today, 5000, 'Confirmado'],
           ['Despesa Fixa', 'Operacional', today, -1200, 'Pago'],
@@ -761,6 +762,7 @@ export async function generateInitialFileContent(
       return new Uint8Array(arrayBuf);
     }
     case 'docx': {
+      const { Document, HeadingLevel, Packer, Paragraph, TextRun } = await import('docx');
       let children: Paragraph[];
       if (template === 'report') {
         children = [
@@ -1910,7 +1912,8 @@ export async function createZipFromEntries(
     }
   }
 
-  const zip = new JSZip();
+  const { default: JSZipCtor } = await import('jszip');
+  const zip = new JSZipCtor();
   if (flatFiles.length > 0) {
     for (const item of flatFiles) {
       zip.file(item.relativePath, item.buffer);

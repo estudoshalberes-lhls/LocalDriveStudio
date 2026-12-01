@@ -81,12 +81,12 @@ const CATEGORY_META: {
   color: string;
   filterKey?: FilterCategory;
 }[] = [
-  { category: 'document', label: 'Documentos', color: '#2563eb', filterKey: 'document' },
-  { category: 'spreadsheet', label: 'Planilhas', color: '#059669', filterKey: 'spreadsheet' },
-  { category: 'pdf', label: 'PDFs', color: '#dc2626', filterKey: 'pdf' },
-  { category: 'text', label: 'Texto e Código', color: '#4f46e5', filterKey: 'text' },
-  { category: 'media', label: 'Imagens e Mídia', color: '#d97706', filterKey: 'media' },
-  { category: 'other', label: 'Outros', color: '#64748b' },
+  { category: 'document', label: 'Documentos', color: '#2a5bd7', filterKey: 'document' },
+  { category: 'spreadsheet', label: 'Planilhas', color: '#1f8a4f', filterKey: 'spreadsheet' },
+  { category: 'pdf', label: 'PDFs', color: '#d0392b', filterKey: 'pdf' },
+  { category: 'text', label: 'Texto e código', color: '#5a55c9', filterKey: 'text' },
+  { category: 'media', label: 'Imagens e mídia', color: '#b86e0c', filterKey: 'media' },
+  { category: 'other', label: 'Outros', color: '#6b7a80' },
 ];
 
 const ACTIVITY_LABELS: Record<FileActivityType, string> = {
@@ -155,7 +155,7 @@ function DonutTooltip({
   return (
     <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 py-2 shadow-sm text-xs">
       <div className="font-semibold text-slate-900 dark:text-slate-100">{item.label}</div>
-      <div className="text-slate-600 dark:text-slate-300 font-mono tabular-nums mt-0.5">
+      <div className="text-slate-600 dark:text-slate-300 tabular-nums mt-0.5">
         {formatBytes(item.bytes)} · {pct}% · {item.count} {item.count === 1 ? 'arquivo' : 'arquivos'}
       </div>
     </div>
@@ -425,7 +425,7 @@ export const DashboardPanel = memo(function DashboardPanel({
               <HardDrive className="w-5 h-5" />
             </div>
             <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              Painel do seu HD Local
+              Painel do seu HD local
             </h1>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 max-w-xl leading-relaxed">
               Conecte uma pasta do computador para visualizar estatísticas reais de uso do disco, os 5 arquivos mais pesados e a linha do tempo de atividades recentes. Nenhum dado sai do seu dispositivo.
@@ -437,7 +437,7 @@ export const DashboardPanel = memo(function DashboardPanel({
                 className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-xl bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap"
               >
                 <FolderPlus className="w-4 h-4 shrink-0" />
-                <span>Conectar Pasta Local</span>
+                <span>Conectar pasta local</span>
               </button>
               <button
                 type="button"
@@ -453,11 +453,11 @@ export const DashboardPanel = memo(function DashboardPanel({
                 className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-xl text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors whitespace-nowrap"
               >
                 <StickyNote className="w-4 h-4 shrink-0" />
-                <span>Abrir Notas de Estudo</span>
+                <span>Abrir notas de estudo</span>
               </button>
             </div>
             <p className="mt-4 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              Nota: Chrome e Edge bloqueiam pastas raiz do sistema (como <span className="font-mono">C:\</span>, <span className="font-mono">Área de Trabalho</span> ou <span className="font-mono">Documentos</span>). Selecione uma subpasta específica (ex.: <span className="font-mono">Documentos/Estudos</span>).
+              Nota: Chrome e Edge bloqueiam pastas raiz do sistema (como <span className="font-mono">C:\</span>, <span className="font-mono">Área de trabalho</span> ou <span className="font-mono">Documentos</span>). Selecione uma subpasta específica (ex.: <span className="font-mono">Documentos/estudos</span>).
             </p>
           </div>
         </div>
@@ -484,7 +484,7 @@ export const DashboardPanel = memo(function DashboardPanel({
               <span>
                 {permissionMode === 'granted'
                   ? 'Leitura e gravação direta no HD'
-                  : 'Modo leitura (fallback)'}
+                  : 'Modo cópia'}
               </span>
             </div>
             <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
@@ -520,14 +520,14 @@ export const DashboardPanel = memo(function DashboardPanel({
           </div>
         </div>
 
-        {/* 4-Column KPI Strip (single elevation, tabular figures) */}
+        {/* KPI strip: one surface split by hairlines */}
         <section aria-label="Estatísticas principais do disco">
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 p-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-px rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-200 dark:bg-slate-800">
+            <div className="bg-white dark:bg-slate-900 p-4">
               <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                 Espaço indexado no diretório
               </div>
-              <div className="mt-2 font-mono text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
+              <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
                 {indexing && diskStats.totalFiles === 0
                   ? 'Calculando...'
                   : formatBytes(diskStats.totalBytes)}
@@ -542,7 +542,7 @@ export const DashboardPanel = memo(function DashboardPanel({
               type="button"
               onClick={() => topFolder && onNavigateToFolder(topFolder.path)}
               disabled={!topFolder}
-              className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100/70 dark:hover:bg-slate-900 p-4 transition-colors disabled:opacity-60"
+              className="text-left bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60 p-4 transition-colors disabled:opacity-60"
             >
               <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
                 <span>Pasta com maior volume</span>
@@ -551,7 +551,7 @@ export const DashboardPanel = memo(function DashboardPanel({
               <div className="mt-2 font-display text-lg font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {topFolder ? topFolder.name : '—'}
               </div>
-              <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+              <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                 {topFolder
                   ? `${formatBytes(topFolder.bytes)} · ${
                       diskStats.totalBytes > 0
@@ -565,13 +565,13 @@ export const DashboardPanel = memo(function DashboardPanel({
             <button
               type="button"
               onClick={() => onOpenStudyNotes()}
-              className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100/70 dark:hover:bg-slate-900 p-4 transition-colors"
+              className="text-left bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60 p-4 transition-colors"
             >
               <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-                <span>Notas de Estudo no HD</span>
+                <span>Notas de estudo no HD</span>
                 <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
               </div>
-              <div className="mt-2 font-mono text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
+              <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
                 {diskStats.activeNotesCount}
               </div>
               <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -584,13 +584,13 @@ export const DashboardPanel = memo(function DashboardPanel({
             <button
               type="button"
               onClick={onOpenTrash}
-              className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100/70 dark:hover:bg-slate-900 p-4 transition-colors"
+              className="text-left bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60 p-4 transition-colors"
             >
               <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-                <span>Alterados (7 dias) e Lixeira</span>
+                <span>Alterados (7 dias) e lixeira</span>
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
               </div>
-              <div className="mt-2 font-mono text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
+              <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
                 {diskStats.modifiedLast7Days}
               </div>
               <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -615,7 +615,7 @@ export const DashboardPanel = memo(function DashboardPanel({
                   Clique em uma categoria para filtrar os arquivos no HD
                 </p>
               </div>
-              <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
                 {formatBytes(diskStats.totalBytes)}
               </span>
             </div>
@@ -665,7 +665,7 @@ export const DashboardPanel = memo(function DashboardPanel({
                     </PieChart>
                   </ResponsiveContainer>
                   <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                    <span className="font-mono text-sm font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                    <span className="text-sm font-bold text-slate-900 dark:text-slate-100 tabular-nums">
                       {formatBytes(diskStats.totalBytes)}
                     </span>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
@@ -706,7 +706,7 @@ export const DashboardPanel = memo(function DashboardPanel({
                               ({slice.count})
                             </span>
                           </span>
-                          <span className="font-mono text-slate-600 dark:text-slate-300 tabular-nums shrink-0">
+                          <span className="text-slate-600 dark:text-slate-300 tabular-nums shrink-0">
                             {formatBytes(slice.bytes)} · {pct < 1 && pct > 0 ? '<1' : Math.round(pct)}%
                           </span>
                         </div>
@@ -739,7 +739,7 @@ export const DashboardPanel = memo(function DashboardPanel({
                 </p>
               </div>
               {diskStats.heaviestFiles.length > 0 && (
-                <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
                   {Math.round(
                     (diskStats.heaviestFiles.reduce((a, f) => a + f.size, 0) /
                       Math.max(1, diskStats.totalBytes)) *
@@ -782,8 +782,8 @@ export const DashboardPanel = memo(function DashboardPanel({
                       key={file.path}
                       className="group py-3 flex items-center gap-3 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 -mx-2 px-2 rounded-lg transition-colors"
                     >
-                      <span className="w-6 text-xs font-mono font-semibold text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
-                        0{idx + 1}.
+                      <span className="w-4 text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums text-right shrink-0">
+                        {idx + 1}
                       </span>
 
                       <FileTypeIcon
@@ -802,7 +802,7 @@ export const DashboardPanel = memo(function DashboardPanel({
                           >
                             {file.name}
                           </button>
-                          <span className="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums whitespace-nowrap shrink-0">
+                          <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums whitespace-nowrap shrink-0">
                             {formatBytes(file.size)}
                           </span>
                         </div>
@@ -813,7 +813,7 @@ export const DashboardPanel = memo(function DashboardPanel({
                             <span aria-hidden="true"> · </span>
                             {formatDate(file.lastModified)}
                           </span>
-                          <span className="font-mono text-[11px] tabular-nums whitespace-nowrap shrink-0">
+                          <span className="text-[11px] tabular-nums whitespace-nowrap shrink-0">
                             {sharePct}%
                           </span>
                         </div>
@@ -869,7 +869,7 @@ export const DashboardPanel = memo(function DashboardPanel({
                       <div className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
                         {folder.name}
                       </div>
-                      <div className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                      <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                         {formatBytes(folder.bytes)} · {folder.count}
                       </div>
                     </button>
@@ -964,7 +964,7 @@ export const DashboardPanel = memo(function DashboardPanel({
 
                           <div className="flex items-start gap-2.5 min-w-0 flex-1">
                             {item.noteId ? (
-                              <StickyNote className="w-4 h-4 mt-0.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                              <StickyNote className="w-4 h-4 mt-0.5 shrink-0 text-slate-500 dark:text-slate-400" />
                             ) : item.entry ? (
                               <FileTypeIcon
                                 category={item.entry.category}
@@ -994,7 +994,7 @@ export const DashboardPanel = memo(function DashboardPanel({
                             </div>
                           </div>
 
-                          <span className="font-mono text-xs text-slate-400 dark:text-slate-500 tabular-nums whitespace-nowrap shrink-0 pl-6 sm:pl-0">
+                          <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums whitespace-nowrap shrink-0 pl-6 sm:pl-0">
                             {bucket === 'Hoje' || bucket === 'Ontem'
                               ? formatTimeOnly(item.timestamp)
                               : formatShortDay(item.timestamp)}

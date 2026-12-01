@@ -215,12 +215,12 @@ export function OpusAudioReaderPanel({
       {/* Header row with Opus badge + quick voice/podcast controls */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-bold tracking-wider uppercase shrink-0">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-semibold shrink-0">
             <AudioLines className="w-3 h-3" />
             OPUS
           </span>
           <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
-            Leitor de Áudio Opus
+            Leitor de áudio Opus
           </span>
           {opusInfo?.container && (
             <span className="hidden sm:inline text-[11px] text-slate-500 dark:text-slate-400">
@@ -333,7 +333,7 @@ export function OpusAudioReaderPanel({
           {/* Hover timestamp pill */}
           {hoverPct !== null && effectiveDuration > 0 && (
             <div
-              className="pointer-events-none absolute top-1 px-1.5 py-0.5 rounded bg-slate-900/90 text-white text-[10px] font-mono tabular-nums -translate-x-1/2"
+              className="pointer-events-none absolute top-1 px-1.5 py-0.5 rounded bg-slate-900/90 text-white text-[10px] tabular-nums -translate-x-1/2"
               style={{
                 left: `${Math.max(8, Math.min(92, hoverPct))}%`,
               }}
@@ -428,7 +428,7 @@ export function OpusAudioReaderPanel({
       {/* Vorbis Comments / OpusTags Drawer */}
       {showTagsDrawer && tagEntries.length > 0 && (
         <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 space-y-1.5">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+          <div className="text-[11px] font-semibold text-slate-400">
             Metadados OpusTags (Vorbis Comments)
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">

@@ -2,9 +2,32 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* One family: DM Sans's optical-size axis gives headings their own display cut. */
+  --font-display: "DM Sans Variable", "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans Variable", "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /*
+   * Solid surfaces: anything that sits in the page is separated by a border,
+   * not lifted by a shadow. The two smallest steps are therefore flat, and
+   * only overlays (menus, popovers, dialogs, toasts) cast one crisp shadow.
+   */
+  --shadow-2xs: 0 0 #0000;
+  --shadow-xs: 0 0 #0000;
+  --shadow-sm: 0 1px 1px rgb(16 24 28 / 0.05);
+  --shadow-md: 0 2px 6px -1px rgb(16 24 28 / 0.08), 0 1px 2px rgb(16 24 28 / 0.05);
+  --shadow-lg: 0 8px 20px -6px rgb(16 24 28 / 0.14), 0 2px 4px rgb(16 24 28 / 0.05);
+  --shadow-xl: 0 12px 28px -8px rgb(16 24 28 / 0.18), 0 2px 6px rgb(16 24 28 / 0.06);
+  --shadow-2xl: 0 24px 48px -16px rgb(16 24 28 / 0.26), 0 3px 8px rgb(16 24 28 / 0.08);
+
+  /* Radius hierarchy: 6px controls, 8px fields/rows, 10px panels, 12px dialogs. */
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --radius-2xl: 12px;
+  --radius-3xl: 16px;
 }
 
 @layer base {
@@ -13,29 +36,29 @@
     --ld-player-accent-hover: #73c297;
     --ld-player-accent-soft: #dff5ea;
 
-    --color-slate-50: #f7f8fc;
-    --color-slate-100: #eef2f8;
-    --color-slate-200: #dfe5f0;
-    --color-slate-300: #c8d2e3;
-    --color-slate-400: #8e9bb0;
-    --color-slate-500: #66748c;
-    --color-slate-600: #4c5870;
-    --color-slate-700: #384357;
-    --color-slate-800: #252e3d;
-    --color-slate-900: #18202c;
-    --color-slate-950: #101620;
+    --color-slate-50: #f6f8f8;
+    --color-slate-100: #edf1f2;
+    --color-slate-200: #dce3e5;
+    --color-slate-300: #c3ced1;
+    --color-slate-400: #5f6e74;
+    --color-slate-500: #52616a;
+    --color-slate-600: #414f57;
+    --color-slate-700: #323e45;
+    --color-slate-800: #232d33;
+    --color-slate-900: #172024;
+    --color-slate-950: #0e1518;
 
-    --color-blue-50: #f1f6fd;
-    --color-blue-100: #e1ecfb;
-    --color-blue-200: #c6dbf7;
-    --color-blue-300: #a2c3f0;
-    --color-blue-400: #7da8e6;
-    --color-blue-500: #6994d6;
-    --color-blue-600: #5b82c4;
-    --color-blue-700: #4869a6;
-    --color-blue-800: #395282;
-    --color-blue-900: #2b3e63;
-    --color-blue-950: #1e2b45;
+    --color-blue-50: #eef6f7;
+    --color-blue-100: #d5ebee;
+    --color-blue-200: #addade;
+    --color-blue-300: #7cc0c9;
+    --color-blue-400: #4aa1ae;
+    --color-blue-500: #258595;
+    --color-blue-600: #1b6c7b;
+    --color-blue-700: #165a67;
+    --color-blue-800: #144a55;
+    --color-blue-900: #123d46;
+    --color-blue-950: #0a272e;
 
     --color-indigo-50: #f3f4fc;
     --color-indigo-100: #e6e8f9;
@@ -219,27 +242,27 @@
     --ld-player-accent-hover: #9cdbbd;
     --ld-player-accent-soft: #d5efe2;
 
-    --color-slate-950: #0e121a;
-    --color-slate-900: #151b26;
-    --color-slate-800: #1e2636;
-    --color-slate-700: #2b364a;
-    --color-slate-600: #3d4b63;
-    --color-slate-500: #6e7f99;
-    --color-slate-400: #96a5bd;
-    --color-slate-300: #c7d1e0;
-    --color-slate-200: #dfe6f0;
-    --color-slate-100: #eef2f8;
-    --color-slate-50: #f7f9fc;
+    --color-slate-950: #0b1013;
+    --color-slate-900: #11181c;
+    --color-slate-800: #1a2328;
+    --color-slate-700: #263137;
+    --color-slate-600: #384750;
+    --color-slate-500: #7d8f97;
+    --color-slate-400: #9aabb2;
+    --color-slate-300: #c6d2d6;
+    --color-slate-200: #dfe7e9;
+    --color-slate-100: #eef3f4;
+    --color-slate-50: #f7fafa;
 
-    --color-blue-950: #162033;
-    --color-blue-900: #1f2e47;
-    --color-blue-800: #2c4063;
-    --color-blue-700: #42608f;
-    --color-blue-600: #5072a6;
-    --color-blue-500: #7da0d4;
-    --color-blue-400: #9cb8e3;
-    --color-blue-300: #bdd2f2;
-    --color-blue-200: #d9e6fa;
+    --color-blue-950: #0c262c;
+    --color-blue-900: #10343c;
+    --color-blue-800: #15464f;
+    --color-blue-700: #1b5e6a;
+    --color-blue-600: #23798a;
+    --color-blue-500: #4ea7b5;
+    --color-blue-400: #7cc3cd;
+    --color-blue-300: #a9dbe1;
+    --color-blue-200: #cfeef1;
 
     --color-indigo-950: #1b1e33;
     --color-indigo-900: #252947;
@@ -382,62 +405,22 @@
     --color-pink-200: #f5dcf0;
   }
 
-  /* Tema Preto e Azul — Preto OLED Suave + Azul Pastel */
-  html.theme-black-blue {
-    color-scheme: dark;
-    --ld-player-accent: #8fb8f0;
-    --ld-player-accent-hover: #a6c7f5;
-    --ld-player-accent-soft: #d5e5fa;
 
-    --color-slate-950: #03050a;
-    --color-slate-900: #0b101b;
-    --color-slate-800: #141c2b;
-    --color-slate-700: #212d42;
-    --color-slate-600: #33425e;
-    --color-slate-500: #7182a1;
-    --color-slate-400: #97a7c4;
-    --color-slate-300: #c6d1e3;
-    --color-slate-200: #dfe6f2;
-    --color-slate-100: #eef2fa;
-    --color-slate-50: #f7f9fd;
-
-    --color-blue-950: #101b2e;
-    --color-blue-900: #172742;
-    --color-blue-800: #243c63;
-    --color-blue-700: #3c5b8c;
-    --color-blue-600: #5074ad;
-    --color-blue-500: #7da0d9;
-    --color-blue-400: #9ebce8;
-    --color-blue-300: #c2d7f5;
-    --color-blue-200: #dce9fc;
-
-    --color-indigo-950: #13192e;
-    --color-indigo-900: #1b2442;
-    --color-indigo-800: #2a3761;
-    --color-indigo-700: #42538a;
-    --color-indigo-600: #5a6ca6;
-    --color-indigo-500: #8596d1;
-    --color-indigo-400: #a5b3e3;
-    --color-indigo-300: #c8d1f2;
-  }
-
-  html.theme-black-blue body {
-    background-color: #03050a;
-    color: #e6edf8;
-  }
 
   html.dark ::selection {
-    background-color: rgba(125, 160, 212, 0.32);
+    background-color: rgba(78, 167, 181, 0.32);
     color: #f7f9fc;
   }
 
-  html.theme-black-blue ::selection {
-    background-color: rgba(125, 160, 217, 0.32);
-    color: #f7f9fd;
-  }
 
   h1, h2, h3, .font-display {
     font-family: var(--font-display);
+    font-optical-sizing: auto;
+    letter-spacing: -0.012em;
+  }
+
+  body {
+    font-optical-sizing: auto;
   }
 
   .tabular-nums {
@@ -447,24 +430,22 @@
   button:focus-visible,
   a:focus-visible,
   select:focus-visible,
-  input:focus-visible {
-    outline: 2px solid #7da8e6;
-    outline-offset: 1px;
+  input:focus-visible,
+  textarea:focus-visible,
+  [role='button']:focus-visible,
+  [tabindex]:not([tabindex='-1']):focus-visible {
+    /* ≥3:1 against light surfaces (WCAG 2.4.11 / 1.4.11) */
+    outline: 2px solid #1b6c7b;
+    outline-offset: 2px;
   }
 
   html.dark button:focus-visible,
   html.dark a:focus-visible,
   html.dark select:focus-visible,
   html.dark input:focus-visible {
-    outline-color: #9cb8e3;
+    outline-color: #7cc3cd;
   }
 
-  html.theme-black-blue button:focus-visible,
-  html.theme-black-blue a:focus-visible,
-  html.theme-black-blue select:focus-visible,
-  html.theme-black-blue input:focus-visible {
-    outline-color: #9ebce8;
-  }
 
   /* Subtle native-feeling scrollbars across light & dark modes */
   * {
@@ -476,9 +457,6 @@
     scrollbar-color: rgba(110, 127, 153, 0.48) transparent;
   }
 
-  html.theme-black-blue * {
-    scrollbar-color: rgba(125, 160, 217, 0.36) transparent;
-  }
 
   *::-webkit-scrollbar {
     width: 7px;
@@ -506,13 +484,7 @@
     background-color: rgba(150, 165, 189, 0.65);
   }
 
-  html.theme-black-blue *::-webkit-scrollbar-thumb {
-    background-color: rgba(125, 160, 217, 0.34);
-  }
 
-  html.theme-black-blue *::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(158, 188, 232, 0.58);
-  }
 
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
@@ -655,32 +627,17 @@
 }
 
 .ld-prose a {
-  color: #4869a6;
+  color: #1b6c7b;
   text-decoration: underline;
 }
 
 .dark .ld-prose a {
-  color: #9cb8e3;
+  color: #7cc3cd;
 }
 
-.theme-black-blue .ld-prose blockquote {
-  border-left-color: #5074ad;
-  color: #c2d7f5;
-}
 
-.theme-black-blue .ld-prose th,
-.theme-black-blue .ld-prose td {
-  border-color: #212d42;
-}
 
-.theme-black-blue .ld-prose th,
-.theme-black-blue .ld-prose pre {
-  background-color: #141c2b;
-}
 
-.theme-black-blue .ld-prose hr {
-  border-top-color: #212d42;
-}
 
 /* Selectable PDF Text Layer (Acrobat Reader mode) */
 .ld-pdf-text-layer {
@@ -714,4 +671,27 @@
     linear-gradient(-45deg, transparent 75%, rgba(148, 163, 184, 0.18) 75%);
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+/* Welcome screen: the path bar segments arrive once, left to right. */
+@media (prefers-reduced-motion: no-preference) {
+  .ld-pathbar .ld-pathbar-seg {
+    animation: ld-path-in 420ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  }
+  .ld-pathbar .ld-pathbar-seg:nth-child(2) { animation-delay: 60ms; }
+  .ld-pathbar .ld-pathbar-seg:nth-child(3) { animation-delay: 110ms; }
+  .ld-pathbar .ld-pathbar-seg:nth-child(4) { animation-delay: 170ms; }
+  .ld-pathbar .ld-pathbar-seg:nth-child(5) { animation-delay: 220ms; }
+  .ld-pathbar .ld-pathbar-slot { animation-delay: 320ms; }
+}
+
+@keyframes ld-path-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }

@@ -31,7 +31,7 @@ export type SortField = 'name' | 'category' | 'size' | 'lastModified';
 
 export type SortDirection = 'asc' | 'desc';
 
-export type ThemeMode = 'light' | 'dark' | 'black-blue';
+export type ThemeMode = 'light' | 'dark';
 
 export type UiProfileMode = 'essential' | 'studio';
 

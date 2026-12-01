@@ -196,7 +196,7 @@ export function BatchVideoModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Conversor de Vídeos em Lote"
+      aria-label="Conversor de vídeos em lote"
     >
       <div className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
         {/* Header */}
@@ -230,8 +230,8 @@ export function BatchVideoModal({
         {/* Options */}
         <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white dark:bg-slate-900">
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              Formato de Saída
+            <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              Formato de saída
             </label>
             <div className="grid grid-cols-2 gap-1.5">
               <button
@@ -265,8 +265,8 @@ export function BatchVideoModal({
 
           {targetFormat === 'mp3' ? (
             <div className="space-y-1">
-              <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                Bitrate Áudio
+              <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Bitrate áudio
               </label>
               <select
                 value={audioBitrate}
@@ -281,8 +281,8 @@ export function BatchVideoModal({
             </div>
           ) : (
             <div className="space-y-1">
-              <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                Perfil de Vídeo
+              <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Perfil de vídeo
               </label>
               <div className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-xs text-slate-600 dark:text-slate-300 flex items-center">
                 H.264 + AAC (Universal)
@@ -291,7 +291,7 @@ export function BatchVideoModal({
           )}
 
           <div className="space-y-1">
-            <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
               Motor
             </label>
             <select

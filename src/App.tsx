@@ -1,14 +1,33 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Undo2, X } from 'lucide-react';
-import { FileTypeIcon } from './components/FileTypeIcon';
 import {
-  BatchImageModal,
-  type BatchImageOptions,
-} from './components/BatchImageModal';
-import { BatchRenameModal } from './components/BatchRenameModal';
-import { BatchVideoModal } from './components/BatchVideoModal';
-import { CommandPaletteModal } from './components/CommandPaletteModal';
-import { AppShortcutsModal } from './components/AppShortcutsModal';
+  CalendarDays,
+  Edit3,
+  FileStack,
+  FolderSync,
+  FolderTree,
+  Image as ImageIcon,
+  Images,
+  Keyboard,
+  LayoutDashboard,
+  Map as MapIcon,
+  Music2,
+  PenTool,
+  Replace,
+  ScanSearch,
+  ScanText,
+  ShieldCheck,
+  ShieldOff,
+  StickyNote,
+  Smartphone,
+  Download,
+  Undo2,
+  X,
+} from 'lucide-react';
+import type { ToolsHubItem } from './components/ToolsHubModal';
+import { FileTypeIcon } from './components/FileTypeIcon';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { lazyNamed, PanelLoadingFallback } from './utils/lazyComponent';
+import type { BatchImageOptions } from './components/BatchImageModal';
 import {
   loadCustomShortcuts,
   matchesShortcutCombo,
@@ -16,14 +35,11 @@ import {
   type AppShortcutId,
   type ShortcutMap,
 } from './utils/appShortcuts';
-import { DashboardPanel } from './components/DashboardPanel';
-import { DetailsPanel } from './components/DetailsPanel';
 import {
   FileConflictModal,
   type ConflictResolutionAction,
   type FileConflictPrompt,
 } from './components/FileConflictModal';
-import { QuickLookModal } from './components/QuickLookModal';
 import {
   ConfirmBatchDeleteDialog,
   ConfirmDeleteDialog,
@@ -35,7 +51,6 @@ import {
   FolderLockModal,
   type FolderLockModalMode,
 } from './components/FolderLockModal';
-import { EditorModal } from './components/editors/EditorModal';
 import { FileExplorer } from './components/FileExplorer';
 import { OfflineIndicator } from './components/PWAControls';
 import {
@@ -45,12 +60,9 @@ import {
   type VideoPipState,
 } from './components/PersistentMediaPlayer';
 import { Sidebar } from './components/Sidebar';
-import { SplitPaneExplorer } from './components/SplitPaneExplorer';
-import { StudyKeepBoard } from './components/StudyKeepBoard';
 import { TaskCenter } from './components/TaskCenter';
 import { ToastContainer } from './components/ToastContainer';
 import { TopBar } from './components/TopBar';
-import { VaultCryptoModal } from './components/VaultCryptoModal';
 import { ContentSearchController } from './services/contentSearch';
 import {
   createStudyNoteMarkdownBlob,
@@ -90,7 +102,6 @@ import {
   resolveDirectoryByPath,
   resolveFileByPath,
   restoreTrashEntry,
-  TRASH_DIR_NAME,
   writeEntryToDisk,
   writeNewBinaryFileInDirectory,
   type FileTemplateKind,
@@ -168,6 +179,8 @@ import {
   upsertWorkspace,
 } from './services/storage';
 import { useTabKeyboardShortcuts } from './hooks/useTabKeyboardShortcuts';
+import { normalizeThemeMode, useThemeClasses } from './hooks/useThemeClasses';
+import { useToasts } from './hooks/useToasts';
 import { MODE_LABELS } from './services/folderOrganizer';
 import {
   createFolderLockRecord,
@@ -214,7 +227,6 @@ import type {
   SortField,
   StudyNote,
   ThemeMode,
-  ToastItem,
   TrashItemMeta,
   UiProfileMode,
   UndoOperation,
@@ -228,8 +240,14 @@ import type {
   OrganizeFolderPlanGroup,
 } from './components/FolderOrganizerModal';
 import type { SyncDiffEntry } from './components/FolderSyncModal';
-import { buildSearchRegex } from './components/BatchFindReplaceModal';
-import { isDossierCompatibleEntry } from './components/PdfDossierModal';
+import { buildSearchRegex } from './utils/searchRegex';
+import { isDossierCompatibleEntry } from './utils/dossier';
+import {
+  collectFolderPaths,
+  computeCategoryCounts,
+  computeDisplayedEntries,
+  hasActiveAdvancedFilters,
+} from './utils/entryFilters';
 import { AppSplashIntro } from './components/AppSplashIntro';
 import { FileShelfDrawer } from './components/FileShelfDrawer';
 import {
@@ -241,7 +259,6 @@ import {
 } from './services/watchedFolders';
 import {
   buildSmartFolderDraftFromQuery,
-  matchesSmartSearchEntry,
   parseSmartSearchQuery,
 } from './utils/smartSearchParser';
 import {
@@ -254,6 +271,39 @@ import {
   isVideoExtension,
 } from './utils/fileHelpers';
 
+const lazyFallback = <PanelLoadingFallback />;
+const EditorModal = lazyNamed(() => import('./components/editors/EditorModal'), 'EditorModal');
+const QuickLookModal = lazyNamed(() => import('./components/QuickLookModal'), 'QuickLookModal');
+const DetailsPanel = lazyNamed(() => import('./components/DetailsPanel'), 'DetailsPanel');
+const DashboardPanel = lazyNamed(
+  () => import('./components/DashboardPanel'),
+  'DashboardPanel',
+  lazyFallback
+);
+const StudyKeepBoard = lazyNamed(
+  () => import('./components/StudyKeepBoard'),
+  'StudyKeepBoard',
+  lazyFallback
+);
+const SplitPaneExplorer = lazyNamed(
+  () => import('./components/SplitPaneExplorer'),
+  'SplitPaneExplorer',
+  lazyFallback
+);
+const BatchImageModal = lazyNamed(() => import('./components/BatchImageModal'), 'BatchImageModal');
+const BatchVideoModal = lazyNamed(() => import('./components/BatchVideoModal'), 'BatchVideoModal');
+const BatchRenameModal = lazyNamed(() => import('./components/BatchRenameModal'), 'BatchRenameModal');
+const CommandPaletteModal = lazyNamed(
+  () => import('./components/CommandPaletteModal'),
+  'CommandPaletteModal'
+);
+const AppShortcutsModal = lazyNamed(
+  () => import('./components/AppShortcutsModal'),
+  'AppShortcutsModal'
+);
+const LanTransferModal = lazyNamed(() => import('./components/LanTransferModal'), 'LanTransferModal');
+const ToolsHubModal = lazyNamed(() => import('./components/ToolsHubModal'), 'ToolsHubModal');
+const VaultCryptoModal = lazyNamed(() => import('./components/VaultCryptoModal'), 'VaultCryptoModal');
 const FileCompareModal = lazy(() =>
   import('./components/FileCompareModal').then((m) => ({
     default: m.FileCompareModal,
@@ -946,6 +996,11 @@ export default function App() {
 
   // New studio tool modals
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [toolsHubOpen, setToolsHubOpen] = useState(false);
+  const [lanTransfer, setLanTransfer] = useState<{
+    mode: 'send' | 'receive';
+    entries: LocalEntry[];
+  } | null>(null);
   const [batchRenameOpen, setBatchRenameOpen] = useState(false);
   const [storageAnalyzerOpen, setStorageAnalyzerOpen] = useState(false);
   const [vaultModalState, setVaultModalState] = useState<{
@@ -1013,7 +1068,7 @@ export default function App() {
   currentEntriesRef.current = currentEntries;
 
   // Toasts
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const { toasts, addToast, dismissToast } = useToasts();
 
   // Hidden fallback & direct upload inputs
   const fallbackDirInputRef = useRef<HTMLInputElement>(null);
@@ -1025,18 +1080,6 @@ export default function App() {
   const altCChordRef = useRef<number>(0);
 
   const fsApiSupported = useMemo(() => isFileSystemAccessSupported(), []);
-
-  const addToast = useCallback((toast: Omit<ToastItem, 'id'>) => {
-    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 5500);
-  }, []);
-
-  const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
 
   // Persistent Audio/Music Player & Video PiP state
   const handleOpenEntryRef = useRef<
@@ -1218,23 +1261,8 @@ export default function App() {
     };
   }, []);
 
-  // Apply Tailwind v4 `.dark` and `.theme-black-blue` classes on <html>
-  useEffect(() => {
-    const root = document.documentElement;
-    root.classList.toggle('dark', theme === 'dark' || theme === 'black-blue');
-    root.classList.toggle('theme-black-blue', theme === 'black-blue');
-    const metaThemeColor = document.querySelector('meta[name="theme-color"]');
-    if (metaThemeColor) {
-      metaThemeColor.setAttribute(
-        'content',
-        theme === 'black-blue'
-          ? '#03050a'
-          : theme === 'dark'
-            ? '#151b26'
-            : '#6994d6'
-      );
-    }
-  }, [theme]);
+  // Apply Tailwind v4 `.dark` class on <html>
+  useThemeClasses(theme);
 
   // Persist preferences to IndexedDB
   const persistPrefs = useCallback(
@@ -1484,7 +1512,7 @@ export default function App() {
       if (cancelled) return;
       const hydratedUiProfile: UiProfileMode =
         prefs.uiProfile === 'essential' ? 'essential' : 'studio';
-      setTheme(prefs.theme);
+      setTheme(normalizeThemeMode(prefs.theme));
       setUiProfile(hydratedUiProfile);
       setViewMode(prefs.viewMode);
       setDensity(prefs.density ?? 'comfortable');
@@ -1893,7 +1921,7 @@ export default function App() {
         type: 'warning',
         title: 'API direta indisponível neste navegador',
         description:
-          'Abrindo seleção de pasta em modo fallback compatível.',
+          'Abrindo a pasta em modo cópia.',
       });
       fallbackDirInputRef.current?.click();
       return;
@@ -2021,9 +2049,9 @@ export default function App() {
           type: 'warning',
           title: 'Acesso direto restrito neste contexto',
           description:
-            'O navegador restringiu showDirectoryPicker neste frame. Selecione a pasta pelo modo fallback.',
+            'O navegador bloqueou o acesso direto à pasta nesta janela. Abra a pasta em modo cópia.',
           action: {
-            label: 'Abrir modo fallback',
+            label: 'Abrir em modo cópia',
             onClick: () => fallbackDirInputRef.current?.click(),
           },
         });
@@ -2035,7 +2063,7 @@ export default function App() {
         description:
           err instanceof Error
             ? err.message
-            : 'Tente novamente ou utilize o modo fallback.',
+            : 'Tente de novo ou abra a pasta em modo cópia.',
       });
     }
   };
@@ -2162,7 +2190,7 @@ export default function App() {
         type: 'warning',
         title: 'Permissão não concedida',
         description:
-          'Conceda permissão quando solicitado pelo navegador ou use o modo fallback.',
+          'Conceda permissão quando solicitado pelo navegador ou abra a pasta em modo cópia.',
       });
     }
   };
@@ -2229,8 +2257,11 @@ export default function App() {
       type: 'info',
       title: openInNewTab
         ? `Nova aba aberta: "${tree.rootName}"`
-        : 'Pasta carregada em modo fallback',
-      description: `${tree.allEntries.filter((x) => x.kind === 'file').length} arquivos prontos para leitura e edição (salvamento via download).`,
+        : 'Pasta aberta em modo cópia',
+      description: (() => {
+        const n = tree.allEntries.filter((x) => x.kind === 'file').length;
+        return `${n} ${n === 1 ? 'arquivo pronto' : 'arquivos prontos'}. Salvar baixa uma cópia com as alterações.`;
+      })(),
     });
   };
 
@@ -2462,7 +2493,7 @@ export default function App() {
         addToast({
           type: 'info',
           title: `${addedEntries.length} ${addedEntries.length === 1 ? 'arquivo adicionado' : 'arquivos adicionados'} à sessão`,
-          description: 'Modo fallback ativo — alterações são salvas via download.',
+          description: 'Modo cópia: salvar baixa um arquivo novo com as alterações.',
         });
       }
     },
@@ -2751,7 +2782,7 @@ export default function App() {
         addToast({
           type: 'info',
           title: `Pasta adicionada à sessão (${addedEntries.length} arquivos)`,
-          description: 'Modo fallback ativo — alterações são salvas via download.',
+          description: 'Modo cópia: salvar baixa um arquivo novo com as alterações.',
         });
       }
     },
@@ -4001,204 +4032,62 @@ export default function App() {
   }, [currentEntries, indexedEntries]);
 
   // All folder paths for batch move/copy picker & HD subfolder tree (merged live from indexed + current dir)
-  const allFolderPaths = useMemo(() => {
-    const dirSet = new Set<string>();
-    for (const item of indexedEntries) {
-      if (item.kind === 'directory') dirSet.add(item.path);
-    }
-    for (const item of currentEntries) {
-      if (item.kind === 'directory') dirSet.add(item.path);
-    }
-    return Array.from(dirSet).sort((a, b) => a.localeCompare(b, 'pt-BR'));
-  }, [currentEntries, indexedEntries]);
+  const allFolderPaths = useMemo(
+    () => collectFolderPaths(indexedEntries, currentEntries),
+    [currentEntries, indexedEntries]
+  );
 
   // Compute live counts for sidebar categories
-  const categoryCounts = useMemo<Record<FilterCategory, number>>(() => {
-    const pool = indexedEntries.length > 0 ? indexedEntries : currentEntries;
-    const filesOnly = pool.filter((e) => e.kind === 'file');
-    return {
-      all: filesOnly.length,
-      document: filesOnly.filter((e) => e.category === 'document').length,
-      spreadsheet: filesOnly.filter((e) => e.category === 'spreadsheet').length,
-      pdf: filesOnly.filter((e) => e.category === 'pdf').length,
-      text: filesOnly.filter((e) => e.category === 'text').length,
-      media: filesOnly.filter((e) => e.category === 'media').length,
-    };
-  }, [currentEntries, indexedEntries]);
+  const categoryCounts = useMemo<Record<FilterCategory, number>>(
+    () => computeCategoryCounts(indexedEntries.length > 0 ? indexedEntries : currentEntries),
+    [currentEntries, indexedEntries]
+  );
 
   const hasAdvancedFilters = useMemo(
-    () =>
-      advancedFilters.sizeRange !== 'any' ||
-      advancedFilters.dateRange !== 'any' ||
-      advancedFilters.extension.trim().length > 0 ||
-      advancedFilters.tagIds.length > 0,
+    () => hasActiveAdvancedFilters(advancedFilters),
     [advancedFilters]
   );
 
   // Compute displayed entries based on section, filter, advanced filters, search (name vs content), and sort
-  const displayedEntries = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    let list: LocalEntry[] = [];
-
-    if (activeSection === 'recent') {
-      list = recents
-        .map((r) => indexedByPath.get(r.path))
-        .filter((e): e is LocalEntry => Boolean(e));
-    } else if (activeSection === 'favorites') {
-      list = favorites
-        .map((path) => indexedByPath.get(path))
-        .filter((e): e is LocalEntry => Boolean(e));
-    } else if (q || activeFilter !== 'all' || hasAdvancedFilters) {
-      const pool = indexedEntries.length > 0 ? indexedEntries : currentEntries;
-      list = pool;
-    } else {
-      list = currentEntries;
-    }
-
-    if (activeFilter !== 'all') {
-      list = list.filter(
-        (e) => e.kind === 'file' && e.category === activeFilter
-      );
-    }
-
-    if (activeTagId) {
-      const pool =
-        activeSection === 'drive' &&
-        !q &&
-        activeFilter === 'all' &&
-        !hasAdvancedFilters
-          ? indexedEntries.length > 0
-            ? indexedEntries
-            : currentEntries
-          : list;
-      list = pool.filter((e) =>
-        annotationsMap[e.path]?.tags?.includes(activeTagId)
-      );
-    }
-
-    // Combinable advanced filters
-    if (hasAdvancedFilters) {
-      if (advancedFilters.sizeRange !== 'any') {
-        const MB = 1024 * 1024;
-        list = list.filter((e) => {
-          if (e.kind !== 'file') return false;
-          switch (advancedFilters.sizeRange) {
-            case 'small':
-              return e.size < MB;
-            case 'medium':
-              return e.size >= MB && e.size < 10 * MB;
-            case 'large':
-              return e.size >= 10 * MB && e.size < 100 * MB;
-            case 'huge':
-              return e.size >= 100 * MB;
-            default:
-              return true;
-          }
-        });
-      }
-
-      if (advancedFilters.dateRange !== 'any') {
-        const now = Date.now();
-        const DAY = 24 * 60 * 60 * 1000;
-        const maxAge =
-          advancedFilters.dateRange === 'today'
-            ? DAY
-            : advancedFilters.dateRange === 'week'
-              ? 7 * DAY
-              : advancedFilters.dateRange === 'month'
-                ? 30 * DAY
-                : 365 * DAY;
-        list = list.filter((e) => e.lastModified > 0 && now - e.lastModified <= maxAge);
-      }
-
-      if (advancedFilters.extension.trim()) {
-        const exts = advancedFilters.extension
-          .split(/[\s,;]+/)
-          .map((s) => s.trim().replace(/^\./, '').toLowerCase())
-          .filter(Boolean);
-        if (exts.length > 0) {
-          list = list.filter(
-            (e) =>
-              e.kind === 'file' &&
-              exts.includes(e.extension.toLowerCase())
-          );
-        }
-      }
-
-      if (advancedFilters.tagIds.length > 0) {
-        const matchAllTags = (advancedFilters.tagMatchMode ?? 'all') === 'all';
-        list = list.filter((e) => {
-          const entryTags = annotationsMap[e.path]?.tags ?? [];
-          return matchAllTags
-            ? advancedFilters.tagIds.every((id) => entryTags.includes(id))
-            : advancedFilters.tagIds.some((id) => entryTags.includes(id));
-        });
-      }
-    }
-
-    if (q) {
-      if (searchMode === 'content' && q.length >= 2) {
-        list = list.filter((e) => contentHitMap.has(e.path));
-      } else {
-        const parsedQuery = parseSmartSearchQuery(searchQuery);
-        list = list.filter((e) =>
-          matchesSmartSearchEntry(e, parsedQuery, {
-            entryTagIds: annotationsMap[e.path]?.tags,
-            allTags: customTags,
-          })
-        );
-      }
-    }
-
-    const dirFactor = sortDirection === 'asc' ? 1 : -1;
-    return [...list].sort((a, b) => {
-      if (searchMode === 'content' && q.length >= 2) {
-        const hitA = contentHitMap.get(a.path)?.matchCount ?? 0;
-        const hitB = contentHitMap.get(b.path)?.matchCount ?? 0;
-        if (hitA !== hitB) return hitB - hitA;
-      }
-      if (a.kind !== b.kind) {
-        return a.kind === 'directory' ? -1 : 1;
-      }
-      switch (sortField) {
-        case 'size':
-          return (a.size - b.size) * dirFactor;
-        case 'lastModified':
-          return (a.lastModified - b.lastModified) * dirFactor;
-        case 'category':
-          return (
-            a.category.localeCompare(b.category, 'pt-BR') * dirFactor ||
-            a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
-          );
-        case 'name':
-        default:
-          return (
-            a.name.localeCompare(b.name, 'pt-BR', {
-              sensitivity: 'base',
-              numeric: true,
-            }) * dirFactor
-          );
-      }
-    });
-  }, [
-    activeFilter,
-    activeSection,
-    activeTagId,
-    advancedFilters,
-    annotationsMap,
-    contentHitMap,
-    currentEntries,
-    customTags,
-    favorites,
-    hasAdvancedFilters,
-    indexedByPath,
-    indexedEntries,
-    recents,
-    searchMode,
-    searchQuery,
-    sortDirection,
-    sortField,
-  ]);
+  const displayedEntries = useMemo(
+    () =>
+      computeDisplayedEntries({
+        activeFilter,
+        activeSection,
+        activeTagId,
+        advancedFilters,
+        annotationsMap,
+        contentHitMap,
+        currentEntries,
+        customTags,
+        favorites,
+        indexedByPath,
+        indexedEntries,
+        recents,
+        searchMode,
+        searchQuery,
+        sortDirection,
+        sortField,
+      }),
+    [
+      activeFilter,
+      activeSection,
+      activeTagId,
+      advancedFilters,
+      annotationsMap,
+      contentHitMap,
+      currentEntries,
+      customTags,
+      favorites,
+      indexedByPath,
+      indexedEntries,
+      recents,
+      searchMode,
+      searchQuery,
+      sortDirection,
+      sortField,
+    ]
+  );
 
   displayedEntriesRef.current = displayedEntries;
   indexedEntriesRef.current = indexedEntries;
@@ -4748,7 +4637,7 @@ export default function App() {
         updateTask(taskId, { status: 'error', detail: msg });
         addToast({
           type: 'error',
-          title: 'Falha ao remover da Lixeira',
+          title: 'Falha ao remover da lixeira',
           description: msg,
         });
       }
@@ -4779,14 +4668,14 @@ export default function App() {
       addToast({
         type: 'success',
         title: 'Lixeira esvaziada',
-        description: 'Todos os itens da Lixeira foram removidos do disco.',
+        description: 'Todos os itens da lixeira foram removidos do disco.',
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao limpar Lixeira.';
       updateTask(taskId, { status: 'error', detail: msg });
       addToast({
         type: 'error',
-        title: 'Falha ao esvaziar Lixeira',
+        title: 'Falha ao esvaziar lixeira',
         description: msg,
       });
     }
@@ -4841,7 +4730,7 @@ export default function App() {
       if (!entry) {
         addToast({
           type: 'error',
-          title: 'Arquivo não encontrado na Lixeira',
+          title: 'Arquivo não encontrado na lixeira',
           description: `"${item.originalName}" não pôde ser localizado em .localdrive_trash.`,
         });
         return;
@@ -6966,7 +6855,7 @@ export default function App() {
       setActiveSmartFolderId(folder.id);
       addToast({
         type: 'success',
-        title: 'Pasta Inteligente salva',
+        title: 'Pasta inteligente salva',
         description: `"${name}" foi fixada na barra lateral.`,
       });
     },
@@ -6995,7 +6884,7 @@ export default function App() {
       setActiveSmartFolderId(folder.id);
       addToast({
         type: 'success',
-        title: 'Busca salva como Pasta Inteligente',
+        title: 'Busca salva como pasta inteligente',
         description: `"${folder.name}" agora aparece em Pastas Inteligentes na barra lateral.`,
       });
     },
@@ -7049,7 +6938,7 @@ export default function App() {
         saveWatchedFolderRules(workspaceKeyRef.current, updatedRules);
         addToast({
           type: 'info',
-          title: 'Pasta Vigiada aplicada automaticamente',
+          title: 'Pasta vigiada aplicada automaticamente',
           description: `${totalAutoMoved} arquivo(s) organizado(s) em tempo real pelas regras ativas.`,
         });
       }
@@ -8320,7 +8209,7 @@ export default function App() {
           type: 'warning',
           title: 'Aba em modo somente leitura',
           description:
-            'Não é possível gravar diretamente em uma aba aberta no modo fallback.',
+            'Não é possível gravar direto no disco em uma aba aberta em modo cópia.',
         });
         return;
       }
@@ -8421,7 +8310,7 @@ export default function App() {
       addToast({
         type: 'success',
         title: 'Perfil de sessão salvo',
-        description: `"${name}" (${persistableTabs.length} ${persistableTabs.length === 1 ? 'aba' : 'abas'}${splitViewOpen ? ' + Painel duplo' : ''}).`,
+        description: `"${name}" (${persistableTabs.length} ${persistableTabs.length === 1 ? 'aba' : 'abas'}${splitViewOpen ? ', lado a lado' : ''}).`,
       });
     },
     [activeTabId, addToast, splitPanePath, splitPaneWorkspaceId, splitViewOpen, tabs]
@@ -9763,7 +9652,7 @@ export default function App() {
       setShelfPaths((prev) => Array.from(new Set([...prev, ...paths])));
       addToast({
         type: 'info',
-        title: 'Adicionado à Prateleira',
+        title: 'Adicionado à prateleira',
         description: `${paths.length} item(ns) guardado(s) na Prateleira persistente.`,
       });
     },
@@ -9812,7 +9701,7 @@ export default function App() {
       }
       addToast({
         type: 'success',
-        title: 'ZIP da Prateleira criado',
+        title: 'ZIP da prateleira criado',
         description: `${fileName} (${formatBytes(zipBlob.size)})`,
       });
     } catch (err) {
@@ -9822,7 +9711,7 @@ export default function App() {
       });
       addToast({
         type: 'error',
-        title: 'Erro ao compactar Prateleira',
+        title: 'Erro ao compactar prateleira',
         description: err instanceof Error ? err.message : 'Erro inesperado.',
       });
     }
@@ -9844,7 +9733,7 @@ export default function App() {
         addToast({
           type: 'warning',
           title: 'Nenhuma pasta conectada',
-          description: 'Conecte uma pasta local primeiro para usar PDF em Lote.',
+          description: 'Conecte uma pasta local primeiro para usar PDF em lote.',
         });
         return;
       }
@@ -10684,14 +10573,14 @@ export default function App() {
           await saveQuickAccessFolders(next);
           addToast({
             type: 'info',
-            title: 'Removido do Acesso Rápido',
+            title: 'Removido do acesso rápido',
             description: `"${existingItem.name}" foi desafixado da barra lateral.`,
           });
           return;
         }
         addToast({
           type: 'info',
-          title: 'Pasta já fixada no Acesso Rápido',
+          title: 'Pasta já fixada no acesso rápido',
           description: `"${existingItem.name}" já está disponível na barra lateral.`,
           action: {
             label: 'Abrir agora',
@@ -10740,7 +10629,7 @@ export default function App() {
 
       addToast({
         type: 'success',
-        title: 'Pasta fixada no Acesso Rápido',
+        title: 'Pasta fixada no acesso rápido',
         description: `Clique em "${created.name}" na barra lateral para alternar a qualquer momento.`,
         action: {
           label: 'Abrir agora',
@@ -10846,7 +10735,7 @@ export default function App() {
       if (target) {
         addToast({
           type: 'info',
-          title: 'Removido do Acesso Rápido',
+          title: 'Removido do acesso rápido',
           description: `"${target.name}" foi removido da barra lateral (os arquivos no HD permanecem intactos).`,
         });
       }
@@ -11388,6 +11277,7 @@ export default function App() {
         onOpenPhotoGallery={() => handleLaunchPhotoGallery()}
         onOpenPrivacySanitizer={() => handleLaunchPrivacySanitizer()}
         onOpenShortcutsModal={() => setShortcutsModalOpen(true)}
+        onOpenToolsHub={() => setToolsHubOpen(true)}
       />
 
       {/* Main Column */}
@@ -11402,12 +11292,7 @@ export default function App() {
           searchInputRef={searchInputRef}
           theme={theme}
           onToggleTheme={() => {
-            const next: ThemeMode =
-              theme === 'light'
-                ? 'dark'
-                : theme === 'dark'
-                  ? 'black-blue'
-                  : 'light';
+            const next: ThemeMode = theme === 'light' ? 'dark' : 'light';
             setTheme(next);
             persistPrefs({ theme: next });
           }}
@@ -11497,7 +11382,7 @@ export default function App() {
             aria-label="Guias de arquivos abertos"
           >
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1.5 shrink-0">
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1.5 shrink-0">
                 Guias abertas ({openEditorTabs.length})
               </span>
               {openEditorTabs.map((tab) => {
@@ -11824,6 +11709,8 @@ export default function App() {
                 onOpenCalendarTimeline={() => setCalendarOpen(true)}
                 onOpenSpatialBoard={() => setSpatialBoardOpen(true)}
                 onOpenDiskTreemap={() => setDiskTreemapOpen(true)}
+                onOpenToolsHub={() => setToolsHubOpen(true)}
+                onSendToDevice={() => setLanTransfer({ mode: 'send', entries: selectedEntries })}
                 pinnedFolderPaths={pinnedFolderPathSet}
                 onTogglePinFolder={handleTogglePinFolder}
                 quickAccessFolderPaths={quickAccessPathSet}
@@ -11960,6 +11847,20 @@ export default function App() {
           canMutate={permissionMode === 'granted'}
           onMoveTrack={(entry) => setSingleMoveEntry(entry)}
           onDeleteTrack={handleDeleteEntryRequest}
+        />
+      )}
+
+      {/* Phone / small tablet navigation */}
+      {!openEntry && (
+        <MobileBottomNav
+          activeSection={activeSection}
+          onSelectSection={(section) => {
+            setActiveTagId(null);
+            setActiveSection(section);
+          }}
+          onSearch={() => searchInputRef.current?.focus()}
+          onOpenTools={() => setToolsHubOpen(true)}
+          onOpenMore={() => setMobileMenuOpen(true)}
         />
       )}
 
@@ -12122,6 +12023,59 @@ export default function App() {
       {/* File Conflict Resolution Modal (Replace / Keep Both / Skip) */}
       {activeConflict && <FileConflictModal conflict={activeConflict} />}
 
+      {/* Send/receive files with a phone on the same Wi-Fi */}
+      {lanTransfer && (
+        <LanTransferModal
+          initialMode={lanTransfer.mode}
+          entries={lanTransfer.entries}
+          destinationLabel={currentPath ? `${rootName}/${currentPath}` : rootName || 'a pasta aberta'}
+          onReceiveFiles={handleImportExternalFiles}
+          onClose={() => setLanTransfer(null)}
+        />
+      )}
+
+      {/* Tools hub: every tool, grouped by what it helps you do */}
+      {toolsHubOpen && (
+        <ToolsHubModal
+          onClose={() => setToolsHubOpen(false)}
+          tools={(() => {
+            const hasFolder = Boolean(rootName) && permissionMode !== 'disconnected';
+            const canWrite = permissionMode === 'granted';
+            const needFolder = hasFolder ? undefined : 'Abra uma pasta primeiro.';
+            const needWrite = !hasFolder
+              ? 'Abra uma pasta primeiro.'
+              : canWrite
+                ? undefined
+                : 'Precisa de gravação direta; a pasta está em modo cópia.';
+            const ic = 'w-4 h-4';
+            const items: ToolsHubItem[] = [
+              { id: 'organizer', category: 'Organizar', label: 'Organizar arquivos', desc: 'Cria pastas por tipo, extensão ou data e move os arquivos.', keywords: 'organizer regras pastas vigiadas', icon: <FolderTree className={ic} />, unavailableReason: needWrite, onRun: () => { setActiveSection('drive'); setFolderOrganizerOpen(true); } },
+              { id: 'rename', category: 'Organizar', label: 'Renomear vários arquivos', desc: 'Prefixo, sufixo, numeração e troca de texto nos nomes.', keywords: 'batch rename lote', icon: <Edit3 className={ic} />, unavailableReason: needWrite, onRun: handleLaunchBatchRename },
+              { id: 'find-replace', category: 'Organizar', label: 'Buscar e substituir em vários arquivos', desc: 'Troca um texto ou regex dentro de muitos arquivos de uma vez.', keywords: 'batch find replace regex', icon: <Replace className={ic} />, unavailableReason: needWrite, onRun: handleLaunchBatchFindReplace },
+              { id: 'sync', category: 'Organizar', label: 'Copiar alterações para outra pasta', desc: 'Backup incremental: só copia o que mudou.', keywords: 'sync backup espelhar', icon: <FolderSync className={ic} />, unavailableReason: needWrite, onRun: () => { setActiveSection('drive'); setFolderSyncOpen(true); } },
+              { id: 'storage', category: 'Organizar', label: 'Analisar espaço e duplicados', desc: 'Mostra o que ocupa mais espaço e arquivos repetidos.', keywords: 'armazenamento duplicados sha', icon: <ScanSearch className={ic} />, unavailableReason: needFolder, onRun: () => setStorageAnalyzerOpen(true) },
+              { id: 'treemap', category: 'Organizar', label: 'Mapa de espaço em disco', desc: 'Retângulos proporcionais ao tamanho de cada pasta.', keywords: 'treemap disco', icon: <MapIcon className={ic} />, unavailableReason: needFolder, onRun: () => setDiskTreemapOpen(true) },
+              { id: 'calendar', category: 'Organizar', label: 'Encontrar pela data de edição', desc: 'Calendário com o que você alterou em cada dia.', keywords: 'calendário linha do tempo timeline', icon: <CalendarDays className={ic} />, unavailableReason: needFolder, onRun: () => setCalendarOpen(true) },
+              { id: 'images', category: 'Converter e editar', label: 'Converter e redimensionar imagens', desc: 'WebP, PNG ou JPEG, com tamanho e qualidade ajustáveis.', keywords: 'bulk image batch webp png jpeg', icon: <ImageIcon className={ic} />, unavailableReason: needFolder, onRun: handleLaunchBatchImageProcess },
+              { id: 'pdf', category: 'Converter e editar', label: 'Unir, dividir e girar PDFs', desc: 'Também aplica marca d’água e reduz o tamanho.', keywords: 'pdf lote merge split', icon: <FileStack className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchBatchPdf() },
+              { id: 'dossier', category: 'Converter e editar', label: 'Juntar PDFs, imagens e notas em um PDF', desc: 'Monta um único PDF com capa e numeração.', keywords: 'dossiê dossie', icon: <FileStack className={ic} />, unavailableReason: needFolder, onRun: () => { const sel = selectedEntries.filter(isDossierCompatibleEntry); setPdfDossierEntries(sel.length > 0 ? sel : displayedEntries.filter(isDossierCompatibleEntry).slice(0, 6)); } },
+              { id: 'ocr', category: 'Converter e editar', label: 'Extrair texto de imagem ou PDF', desc: 'Reconhecimento de texto (OCR) feito no seu computador.', keywords: 'ocr tesseract', icon: <ScanText className={ic} />, onRun: () => setOcrTargetEntry(null) },
+              { id: 'audio-tags', category: 'Converter e editar', label: 'Editar tags de músicas', desc: 'Artista, álbum, ano e capa em vários MP3 de uma vez.', keywords: 'id3 mp3 tags', icon: <Music2 className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchBatchAudioTags() },
+              { id: 'privacy', category: 'Privacidade e segurança', label: 'Remover metadados e localização', desc: 'Limpa dados de câmera, GPS e autor de fotos, PDFs e DOCX.', keywords: 'exif gps sanitizar privacidade', icon: <ShieldOff className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchPrivacySanitizer() },
+              { id: 'integrity', category: 'Privacidade e segurança', label: 'Verificar integridade dos arquivos', desc: 'Gera ou confere códigos SHA-256 para detectar alterações.', keywords: 'sha-256 hash checksum', icon: <ShieldCheck className={ic} />, unavailableReason: needFolder, onRun: () => setIntegrityModalEntries(displayedEntries.filter((e) => e.kind === 'file')) },
+              { id: 'notes', category: 'Estudar e criar', label: 'Notas de estudo', desc: 'Notas em Markdown salvas numa pasta do seu disco.', keywords: 'keep notas', icon: <StickyNote className={ic} />, onRun: () => setActiveSection('notes') },
+              { id: 'gallery', category: 'Estudar e criar', label: 'Ver fotos em galeria', desc: 'Tela cheia, dados EXIF e comparação antes/depois.', keywords: 'lightbox fotos', icon: <Images className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchPhotoGallery() },
+              { id: 'whiteboard', category: 'Estudar e criar', label: 'Quadro branco', desc: 'Desenhe e salve como SVG.', keywords: 'whiteboard svg desenho', icon: <PenTool className={ic} />, onRun: () => setWhiteboardOpen(true) },
+              { id: 'spatial', category: 'Estudar e criar', label: 'Mesa de projetos', desc: 'Espalhe arquivos e notas numa área livre.', keywords: 'canvas mesa infinita', icon: <LayoutDashboard className={ic} />, onRun: () => setSpatialBoardOpen(true) },
+              { id: 'lan-send', category: 'Enviar e receber', label: 'Enviar para outro aparelho', desc: 'Para um celular ou tablet no mesmo Wi-Fi, por QR code.', keywords: 'celular wifi qr compartilhar rede local transferir', icon: <Smartphone className={ic} />, onRun: () => setLanTransfer({ mode: 'send', entries: selectedEntries }) },
+              { id: 'lan-receive', category: 'Enviar e receber', label: 'Receber de outro aparelho', desc: 'Fotos e arquivos do celular direto para a pasta aberta.', keywords: 'celular wifi qr receber rede local importar', icon: <Download className={ic} />, unavailableReason: needFolder, onRun: () => setLanTransfer({ mode: 'receive', entries: [] }) },
+              { id: 'shortcuts', category: 'Estudar e criar', label: 'Atalhos de teclado', desc: 'Veja e personalize as teclas de cada ação.', keywords: 'atalhos teclas keyboard', icon: <Keyboard className={ic} />, onRun: () => setShortcutsModalOpen(true) },
+            ];
+            return items;
+          })()}
+        />
+      )}
+
       {/* Command Palette Modal (Ctrl+K) */}
       {commandPaletteOpen && (
         <CommandPaletteModal
@@ -12183,15 +12137,13 @@ export default function App() {
           onOpenCalendarTimeline={() => setCalendarOpen(true)}
           onOpenSpatialBoard={() => setSpatialBoardOpen(true)}
           onOpenDiskTreemap={() => setDiskTreemapOpen(true)}
+          onOpenToolsHub={() => setToolsHubOpen(true)}
+          onSendToDevice={() => setLanTransfer({ mode: 'send', entries: selectedEntries })}
+          onReceiveFromDevice={() => setLanTransfer({ mode: 'receive', entries: [] })}
           pinnedFolders={pinnedFolders}
           onNavigatePath={handleSelectPinnedFolder}
           onToggleTheme={() => {
-            const next: ThemeMode =
-              theme === 'light'
-                ? 'dark'
-                : theme === 'dark'
-                  ? 'black-blue'
-                  : 'light';
+            const next: ThemeMode = theme === 'light' ? 'dark' : 'light';
             setTheme(next);
             persistPrefs({ theme: next });
           }}
@@ -12916,7 +12868,7 @@ export default function App() {
       {undoOp && (
         <div
           className={`fixed ${
-            isMusicDockVisible ? 'bottom-20' : 'bottom-6'
+            isMusicDockVisible ? 'bottom-40 lg:bottom-20' : 'bottom-24 lg:bottom-6'
           } left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white border border-slate-700 shadow-2xl text-xs`}
         >
           <span className="max-w-xs truncate">{undoOp.label}</span>
@@ -12988,7 +12940,10 @@ export default function App() {
           items={shelfEntries}
           currentFolderLabel={currentPath || rootName}
           canMutate={permissionMode === 'granted'}
-          bottomOffsetClass={isMusicDockVisible ? 'bottom-20' : 'bottom-4'}
+          bottomOffsetClass={isMusicDockVisible ? 'bottom-40 lg:bottom-20' : 'bottom-24 lg:bottom-12'}
+          leftOffsetClass={
+            sidebarCollapsed ? 'left-4 lg:left-[84px]' : 'left-4 lg:left-[272px]'
+          }
           onAddPaths={handleAddPathsToShelf}
           onRemovePath={(p) =>
             setShelfPaths((prev) => prev.filter((item) => item !== p))
@@ -13010,7 +12965,7 @@ export default function App() {
             if (compatible.length === 0) {
               addToast({
                 type: 'info',
-                title: 'Nenhum item compatível com Dossiê PDF',
+                title: 'Nenhum item compatível com dossiê PDF',
                 description:
                   'Adicione PDFs, imagens ou arquivos de texto/Markdown na Prateleira.',
               });
@@ -13029,7 +12984,7 @@ export default function App() {
         onDismissTask={handleDismissTask}
         onClearFinished={handleClearFinishedTasks}
         onAutoArchiveFinished={handleClearFinishedTasks}
-        bottomOffsetClass={isMusicDockVisible ? 'bottom-20' : 'bottom-4'}
+        bottomOffsetClass={isMusicDockVisible ? 'bottom-40 lg:bottom-20' : 'bottom-24 lg:bottom-4'}
       />
 
       {/* Offline PWA Status Indicator */}

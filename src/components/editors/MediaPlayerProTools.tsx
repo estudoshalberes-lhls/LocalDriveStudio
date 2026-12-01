@@ -6,18 +6,15 @@ import {
   useState,
 } from 'react';
 import {
-  AudioWaveform,
   Bookmark,
   BookmarkPlus,
   Captions,
   Flame,
   Heart,
   History,
-  Plus,
   Scissors,
   Sparkles,
   Trash2,
-  Volume2,
 } from 'lucide-react';
 import { readEntryFile } from '../../services/fileSystem';
 import type { LocalEntry } from '../../types/files';
@@ -252,7 +249,7 @@ export function AudioWaveformScrubber({
       {hoverPct !== null && safeDur > 0 && (
         <div
           style={{ left: `${Math.max(6, Math.min(94, hoverPct))}%` }}
-          className="pointer-events-none absolute -top-6 -translate-x-1/2 px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] font-mono tabular-nums shadow"
+          className="pointer-events-none absolute -top-6 -translate-x-1/2 px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] tabular-nums shadow"
         >
           {formatMediaTime((hoverPct / 100) * safeDur)}
         </div>
@@ -490,7 +487,7 @@ export function MusicStudioDspBar({
           [
             { id: 'normal', label: 'Original' },
             { id: 'subbass', label: 'Sub-Bass+' },
-            { id: 'spatial8d', label: '8D Espacial' },
+            { id: 'spatial8d', label: '8D espacial' },
             { id: 'nightcore', label: 'Nightcore' },
             { id: 'slowed', label: 'Slowed' },
           ] as { id: StudioDspModeId; label: string }[]
@@ -582,7 +579,7 @@ export function AudioSmartFilterChips({
   const items: { id: AudioSmartFilterId; label: string; icon?: typeof Heart }[] = [
     { id: 'all', label: 'Todas' },
     { id: 'liked', label: `Curtidas (${likedCount})`, icon: Heart },
-    { id: 'most-played', label: 'Mais Tocadas', icon: Flame },
+    { id: 'most-played', label: 'Mais tocadas', icon: Flame },
     { id: 'recent', label: 'Recentes', icon: History },
   ];
 
@@ -754,7 +751,7 @@ export function VideoProControlsDrawer({
                 disabled={exportingAbClip}
                 onClick={onExportAbLoopClip}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[11px] font-medium transition-colors"
-                title="Salva o trecho do Loop A-B diretamente na pasta atual"
+                title="Salva o trecho do loop A-B diretamente na pasta atual"
               >
                 <Scissors className="w-3 h-3" />
                 <span>
@@ -806,7 +803,7 @@ export function VideoProControlsDrawer({
                     onClick={() => onSeekTo(bm.timeSec)}
                     className="inline-flex items-center gap-1.5 hover:underline"
                   >
-                    <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-400">
+                    <span className="font-semibold tabular-nums text-amber-700 dark:text-amber-400">
                       {formatMediaTime(bm.timeSec)}
                     </span>
                     <span className="truncate max-w-[150px]">{bm.label}</span>
@@ -834,16 +831,16 @@ export function VideoProControlsDrawer({
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
               <Captions className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              Sincronia & Estilo de Legenda
+              Sincronia & estilo de legenda
             </span>
-            <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+            <span className="text-[11px] text-slate-400 tabular-nums">
               Atalhos: G (-0.5s) / H (+0.5s)
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              Atraso/Avanço:
+              Atraso/avanço:
             </span>
             <button
               type="button"
@@ -857,7 +854,7 @@ export function VideoProControlsDrawer({
             >
               -0.5s
             </button>
-            <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-mono font-semibold tabular-nums text-[11px]">
+            <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold tabular-nums text-[11px]">
               {subtitleSettings.delaySec > 0
                 ? `+${subtitleSettings.delaySec.toFixed(1)}s`
                 : `${subtitleSettings.delaySec.toFixed(1)}s`}

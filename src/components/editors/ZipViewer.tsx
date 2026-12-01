@@ -734,7 +734,7 @@ export function ZipViewer({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    <span className="text-xs tabular-nums text-slate-500 dark:text-slate-400">
                       {formatBytes(item.size)}
                     </span>
                     {!item.dir && canPreview && (
@@ -745,7 +745,7 @@ export function ZipViewer({
                           void handlePreviewEntry(item);
                         }}
                         className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/60"
-                        title="Pré-visualizar / Editar"
+                        title="Pré-visualizar / editar"
                       >
                         <Eye className="w-3.5 h-3.5" />
                       </button>

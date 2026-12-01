@@ -139,7 +139,7 @@ const SLASH_COMMANDS: SlashCommandItem[] = [
   },
   {
     id: 'callout',
-    label: 'Caixa de destaque (Nota / Aviso)',
+    label: 'Caixa de destaque (Nota / aviso)',
     shortcut: '! ',
     keywords: 'caixa destaque nota aviso callout',
     category: 'Títulos & Blocos',
@@ -251,7 +251,7 @@ const FONT_FAMILIES = [
 
 const LINE_HEIGHT_OPTIONS = [
   { label: 'Simples (1,0)', value: '1' },
-  { label: '1,15 (Padrão Docs)', value: '1.15' },
+  { label: '1,15 (padrão Google Docs)', value: '1.15' },
   { label: '1,5 (ABNT)', value: '1.5' },
   { label: 'Duplo (2,0)', value: '2' },
 ] as const;
@@ -259,7 +259,7 @@ const LINE_HEIGHT_OPTIONS = [
 const TEXT_COLORS = [
   { label: 'Preto', value: '#0f172a' },
   { label: 'Cinza escuro', value: '#475569' },
-  { label: 'Azul Docs', value: '#1a73e8' },
+  { label: 'Azul Google Docs', value: '#1a73e8' },
   { label: 'Azul marinho', value: '#1e3a8a' },
   { label: 'Vermelho', value: '#dc2626' },
   { label: 'Verde', value: '#047857' },
@@ -2710,7 +2710,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 }`}
               >
                 <Eye className="w-3.5 h-3.5" />
-                <span>Leitura Fiel</span>
+                <span>Leitura fiel</span>
               </button>
               <button
                 type="button"
@@ -2727,7 +2727,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 ) : (
                   <Pencil className="w-3.5 h-3.5" />
                 )}
-                <span>Editar Documento</span>
+                <span>Editar documento</span>
               </button>
             </div>
 
@@ -3463,7 +3463,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   insertChecklistParagraph();
                 }}
                 className="p-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
-                title="Inserir item de checklist interativo (ou digite [] + Espaço)"
+                title="Inserir item de checklist interativo (ou digite [] + espaço)"
               >
                 <CheckSquare className="w-4 h-4" />
               </button>
@@ -3485,7 +3485,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   cycleSelectedTextCase();
                 }}
                 className="p-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
-                title="Alternar MAIÚSCULAS / minúsculas / Título no texto selecionado"
+                title="Alternar MAIÚSCULAS / minúsculas / título no texto selecionado"
               >
                 <CaseSensitive className="w-4 h-4" />
               </button>
@@ -3497,7 +3497,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                     ? 'bg-blue-100/90 dark:bg-blue-950/80 text-blue-700 dark:text-blue-300'
                     : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
                 }`}
-                title="Modo Máquina de Escrever: mantém a linha em digitação sempre centralizada na tela"
+                title="Modo máquina de escrever: mantém a linha em digitação sempre centralizada na tela"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 <span className="hidden xl:inline">Máquina</span>
@@ -3510,7 +3510,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   )
                 }
                 className="px-2 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1 text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
-                title="Alternar tom da folha A4: Branco A4 · Sépia Leitura · Noturno"
+                title="Alternar tom da folha A4: branco A4 · Sépia leitura · Noturno"
               >
                 {paperTheme === 'night' ? (
                   <Moon className="w-3.5 h-3.5 text-indigo-500" />
@@ -3785,7 +3785,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   type="button"
                   onClick={cycleSelectedTextCase}
                   className="p-1.5 rounded-lg hover:bg-slate-700/80"
-                  title="Alternar MAIÚSCULAS / minúsculas / Título"
+                  title="Alternar MAIÚSCULAS / minúsculas / título"
                 >
                   <CaseSensitive className="w-3.5 h-3.5" />
                 </button>
@@ -3820,7 +3820,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 role="listbox"
                 aria-label="Comandos rápidos de bloco (/)"
               >
-                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400 flex items-center justify-between">
                   <span>Inserir bloco rápido</span>
                   <span className="font-mono text-[10px]">↑↓ Enter</span>
                 </div>

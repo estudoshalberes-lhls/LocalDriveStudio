@@ -770,12 +770,12 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
                 );
               }}
               className={`font-medium hover:underline ${mastery.textClass}`}
-              title="Clique para alternar domínio (Revisar → Estudando → Dominado)"
+              title="Clique para alternar domínio (Revisar → estudando → dominado)"
             >
               {mastery.label}
             </button>
             {note.reviewDate && (
-              <span className="inline-flex items-center gap-1 font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+              <span className="inline-flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
                 <Calendar className="w-2.5 h-2.5" />
                 {note.reviewDate}
               </span>
@@ -1078,7 +1078,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
             )}
           </div>
 
-          <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums truncate">
+          <span className="text-[10px] text-slate-400 dark:text-slate-500 tabular-nums truncate">
             {isSaving
               ? 'Salvando...'
               : note.checklist.length > 0
@@ -1146,8 +1146,8 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
                 type="button"
                 onClick={onClose}
                 className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100"
-                title="Fechar painel Notas Keep"
-                aria-label="Fechar painel Notas Keep"
+                title="Fechar painel notas Keep"
+                aria-label="Fechar painel notas Keep"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1170,7 +1170,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
               >
                 <FileText className="w-3 h-3 text-red-500" />
                 <span>Deste PDF</span>
-                <span className="font-mono tabular-nums opacity-75">
+                <span className="tabular-nums opacity-75">
                   ({linkedToActivePdfCount})
                 </span>
               </button>
@@ -1184,7 +1184,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
                 }`}
               >
                 <span>Todas</span>
-                <span className="font-mono tabular-nums opacity-75">
+                <span className="tabular-nums opacity-75">
                   ({notes.filter((n) => !n.trashed && !n.archived).length})
                 </span>
               </button>
@@ -1985,7 +1985,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
                   }`}
                 >
                   {tab.label}{' '}
-                  <span className="font-mono tabular-nums opacity-75">
+                  <span className="tabular-nums opacity-75">
                     {tab.count}
                   </span>
                 </button>
@@ -2021,7 +2021,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
             <div className="space-y-4">
               {pinnedNotes.length > 0 && (
                 <div className="space-y-2">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-0.5">
+                  <div className="text-[11px] font-semibold text-slate-400 dark:text-slate-500 px-0.5">
                     Fixadas
                   </div>
                   <div
@@ -2039,7 +2039,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
               {otherNotes.length > 0 && (
                 <div className="space-y-2">
                   {pinnedNotes.length > 0 && (
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-0.5">
+                    <div className="text-[11px] font-semibold text-slate-400 dark:text-slate-500 px-0.5">
                       Outras
                     </div>
                   )}

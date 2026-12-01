@@ -445,7 +445,7 @@ export function FileCompareModal({
               Comparando &ldquo;{leftEntry.name}&rdquo; × &ldquo;{rightEntry.name}&rdquo;
             </h2>
             {!loading && !error && (
-              <div className="text-xs font-mono tabular-nums flex flex-wrap items-center gap-3">
+              <div className="text-xs tabular-nums flex flex-wrap items-center gap-3">
                 {mode === 'text' && (
                   <>
                     <span className="text-emerald-600 dark:text-emerald-400">
@@ -498,7 +498,7 @@ export function FileCompareModal({
                 }`}
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Slider Antes/Depois</span>
+                <span>Slider antes/depois</span>
               </button>
               <button
                 type="button"
@@ -658,7 +658,7 @@ export function FileCompareModal({
               </div>
 
               <div className="flex items-center gap-3 w-full max-w-md text-xs text-slate-600 dark:text-slate-300">
-                <span className="font-mono tabular-nums">1º</span>
+                <span className="tabular-nums">1º</span>
                 <input
                   type="range"
                   min={0}
@@ -669,7 +669,7 @@ export function FileCompareModal({
                   aria-label="Posição da divisória antes e depois"
                   className="flex-1 accent-blue-600"
                 />
-                <span className="font-mono tabular-nums w-12 text-right">
+                <span className="tabular-nums w-12 text-right">
                   {Math.round(sliderPct)}%
                 </span>
               </div>

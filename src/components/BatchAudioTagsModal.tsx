@@ -206,7 +206,7 @@ export function BatchAudioTagsModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Tags MP3 em Lote"
+      aria-label="Tags MP3 em lote"
     >
       <div className="w-full max-w-3xl max-h-[88vh] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
@@ -217,7 +217,7 @@ export function BatchAudioTagsModal({
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
-                Tags MP3 / Áudio em Lote
+                Tags MP3 / áudio em lote
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 Edite artista, álbum, ano, numeração e capa de um álbum inteiro
@@ -229,7 +229,7 @@ export function BatchAudioTagsModal({
             type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-            aria-label="Fechar Tags MP3 em Lote"
+            aria-label="Fechar tags MP3 em lote"
           >
             <X className="w-4 h-4" />
           </button>

@@ -1953,7 +1953,7 @@ export function MusicDock({
         <div
           className="absolute right-4 bottom-full mb-3 w-[360px] max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-[0_20px_50px_rgba(15,23,42,0.18)] dark:shadow-[0_20px_50px_rgba(0,0,0,0.75)] overflow-hidden z-40"
           role="region"
-          aria-label="Fila de reprodução e Playlists"
+          aria-label="Fila de reprodução e playlists"
         >
           <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
             <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 p-0.5">
@@ -2077,7 +2077,7 @@ export function MusicDock({
                     {isActive ? (
                       <SpotifyEqBars isPlaying={musicState.isPlaying} />
                     ) : (
-                      <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                      <span className="text-[11px] tabular-nums text-slate-400 dark:text-slate-500">
                         {qIdx + 1}
                       </span>
                     )}
@@ -2309,7 +2309,7 @@ export function MusicDock({
             </button>
           </div>
 
-          <div className="w-full flex items-center gap-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+          <div className="w-full flex items-center gap-2 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
             <span className="w-10 text-right shrink-0">
               {formatPlayerTime(musicState.currentTime)}
             </span>
@@ -2334,7 +2334,7 @@ export function MusicDock({
             <button
               type="button"
               onClick={() => musicControls.setSleepTimerMinutes(null)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-mono tabular-nums text-emerald-600 dark:text-[var(--ld-player-accent)] hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] tabular-nums text-emerald-600 dark:text-[var(--ld-player-accent)] hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
               title="Temporizador ativo (clique para cancelar)"
             >
               <Clock className="w-3 h-3" />
@@ -3024,7 +3024,7 @@ export function FloatingMediaPip({
 
         return (
           <aside
-            aria-label="Picture-in-Picture de Música"
+            aria-label="Picture-in-Picture de música"
             onContextMenu={(e) => {
               e.preventDefault();
               setPipCtxMenu({ kind: 'music', x: e.clientX, y: e.clientY });
@@ -3043,12 +3043,12 @@ export function FloatingMediaPip({
                   Miniplayer
                 </span>
                 {musicState.queue.length > 1 && idx >= 0 && (
-                  <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                  <span className="text-[10px] tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
                     {idx + 1}/{musicState.queue.length}
                   </span>
                 )}
                 {musicState.sleepRemainingSec !== null && (
-                  <span className="inline-flex items-center gap-0.5 text-[10px] font-mono tabular-nums text-emerald-600 dark:text-[var(--ld-player-accent)] shrink-0">
+                  <span className="inline-flex items-center gap-0.5 text-[10px] tabular-nums text-emerald-600 dark:text-[var(--ld-player-accent)] shrink-0">
                     <Clock className="w-2.5 h-2.5" />
                     {formatPlayerTime(musicState.sleepRemainingSec)}
                   </span>
@@ -3159,7 +3159,7 @@ export function FloatingMediaPip({
                   onChange={(val) => musicControls.seekTo(val)}
                   ariaLabel="Progresso da música"
                 />
-                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                <div className="flex items-center justify-between text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
                   <span>{formatPlayerTime(musicState.currentTime)}</span>
                   <span>{formatPlayerTime(musicState.duration)}</span>
                 </div>
@@ -3266,7 +3266,7 @@ export function FloatingMediaPip({
       {/* Draggable & Resizable Floating Video PiP Window */}
       {showVideoPip && videoPip && (
         <aside
-          aria-label="Picture-in-Picture de Vídeo"
+          aria-label="Picture-in-Picture de vídeo"
           onContextMenu={(e) => {
             e.preventDefault();
             setPipCtxMenu({ kind: 'video', x: e.clientX, y: e.clientY });
@@ -3285,7 +3285,7 @@ export function FloatingMediaPip({
                 {videoPip.entry.name}
               </span>
               {videoPip.queue.length > 1 && videoIdx >= 0 && (
-                <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                <span className="text-[10px] tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
                   {videoIdx + 1}/{videoPip.queue.length}
                 </span>
               )}
@@ -3414,7 +3414,7 @@ export function FloatingMediaPip({
                 aria-label="Progresso do vídeo em PiP"
                 className="flex-1 h-1 accent-blue-600 dark:accent-blue-500 cursor-pointer"
               />
-              <span className="text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
+              <span className="text-[10px] tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
                 {formatPlayerTime(videoCurrent)} / {formatPlayerTime(videoDuration)}
               </span>
             </div>

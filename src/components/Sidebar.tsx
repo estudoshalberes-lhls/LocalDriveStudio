@@ -1,25 +1,21 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import {
+  Wrench,
   Bookmark,
-  Camera,
   ChevronDown,
   ChevronRight,
   Clock,
-  Edit3,
   FileCode2,
   FileSpreadsheet,
-  FileStack,
   FileText,
   Folder,
   FolderOpen,
   FolderPlus,
   HardDrive,
   Image as ImageIcon,
-  Keyboard,
   Layers,
   LayoutDashboard,
   Lock,
-  Music2,
   PanelLeftClose,
   PanelLeftOpen,
   PieChart as PieChartIcon,
@@ -27,8 +23,6 @@ import {
   PinOff,
   Plus,
   RefreshCw,
-  Replace,
-  Shield,
   ShieldAlert,
   ShieldCheck,
   Star,
@@ -36,7 +30,6 @@ import {
   Tag,
   Trash2,
   X,
-  Zap,
 } from 'lucide-react';
 import type {
   FileTag,
@@ -50,8 +43,15 @@ import type {
   UiProfileMode,
   WorkspaceRecord,
 } from '../types/files';
-import { StorageUsageChart } from './StorageUsageChart';
+import { lazyNamed } from '../utils/lazyComponent';
 import type { ShortcutMap } from '../utils/appShortcuts';
+import { BrandMark } from './BrandMark';
+import { FolderSwitcher } from './FolderSwitcher';
+
+const StorageUsageChart = lazyNamed(
+  () => import('./StorageUsageChart'),
+  'StorageUsageChart'
+);
 
 interface SidebarProps {
   rootName: string | null;
@@ -121,6 +121,7 @@ interface SidebarProps {
   onOpenPhotoGallery?: () => void;
   onOpenPrivacySanitizer?: () => void;
   onOpenShortcutsModal?: () => void;
+  onOpenToolsHub?: () => void;
 }
 
 interface HdFolderTreeNode {
@@ -243,15 +244,14 @@ export const Sidebar = memo(function Sidebar({
   onOpenPhotoGallery,
   onOpenPrivacySanitizer,
   onOpenShortcutsModal,
+  onOpenToolsHub,
 }: SidebarProps) {
   const [openQuickAccess, setOpenQuickAccess] = useState(true);
-  const [openWorkspaces, setOpenWorkspaces] = useState(false);
   const [openHdSubfolders, setOpenHdSubfolders] = useState(true);
   const [expandedFolderPaths, setExpandedFolderPaths] = useState<Set<string>>(
     () => new Set()
   );
   const [openFilters, setOpenFilters] = useState(true);
-  const [openBatchOps, setOpenBatchOps] = useState(true);
   const [openTags, setOpenTags] = useState(true);
   const [openSmartFolders, setOpenSmartFolders] = useState(false);
   const [openPinned, setOpenPinned] = useState(false);
@@ -402,9 +402,9 @@ export const Sidebar = memo(function Sidebar({
               title={`Abrir ${node.path}`}
             >
               {isCurrent || (hasChildren && isExpanded) ? (
-                <FolderOpen className="w-3.5 h-3.5 shrink-0 text-blue-500 dark:text-blue-400" />
+                <FolderOpen className="w-3.5 h-3.5 shrink-0 text-blue-700 dark:text-blue-400" />
               ) : (
-                <Folder className="w-3.5 h-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+                <Folder className="w-3.5 h-3.5 shrink-0 text-blue-700 dark:text-blue-400" />
               )}
               <span className="truncate flex-1">{node.name}</span>
               {isLocked && (
@@ -426,13 +426,13 @@ export const Sidebar = memo(function Sidebar({
                 }`}
                 title={
                   isTabPinned
-                    ? 'Desanexar pasta da barra de abas'
-                    : 'Anexar pasta na barra de abas'
+                    ? 'Remover pasta fixada da barra de abas'
+                    : 'Fixar pasta na barra de abas'
                 }
                 aria-label={
                   isTabPinned
-                    ? `Desanexar ${node.name} das abas`
-                    : `Anexar ${node.name} nas abas`
+                    ? `Desafixar ${node.name} das abas`
+                    : `Fixar ${node.name} nas abas`
                 }
               >
                 <Pin className="w-3 h-3" />
@@ -455,8 +455,8 @@ export const Sidebar = memo(function Sidebar({
       count?: number;
     }[] = [
       { id: 'dashboard', label: 'Painel', icon: LayoutDashboard },
-      { id: 'drive', label: 'Meu HD Conectado', icon: HardDrive },
-      { id: 'notes', label: 'Notas de Estudo', icon: StickyNote, count: studyNotesCount },
+      { id: 'drive', label: 'Meu HD conectado', icon: HardDrive },
+      { id: 'notes', label: 'Notas de estudo', icon: StickyNote, count: studyNotesCount },
       { id: 'recent', label: 'Recentes', icon: Clock, count: recentCount },
       { id: 'favorites', label: 'Favoritos', icon: Star, count: favoritesCount },
       { id: 'trash', label: 'Lixeira', icon: Trash2, count: trashCount },
@@ -476,22 +476,17 @@ export const Sidebar = memo(function Sidebar({
     { id: 'document', label: 'Documentos', icon: FileText },
     { id: 'spreadsheet', label: 'Planilhas', icon: FileSpreadsheet },
     { id: 'pdf', label: 'PDFs', icon: FileText },
-    { id: 'text', label: 'Texto e Código', icon: FileCode2 },
-    { id: 'media', label: 'Imagens e Mídia', icon: ImageIcon },
+    { id: 'text', label: 'Texto e código', icon: FileCode2 },
+    { id: 'media', label: 'Imagens e mídia', icon: ImageIcon },
   ];
 
   const renderPermissionStatus = () => {
     switch (permissionMode) {
       case 'granted':
         return (
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-              <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span>Leitura e escrita ativa</span>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              Pasta: {rootName}
-            </p>
+          <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300" title={`Gravando direto em ${rootName}`}>
+            <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <span>Gravação direta ativa</span>
           </div>
         );
       case 'prompt':
@@ -522,7 +517,7 @@ export const Sidebar = memo(function Sidebar({
               <span>Permissão negada</span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              O navegador bloqueou a gravação. Reconecte ou use o modo fallback.
+              O navegador bloqueou a gravação. Tente de novo ou abra a pasta em modo cópia.
             </p>
             <button
               type="button"
@@ -535,26 +530,16 @@ export const Sidebar = memo(function Sidebar({
         );
       case 'fallback':
         return (
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
-              <Lock className="w-4 h-4 shrink-0" />
-              <span>Modo fallback (leitura)</span>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Alterações são salvas baixando a cópia atualizada.
-            </p>
+          <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300" title="Ao salvar, o navegador baixa uma cópia com as alterações">
+            <Lock className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>Modo cópia</span>
           </div>
         );
       default:
         return (
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-400">
-              <HardDrive className="w-4 h-4 shrink-0" />
-              <span>Nenhuma pasta conectada</span>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-500">
-              100% local no seu navegador. Nenhum dado sai do seu computador.
-            </p>
+          <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+            <ShieldCheck className="w-4 h-4 shrink-0 text-slate-400" />
+            <span>Nada sai do seu computador</span>
           </div>
         );
     }
@@ -577,8 +562,8 @@ export const Sidebar = memo(function Sidebar({
         type="button"
         onClick={onConnectFolder}
         className="w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 flex items-center justify-center transition-colors"
-        title="Conectar Pasta Local"
-        aria-label="Conectar Pasta Local"
+        title="Conectar pasta local"
+        aria-label="Conectar pasta local"
       >
         <FolderPlus className="w-4 h-4" />
       </button>
@@ -617,8 +602,8 @@ export const Sidebar = memo(function Sidebar({
             <button
               type="button"
               onClick={onPinHdFolder}
-              title="Fixar pasta do HD no Acesso Rápido"
-              aria-label="Fixar pasta do HD no Acesso Rápido"
+              title="Fixar pasta do HD no acesso rápido"
+              aria-label="Fixar pasta do HD no acesso rápido"
               className="w-10 h-7 rounded-lg text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center justify-center transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -652,6 +637,18 @@ export const Sidebar = memo(function Sidebar({
             </button>
           );
         })}
+
+        {onOpenToolsHub && (
+          <button
+            type="button"
+            onClick={onOpenToolsHub}
+            title="Ferramentas"
+            aria-label="Ferramentas"
+            className="w-10 h-10 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
+          >
+            <Wrench className="w-4 h-4" />
+          </button>
+        )}
 
         <div className="w-8 border-t border-slate-200 dark:border-slate-800 my-1.5" />
 
@@ -698,7 +695,7 @@ export const Sidebar = memo(function Sidebar({
           permissionMode === 'granted'
             ? `Leitura e escrita ativa (${rootName})`
             : permissionMode === 'fallback'
-              ? 'Modo fallback (somente leitura)'
+              ? 'Modo cópia: salvar baixa um arquivo novo'
               : permissionMode === 'prompt' || permissionMode === 'denied'
                 ? 'Clique para reconectar pasta'
                 : 'Nenhuma pasta conectada'
@@ -729,9 +726,7 @@ export const Sidebar = memo(function Sidebar({
       {/* Brand header */}
       <div className="flex items-center justify-between px-4 h-16 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white shrink-0">
-            <HardDrive className="w-4 h-4" />
-          </div>
+          <BrandMark className="w-8 h-8" />
           <span className="font-display text-[15px] font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
             LocalDrive Studio
           </span>
@@ -755,47 +750,35 @@ export const Sidebar = memo(function Sidebar({
         </button>
       </div>
 
-      {/* Primary CTA */}
-      <div className="px-3.5 pb-3 space-y-1.5 shrink-0">
-        <button
-          type="button"
-          onClick={() => {
-            onConnectFolder();
-            onCloseMobile();
-          }}
-          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-xl bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap"
-        >
-          <FolderPlus className="w-4 h-4 shrink-0" />
-          <span>Conectar Pasta Local</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            onFallbackFolder();
-            onCloseMobile();
-          }}
-          className="w-full inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-800/80 transition-colors whitespace-nowrap"
-        >
-          <FolderOpen className="w-3.5 h-3.5 shrink-0" />
-          <span>Abrir via seleção (fallback)</span>
-        </button>
+      {/* Current folder + every way to change it */}
+      <div className="px-3.5 pb-3 shrink-0">
+        <FolderSwitcher
+          rootName={rootName}
+          permissionMode={permissionMode}
+          workspaces={workspaces}
+          activeWorkspaceId={activeWorkspaceId}
+          onSelectWorkspace={onSelectWorkspace}
+          onOpenWorkspaceInNewTab={onOpenWorkspaceInNewTab}
+          onRemoveWorkspace={onRemoveWorkspace}
+          onConnectFolder={onConnectFolder}
+          onFallbackFolder={onFallbackFolder}
+          onDone={onCloseMobile}
+        />
       </div>
 
       {/* Navigation */}
       <nav className="flex-1 overflow-y-auto px-3 space-y-4 pb-3">
         {/* Quick Access Pinned HD Folders Selector */}
-        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800/90 bg-white/70 dark:bg-slate-900/60 p-2">
-          <div className="flex items-center justify-between gap-1 px-1">
+        <div>
+          <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
             <button
               type="button"
               onClick={() => setOpenQuickAccess((o) => !o)}
-              className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 transition-colors min-w-0"
+              className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors min-w-0"
             >
-              <Zap className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-              <span className="truncate">Acesso Rápido</span>
+              <span className="truncate">Acesso rápido</span>
               {quickAccessFolders.length > 0 && (
-                <span className="text-[11px] font-normal text-slate-400 dark:text-slate-500 tabular-nums">
+                <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400 tabular-nums">
                   ({quickAccessFolders.length})
                 </span>
               )}
@@ -845,8 +828,8 @@ export const Sidebar = memo(function Sidebar({
                     onCloseMobile();
                   }}
                   className="p-1 rounded-md text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
-                  title="Fixar pasta específica do HD no Acesso Rápido"
-                  aria-label="Fixar pasta do HD no Acesso Rápido"
+                  title="Fixar pasta específica do HD no acesso rápido"
+                  aria-label="Fixar pasta do HD no acesso rápido"
                 >
                   <Plus className="w-3.5 h-3.5" />
                 </button>
@@ -868,12 +851,10 @@ export const Sidebar = memo(function Sidebar({
                       onCloseMobile();
                     }
                   }}
-                  className="w-full flex items-center gap-2 px-2 py-2 rounded-lg border border-dashed border-slate-300/90 dark:border-slate-700/90 text-left text-[11px] text-slate-500 dark:text-slate-400 hover:border-blue-400 dark:hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50/40 dark:hover:bg-blue-950/30 transition-colors"
+                  className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-left text-[13px] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors"
                 >
-                  <FolderPlus className="w-3.5 h-3.5 shrink-0 text-blue-500 dark:text-blue-400" />
-                  <span className="leading-tight">
-                    Fixar pasta do HD para alternar entre projetos
-                  </span>
+                  <FolderPlus className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                  <span>Fixar uma pasta aqui</span>
                 </button>
               ) : (
                 quickAccessFolders.map((qa) => {
@@ -904,9 +885,9 @@ export const Sidebar = memo(function Sidebar({
                         }
                       >
                         {isActive ? (
-                          <FolderOpen className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                          <FolderOpen className="w-3.5 h-3.5 shrink-0 text-blue-700 dark:text-blue-400" />
                         ) : (
-                          <Folder className="w-3.5 h-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+                          <Folder className="w-3.5 h-3.5 shrink-0 text-blue-700 dark:text-blue-400" />
                         )}
                         <span className="min-w-0 flex-1">
                           <span className="block truncate leading-tight">
@@ -950,7 +931,7 @@ export const Sidebar = memo(function Sidebar({
                               onRemoveQuickAccessFolder(qa.id);
                             }}
                             className="p-0.5 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
-                            title="Remover do Acesso Rápido (não apaga do HD)"
+                            title="Remover do acesso rápido (não apaga do HD)"
                             aria-label={`Remover ${qa.name} do Acesso Rápido`}
                           >
                             <X className="w-3 h-3" />
@@ -1004,7 +985,7 @@ export const Sidebar = memo(function Sidebar({
                       <span className="truncate">{item.label}</span>
                     </span>
                     {typeof item.count === 'number' && item.count > 0 && (
-                      <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
+                      <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                         {item.count}
                       </span>
                     )}
@@ -1052,81 +1033,18 @@ export const Sidebar = memo(function Sidebar({
           })}
         </div>
 
-        {/* Multi-workspaces switcher (collapsible, below main navigation so tabs never shift down) */}
-        {workspaces.length > 1 && (
-          <div>
-            <button
-              type="button"
-              onClick={() => setOpenWorkspaces((o) => !o)}
-              className="w-full flex items-center justify-between px-2.5 pb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
-            >
-              <span>Alternar Pasta Raiz ({workspaces.length})</span>
-              {openWorkspaces ? (
-                <ChevronDown className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronRight className="w-3.5 h-3.5" />
-              )}
-            </button>
-            {openWorkspaces && (
-              <div className="space-y-0.5">
-                {workspaces.map((ws) => {
-                  const isActive =
-                    ws.id === activeWorkspaceId &&
-                    permissionMode !== 'fallback';
-                  return (
-                    <div
-                      key={ws.id}
-                      className={`group flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
-                        isActive
-                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium'
-                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onSelectWorkspace(ws);
-                          onCloseMobile();
-                        }}
-                        className="flex items-center gap-2 min-w-0 flex-1 text-left"
-                        title={`Alternar para pasta local "${ws.name}"`}
-                      >
-                        <Folder className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{ws.name}</span>
-                      </button>
-                      {onOpenWorkspaceInNewTab && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenWorkspaceInNewTab(ws);
-                            onCloseMobile();
-                          }}
-                          className="p-0.5 rounded opacity-0 group-hover:opacity-100 text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition-opacity"
-                          title={`Abrir "${ws.name}" em uma nova aba`}
-                          aria-label={`Abrir ${ws.name} em nova aba`}
-                        >
-                          <FolderPlus className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRemoveWorkspace(ws.id);
-                        }}
-                        className="p-0.5 rounded opacity-0 group-hover:opacity-100 text-slate-400 hover:text-red-600 dark:hover:text-red-400 transition-opacity"
-                        title="Remover atalho da lista (não apaga a pasta do HD)"
-                        aria-label={`Remover espaço de trabalho ${ws.name}`}
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+        {onOpenToolsHub && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenToolsHub();
+              onCloseMobile();
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors"
+          >
+            <Wrench className="w-4 h-4 shrink-0" />
+            <span>Ferramentas</span>
+          </button>
         )}
 
         {/* Category filters (collapsible) */}
@@ -1169,7 +1087,7 @@ export const Sidebar = memo(function Sidebar({
                       <span className="truncate">{item.label}</span>
                     </span>
                     {rootName && count > 0 && (
-                      <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
+                      <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                         {count}
                       </span>
                     )}
@@ -1179,231 +1097,6 @@ export const Sidebar = memo(function Sidebar({
             </div>
           )}
         </div>
-
-        {/* Batch Operations Section (collapsible) */}
-        {(onOpenBatchRename ||
-          onOpenBatchFindReplace ||
-          onOpenBatchImageModal ||
-          onOpenShortcutsModal) && (
-          <div>
-            <div className="px-2.5 pb-1.5 flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
-              <button
-                type="button"
-                onClick={() => setOpenBatchOps((o) => !o)}
-                className="flex items-center gap-1.5 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
-              >
-                <Zap className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                <span>Operações em Lote</span>
-                {openBatchOps ? (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronRight className="w-3.5 h-3.5" />
-                )}
-              </button>
-              {onOpenShortcutsModal && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onOpenShortcutsModal();
-                    onCloseMobile();
-                  }}
-                  title="Personalizar atalhos de teclado"
-                  className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
-                >
-                  <Keyboard className="w-3 h-3" />
-                  <span>Atalhos</span>
-                </button>
-              )}
-            </div>
-
-            {openBatchOps && (
-              <div className="space-y-0.5">
-                {onOpenBatchRename && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenBatchRename();
-                      onCloseMobile();
-                    }}
-                    disabled={!rootName}
-                    title={
-                      rootName
-                        ? `Renomear múltiplos arquivos (${shortcuts?.batchRename || 'Ctrl+Shift+R'})`
-                        : 'Conecte uma pasta primeiro para usar Renomear em Lote'
-                    }
-                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 disabled:opacity-45 disabled:pointer-events-none transition-colors"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <Edit3 className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
-                      <span className="truncate">Renomear em Lote</span>
-                    </span>
-                    <kbd className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
-                      {shortcuts?.batchRename || 'Ctrl+Shift+R'}
-                    </kbd>
-                  </button>
-                )}
-
-                {onOpenBatchFindReplace && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenBatchFindReplace();
-                      onCloseMobile();
-                    }}
-                    disabled={!rootName}
-                    title={
-                      rootName
-                        ? `Buscar e substituir texto/Regex em múltiplos arquivos (${shortcuts?.batchFindReplace || 'Ctrl+Shift+H'})`
-                        : 'Conecte uma pasta primeiro para usar Busca e Substituição em Lote'
-                    }
-                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 disabled:opacity-45 disabled:pointer-events-none transition-colors"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <Replace className="w-3.5 h-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
-                      <span className="truncate">Busca e Substituição</span>
-                    </span>
-                    <kbd className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
-                      {shortcuts?.batchFindReplace || 'Ctrl+Shift+H'}
-                    </kbd>
-                  </button>
-                )}
-
-                {onOpenBatchImageModal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenBatchImageModal();
-                      onCloseMobile();
-                    }}
-                    disabled={!rootName}
-                    title={
-                      rootName
-                        ? `Converter e redimensionar imagens em lote (${shortcuts?.batchImageProcess || 'Ctrl+Shift+I'})`
-                        : 'Conecte uma pasta primeiro para usar Processamento de Imagens em Lote'
-                    }
-                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 disabled:opacity-45 disabled:pointer-events-none transition-colors"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <ImageIcon className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                      <span className="truncate">Imagens em Lote</span>
-                    </span>
-                    <kbd className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
-                      {shortcuts?.batchImageProcess || 'Ctrl+Shift+I'}
-                    </kbd>
-                  </button>
-                )}
-
-                {onOpenBatchPdf && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenBatchPdf();
-                      onCloseMobile();
-                    }}
-                    disabled={!rootName}
-                    title={
-                      rootName
-                        ? 'Unir, dividir, girar e aplicar marca d’água em PDFs em lote'
-                        : 'Conecte uma pasta primeiro para usar PDF em Lote'
-                    }
-                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 disabled:opacity-45 disabled:pointer-events-none transition-colors"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <FileStack className="w-3.5 h-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
-                      <span className="truncate">PDF em Lote</span>
-                    </span>
-                  </button>
-                )}
-
-                {onOpenBatchAudioTags && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenBatchAudioTags();
-                      onCloseMobile();
-                    }}
-                    disabled={!rootName}
-                    title={
-                      rootName
-                        ? 'Editar artista, álbum, capa e numeração de faixas MP3 em massa'
-                        : 'Conecte uma pasta primeiro para editar tags MP3'
-                    }
-                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 disabled:opacity-45 disabled:pointer-events-none transition-colors"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <Music2 className="w-3.5 h-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
-                      <span className="truncate">Tags MP3 em Lote</span>
-                    </span>
-                  </button>
-                )}
-
-                {onOpenPhotoGallery && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenPhotoGallery();
-                      onCloseMobile();
-                    }}
-                    disabled={!rootName}
-                    title={
-                      rootName
-                        ? 'Abrir Galeria de Fotos Profissional (Lightbox, EXIF/GPS e Antes/Depois)'
-                        : 'Conecte uma pasta com fotos primeiro'
-                    }
-                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 disabled:opacity-45 disabled:pointer-events-none transition-colors"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <Camera className="w-3.5 h-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
-                      <span className="truncate">Galeria de Fotos</span>
-                    </span>
-                  </button>
-                )}
-
-                {onOpenPrivacySanitizer && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenPrivacySanitizer();
-                      onCloseMobile();
-                    }}
-                    disabled={!rootName}
-                    title={
-                      rootName
-                        ? 'Inspecionar e limpar metadados EXIF/GPS/autor de fotos, PDFs e DOCX'
-                        : 'Conecte uma pasta primeiro para sanitizar arquivos'
-                    }
-                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 disabled:opacity-45 disabled:pointer-events-none transition-colors"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <Shield className="w-3.5 h-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
-                      <span className="truncate">Sanitizar Privacidade</span>
-                    </span>
-                  </button>
-                )}
-
-                {onOpenShortcutsModal && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onOpenShortcutsModal();
-                      onCloseMobile();
-                    }}
-                    title={`Abrir painel de Atalhos do Aplicativo (${shortcuts?.openShortcutsModal || 'Ctrl+/'})`}
-                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 transition-colors"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <Keyboard className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                      <span className="truncate">Atalhos do Aplicativo</span>
-                    </span>
-                    <kbd className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
-                      {shortcuts?.openShortcutsModal || 'Ctrl+/'}
-                    </kbd>
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
 
         {/* Custom Tags filter (collapsible) */}
         {rootName && tags.length > 0 && (
@@ -1459,7 +1152,7 @@ export const Sidebar = memo(function Sidebar({
                         <span className="truncate">{tag.name}</span>
                       </span>
                       {count > 0 && (
-                        <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                           {count}
                         </span>
                       )}
@@ -1481,7 +1174,7 @@ export const Sidebar = memo(function Sidebar({
             >
               <span className="flex items-center gap-1.5">
                 <Bookmark className="w-3 h-3" />
-                <span>Pastas Inteligentes ({smartFolders.length})</span>
+                <span>Pastas inteligentes ({smartFolders.length})</span>
               </span>
               {openSmartFolders ? (
                 <ChevronDown className="w-3.5 h-3.5" />
@@ -1511,7 +1204,7 @@ export const Sidebar = memo(function Sidebar({
                         className="flex items-center gap-2 min-w-0 flex-1 text-left"
                         title={`Aplicar pasta inteligente "${sf.name}"`}
                       >
-                        <Bookmark className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                        <Bookmark className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
                         <span className="truncate">{sf.name}</span>
                       </button>
                       {onDeleteSmartFolder && (
@@ -1546,7 +1239,7 @@ export const Sidebar = memo(function Sidebar({
             >
               <span className="flex items-center gap-1.5">
                 <Pin className="w-3 h-3" />
-                <span>Atalhos Fixados ({pinnedFolders.length})</span>
+                <span>Atalhos fixados ({pinnedFolders.length})</span>
               </span>
               {openPinned ? (
                 <ChevronDown className="w-3.5 h-3.5" />
@@ -1583,9 +1276,9 @@ export const Sidebar = memo(function Sidebar({
                         className="flex items-center gap-2 min-w-0 flex-1 text-left"
                         title={`Abrir "${pf.path || rootName}" (Alt+${idx + 1})`}
                       >
-                        <Folder className="w-3.5 h-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+                        <Folder className="w-3.5 h-3.5 shrink-0 text-blue-700 dark:text-blue-400" />
                         <span className="truncate flex-1">{pf.name}</span>
-                        <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                        <span className="text-[10px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
                           Alt+{idx + 1}
                         </span>
                       </button>

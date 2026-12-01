@@ -462,7 +462,7 @@ export function FolderPickerDialog({
             }`}
           >
             <Scissors className="w-3.5 h-3.5" />
-            <span>Mover / Recortar</span>
+            <span>Mover / recortar</span>
           </button>
           <button
             type="button"

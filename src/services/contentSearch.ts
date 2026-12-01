@@ -1,5 +1,4 @@
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { loadPdfjs } from './pdfjsLoader';
 import { readEntryAsArrayBuffer, readEntryAsText } from './fileSystem';
 import type { ContentSearchHit, LocalEntry } from '../types/files';
 
@@ -8,8 +7,6 @@ import {
   saveCachedSearchIndexMap,
   type CachedSearchTextRecord,
 } from './storage';
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 const MAX_TEXT_BYTES = 3 * 1024 * 1024;
 const MAX_DOCX_BYTES = 12 * 1024 * 1024;
@@ -168,6 +165,7 @@ export class ContentSearchController {
 
     if (ext === 'pdf' && entry.size <= MAX_PDF_BYTES) {
       const buffer = await readEntryAsArrayBuffer(entry);
+      const pdfjsLib = await loadPdfjs();
       const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
       const pdfDoc = await loadingTask.promise;
       try {

@@ -18,9 +18,9 @@ export default defineConfig(() => {
           name: 'LocalDrive Studio',
           short_name: 'LocalDrive',
           description:
-            'Gerenciador e editor de arquivos local-first para Word, Excel, PDF, texto e mídia diretamente no HD local.',
-          theme_color: '#2563eb',
-          background_color: '#f8fafc',
+            'Abra, edite e organize arquivos do seu computador (Word, Excel, PDF, texto e mídia) sem enviar nada para a internet.',
+          theme_color: '#1b6c7b',
+          background_color: '#f6f8f8',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -49,36 +49,6 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           navigateFallbackDenylist: [/^\/api\//],
           globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2}'],
-          runtimeCaching: [
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'gstatic-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-          ],
         },
         devOptions: {
           enabled: false,

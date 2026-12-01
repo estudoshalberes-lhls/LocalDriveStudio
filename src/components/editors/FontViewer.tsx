@@ -152,7 +152,7 @@ export function FontViewer({ entry, onError }: FontViewerProps) {
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
           {WATERFALL_SIZES.map((sz) => (
             <div key={sz} className="py-3.5 first:pt-0 last:pb-0 flex items-baseline gap-4">
-              <span className="w-11 text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+              <span className="w-11 text-[11px] tabular-nums text-slate-400 shrink-0">
                 {sz}px
               </span>
               <p

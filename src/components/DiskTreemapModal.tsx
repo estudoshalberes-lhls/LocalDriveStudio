@@ -463,7 +463,7 @@ export function DiskTreemapModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-3 sm:p-5"
       role="dialog"
       aria-modal="true"
-      aria-label="Mapeador Visual de Espaço em Disco (Treemap Interativo)"
+      aria-label="Mapeador visual de espaço em disco (Treemap interativo)"
     >
       <div className="w-full max-w-6xl h-[90vh] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col">
         {/* Top Header */}
@@ -507,7 +507,7 @@ export function DiskTreemapModal({
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                Por Categoria
+                Por categoria
               </button>
               <button
                 type="button"
@@ -529,7 +529,7 @@ export function DiskTreemapModal({
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                Por Idade
+                Por idade
               </button>
             </div>
 
@@ -627,12 +627,12 @@ export function DiskTreemapModal({
               className="h-7 px-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
             >
               <option value="all">Todas as categorias</option>
-              <option value="media">Mídia (Vídeos, Fotos, Áudio)</option>
+              <option value="media">Mídia (Vídeos, fotos, áudio)</option>
               <option value="pdf">PDFs</option>
               <option value="document">Documentos Word</option>
               <option value="spreadsheet">Planilhas</option>
-              <option value="text">Texto e Código</option>
-              <option value="other">Outros / Compactados</option>
+              <option value="text">Texto e código</option>
+              <option value="other">Outros / compactados</option>
             </select>
 
             <select
@@ -801,7 +801,7 @@ export function DiskTreemapModal({
 
                       {showSize && (
                         <div className="min-w-0">
-                          <div className="text-[11px] font-mono font-semibold tabular-nums truncate">
+                          <div className="text-[11px] font-semibold tabular-nums truncate">
                             {formatBytes(node.bytes)} · {node.pctOfScope.toFixed(1)}%
                           </div>
                           {showSubMeta && (
@@ -844,7 +844,7 @@ export function DiskTreemapModal({
                       /{hoveredItem.path}
                     </span>
                   </div>
-                  <div className="flex items-center gap-3 font-mono tabular-nums text-slate-700 dark:text-slate-200 shrink-0">
+                  <div className="flex items-center gap-3 tabular-nums text-slate-700 dark:text-slate-200 shrink-0">
                     <span className="font-semibold">
                       {formatBytes(hoveredItem.bytes)}
                     </span>
@@ -885,7 +885,7 @@ export function DiskTreemapModal({
                 <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                   Itens nesta pasta por peso ({rankedChildren.length})
                 </h3>
-                <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+                <span className="text-[11px] text-slate-500 tabular-nums">
                   {formatBytes(scopeTotalBytes)}
                 </span>
               </div>
@@ -926,7 +926,7 @@ export function DiskTreemapModal({
                       </button>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
                           {formatBytes(item.bytes)}
                         </span>
                         {item.kind === 'folder' && (
@@ -968,7 +968,7 @@ export function DiskTreemapModal({
                           }`}
                         />
                       </div>
-                      <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 w-11 text-right">
+                      <span className="text-[10px] tabular-nums text-slate-500 dark:text-slate-400 w-11 text-right">
                         {item.pctOfScope.toFixed(1)}%
                       </span>
                     </div>
@@ -1006,14 +1006,14 @@ export function DiskTreemapModal({
                           <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
                             {file.name}
                           </div>
-                          <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
                             /{file.parentPath || ''} · {pct.toFixed(1)}%
                           </div>
                         </div>
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
-                        <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 tabular-nums mr-1">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 tabular-nums mr-1">
                           {formatBytes(file.size)}
                         </span>
                         <button
@@ -1073,7 +1073,7 @@ export function DiskTreemapModal({
             <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">
               {ctxMenu.item.name}
             </div>
-            <div className="text-[11px] font-mono text-slate-500 tabular-nums">
+            <div className="text-[11px] text-slate-500 tabular-nums">
               {formatBytes(ctxMenu.item.bytes)} ({ctxMenu.item.pctOfScope.toFixed(1)}%)
             </div>
           </div>

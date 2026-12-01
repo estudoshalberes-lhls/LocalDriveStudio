@@ -20,6 +20,8 @@ interface FileShelfDrawerProps {
   currentFolderLabel: string;
   canMutate: boolean;
   bottomOffsetClass?: string;
+  /** Horizontal offset so the tray clears the desktop sidebar. */
+  leftOffsetClass?: string;
   onAddPaths: (paths: string[]) => void;
   onRemovePath: (path: string) => void;
   onClear: () => void;
@@ -35,6 +37,7 @@ export function FileShelfDrawer({
   currentFolderLabel,
   canMutate,
   bottomOffsetClass = 'bottom-5',
+  leftOffsetClass = 'left-4',
   onAddPaths,
   onRemovePath,
   onClear,
@@ -87,7 +90,7 @@ export function FileShelfDrawer({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`fixed left-4 ${bottomOffsetClass} z-30 transition-all`}
+      className={`fixed ${leftOffsetClass} ${bottomOffsetClass} z-30 transition-all`}
     >
       {!expanded ? (
         <button
@@ -100,7 +103,7 @@ export function FileShelfDrawer({
                 ? 'border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 hover:border-blue-500'
                 : 'border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
           }`}
-          title="Prateleira de Arquivos: arraste arquivos de pastas diferentes para cá e mova/copie/compacte tudo junto"
+          title="Prateleira de arquivos: arraste arquivos de pastas diferentes para cá e mova/copie/compacte tudo junto"
         >
           <Inbox
             className={`w-4 h-4 shrink-0 ${
@@ -119,7 +122,7 @@ export function FileShelfDrawer({
                 : 'Prateleira'}
           </span>
           {items.length > 0 && !dragOver && (
-            <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            <span className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
               {formatBytes(totalBytes)}
             </span>
           )}
@@ -139,7 +142,7 @@ export function FileShelfDrawer({
               <Inbox className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                  Prateleira de Arquivos
+                  Prateleira de arquivos
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
                   {items.length} {items.length === 1 ? 'item' : 'itens'} ·{' '}

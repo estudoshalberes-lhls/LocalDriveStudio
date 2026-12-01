@@ -51,13 +51,13 @@ export function FileConflictModal({ conflict }: FileConflictModalProps) {
           {(typeof conflict.sourceSize === 'number' || typeof conflict.existingSize === 'number') && (
             <div className="grid grid-cols-2 gap-2.5 text-xs">
               <div className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50">
-                <div className="text-[10px] uppercase font-semibold text-slate-400">Origem</div>
+                <div className="text-[11px] font-semibold text-slate-400">Origem</div>
                 <div className="font-mono font-semibold text-slate-800 dark:text-slate-100 mt-0.5">
                   {typeof conflict.sourceSize === 'number' ? formatBytes(conflict.sourceSize) : '—'}
                 </div>
               </div>
               <div className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50">
-                <div className="text-[10px] uppercase font-semibold text-slate-400">Existente</div>
+                <div className="text-[11px] font-semibold text-slate-400">Existente</div>
                 <div className="font-mono font-semibold text-slate-800 dark:text-slate-100 mt-0.5">
                   {typeof conflict.existingSize === 'number' ? formatBytes(conflict.existingSize) : '—'}
                 </div>

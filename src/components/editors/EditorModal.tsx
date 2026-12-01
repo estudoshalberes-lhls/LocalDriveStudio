@@ -611,7 +611,7 @@ export function EditorModal({
           type: 'info',
           title: 'Cópia atualizada baixada',
           description:
-            'No modo fallback, as alterações são exportadas via download do navegador.',
+            'No modo cópia, salvar baixa um arquivo novo com as alterações.',
         });
         return;
       }
@@ -980,8 +980,8 @@ export function EditorModal({
               title="Voltar para o explorador de pastas mantendo todas as guias abertas no topo"
             >
               <FolderOpen className="w-3.5 h-3.5 shrink-0" />
-              <span>Explorar Pastas</span>
-              <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] font-mono tabular-nums">
+              <span>Explorar pastas</span>
+              <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] tabular-nums">
                 {openTabs.length}
               </span>
             </button>
@@ -1224,19 +1224,19 @@ export function EditorModal({
                 type="button"
                 onClick={() => requestNavigateSibling(-1)}
                 className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-colors"
-                title="Arquivo anterior (Alt+Seta Esquerda)"
+                title="Arquivo anterior (Alt+seta esquerda)"
                 aria-label="Arquivo anterior"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
-              <span className="px-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              <span className="px-2 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                 {currentSiblingIndex + 1}/{siblings.length}
               </span>
               <button
                 type="button"
                 onClick={() => requestNavigateSibling(1)}
                 className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 transition-colors"
-                title="Próximo arquivo (Alt+Seta Direita)"
+                title="Próximo arquivo (Alt+seta direita)"
                 aria-label="Próximo arquivo"
               >
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -1370,7 +1370,7 @@ export function EditorModal({
               <StickyNote className="w-3.5 h-3.5 text-amber-500" />
               <span className="hidden sm:inline">Notas Keep</span>
               {linkedKeepNotesCount > 0 && (
-                <span className="font-mono tabular-nums text-[11px] opacity-85">
+                <span className="tabular-nums text-[11px] opacity-85">
                   ({linkedKeepNotesCount})
                 </span>
               )}
@@ -1391,7 +1391,7 @@ export function EditorModal({
               <History className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Histórico</span>
               {snapshots.length > 0 && (
-                <span className="font-mono tabular-nums text-[11px] opacity-80">
+                <span className="tabular-nums text-[11px] opacity-80">
                   ({snapshots.length})
                 </span>
               )}
@@ -1796,14 +1796,14 @@ export function EditorModal({
               <div
                 role="separator"
                 aria-orientation="vertical"
-                aria-label="Redimensionar painel de Notas Keep"
+                aria-label="Redimensionar painel de notas Keep"
                 onMouseDown={() => setIsResizingKeep(true)}
                 className={`w-1.5 shrink-0 cursor-col-resize transition-colors flex items-center justify-center group ${
                   isResizingKeep
                     ? 'bg-amber-500/80'
                     : 'bg-slate-200/80 dark:bg-slate-800 hover:bg-amber-400/70 dark:hover:bg-amber-500/60'
                 }`}
-                title="Arraste para redimensionar PDF e Notas Keep"
+                title="Arraste para redimensionar PDF e notas Keep"
               >
                 <div className="w-0.5 h-8 rounded-full bg-slate-400/70 group-hover:bg-white transition-colors" />
               </div>
@@ -1874,7 +1874,7 @@ export function EditorModal({
                         <div className="text-xs font-medium text-slate-900 dark:text-slate-100 tabular-nums">
                           {formatDate(snap.savedAt)}
                         </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
                           Versão #{snapshots.length - idx} ·{' '}
                           {formatBytes(snap.size)}
                         </div>
@@ -1956,7 +1956,7 @@ export function EditorModal({
                     {entry.name}
                   </strong>{' '}
                   em{' '}
-                  <span className="font-mono text-xs tabular-nums">
+                  <span className="text-xs tabular-nums">
                     {formatDate(externalConflict.diskLastModified)}
                   </span>{' '}
                   enquanto ele estava aberto aqui. Como deseja prosseguir?

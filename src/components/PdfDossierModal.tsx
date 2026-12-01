@@ -17,19 +17,13 @@ import {
 } from '../services/fileSystem';
 import type { LocalEntry } from '../types/files';
 import { formatBytes } from '../utils/fileHelpers';
+import {
+  DOSSIER_IMAGE_EXTS,
+  DOSSIER_TEXT_EXTS,
+  isDossierCompatibleEntry,
+} from '../utils/dossier';
 
-const DOSSIER_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif']);
-const DOSSIER_TEXT_EXTS = new Set(['md', 'markdown', 'txt', 'log']);
-
-export function isDossierCompatibleEntry(entry: LocalEntry): boolean {
-  if (entry.kind !== 'file') return false;
-  const ext = entry.extension.toLowerCase();
-  return (
-    ext === 'pdf' ||
-    DOSSIER_IMAGE_EXTS.has(ext) ||
-    DOSSIER_TEXT_EXTS.has(ext)
-  );
-}
+export { isDossierCompatibleEntry };
 
 function toWinAnsiSafe(input: string): string {
   // Replace common smart punctuation and strip characters outside WinAnsi/Latin-1 range
@@ -335,7 +329,7 @@ export function PdfDossierModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Montador de Dossiê PDF Misto"
+      aria-label="Montador de dossiê PDF misto"
       onClick={building ? undefined : onClose}
     >
       <div
@@ -349,7 +343,7 @@ export function PdfDossierModal({
             </div>
             <div className="min-w-0">
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Montador de Dossiê PDF Misto
+                Montador de dossiê PDF misto
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 Combine arquivos PDF, Imagens (PNG/JPG/WebP) e Markdown/Texto em um único PDF organizado.
@@ -395,8 +389,8 @@ export function PdfDossierModal({
                 }
                 className="w-full h-9 px-3 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
               >
-                <option value="portrait">A4 Retrato</option>
-                <option value="landscape">A4 Paisagem</option>
+                <option value="portrait">A4 retrato</option>
+                <option value="landscape">A4 paisagem</option>
               </select>
             </div>
           </div>
@@ -477,7 +471,7 @@ export function PdfDossierModal({
                         className="w-full flex items-center justify-between gap-2 px-2 py-1.5 text-xs text-left hover:bg-white dark:hover:bg-slate-900 text-slate-700 dark:text-slate-200"
                       >
                         <span className="truncate font-mono">{cand.path}</span>
-                        <span className="text-[10px] uppercase font-semibold text-blue-600 dark:text-blue-400 shrink-0">
+                        <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 shrink-0">
                           + Adicionar
                         </span>
                       </button>
@@ -499,14 +493,14 @@ export function PdfDossierModal({
                     className="flex items-center justify-between gap-2 px-3 py-2"
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-5 text-xs font-mono tabular-nums text-slate-400 shrink-0">
+                      <span className="w-5 text-xs tabular-nums text-slate-400 shrink-0">
                         {idx + 1}.
                       </span>
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
                           {item.name}
                         </div>
-                        <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
                           .{item.extension.toUpperCase()} · {formatBytes(item.size)}
                         </div>
                       </div>

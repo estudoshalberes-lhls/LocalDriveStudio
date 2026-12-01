@@ -360,7 +360,7 @@ export function EpubViewer({ entry, workspaceKey, onError }: EpubViewerProps) {
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
-            <span className="px-2 text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-200">
+            <span className="px-2 text-[11px] tabular-nums text-slate-700 dark:text-slate-200">
               {fontSize}px
             </span>
             <button
@@ -419,7 +419,7 @@ export function EpubViewer({ entry, workspaceKey, onError }: EpubViewerProps) {
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
-            <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 px-1">
+            <span className="text-xs tabular-nums text-slate-500 dark:text-slate-400 px-1">
               {activeChapterIdx + 1}/{chapters.length}
             </span>
             <button
@@ -442,7 +442,7 @@ export function EpubViewer({ entry, workspaceKey, onError }: EpubViewerProps) {
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {tocOpen && (
           <aside className="w-64 sm:w-72 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-y-auto shrink-0 p-2.5 space-y-0.5">
-            <div className="px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+            <div className="px-2 py-1.5 text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
               <BookOpen className="w-3.5 h-3.5 text-violet-500" />
               <span>Capítulos</span>
             </div>
@@ -462,7 +462,7 @@ export function EpubViewer({ entry, workspaceKey, onError }: EpubViewerProps) {
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
-                  <span className="font-mono text-[10px] text-slate-400 tabular-nums w-5 shrink-0">
+                  <span className="text-[10px] text-slate-400 tabular-nums w-5 shrink-0">
                     {ch.index + 1}
                   </span>
                   <span className="truncate">{ch.title}</span>

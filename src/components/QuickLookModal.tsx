@@ -447,7 +447,7 @@ export function QuickLookModal({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-700 text-white"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              Abrir no Editor
+              Abrir no editor
             </button>
 
             <button

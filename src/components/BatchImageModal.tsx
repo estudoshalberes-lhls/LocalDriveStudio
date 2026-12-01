@@ -107,7 +107,7 @@ export function BatchImageModal({
               >
                 Qualidade de compressão
               </label>
-              <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              <span className="tabular-nums text-slate-500 dark:text-slate-400">
                 {quality}%
               </span>
             </div>
@@ -146,7 +146,7 @@ export function BatchImageModal({
                     max={8192}
                     value={maxWidth}
                     onChange={(e) => setMaxWidth(Number(e.target.value))}
-                    className="w-full h-9 px-3 text-xs font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                    className="w-full h-9 px-3 text-xs tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
                   />
                 </div>
                 <div>
@@ -159,7 +159,7 @@ export function BatchImageModal({
                     max={8192}
                     value={maxHeight}
                     onChange={(e) => setMaxHeight(Number(e.target.value))}
-                    className="w-full h-9 px-3 text-xs font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                    className="w-full h-9 px-3 text-xs tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
                   />
                 </div>
               </div>

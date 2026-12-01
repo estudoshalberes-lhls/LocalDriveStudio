@@ -29,37 +29,37 @@ const CATEGORY_CONFIG: {
   {
     category: 'document',
     label: 'Documentos',
-    color: '#2563eb',
+    color: '#2a5bd7',
     filterKey: 'document',
   },
   {
     category: 'spreadsheet',
     label: 'Planilhas',
-    color: '#059669',
+    color: '#1f8a4f',
     filterKey: 'spreadsheet',
   },
   {
     category: 'pdf',
     label: 'PDFs',
-    color: '#dc2626',
+    color: '#d0392b',
     filterKey: 'pdf',
   },
   {
     category: 'text',
-    label: 'Texto e Código',
-    color: '#4f46e5',
+    label: 'Texto e código',
+    color: '#5a55c9',
     filterKey: 'text',
   },
   {
     category: 'media',
-    label: 'Imagens e Mídia',
-    color: '#d97706',
+    label: 'Imagens e mídia',
+    color: '#b86e0c',
     filterKey: 'media',
   },
   {
     category: 'other',
     label: 'Outros',
-    color: '#64748b',
+    color: '#6b7a80',
   },
 ];
 
@@ -136,7 +136,7 @@ export function StorageUsageChart({
         <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
           Uso de armazenamento
         </span>
-        <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+        <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
           {indexing && totalFiles === 0
             ? 'Calculando...'
             : formatBytes(totalBytes)}
@@ -192,7 +192,7 @@ export function StorageUsageChart({
             </ResponsiveContainer>
             {/* Center total readout */}
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-              <span className="text-[11px] font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums leading-tight">
+              <span className="text-[11px] font-semibold text-slate-900 dark:text-slate-100 tabular-nums leading-tight">
                 {formatBytes(totalBytes)}
               </span>
               <span className="text-[10px] text-slate-400 dark:text-slate-500 tabular-nums">
@@ -227,7 +227,7 @@ export function StorageUsageChart({
                     />
                     <span className="truncate">{slice.label}</span>
                   </span>
-                  <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                  <span className="text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
                     {formatBytes(slice.bytes)}
                   </span>
                 </button>

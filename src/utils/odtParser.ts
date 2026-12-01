@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import { sanitizeHtmlContent } from './fileHelpers';
 
 function escapeHtml(text: string): string {
@@ -37,6 +36,7 @@ export async function parseOdtToSafeHtml(arrayBuffer: ArrayBuffer): Promise<{
   plainText: string;
   imageCount: number;
 }> {
+  const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(arrayBuffer);
   const contentFile = zip.file('content.xml');
   if (!contentFile) {

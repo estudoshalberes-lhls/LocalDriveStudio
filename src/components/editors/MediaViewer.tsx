@@ -2879,7 +2879,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                 >
                   <ZoomOut className="w-4 h-4" />
                 </button>
-                <span className="w-11 text-center text-xs font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                <span className="w-11 text-center text-xs tabular-nums text-slate-700 dark:text-slate-200">
                   {fitMode ? 'Auto' : `${zoom}%`}
                 </span>
                 <button
@@ -3161,10 +3161,10 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                           ? 'border-blue-400 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
                           : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                       }`}
-                      title="Comparar Antes / Depois lado a lado"
+                      title="Comparar antes / depois lado a lado"
                     >
                       <Columns2 className="w-3.5 h-3.5" />
-                      <span>Antes/Depois</span>
+                      <span>Antes/depois</span>
                     </button>
                     <button
                       type="button"
@@ -3309,7 +3309,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   </label>
                   <label className="space-y-1">
                     <div className="flex justify-between text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
-                      <span>Preto & Branco</span>
+                      <span>Preto & branco</span>
                       <span>{filters.grayscale}%</span>
                     </div>
                     <input
@@ -3389,7 +3389,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     }}
                     className="w-28 accent-blue-600"
                   />
-                  <span className="font-mono tabular-nums w-9">
+                  <span className="tabular-nums w-9">
                     {Math.round(exportQuality * 100)}%
                   </span>
                 </label>
@@ -3459,7 +3459,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       }
                       markEdited();
                     }}
-                    className="w-20 px-2 py-1 rounded border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                    className="w-20 px-2 py-1 rounded border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 tabular-nums"
                   />
                 </label>
                 <button
@@ -3494,7 +3494,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       }
                       markEdited();
                     }}
-                    className="w-20 px-2 py-1 rounded border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 font-mono tabular-nums"
+                    className="w-20 px-2 py-1 rounded border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 tabular-nums"
                   />
                 </label>
                 <div className="flex items-center gap-1">
@@ -3547,7 +3547,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   </button>
                 ))}
                 {dimensions && (
-                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                     {Math.round(cropBox.wPct * dimensions.w)} ×{' '}
                     {Math.round(cropBox.hPct * dimensions.h)} px
                   </span>
@@ -3795,7 +3795,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       }}
                       style={{ left: `${splitPct}%` }}
                       className="absolute inset-y-0 -translate-x-1/2 w-7 cursor-ew-resize flex items-center justify-center z-10 select-none touch-none"
-                      title="Arraste para comparar Original e Editada"
+                      title="Arraste para comparar original e editada"
                     >
                       <div className="w-0.5 h-full bg-white shadow-[0_0_6px_rgba(0,0,0,0.75)]" />
                       <div className="absolute w-7 h-7 rounded-full bg-white text-slate-900 shadow-lg border border-slate-300 flex items-center justify-center text-[10px] font-bold">
@@ -4161,7 +4161,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             ? 'bg-blue-600/90 border-blue-400 text-white'
                             : 'bg-black/75 hover:bg-black/90 border-white/15 text-blue-100'
                         }`}
-                        title="Escolher motor de decodificação de vídeo (Automático, FFmpeg.wasm, mpegts.js, Servidor, Nativo)"
+                        title="Escolher motor de decodificação de vídeo (Automático, FFmpeg.wasm, mpegts.js, servidor, nativo)"
                       >
                         <Cpu className="w-3.5 h-3.5 text-blue-400 shrink-0" />
                         <span>
@@ -4232,7 +4232,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                         {opt.label}
                                       </span>
                                       {opt.badge && (
-                                        <span className="px-1.5 py-0.5 rounded bg-white/10 text-[9px] font-semibold uppercase tracking-wide text-blue-200">
+                                        <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-semibold text-blue-200">
                                           {opt.badge}
                                         </span>
                                       )}
@@ -4400,7 +4400,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-medium text-white transition-colors"
                       >
                         <RotateCw className="w-3.5 h-3.5" />
-                        <span>Tentar via FFmpeg Servidor</span>
+                        <span>Tentar via FFmpeg servidor</span>
                       </button>
                     </div>
                   </div>
@@ -4462,7 +4462,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         <span>Velocidade 2x</span>
                       </>
                     ) : (
-                      <span className="font-mono tabular-nums">{videoOsdHud}</span>
+                      <span className="tabular-nums">{videoOsdHud}</span>
                     )}
                   </div>
                 )}
@@ -4617,7 +4617,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     className="absolute bottom-20 right-4 z-30 w-60 p-3 rounded-xl bg-slate-950/92 text-white border border-white/15 shadow-2xl space-y-2.5 text-xs backdrop-blur-md"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold">Imagem do Vídeo</span>
+                      <span className="font-semibold">Imagem do vídeo</span>
                       <button
                         type="button"
                         onClick={() => {
@@ -4663,7 +4663,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       <button
                         type="button"
                         onClick={() => setVideoRotation((r) => (r + 90) % 360)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-[11px] font-mono tabular-nums"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-[11px] tabular-nums"
                       >
                         <RotateCw className="w-3 h-3" />
                         <span>{videoRotation}°</span>
@@ -4723,7 +4723,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             className="w-36 aspect-video object-cover rounded"
                           />
                         )}
-                        <span className="text-[10px] font-mono tabular-nums text-white leading-tight px-1">
+                        <span className="text-[10px] tabular-nums text-white leading-tight px-1">
                           {formatMediaTime(hoverTime.time)}
                         </span>
                       </div>
@@ -4827,7 +4827,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       )}
 
                       {videoQueue.length > 1 && currentVideoIndex >= 0 && (
-                        <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-mono tabular-nums text-slate-200 whitespace-nowrap shrink-0">
+                        <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-white/10 text-[10px] tabular-nums text-slate-200 whitespace-nowrap shrink-0">
                           {currentVideoIndex + 1}/{videoQueue.length}
                         </span>
                       )}
@@ -4903,7 +4903,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       <button
                         type="button"
                         onClick={() => setShowRemaining((r) => !r)}
-                        className="ml-1 text-[11px] font-mono tabular-nums text-slate-200 hover:text-white whitespace-nowrap shrink-0"
+                        className="ml-1 text-[11px] tabular-nums text-slate-200 hover:text-white whitespace-nowrap shrink-0"
                         title="Clique para alternar tempo decorrido / restante"
                       >
                         {showRemaining
@@ -5192,7 +5192,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
 
               {/* Live size badge while dragging */}
               {isResizingPlayer && playerCustomSize && !isFullscreen && (
-                <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 px-2.5 py-1 rounded-lg bg-slate-950/90 border border-blue-500/70 text-white text-[11px] font-mono tabular-nums shadow-lg">
+                <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40 px-2.5 py-1 rounded-lg bg-slate-950/90 border border-blue-500/70 text-white text-[11px] tabular-nums shadow-lg">
                   {playerCustomSize.width} × {playerCustomSize.height} px
                 </div>
               )}
@@ -5440,7 +5440,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
                         : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                     }`}
-                    title="Marcar capítulos no vídeo, ajustar atraso/estilo da legenda e exportar trecho Loop A-B"
+                    title="Marcar capítulos no vídeo, ajustar atraso/estilo da legenda e exportar trecho loop A-B"
                   >
                     <Bookmark className="w-3.5 h-3.5 text-amber-500" />
                     <span>
@@ -5723,7 +5723,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         </div>
 
                         <div className="min-w-0 flex-1 text-center sm:text-left space-y-2.5 w-full">
-                          <div className="flex items-center justify-center sm:justify-start gap-2 text-[11px] font-bold uppercase tracking-[0.14em] text-slate-500 dark:text-slate-400">
+                          <div className="flex items-center justify-center sm:justify-start gap-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                             <SpotifyEqBars isPlaying={musicState.isPlaying} />
                             <span>
                               {isActiveAudioOpus
@@ -5735,7 +5735,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             {musicState.queue.length > 1 && currentTrackIdx >= 0 && (
                               <>
                                 <span aria-hidden="true">·</span>
-                                <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                                <span className="tabular-nums text-slate-700 dark:text-slate-200">
                                   Faixa {currentTrackIdx + 1}/{musicState.queue.length}
                                 </span>
                               </>
@@ -5871,7 +5871,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             onChange={(val) => musicControls.seekTo(val)}
                             ariaLabel="Progresso da faixa"
                           />
-                          <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          <div className="flex items-center justify-between text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                             <span>{formatPlayerTime(musicState.currentTime)}</span>
                             <span>{formatPlayerTime(musicState.duration)}</span>
                           </div>
@@ -6148,7 +6148,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                 }`}
                               >
                                 <Tag className="w-3.5 h-3.5" />
-                                <span>Capa &amp; Tags (.mp3)</span>
+                                <span>Capa &amp; tags (.mp3)</span>
                               </button>
                             )}
 
@@ -6324,7 +6324,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                       <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
                                         {pl.name}
                                       </span>
-                                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                                      <span className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
                                         {pl.trackPaths.length} faixas
                                       </span>
                                     </button>
@@ -6352,7 +6352,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             <div className="flex items-center justify-between gap-2">
                               <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
                                 <Tag className="w-3.5 h-3.5 text-emerald-600 dark:text-[var(--ld-player-accent)]" />
-                                <span>Capa do Álbum e Metadados ID3 (.mp3)</span>
+                                <span>Capa do álbum e metadados ID3 (.mp3)</span>
                               </span>
                               <button
                                 type="button"
@@ -6452,12 +6452,12 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                       value={tagYear}
                                       onChange={(e) => setTagYear(e.target.value)}
                                       placeholder="2025"
-                                      className="w-full h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono tabular-nums focus:outline-none focus:ring-1 focus:ring-[var(--ld-player-accent)]"
+                                      className="w-full h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-1 focus:ring-[var(--ld-player-accent)]"
                                     />
                                   </label>
                                   <label className="space-y-1">
                                     <span className="text-[11px] text-slate-600 dark:text-slate-400">
-                                      Faixa Nº
+                                      Faixa nº
                                     </span>
                                     <input
                                       type="text"
@@ -6466,7 +6466,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                         setTagTrackNum(e.target.value)
                                       }
                                       placeholder="1"
-                                      className="w-full h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono tabular-nums focus:outline-none focus:ring-1 focus:ring-[var(--ld-player-accent)]"
+                                      className="w-full h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white tabular-nums focus:outline-none focus:ring-1 focus:ring-[var(--ld-player-accent)]"
                                     />
                                   </label>
                                 </div>
@@ -6770,7 +6770,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                       />
                                     ) : (
                                       <>
-                                        <span className="text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500 group-hover/row:hidden">
+                                        <span className="text-xs tabular-nums text-slate-400 dark:text-slate-500 group-hover/row:hidden">
                                           {qIdx + 1}
                                         </span>
                                         <Play className="w-3.5 h-3.5 text-slate-800 dark:text-white fill-current hidden group-hover/row:block" />
@@ -6819,7 +6819,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                     />
                                   </button>
 
-                                  <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                                  <span className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
                                     {formatBytes(trackItem.size)}
                                   </span>
                                 </div>
@@ -7294,7 +7294,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                 >
                                   <span className="block">{line.text || '♪'}</span>
                                   {isActive && (
-                                    <span className="text-[10px] font-mono tabular-nums text-emerald-600 dark:text-[var(--ld-player-accent)] mt-0.5 block">
+                                    <span className="text-[10px] tabular-nums text-emerald-600 dark:text-[var(--ld-player-accent)] mt-0.5 block">
                                       {formatLrcTimestamp(line.timeSec)}
                                     </span>
                                   )}
