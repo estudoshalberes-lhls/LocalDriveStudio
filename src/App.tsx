@@ -1889,7 +1889,7 @@ export default function App() {
         type: 'warning',
         title: 'API direta indisponível neste navegador',
         description:
-          'Abrindo seleção de pasta em modo fallback compatível.',
+          'Abrindo a pasta em modo cópia.',
       });
       fallbackDirInputRef.current?.click();
       return;
@@ -2017,9 +2017,9 @@ export default function App() {
           type: 'warning',
           title: 'Acesso direto restrito neste contexto',
           description:
-            'O navegador restringiu showDirectoryPicker neste frame. Selecione a pasta pelo modo fallback.',
+            'O navegador bloqueou o acesso direto à pasta nesta janela. Abra a pasta em modo cópia.',
           action: {
-            label: 'Abrir modo fallback',
+            label: 'Abrir em modo cópia',
             onClick: () => fallbackDirInputRef.current?.click(),
           },
         });
@@ -2031,7 +2031,7 @@ export default function App() {
         description:
           err instanceof Error
             ? err.message
-            : 'Tente novamente ou utilize o modo fallback.',
+            : 'Tente de novo ou abra a pasta em modo cópia.',
       });
     }
   };
@@ -2158,7 +2158,7 @@ export default function App() {
         type: 'warning',
         title: 'Permissão não concedida',
         description:
-          'Conceda permissão quando solicitado pelo navegador ou use o modo fallback.',
+          'Conceda permissão quando solicitado pelo navegador ou abra a pasta em modo cópia.',
       });
     }
   };
@@ -2225,8 +2225,8 @@ export default function App() {
       type: 'info',
       title: openInNewTab
         ? `Nova aba aberta: "${tree.rootName}"`
-        : 'Pasta carregada em modo fallback',
-      description: `${tree.allEntries.filter((x) => x.kind === 'file').length} arquivos prontos para leitura e edição (salvamento via download).`,
+        : 'Pasta aberta em modo cópia',
+      description: `${tree.allEntries.filter((x) => x.kind === 'file').length} arquivos prontos. Salvar baixa uma cópia com as alterações.`,
     });
   };
 
@@ -2458,7 +2458,7 @@ export default function App() {
         addToast({
           type: 'info',
           title: `${addedEntries.length} ${addedEntries.length === 1 ? 'arquivo adicionado' : 'arquivos adicionados'} à sessão`,
-          description: 'Modo fallback ativo — alterações são salvas via download.',
+          description: 'Modo cópia: salvar baixa um arquivo novo com as alterações.',
         });
       }
     },
@@ -2747,7 +2747,7 @@ export default function App() {
         addToast({
           type: 'info',
           title: `Pasta adicionada à sessão (${addedEntries.length} arquivos)`,
-          description: 'Modo fallback ativo — alterações são salvas via download.',
+          description: 'Modo cópia: salvar baixa um arquivo novo com as alterações.',
         });
       }
     },
@@ -8174,7 +8174,7 @@ export default function App() {
           type: 'warning',
           title: 'Aba em modo somente leitura',
           description:
-            'Não é possível gravar diretamente em uma aba aberta no modo fallback.',
+            'Não é possível gravar direto no disco em uma aba aberta em modo cópia.',
         });
         return;
       }
@@ -12842,7 +12842,10 @@ export default function App() {
           items={shelfEntries}
           currentFolderLabel={currentPath || rootName}
           canMutate={permissionMode === 'granted'}
-          bottomOffsetClass={isMusicDockVisible ? 'bottom-20' : 'bottom-4'}
+          bottomOffsetClass={isMusicDockVisible ? 'bottom-20' : 'bottom-12'}
+          leftOffsetClass={
+            sidebarCollapsed ? 'left-4 lg:left-[84px]' : 'left-4 lg:left-[272px]'
+          }
           onAddPaths={handleAddPathsToShelf}
           onRemovePath={(p) =>
             setShelfPaths((prev) => prev.filter((item) => item !== p))

@@ -543,7 +543,7 @@ export const Sidebar = memo(function Sidebar({
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
               <Lock className="w-4 h-4 shrink-0" />
-              <span>Modo fallback (leitura)</span>
+              <span>Modo cópia</span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Alterações são salvas baixando a cópia atualizada.
@@ -703,7 +703,7 @@ export const Sidebar = memo(function Sidebar({
           permissionMode === 'granted'
             ? `Leitura e escrita ativa (${rootName})`
             : permissionMode === 'fallback'
-              ? 'Modo fallback (somente leitura)'
+              ? 'Modo cópia: salvar baixa um arquivo novo'
               : permissionMode === 'prompt' || permissionMode === 'denied'
                 ? 'Clique para reconectar pasta'
                 : 'Nenhuma pasta conectada'
@@ -783,7 +783,7 @@ export const Sidebar = memo(function Sidebar({
           className="w-full inline-flex items-center justify-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-800/80 transition-colors whitespace-nowrap"
         >
           <FolderOpen className="w-3.5 h-3.5 shrink-0" />
-          <span>Abrir via seleção (fallback)</span>
+          <span>Abrir pasta em modo cópia</span>
         </button>
       </div>
 

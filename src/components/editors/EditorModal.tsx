@@ -611,7 +611,7 @@ export function EditorModal({
           type: 'info',
           title: 'Cópia atualizada baixada',
           description:
-            'No modo fallback, as alterações são exportadas via download do navegador.',
+            'No modo cópia, salvar baixa um arquivo novo com as alterações.',
         });
         return;
       }

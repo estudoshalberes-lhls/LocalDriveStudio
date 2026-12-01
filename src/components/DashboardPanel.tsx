@@ -484,7 +484,7 @@ export const DashboardPanel = memo(function DashboardPanel({
               <span>
                 {permissionMode === 'granted'
                   ? 'Leitura e gravação direta no HD'
-                  : 'Modo leitura (fallback)'}
+                  : 'Modo cópia'}
               </span>
             </div>
             <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">

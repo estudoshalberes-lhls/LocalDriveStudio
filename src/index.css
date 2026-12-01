@@ -2,9 +2,9 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: "Plus Jakarta Sans Variable", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans Variable", "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 @layer base {
@@ -17,9 +17,10 @@
     --color-slate-100: #eef2f8;
     --color-slate-200: #dfe5f0;
     --color-slate-300: #c8d2e3;
-    --color-slate-400: #8e9bb0;
-    --color-slate-500: #66748c;
-    --color-slate-600: #4c5870;
+    /* 400–600 darkened so muted text meets WCAG AA (4.5:1) on white and slate-50 */
+    --color-slate-400: #647086;
+    --color-slate-500: #566278;
+    --color-slate-600: #465269;
     --color-slate-700: #384357;
     --color-slate-800: #252e3d;
     --color-slate-900: #18202c;
@@ -31,8 +32,9 @@
     --color-blue-300: #a2c3f0;
     --color-blue-400: #7da8e6;
     --color-blue-500: #6994d6;
-    --color-blue-600: #5b82c4;
-    --color-blue-700: #4869a6;
+    /* 600/700 darkened so white button labels and links meet WCAG AA */
+    --color-blue-600: #4870b3;
+    --color-blue-700: #3b5f9c;
     --color-blue-800: #395282;
     --color-blue-900: #2b3e63;
     --color-blue-950: #1e2b45;
@@ -224,7 +226,7 @@
     --color-slate-800: #1e2636;
     --color-slate-700: #2b364a;
     --color-slate-600: #3d4b63;
-    --color-slate-500: #6e7f99;
+    --color-slate-500: #7d8ea8;
     --color-slate-400: #96a5bd;
     --color-slate-300: #c7d1e0;
     --color-slate-200: #dfe6f0;
@@ -394,7 +396,7 @@
     --color-slate-800: #141c2b;
     --color-slate-700: #212d42;
     --color-slate-600: #33425e;
-    --color-slate-500: #7182a1;
+    --color-slate-500: #7a8baa;
     --color-slate-400: #97a7c4;
     --color-slate-300: #c6d1e3;
     --color-slate-200: #dfe6f2;
@@ -447,9 +449,13 @@
   button:focus-visible,
   a:focus-visible,
   select:focus-visible,
-  input:focus-visible {
-    outline: 2px solid #7da8e6;
-    outline-offset: 1px;
+  input:focus-visible,
+  textarea:focus-visible,
+  [role='button']:focus-visible,
+  [tabindex]:not([tabindex='-1']):focus-visible {
+    /* ≥3:1 against light surfaces (WCAG 2.4.11 / 1.4.11) */
+    outline: 2px solid #4870b3;
+    outline-offset: 2px;
   }
 
   html.dark button:focus-visible,

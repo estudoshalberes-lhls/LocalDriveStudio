@@ -20,6 +20,8 @@ interface FileShelfDrawerProps {
   currentFolderLabel: string;
   canMutate: boolean;
   bottomOffsetClass?: string;
+  /** Horizontal offset so the tray clears the desktop sidebar. */
+  leftOffsetClass?: string;
   onAddPaths: (paths: string[]) => void;
   onRemovePath: (path: string) => void;
   onClear: () => void;
@@ -35,6 +37,7 @@ export function FileShelfDrawer({
   currentFolderLabel,
   canMutate,
   bottomOffsetClass = 'bottom-5',
+  leftOffsetClass = 'left-4',
   onAddPaths,
   onRemovePath,
   onClear,
@@ -87,7 +90,7 @@ export function FileShelfDrawer({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`fixed left-4 ${bottomOffsetClass} z-30 transition-all`}
+      className={`fixed ${leftOffsetClass} ${bottomOffsetClass} z-30 transition-all`}
     >
       {!expanded ? (
         <button

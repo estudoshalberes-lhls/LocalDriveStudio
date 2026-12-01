@@ -1970,7 +1970,7 @@ export const FileExplorer = memo(function FileExplorer({
                 className="inline-flex items-center gap-2 px-4 py-3 text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
               >
                 <FolderOpen className="w-4 h-4" />
-                <span>Selecionar pasta (Fallback)</span>
+                <span>Abrir pasta em modo cópia</span>
               </button>
 
               <button
@@ -2095,7 +2095,7 @@ export const FileExplorer = memo(function FileExplorer({
           </h2>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
             {permissionMode === 'denied'
-              ? 'O navegador negou acesso à pasta local. Você pode solicitar permissão novamente, escolher outra pasta ou abrir no modo fallback.'
+              ? 'O navegador negou acesso à pasta local. Você pode solicitar permissão novamente, escolher outra pasta ou abrir a pasta em modo cópia.'
               : 'Por segurança do navegador, confirme a permissão de leitura e escrita para retomar o acesso aos arquivos desta pasta.'}
           </p>
           <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-2.5">
@@ -2609,9 +2609,10 @@ export const FileExplorer = memo(function FileExplorer({
                   onClick={() => onOpenFolderInNewTab()}
                   className="mb-1 ml-0.5 px-2.5 py-1 rounded-md text-[11px] font-medium text-blue-700 dark:text-blue-300 bg-blue-50/90 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200/80 dark:border-blue-800/70 inline-flex items-center gap-1.5 transition-colors shrink-0 whitespace-nowrap"
                   title="Conectar uma nova pasta local em uma aba separada, mantendo seus workspaces existentes"
+                  aria-label="Conectar nova pasta em outra aba"
                 >
                   <FolderPlus className="w-3.5 h-3.5 shrink-0" />
-                  <span>Conectar Nova Pasta</span>
+                  <span className="hidden md:inline">Conectar Nova Pasta</span>
                 </button>
               )}
 
@@ -2944,7 +2945,7 @@ export const FileExplorer = memo(function FileExplorer({
               className={`h-8 px-2.5 rounded-lg border inline-flex items-center gap-1.5 text-xs font-medium transition-all ${
                 canGoBack
                   ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
-                  : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-400 dark:text-slate-600 cursor-not-allowed'
+                  : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-300 dark:text-slate-600 cursor-not-allowed'
               }`}
               title="Voltar (Alt+← ou Backspace · Botão direito: histórico)"
               aria-label="Voltar"
@@ -2966,7 +2967,7 @@ export const FileExplorer = memo(function FileExplorer({
               className={`h-8 w-8 rounded-lg border inline-flex items-center justify-center transition-all ${
                 canGoForward
                   ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
-                  : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-400 dark:text-slate-600 cursor-not-allowed'
+                  : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-300 dark:text-slate-600 cursor-not-allowed'
               }`}
               title="Avançar (Alt+→ · Botão direito: histórico)"
               aria-label="Avançar"
@@ -2995,7 +2996,7 @@ export const FileExplorer = memo(function FileExplorer({
               className={`h-8 px-2 rounded-lg border inline-flex items-center gap-1 text-xs font-medium transition-all ${
                 canGoUp
                   ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
-                  : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-400 dark:text-slate-600 cursor-not-allowed'
+                  : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-300 dark:text-slate-600 cursor-not-allowed'
               }`}
               title="Subir para a pasta pai (Alt+↑)"
               aria-label="Subir um nível"
@@ -4215,9 +4216,8 @@ export const FileExplorer = memo(function FileExplorer({
       {permissionMode === 'fallback' && (
         <div className="px-6 py-2 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 shrink-0">
           <span>
-            Pasta carregada em modo fallback (leitura direta). Ao salvar edições
-            em documentos, planilhas ou PDFs, uma cópia atualizada será baixada
-            automaticamente.
+            Pasta aberta em modo cópia. Ao salvar um documento, planilha ou
+            PDF, o navegador baixa uma cópia com as alterações.
           </span>
           {fsApiSupported && (
             <button
