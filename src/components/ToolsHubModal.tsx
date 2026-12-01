@@ -5,7 +5,8 @@ export type ToolsHubCategory =
   | 'Organizar'
   | 'Converter e editar'
   | 'Privacidade e segurança'
-  | 'Estudar e criar';
+  | 'Estudar e criar'
+  | 'Enviar e receber';
 
 export interface ToolsHubItem {
   id: string;
@@ -25,6 +26,7 @@ const CATEGORY_ORDER: ToolsHubCategory[] = [
   'Converter e editar',
   'Privacidade e segurança',
   'Estudar e criar',
+  'Enviar e receber',
 ];
 
 interface ToolsHubModalProps {

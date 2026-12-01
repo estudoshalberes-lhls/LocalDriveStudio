@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Wrench,
+  Smartphone,
+  Download,
   BookOpen,
   Calendar,
   Camera,
@@ -99,6 +101,8 @@ interface CommandPaletteModalProps {
   onOpenCalendarTimeline?: () => void;
   onOpenSpatialBoard?: () => void;
   onOpenToolsHub?: () => void;
+  onSendToDevice?: () => void;
+  onReceiveFromDevice?: () => void;
   onOpenDiskTreemap?: () => void;
   pinnedFolders?: PinnedFolderShortcut[];
   onNavigatePath?: (path: string) => void;
@@ -144,6 +148,8 @@ export function CommandPaletteModal({
   onOpenCalendarTimeline,
   onOpenSpatialBoard,
   onOpenToolsHub,
+  onSendToDevice,
+  onReceiveFromDevice,
   onOpenDiskTreemap,
   pinnedFolders = [],
   onNavigatePath,
@@ -345,6 +351,32 @@ export function CommandPaletteModal({
           ),
         onRun: onToggleTheme,
       },
+      ...(onSendToDevice
+        ? [
+            {
+              id: 'act-lan-send',
+              group: 'Ações rápidas' as const,
+              label: 'Enviar para outro aparelho',
+              subtitle: 'Celular ou tablet no mesmo Wi-Fi, por QR code',
+              keywords: 'celular wifi qr compartilhar rede local transferir send phone',
+              icon: <Smartphone className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
+              onRun: onSendToDevice,
+            },
+          ]
+        : []),
+      ...(onReceiveFromDevice
+        ? [
+            {
+              id: 'act-lan-receive',
+              group: 'Ações rápidas' as const,
+              label: 'Receber de outro aparelho',
+              subtitle: 'Fotos e arquivos do celular para a pasta aberta',
+              keywords: 'celular wifi qr receber rede local importar receive phone',
+              icon: <Download className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
+              onRun: onReceiveFromDevice,
+            },
+          ]
+        : []),
       ...(onOpenToolsHub
         ? [
             {
@@ -647,6 +679,8 @@ export function CommandPaletteModal({
     onOpenCalendarTimeline,
     onOpenDiskTreemap,
     onOpenToolsHub,
+    onSendToDevice,
+    onReceiveFromDevice,
     onOpenEntry,
     onOpenFolderOrganizer,
     onOpenFolderSync,

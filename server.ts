@@ -14,6 +14,7 @@ import { promisify } from 'node:util';
 import { PDFDocument } from 'pdf-lib';
 import sharp from 'sharp';
 import * as XLSX from 'xlsx';
+import { registerLanTransfer } from './server/lanTransfer.ts';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -2177,6 +2178,9 @@ async function createApp() {
 
 
   // Explicit JSON 404 handler for any unmatched /api/* route so it never falls through to HTML SPA
+  // Send/receive files with a phone on the same Wi-Fi (QR code, no cloud)
+  registerLanTransfer(app);
+
   app.all('/api/*', (req, res) => {
     res.status(404).json({
       error: `Rota de API não encontrada (HTTP 404): ${req.method} ${req.originalUrl}`,

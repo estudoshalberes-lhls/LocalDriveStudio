@@ -18,6 +18,8 @@ import {
   ShieldCheck,
   ShieldOff,
   StickyNote,
+  Smartphone,
+  Download,
   Undo2,
   X,
 } from 'lucide-react';
@@ -299,6 +301,7 @@ const AppShortcutsModal = lazyNamed(
   () => import('./components/AppShortcutsModal'),
   'AppShortcutsModal'
 );
+const LanTransferModal = lazyNamed(() => import('./components/LanTransferModal'), 'LanTransferModal');
 const ToolsHubModal = lazyNamed(() => import('./components/ToolsHubModal'), 'ToolsHubModal');
 const VaultCryptoModal = lazyNamed(() => import('./components/VaultCryptoModal'), 'VaultCryptoModal');
 const FileCompareModal = lazy(() =>
@@ -994,6 +997,10 @@ export default function App() {
   // New studio tool modals
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [toolsHubOpen, setToolsHubOpen] = useState(false);
+  const [lanTransfer, setLanTransfer] = useState<{
+    mode: 'send' | 'receive';
+    entries: LocalEntry[];
+  } | null>(null);
   const [batchRenameOpen, setBatchRenameOpen] = useState(false);
   const [storageAnalyzerOpen, setStorageAnalyzerOpen] = useState(false);
   const [vaultModalState, setVaultModalState] = useState<{
@@ -11703,6 +11710,7 @@ export default function App() {
                 onOpenSpatialBoard={() => setSpatialBoardOpen(true)}
                 onOpenDiskTreemap={() => setDiskTreemapOpen(true)}
                 onOpenToolsHub={() => setToolsHubOpen(true)}
+                onSendToDevice={() => setLanTransfer({ mode: 'send', entries: selectedEntries })}
                 pinnedFolderPaths={pinnedFolderPathSet}
                 onTogglePinFolder={handleTogglePinFolder}
                 quickAccessFolderPaths={quickAccessPathSet}
@@ -12015,6 +12023,17 @@ export default function App() {
       {/* File Conflict Resolution Modal (Replace / Keep Both / Skip) */}
       {activeConflict && <FileConflictModal conflict={activeConflict} />}
 
+      {/* Send/receive files with a phone on the same Wi-Fi */}
+      {lanTransfer && (
+        <LanTransferModal
+          initialMode={lanTransfer.mode}
+          entries={lanTransfer.entries}
+          destinationLabel={currentPath ? `${rootName}/${currentPath}` : rootName || 'a pasta aberta'}
+          onReceiveFiles={handleImportExternalFiles}
+          onClose={() => setLanTransfer(null)}
+        />
+      )}
+
       {/* Tools hub: every tool, grouped by what it helps you do */}
       {toolsHubOpen && (
         <ToolsHubModal
@@ -12048,6 +12067,8 @@ export default function App() {
               { id: 'gallery', category: 'Estudar e criar', label: 'Ver fotos em galeria', desc: 'Tela cheia, dados EXIF e comparação antes/depois.', keywords: 'lightbox fotos', icon: <Images className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchPhotoGallery() },
               { id: 'whiteboard', category: 'Estudar e criar', label: 'Quadro branco', desc: 'Desenhe e salve como SVG.', keywords: 'whiteboard svg desenho', icon: <PenTool className={ic} />, onRun: () => setWhiteboardOpen(true) },
               { id: 'spatial', category: 'Estudar e criar', label: 'Mesa de projetos', desc: 'Espalhe arquivos e notas numa área livre.', keywords: 'canvas mesa infinita', icon: <LayoutDashboard className={ic} />, onRun: () => setSpatialBoardOpen(true) },
+              { id: 'lan-send', category: 'Enviar e receber', label: 'Enviar para outro aparelho', desc: 'Para um celular ou tablet no mesmo Wi-Fi, por QR code.', keywords: 'celular wifi qr compartilhar rede local transferir', icon: <Smartphone className={ic} />, onRun: () => setLanTransfer({ mode: 'send', entries: selectedEntries }) },
+              { id: 'lan-receive', category: 'Enviar e receber', label: 'Receber de outro aparelho', desc: 'Fotos e arquivos do celular direto para a pasta aberta.', keywords: 'celular wifi qr receber rede local importar', icon: <Download className={ic} />, unavailableReason: needFolder, onRun: () => setLanTransfer({ mode: 'receive', entries: [] }) },
               { id: 'shortcuts', category: 'Estudar e criar', label: 'Atalhos de teclado', desc: 'Veja e personalize as teclas de cada ação.', keywords: 'atalhos teclas keyboard', icon: <Keyboard className={ic} />, onRun: () => setShortcutsModalOpen(true) },
             ];
             return items;
@@ -12117,6 +12138,8 @@ export default function App() {
           onOpenSpatialBoard={() => setSpatialBoardOpen(true)}
           onOpenDiskTreemap={() => setDiskTreemapOpen(true)}
           onOpenToolsHub={() => setToolsHubOpen(true)}
+          onSendToDevice={() => setLanTransfer({ mode: 'send', entries: selectedEntries })}
+          onReceiveFromDevice={() => setLanTransfer({ mode: 'receive', entries: [] })}
           pinnedFolders={pinnedFolders}
           onNavigatePath={handleSelectPinnedFolder}
           onToggleTheme={() => {

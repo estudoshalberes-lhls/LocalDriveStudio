@@ -86,6 +86,7 @@ import {
   Unlock,
   Upload,
   X,
+  Smartphone,
 } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig, type Variants } from 'motion/react';
 import {
@@ -315,6 +316,7 @@ export interface FileExplorerProps {
   onOpenWhiteboard?: () => void;
   onOpenCalendarTimeline?: () => void;
   onOpenSpatialBoard?: () => void;
+  onSendToDevice?: () => void;
   onOpenToolsHub?: () => void;
   onOpenDiskTreemap?: () => void;
   pinnedFolderPaths?: Set<string>;
@@ -913,6 +915,7 @@ export const FileExplorer = memo(function FileExplorer({
   onOpenWhiteboard,
   onOpenCalendarTimeline,
   onOpenSpatialBoard,
+  onSendToDevice,
   onOpenToolsHub,
   onOpenDiskTreemap,
   pinnedFolderPaths,
@@ -4108,6 +4111,18 @@ export const FileExplorer = memo(function FileExplorer({
               >
                 <FolderInput className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                 <span>Mover / copiar</span>
+              </button>
+            )}
+
+            {onSendToDevice && (
+              <button
+                type="button"
+                onClick={onSendToDevice}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                title="Mandar os selecionados para um celular ou tablet no mesmo Wi-Fi, por QR code"
+              >
+                <Smartphone className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                <span>Enviar pelo Wi-Fi</span>
               </button>
             )}
 
