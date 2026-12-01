@@ -61,7 +61,6 @@ import {
   Minus,
   Music2,
   PackagePlus,
-  PanelRight,
   Pencil,
   PenTool,
   PictureInPicture2,
@@ -73,8 +72,6 @@ import {
   RefreshCw,
   Replace,
   RotateCcw,
-  Rows2,
-  Rows3,
   ScanText,
   Scissors,
   Search,
@@ -141,6 +138,8 @@ import {
 } from '../utils/fileHelpers';
 import { FileExplorerItem } from './FileExplorerItem';
 import { FileTypeIcon } from './FileTypeIcon';
+import { ViewOptionsMenu } from './ViewOptionsMenu';
+import { CopyModeBadge } from './CopyModeBadge';
 import { isDossierCompatibleEntry } from '../utils/dossier';
 
 export interface FileExplorerProps {
@@ -3012,7 +3011,7 @@ export const FileExplorer = memo(function FileExplorer({
 
             {historyMenuOpen && navHistory.length > 0 && onJumpToHistory && (
               <div className="absolute left-0 top-full mt-1.5 w-64 max-h-72 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
-                <div className="px-3 py-1 text-[11px] font-semiboldr text-slate-400">
+                <div className="px-3 py-1 text-[11px] font-semibold text-slate-400">
                   Histórico desta aba
                 </div>
                 {navHistory
@@ -3092,56 +3091,78 @@ export const FileExplorer = memo(function FileExplorer({
             !activeTag &&
             !hasAdvancedFilters ? (
             <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
-              {breadcrumbs.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => onNavigatePath('')}
-                    onDragOver={(e) =>
-                      handleTargetDragOver(e, '', rootName || 'Pasta raiz')
-                    }
-                    onDragLeave={(e) => handleTargetDragLeave(e, '')}
-                    onDrop={(e) => handleTargetDrop(e, '')}
-                    className={`h-8 px-2 rounded-lg text-xs font-medium inline-flex items-center gap-1 transition-colors shrink-0 ${
-                      dropTarget?.path === ''
-                        ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 ring-2 ring-blue-500'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                    title={`Voltar para a pasta raiz (${rootName || 'Raiz'})`}
-                  >
-                    <HardDrive className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
-                    <span className="hidden md:inline truncate max-w-[110px]">
-                      {rootName}
-                    </span>
-                  </button>
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                </>
-              )}
-              <div
-                onDragOver={(e) =>
-                  handleTargetDragOver(
-                    e,
-                    currentPath,
-                    breadcrumbs[breadcrumbs.length - 1] || rootName || 'Pasta atual'
-                  )
-                }
-                onDragLeave={(e) => handleTargetDragLeave(e, currentPath)}
-                onDrop={(e) => handleTargetDrop(e, currentPath)}
-                className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg bg-slate-100/80 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 text-xs sm:text-sm font-semibold truncate max-w-[260px]"
+              <nav
+                aria-label="Caminho da pasta"
+                className="flex items-center min-w-0 overflow-hidden font-mono text-[13px]"
                 title={currentPath ? `${rootName}/${currentPath}` : rootName || 'Raiz'}
               >
-                {breadcrumbs.length === 0 && (
-                  <HardDrive className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
-                )}
-                <span className="truncate">
-                  {breadcrumbs.length > 0
-                    ? breadcrumbs[breadcrumbs.length - 1]
-                    : rootName}
-                </span>
-              </div>
-              <span className="hidden lg:inline text-xs text-slate-400 dark:text-slate-500 tabular-nums whitespace-nowrap shrink-0">
-                · {entries.length} {entries.length === 1 ? 'item' : 'itens'}
-              </span>
+                {(() => {
+                  const segs = [
+                    { label: rootName || 'Raiz', path: '' },
+                    ...breadcrumbs.map((label, i) => ({
+                      label,
+                      path: breadcrumbs.slice(0, i + 1).join('/'),
+                    })),
+                  ];
+                  // Keep the root and the last two folders; collapse the middle on deep paths.
+                  const shown =
+                    segs.length > 4
+                      ? [segs[0], null, ...segs.slice(-2)]
+                      : segs;
+                  return shown.map((seg, i) => {
+                    const sep =
+                      i > 0 ? (
+                        <span
+                          key={`sep-${i}`}
+                          aria-hidden="true"
+                          className="px-1 text-slate-300 dark:text-slate-600 shrink-0"
+                        >
+                          /
+                        </span>
+                      ) : null;
+                    if (!seg) {
+                      return [
+                        sep,
+                        <span key="ellipsis" className="px-1 text-slate-400 shrink-0" title={currentPath}>
+                          …
+                        </span>,
+                      ];
+                    }
+                    const isCurrent = seg.path === currentPath;
+                    const isDrop = dropTarget?.path === seg.path;
+                    return [
+                      sep,
+                      <button
+                        key={seg.path || '__root'}
+                        type="button"
+                        aria-current={isCurrent ? 'location' : undefined}
+                        onClick={() => !isCurrent && onNavigatePath(seg.path)}
+                        onDragOver={(e) => handleTargetDragOver(e, seg.path, seg.label)}
+                        onDragLeave={(e) => handleTargetDragLeave(e, seg.path)}
+                        onDrop={(e) => handleTargetDrop(e, seg.path)}
+                        className={`h-8 px-1.5 rounded-md inline-flex items-center gap-1.5 min-w-0 transition-colors ${
+                          isDrop
+                            ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 ring-2 ring-blue-500'
+                            : isCurrent
+                              ? 'text-slate-900 dark:text-slate-50 font-semibold cursor-default'
+                              : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        } ${isCurrent ? 'shrink' : 'shrink-0 max-w-[9rem]'}`}
+                      >
+                        {seg.path === '' && (
+                          <HardDrive className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                        )}
+                        <span className="truncate">{seg.label}</span>
+                      </button>,
+                    ];
+                  });
+                })()}
+              </nav>
+              {permissionMode === 'fallback' && (
+                <CopyModeBadge
+                  canEnableDirectWrite={fsApiSupported}
+                  onEnableDirectWrite={onConnectFolder}
+                />
+              )}
               {onTogglePinCurrentFolderTab && (
                 <button
                   type="button"
@@ -3448,7 +3469,7 @@ export const FileExplorer = memo(function FileExplorer({
                   {toolsMenuOpen && (
                     <div className="absolute right-0 top-full mt-1.5 w-76 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
                       <div className="px-3 py-1.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                        <span className="text-[11px] font-semiboldr text-slate-400">
+                        <span className="text-[11px] font-semibold text-slate-400">
                           Ferramentas & Estúdios ({availableTools.length})
                         </span>
                         <span className="text-[10px] text-slate-400">
@@ -3461,7 +3482,7 @@ export const FileExplorer = memo(function FileExplorer({
                           if (items.length === 0) return null;
                           return (
                             <div key={cat}>
-                              <div className="px-3 pt-1 pb-0.5 text-[11px] font-semiboldr text-slate-400 dark:text-slate-500">
+                              <div className="px-3 pt-1 pb-0.5 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
                                 {cat}
                               </div>
                               {items.map((tool) => {
@@ -3575,85 +3596,14 @@ export const FileExplorer = memo(function FileExplorer({
             </button>
           </div>
 
-          <div
-            className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800"
-            role="group"
-            aria-label="Densidade da lista"
-          >
-            <button
-              type="button"
-              onClick={() => onChangeDensity('comfortable')}
-              className={`p-1.5 rounded-md transition-colors ${
-                density === 'comfortable'
-                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-              title="Densidade confortável"
-              aria-label="Densidade confortável"
-            >
-              <Rows2 className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeDensity('compact')}
-              className={`p-1.5 rounded-md transition-colors ${
-                density === 'compact'
-                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-              title="Densidade compacta"
-              aria-label="Densidade compacta"
-            >
-              <Rows3 className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div
-            className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800"
-            role="group"
-            aria-label="Modo de visualização"
-          >
-            <button
-              type="button"
-              onClick={() => onChangeViewMode('list')}
-              className={`p-1.5 rounded-md transition-colors ${
-                viewMode === 'list'
-                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-              title="Visualização em lista"
-              aria-label="Visualização em lista"
-            >
-              <List className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeViewMode('grid')}
-              className={`p-1.5 rounded-md transition-colors ${
-                viewMode === 'grid'
-                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-              title="Visualização em grade"
-              aria-label="Visualização em grade"
-            >
-              <LayoutGrid className="w-4 h-4" />
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={onToggleDetails}
-            className={`p-1.5 rounded-lg border transition-colors ${
-              detailsOpen
-                ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
-            }`}
-            title="Painel lateral de detalhes e prévia rápida (Espaço)"
-            aria-label="Alternar painel de detalhes"
-          >
-            <PanelRight className="w-4 h-4" />
-          </button>
+          <ViewOptionsMenu
+            viewMode={viewMode}
+            density={density}
+            detailsOpen={detailsOpen}
+            onChangeViewMode={onChangeViewMode}
+            onChangeDensity={onChangeDensity}
+            onToggleDetails={onToggleDetails}
+          />
 
           {permissionMode === 'granted' && (
             <button
@@ -4212,25 +4162,6 @@ export const FileExplorer = memo(function FileExplorer({
             >
               <Lock className="w-3 h-3" />
               <span>Bloquear agora</span>
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Fallback mode subtle notice */}
-      {permissionMode === 'fallback' && (
-        <div className="px-6 py-2 bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 shrink-0">
-          <span>
-            Pasta aberta em modo cópia. Ao salvar um documento, planilha ou
-            PDF, o navegador baixa uma cópia com as alterações.
-          </span>
-          {fsApiSupported && (
-            <button
-              type="button"
-              onClick={onConnectFolder}
-              className="font-medium text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
-            >
-              Ativar gravação direta no HD
             </button>
           )}
         </div>

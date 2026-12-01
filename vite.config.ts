@@ -18,9 +18,9 @@ export default defineConfig(() => {
           name: 'LocalDrive Studio',
           short_name: 'LocalDrive',
           description:
-            'Gerenciador e editor de arquivos local-first para Word, Excel, PDF, texto e mídia diretamente no HD local.',
-          theme_color: '#2563eb',
-          background_color: '#f8fafc',
+            'Abra, edite e organize arquivos do seu computador (Word, Excel, PDF, texto e mídia) sem enviar nada para a internet.',
+          theme_color: '#1b6c7b',
+          background_color: '#f6f8f8',
           display: 'standalone',
           start_url: '/',
           scope: '/',

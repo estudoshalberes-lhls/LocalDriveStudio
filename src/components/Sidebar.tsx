@@ -52,6 +52,7 @@ import type {
 } from '../types/files';
 import { lazyNamed } from '../utils/lazyComponent';
 import type { ShortcutMap } from '../utils/appShortcuts';
+import { BrandMark } from './BrandMark';
 
 const StorageUsageChart = lazyNamed(
   () => import('./StorageUsageChart'),
@@ -734,9 +735,7 @@ export const Sidebar = memo(function Sidebar({
       {/* Brand header */}
       <div className="flex items-center justify-between px-4 h-16 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center text-white shrink-0">
-            <HardDrive className="w-4 h-4" />
-          </div>
+          <BrandMark className="w-8 h-8" />
           <span className="font-display text-[15px] font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
             LocalDrive Studio
           </span>

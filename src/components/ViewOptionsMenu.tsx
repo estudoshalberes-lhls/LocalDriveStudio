@@ -1,0 +1,100 @@
+import { useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, LayoutGrid, List } from 'lucide-react';
+import type { ListDensity, ViewMode } from '../types/files';
+
+interface ViewOptionsMenuProps {
+  viewMode: ViewMode;
+  density: ListDensity;
+  detailsOpen: boolean;
+  onChangeViewMode: (mode: ViewMode) => void;
+  onChangeDensity: (density: ListDensity) => void;
+  onToggleDetails: () => void;
+}
+
+/** One "Exibir" menu for layout, density and the details panel. */
+export function ViewOptionsMenu({
+  viewMode,
+  density,
+  detailsOpen,
+  onChangeViewMode,
+  onChangeDensity,
+  onToggleDetails,
+}: ViewOptionsMenuProps) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: PointerEvent) => {
+      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        buttonRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const item = (
+    label: string,
+    checked: boolean,
+    onSelect: () => void,
+    role: 'menuitemradio' | 'menuitemcheckbox' = 'menuitemradio',
+    hint?: string
+  ) => (
+    <button
+      type="button"
+      role={role}
+      aria-checked={checked}
+      onClick={onSelect}
+      className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+    >
+      <Check className={`w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400 ${checked ? '' : 'invisible'}`} />
+      <span className="flex-1">{label}</span>
+      {hint && <kbd className="font-mono text-[11px] text-slate-400">{hint}</kbd>}
+    </button>
+  );
+
+  return (
+    <div ref={rootRef} className="relative shrink-0">
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+        title="Escolher como os arquivos são exibidos"
+      >
+        {viewMode === 'grid' ? <LayoutGrid className="w-4 h-4" /> : <List className="w-4 h-4" />}
+        <span className="hidden sm:inline">Exibir</span>
+        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          aria-label="Opções de exibição"
+          className="absolute right-0 mt-1.5 w-56 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl z-40"
+        >
+          <p className="px-3 pt-1 pb-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">Layout</p>
+          {item('Lista', viewMode === 'list', () => onChangeViewMode('list'))}
+          {item('Grade', viewMode === 'grid', () => onChangeViewMode('grid'))}
+          <div className="my-1.5 border-t border-slate-100 dark:border-slate-800" />
+          <p className="px-3 pt-1 pb-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">Espaçamento</p>
+          {item('Confortável', density === 'comfortable', () => onChangeDensity('comfortable'))}
+          {item('Compacto', density === 'compact', () => onChangeDensity('compact'))}
+          <div className="my-1.5 border-t border-slate-100 dark:border-slate-800" />
+          {item('Painel de detalhes', detailsOpen, onToggleDetails, 'menuitemcheckbox', 'Espaço')}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -215,7 +215,7 @@ export function OpusAudioReaderPanel({
       {/* Header row with Opus badge + quick voice/podcast controls */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-semiboldr shrink-0">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-semibold shrink-0">
             <AudioLines className="w-3 h-3" />
             OPUS
           </span>
@@ -428,7 +428,7 @@ export function OpusAudioReaderPanel({
       {/* Vorbis Comments / OpusTags Drawer */}
       {showTagsDrawer && tagEntries.length > 0 && (
         <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-2.5 space-y-1.5">
-          <div className="text-[11px] font-semiboldr text-slate-400">
+          <div className="text-[11px] font-semibold text-slate-400">
             Metadados OpusTags (Vorbis Comments)
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">

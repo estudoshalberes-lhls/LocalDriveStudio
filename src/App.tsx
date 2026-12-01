@@ -154,7 +154,7 @@ import {
   upsertWorkspace,
 } from './services/storage';
 import { useTabKeyboardShortcuts } from './hooks/useTabKeyboardShortcuts';
-import { useThemeClasses } from './hooks/useThemeClasses';
+import { normalizeThemeMode, useThemeClasses } from './hooks/useThemeClasses';
 import { useToasts } from './hooks/useToasts';
 import { MODE_LABELS } from './services/folderOrganizer';
 import {
@@ -1229,7 +1229,7 @@ export default function App() {
     };
   }, []);
 
-  // Apply Tailwind v4 `.dark` and `.theme-black-blue` classes on <html>
+  // Apply Tailwind v4 `.dark` class on <html>
   useThemeClasses(theme);
 
   // Persist preferences to IndexedDB
@@ -1480,7 +1480,7 @@ export default function App() {
       if (cancelled) return;
       const hydratedUiProfile: UiProfileMode =
         prefs.uiProfile === 'essential' ? 'essential' : 'studio';
-      setTheme(prefs.theme);
+      setTheme(normalizeThemeMode(prefs.theme));
       setUiProfile(hydratedUiProfile);
       setViewMode(prefs.viewMode);
       setDensity(prefs.density ?? 'comfortable');
@@ -11256,12 +11256,7 @@ export default function App() {
           searchInputRef={searchInputRef}
           theme={theme}
           onToggleTheme={() => {
-            const next: ThemeMode =
-              theme === 'light'
-                ? 'dark'
-                : theme === 'dark'
-                  ? 'black-blue'
-                  : 'light';
+            const next: ThemeMode = theme === 'light' ? 'dark' : 'light';
             setTheme(next);
             persistPrefs({ theme: next });
           }}
@@ -11351,7 +11346,7 @@ export default function App() {
             aria-label="Guias de arquivos abertos"
           >
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1">
-              <span className="text-[11px] font-semiboldr text-slate-500 dark:text-slate-400 px-1.5 shrink-0">
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 px-1.5 shrink-0">
                 Guias abertas ({openEditorTabs.length})
               </span>
               {openEditorTabs.map((tab) => {
@@ -12040,12 +12035,7 @@ export default function App() {
           pinnedFolders={pinnedFolders}
           onNavigatePath={handleSelectPinnedFolder}
           onToggleTheme={() => {
-            const next: ThemeMode =
-              theme === 'light'
-                ? 'dark'
-                : theme === 'dark'
-                  ? 'black-blue'
-                  : 'light';
+            const next: ThemeMode = theme === 'light' ? 'dark' : 'light';
             setTheme(next);
             persistPrefs({ theme: next });
           }}

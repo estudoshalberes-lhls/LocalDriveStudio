@@ -3820,7 +3820,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 role="listbox"
                 aria-label="Comandos rápidos de bloco (/)"
               >
-                <div className="px-2.5 py-1 text-[11px] font-semiboldr text-slate-400 flex items-center justify-between">
+                <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400 flex items-center justify-between">
                   <span>Inserir bloco rápido</span>
                   <span className="font-mono text-[10px]">↑↓ Enter</span>
                 </div>

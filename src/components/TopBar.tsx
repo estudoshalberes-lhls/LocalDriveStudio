@@ -15,7 +15,6 @@ import {
   Menu,
   Minimize2,
   Moon,
-  Palette,
   Plus,
   Search,
   Sun,
@@ -316,7 +315,7 @@ export function TopBar({
             >
               {parsedSearch.chips.length > 0 && searchMode === 'name' && (
                 <div className="flex flex-wrap items-center gap-1.5 pb-1.5 border-b border-slate-100 dark:border-slate-800">
-                  <span className="text-[11px] font-semiboldr text-blue-600 dark:text-blue-400 mr-1">
+                  <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 mr-1">
                     Filtros ativos:
                   </span>
                   {parsedSearch.chips.map((chip) => (
@@ -353,7 +352,7 @@ export function TopBar({
 
               {searchMode === 'name' && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-semiboldr text-slate-400 mr-1">
+                  <span className="text-[11px] font-semibold text-slate-400 mr-1">
                     Operadores:
                   </span>
                   {smartSuggestions.map((sug) => (
@@ -372,7 +371,7 @@ export function TopBar({
 
               {onQuickSearchChip && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
-                  <span className="text-[11px] font-semiboldr text-slate-400 mr-1">
+                  <span className="text-[11px] font-semibold text-slate-400 mr-1">
                     Atalhos:
                   </span>
                   {QUICK_SEARCH_CHIPS.map((chip) => (
@@ -665,24 +664,12 @@ export function TopBar({
                 onToggleTheme();
               }
             }}
-            className={`p-2.5 rounded-lg border transition-colors ${
-              theme === 'black-blue'
-                ? 'border-blue-600/70 bg-blue-950/60 text-blue-400 hover:bg-blue-900/60'
-                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-            title={
-              theme === 'black-blue'
-                ? 'Tema: Preto e Azul (clique para alterar)'
-                : theme === 'dark'
-                  ? 'Tema: Escuro (clique para alterar)'
-                  : 'Tema: Claro (clique para alterar)'
-            }
+            className="p-2.5 rounded-lg border transition-colors border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            title={theme === 'dark' ? 'Tema escuro (clique para alterar)' : 'Tema claro (clique para alterar)'}
             aria-label="Selecionar tema da interface"
             aria-expanded={themeMenuOpen}
           >
-            {theme === 'black-blue' ? (
-              <Palette className="w-4 h-4 text-blue-400" />
-            ) : theme === 'dark' ? (
+            {theme === 'dark' ? (
               <Moon className="w-4 h-4" />
             ) : (
               <Sun className="w-4 h-4" />
@@ -695,7 +682,7 @@ export function TopBar({
               role="menu"
               aria-label="Escolher tema"
             >
-              <div className="px-3 py-1.5 text-[11px] font-semiboldr text-slate-400 dark:text-slate-400">
+              <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-400 dark:text-slate-400">
                 Aparência
               </div>
               {(
@@ -703,26 +690,18 @@ export function TopBar({
                   {
                     id: 'light' as ThemeMode,
                     label: 'Claro',
-                    desc: 'Claro suave · tons pastéis',
-                    swatchBg: '#f7f8fc',
-                    swatchAccent: '#7da8e6',
-                    swatchBorder: '#c8d2e3',
+                    desc: 'Papel claro, destaque petróleo',
+                    swatchBg: '#f6f8f8',
+                    swatchAccent: '#1b6c7b',
+                    swatchBorder: '#c3ced1',
                   },
                   {
                     id: 'dark' as ThemeMode,
                     label: 'Escuro',
-                    desc: 'Grafite suave · tons pastéis',
-                    swatchBg: '#151b26',
-                    swatchAccent: '#9ebae3',
-                    swatchBorder: '#2b364a',
-                  },
-                  {
-                    id: 'black-blue' as ThemeMode,
-                    label: 'Preto e azul',
-                    desc: 'Preto OLED · azul pastel',
-                    swatchBg: '#03050a',
-                    swatchAccent: '#9ebce8',
-                    swatchBorder: '#243c63',
+                    desc: 'Grafite, para pouca luz',
+                    swatchBg: '#11181c',
+                    swatchAccent: '#4ea7b5',
+                    swatchBorder: '#263137',
                   },
                 ] as const
               ).map((opt) => {
@@ -773,7 +752,7 @@ export function TopBar({
               {onChangeUiProfile && (
                 <>
                   <div className="my-1.5 border-t border-slate-200 dark:border-slate-800" />
-                  <div className="px-3 py-1 text-[11px] font-semiboldr text-slate-400 dark:text-slate-400">
+                  <div className="px-3 py-1 text-[11px] font-semibold text-slate-400 dark:text-slate-400">
                     Perfil de interface
                   </div>
                   <div className="px-2.5 pb-1.5 space-y-1">

@@ -778,7 +778,7 @@ export function DetailsPanel({
                   className="w-8 h-8"
                 />
                 {isOpusExtension(ext) && (
-                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[11px] font-semiboldr">
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold">
                     OPUS
                   </span>
                 )}

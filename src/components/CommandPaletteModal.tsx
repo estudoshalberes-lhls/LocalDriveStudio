@@ -21,7 +21,6 @@ import {
   Minimize2,
   Moon,
   Music2,
-  Palette,
   PanelRight,
   PenTool,
   PieChart,
@@ -333,40 +332,16 @@ export function CommandPaletteModal({
       {
         id: 'act-theme',
         group: 'Ações rápidas',
-        label:
-          theme === 'light'
-            ? 'Alternar para tema escuro'
-            : theme === 'dark'
-              ? 'Alternar para tema Preto e Azul'
-              : 'Alternar para tema claro',
-        subtitle:
-          theme === 'black-blue'
-            ? 'Atual: Preto e Azul'
-            : theme === 'dark'
-              ? 'Atual: Escuro'
-              : 'Atual: Claro',
+        label: theme === 'light' ? 'Alternar para tema escuro' : 'Alternar para tema claro',
+        subtitle: theme === 'dark' ? 'Atual: escuro' : 'Atual: claro',
         icon:
-          theme === 'black-blue' ? (
+          theme === 'dark' ? (
             <Sun className="w-4 h-4 text-amber-500" />
-          ) : theme === 'dark' ? (
-            <Palette className="w-4 h-4 text-blue-400" />
           ) : (
             <Moon className="w-4 h-4 text-slate-500" />
           ),
         onRun: onToggleTheme,
       },
-      ...(onSelectTheme && theme !== 'black-blue'
-        ? [
-            {
-              id: 'act-theme-black-blue',
-              group: 'Ações rápidas' as const,
-              label: 'Ativar tema preto e azul',
-              subtitle: 'Preto OLED com destaques em azul pastel suave',
-              icon: <Palette className="w-4 h-4 text-blue-500" />,
-              onRun: () => onSelectTheme('black-blue'),
-            },
-          ]
-        : []),
       {
         id: 'act-view',
         group: 'Ações rápidas',
@@ -771,7 +746,7 @@ export function CommandPaletteModal({
               return (
                 <div key={item.id}>
                   {showGroupHeader && (
-                    <div className="px-3 pt-2.5 pb-1 text-[11px] font-semiboldr text-slate-400 dark:text-slate-500">
+                    <div className="px-3 pt-2.5 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
                       {item.group}
                     </div>
                   )}
