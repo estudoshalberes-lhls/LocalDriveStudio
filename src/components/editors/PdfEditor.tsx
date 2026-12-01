@@ -4281,7 +4281,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                     }
                   }}
                   aria-label="Porcentagem de zoom"
-                  className="px-1 py-0.5 rounded bg-transparent text-slate-800 dark:text-slate-100 font-mono text-[11px] tabular-nums focus:outline-none cursor-pointer"
+                  className="px-1 py-0.5 rounded bg-transparent text-slate-800 dark:text-slate-100 text-[11px] tabular-nums focus:outline-none cursor-pointer"
                 >
                   {(!ZOOM_PRESETS.includes(zoom) || fitMode !== 'none') && (
                     <option value="custom" className="bg-white dark:bg-slate-900">
@@ -4990,7 +4990,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                               rotationDelta={p.rotationDelta}
                             />
                             <div className="mt-1.5 flex items-center justify-between gap-1">
-                              <span className="text-[11px] font-mono font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
+                              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
                                 {idx + 1}
                                 {p.annotations.length + p.strokes.length > 0 && (
                                   <span className="ml-1 text-blue-600 dark:text-blue-400">
@@ -5060,7 +5060,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                             >
                               <span className="truncate">{item.title}</span>
                               {item.pageIndex !== null && (
-                                <span className="text-[10px] font-mono text-slate-400 tabular-nums shrink-0">
+                                <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
                                   {item.pageIndex + 1}
                                 </span>
                               )}
@@ -5228,7 +5228,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                           }
                         }}
                         aria-label="Página atual"
-                        className="w-10 text-center py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-100 font-mono tabular-nums focus:outline-none focus:ring-1 focus:ring-blue-400"
+                        className="w-10 text-center py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-100 tabular-nums focus:outline-none focus:ring-1 focus:ring-blue-400"
                       />
                       <span className="text-slate-400 tabular-nums">
                         / {pages.length}
@@ -5315,7 +5315,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                           }
                         }}
                         aria-label="Nível de zoom"
-                        className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-100 font-mono text-[11px] tabular-nums"
+                        className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-100 text-[11px] tabular-nums"
                       >
                         {(!ZOOM_PRESETS.includes(zoom) || fitMode !== 'none') && (
                           <option value="custom">{Math.round(zoom * 100)}%</option>

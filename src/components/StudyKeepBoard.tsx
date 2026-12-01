@@ -906,7 +906,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                 {note.reviewDate && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums">Rev. {note.reviewDate.split('-').reverse().join('/')}</span>
+                    <span className="tabular-nums">Rev. {note.reviewDate.split('-').reverse().join('/')}</span>
                   </>
                 )}
               </div>
@@ -1261,7 +1261,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
             )}
           </div>
 
-          <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 tabular-nums truncate">
+          <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums truncate">
             {isSaving ? 'Salvando...' : note.checklist.length > 0 ? `${checked.length}/${note.checklist.length}` : ''}
           </span>
         </div>
@@ -1609,12 +1609,12 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
               <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
-                <HardDrive className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <HardDrive className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                 {canWriteDisk
                   ? `Salvando direto no HD: ${rootName}/${STUDY_NOTES_DIR_NAME}/`
                   : rootName
-                    ? `Modo leitura (${rootName}) — alterações salvas em cache local até exportar`
-                    : 'Nenhuma pasta conectada — salve no HD conectando uma pasta local'}
+                    ? 'Modo cópia: as notas ficam neste navegador até você exportar'
+                    : 'Nenhuma pasta aberta: conecte uma pasta para salvar as notas no disco'}
               </span>
             </div>
             <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
@@ -1626,11 +1626,11 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
             <button
               type="button"
               onClick={() => handleOpenPdfSideBySide(activePdfEntry)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 transition-colors whitespace-nowrap shrink-0 shadow-xs"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
               title="Abrir painel dividido com PDF na esquerda e notas Keep na direita"
             >
               <Columns2 className="w-3.5 h-3.5" />
-              <span>PDF + Keep lado a lado</span>
+              <span>Abrir PDF ao lado</span>
             </button>
             {!canWriteDisk && (
               <button
@@ -2081,7 +2081,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                 >
                   <span>{tab.label}</span>
                   {tab.count > 0 && (
-                    <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                    <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
                       {tab.count}
                     </span>
                   )}
@@ -2171,7 +2171,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                     }`}
                   >
                     {subj.name}{' '}
-                    <span className="font-mono text-[11px] opacity-60 tabular-nums">
+                    <span className="text-[11px] opacity-60 tabular-nums">
                       {subj.count}
                     </span>
                   </button>
@@ -2406,7 +2406,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                 <div className="space-y-2 pt-2 border-t border-black/5 dark:border-white/10">
                   <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400">
                     <span>Checklist de revisão</span>
-                    <span className="font-mono tabular-nums">
+                    <span className="tabular-nums">
                       {editingNote.checklist.filter((i) => i.checked).length}/
                       {editingNote.checklist.length}
                     </span>

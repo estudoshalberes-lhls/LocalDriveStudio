@@ -981,7 +981,7 @@ export function EditorModal({
             >
               <FolderOpen className="w-3.5 h-3.5 shrink-0" />
               <span>Explorar pastas</span>
-              <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] font-mono tabular-nums">
+              <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] tabular-nums">
                 {openTabs.length}
               </span>
             </button>
@@ -1229,7 +1229,7 @@ export function EditorModal({
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
-              <span className="px-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+              <span className="px-2 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                 {currentSiblingIndex + 1}/{siblings.length}
               </span>
               <button
@@ -1370,7 +1370,7 @@ export function EditorModal({
               <StickyNote className="w-3.5 h-3.5 text-amber-500" />
               <span className="hidden sm:inline">Notas Keep</span>
               {linkedKeepNotesCount > 0 && (
-                <span className="font-mono tabular-nums text-[11px] opacity-85">
+                <span className="tabular-nums text-[11px] opacity-85">
                   ({linkedKeepNotesCount})
                 </span>
               )}
@@ -1391,7 +1391,7 @@ export function EditorModal({
               <History className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Histórico</span>
               {snapshots.length > 0 && (
-                <span className="font-mono tabular-nums text-[11px] opacity-80">
+                <span className="tabular-nums text-[11px] opacity-80">
                   ({snapshots.length})
                 </span>
               )}
@@ -1874,7 +1874,7 @@ export function EditorModal({
                         <div className="text-xs font-medium text-slate-900 dark:text-slate-100 tabular-nums">
                           {formatDate(snap.savedAt)}
                         </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
                           Versão #{snapshots.length - idx} ·{' '}
                           {formatBytes(snap.size)}
                         </div>
@@ -1956,7 +1956,7 @@ export function EditorModal({
                     {entry.name}
                   </strong>{' '}
                   em{' '}
-                  <span className="font-mono text-xs tabular-nums">
+                  <span className="text-xs tabular-nums">
                     {formatDate(externalConflict.diskLastModified)}
                   </span>{' '}
                   enquanto ele estava aberto aqui. Como deseja prosseguir?

@@ -734,7 +734,7 @@ export function ZipViewer({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    <span className="text-xs tabular-nums text-slate-500 dark:text-slate-400">
                       {formatBytes(item.size)}
                     </span>
                     {!item.dir && canPreview && (

@@ -10,7 +10,6 @@ import {
   FileText,
   FolderPlus,
   History,
-  Keyboard,
   Maximize2,
   Menu,
   Minimize2,
@@ -398,7 +397,8 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenCommandPalette}
-          className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+          className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-200 dark:hover:border-slate-700 transition-colors whitespace-nowrap"
+          aria-label="Abrir paleta de comandos"
           title={`Abrir paleta de comandos (${shortcuts?.commandPalette || 'Ctrl+K'})`}
         >
           <Command className="w-3.5 h-3.5 text-slate-400" />
@@ -407,21 +407,6 @@ export function TopBar({
           </kbd>
         </button>
 
-        {onOpenShortcutsModal && (
-          <button
-            type="button"
-            onClick={onOpenShortcutsModal}
-            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
-            title={`Atalhos do aplicativo: personalizar teclas (${shortcuts?.openShortcutsModal || 'Ctrl+/'})`}
-            aria-label="Atalhos do aplicativo"
-          >
-            <Keyboard className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-            <span className="hidden lg:inline">Atalhos</span>
-            <kbd className="hidden xl:inline font-mono text-[10px] text-slate-400 dark:text-slate-500">
-              {shortcuts?.openShortcutsModal || 'Ctrl+/'}
-            </kbd>
-          </button>
-        )}
 
         {onToggleFocusMode && (
           <button
@@ -430,7 +415,7 @@ export function TopBar({
             className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
               focusMode
                 ? 'border-blue-400 dark:border-blue-600 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-200 dark:hover:border-slate-700'
             }`}
             title={
               focusMode
@@ -446,7 +431,7 @@ export function TopBar({
               <Maximize2 className="w-3.5 h-3.5" />
             )}
             <span className="hidden xl:inline">
-              {focusMode ? 'Sair Foco' : 'Foco'}
+              {focusMode ? 'Sair do foco' : 'Foco'}
             </span>
           </button>
         )}
@@ -463,7 +448,7 @@ export function TopBar({
             className={`relative p-2.5 rounded-lg border transition-colors ${
               historyOpen
                 ? 'border-blue-400 dark:border-blue-600 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-200 dark:hover:border-slate-700'
             }`}
             title={`Histórico de operações (${operationHistory.length})`}
             aria-label="Histórico de operações"
@@ -480,7 +465,7 @@ export function TopBar({
             <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl z-40 overflow-hidden">
               <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800">
                 <div className="flex items-center gap-2 min-w-0">
-                  <History className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <History className="w-4 h-4 shrink-0 text-slate-500 dark:text-slate-400" />
                   <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                     Histórico de operações ({operationHistory.length})
                   </span>
@@ -529,7 +514,7 @@ export function TopBar({
                           <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
                             {item.title}
                           </p>
-                          <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                          <span className="text-[10px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
                             {formatHistoryTime(item.finishedAt)}
                           </span>
                         </div>
@@ -540,7 +525,7 @@ export function TopBar({
                         )}
                         {((typeof item.totalBytes === 'number' && item.totalBytes > 0) ||
                           (typeof item.totalItems === 'number' && item.totalItems > 0)) && (
-                          <p className="text-[10px] font-mono text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums">
+                          <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums">
                             {typeof item.totalItems === 'number' && item.totalItems > 0
                               ? `${item.totalItems} ${item.totalItems === 1 ? 'item' : 'itens'}`
                               : ''}
@@ -570,7 +555,7 @@ export function TopBar({
             type="button"
             disabled={!canCreateInActiveDir}
             onClick={() => setMenuOpen((o) => !o)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
             title={
               canCreateInActiveDir
                 ? 'Criar novo arquivo ou pasta na pasta ativa'
@@ -605,7 +590,7 @@ export function TopBar({
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
               >
-                <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <FileText className="w-4 h-4 text-[#2a5bd7] dark:text-[#86a8f2]" />
                 <span>Documento Word (.docx)</span>
               </button>
               <button
@@ -616,7 +601,7 @@ export function TopBar({
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
               >
-                <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <FileSpreadsheet className="w-4 h-4 text-[#1f8a4f] dark:text-[#6fd09a]" />
                 <span>Planilha Excel (.xlsx)</span>
               </button>
               <button
@@ -627,7 +612,7 @@ export function TopBar({
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
               >
-                <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <FileSpreadsheet className="w-4 h-4 text-[#1f8a4f] dark:text-[#6fd09a]" />
                 <span>Planilha CSV (.csv)</span>
               </button>
               <button
@@ -638,7 +623,7 @@ export function TopBar({
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
               >
-                <FileCode2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                <FileCode2 className="w-4 h-4 text-[#5a55c9] dark:text-[#a9a5f2]" />
                 <span>Nota Markdown (.md)</span>
               </button>
               <button
@@ -666,7 +651,7 @@ export function TopBar({
                 onToggleTheme();
               }
             }}
-            className="p-2.5 rounded-lg border transition-colors border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="p-2.5 rounded-lg border transition-colors border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-200 dark:hover:border-slate-700"
             title={theme === 'dark' ? 'Tema escuro (clique para alterar)' : 'Tema claro (clique para alterar)'}
             aria-label="Selecionar tema da interface"
             aria-expanded={themeMenuOpen}

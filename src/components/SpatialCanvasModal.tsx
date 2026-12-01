@@ -511,7 +511,7 @@ export function SpatialCanvasModal({
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
-            <span className="w-11 text-center text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-200">
+            <span className="w-11 text-center text-[11px] tabular-nums text-slate-700 dark:text-slate-200">
               {Math.round(board.viewport.zoom * 100)}%
             </span>
             <button

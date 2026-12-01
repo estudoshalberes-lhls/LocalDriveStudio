@@ -1027,7 +1027,7 @@ export const TextCodeEditor = forwardRef<EditorHandle, BaseEditorProps>(
             )}
           </div>
 
-          <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+          <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             <select
               value={activeEncoding}
               onChange={(e) =>
@@ -1118,7 +1118,7 @@ export const TextCodeEditor = forwardRef<EditorHandle, BaseEditorProps>(
               >
                 Aa
               </button>
-              <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums min-w-[54px] text-center">
+              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums min-w-[54px] text-center">
                 {findQuery
                   ? matchOffsets.length > 0
                     ? `${Math.min(activeMatchIdx + 1, matchOffsets.length)}/${matchOffsets.length}`
@@ -1252,7 +1252,7 @@ export const TextCodeEditor = forwardRef<EditorHandle, BaseEditorProps>(
               <span className="font-medium text-slate-700 dark:text-slate-300">
                 Comparação com última versão salva no HD
               </span>
-              <span className="font-mono tabular-nums space-x-3">
+              <span className="tabular-nums space-x-3">
                 <span className="text-emerald-600 dark:text-emerald-400">
                   +{diffStats.added} adicionadas
                 </span>
@@ -1311,7 +1311,7 @@ export const TextCodeEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 <div
                   ref={gutterRef}
                   aria-hidden="true"
-                  className="w-12 py-4 pr-3 text-right font-mono text-xs leading-6 text-slate-400 dark:text-slate-600 bg-slate-50 dark:bg-slate-900/60 border-r border-slate-200 dark:border-slate-800 select-none overflow-hidden tabular-nums shrink-0"
+                  className="w-12 py-4 pr-3 text-right text-xs leading-6 text-slate-400 dark:text-slate-600 bg-slate-50 dark:bg-slate-900/60 border-r border-slate-200 dark:border-slate-800 select-none overflow-hidden tabular-nums shrink-0"
                 >
                   {lines.map((_, i) => (
                     <div key={i}>{i + 1}</div>

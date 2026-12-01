@@ -122,7 +122,7 @@ export function FileShelfDrawer({
                 : 'Prateleira'}
           </span>
           {items.length > 0 && !dragOver && (
-            <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+            <span className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
               {formatBytes(totalBytes)}
             </span>
           )}

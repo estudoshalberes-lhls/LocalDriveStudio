@@ -210,7 +210,7 @@ export const VideoQueueThumbnail = memo(function VideoQueueThumbnail({
       )}
 
       {durationSec !== null && durationSec > 0 && (
-        <span className="absolute bottom-1 right-1 px-1 py-px rounded bg-black/80 text-[9px] font-mono tabular-nums text-white leading-tight">
+        <span className="absolute bottom-1 right-1 px-1 py-px rounded bg-black/80 text-[9px] tabular-nums text-white leading-tight">
           {formatMediaTime(durationSec)}
         </span>
       )}
@@ -358,7 +358,7 @@ export function VideoQueuePanel({
           >
             <ListVideo className="w-3.5 h-3.5" />
             <span>Fila</span>
-            <span className="font-mono tabular-nums text-[10px] opacity-80">
+            <span className="tabular-nums text-[10px] opacity-80">
               {currentVideoIndex >= 0 ? currentVideoIndex + 1 : 1}/{videoQueue.length}
             </span>
           </button>
@@ -625,7 +625,7 @@ export function VideoQueuePanel({
             <span className="text-[11px] font-semibold text-blue-700 dark:text-blue-400">
               Reproduzindo agora
             </span>
-            <span className="text-[10px] font-mono tabular-nums text-blue-700/80 dark:text-blue-300/80">
+            <span className="text-[10px] tabular-nums text-blue-700/80 dark:text-blue-300/80">
               {formatMediaTime(currentTime)}
               {duration > 0 ? ` / ${formatMediaTime(duration)}` : ''}
             </span>
@@ -690,7 +690,7 @@ export function VideoQueuePanel({
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 mb-0.5">
-                        <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                        <span className="text-[10px] tabular-nums text-slate-400">
                           #{folderIndex + 1}
                         </span>
                         {isImmediateNext && (
@@ -758,7 +758,7 @@ export function VideoQueuePanel({
                       progressPct={savedPct}
                     />
                     <div className="min-w-0 flex-1">
-                      <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                      <span className="text-[10px] tabular-nums text-slate-400">
                         #{folderIndex + 1}
                       </span>
                       <p className="text-xs font-medium text-slate-700 dark:text-slate-200 group-hover:text-blue-600 dark:group-hover:text-blue-400 line-clamp-2 leading-snug transition-colors">

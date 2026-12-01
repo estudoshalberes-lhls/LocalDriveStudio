@@ -2167,7 +2167,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 <Highlighter className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Formatação</span>
                 {condRules.length > 0 && (
-                  <span className="px-1 rounded bg-amber-200/80 dark:bg-amber-900 text-[10px] font-mono tabular-nums">
+                  <span className="px-1 rounded bg-amber-200/80 dark:bg-amber-900 text-[10px] tabular-nums">
                     {condRules.length}
                   </span>
                 )}
@@ -2450,7 +2450,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
         {/* Formula Bar */}
         <div className="flex items-center gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
-          <div className="min-w-16 px-2 text-center font-mono text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 py-1 rounded border border-slate-200 dark:border-slate-700 tabular-nums shrink-0">
+          <div className="min-w-16 px-2 text-center text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 py-1 rounded border border-slate-200 dark:border-slate-700 tabular-nums shrink-0">
             {normRange.rMin !== normRange.rMax || normRange.cMin !== normRange.cMax
               ? `${getColumnLabel(normRange.cMin)}${normRange.rMin + 1}:${getColumnLabel(normRange.cMax)}${normRange.rMax + 1}`
               : activeCellAddress}
@@ -2468,7 +2468,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             className="flex-1 px-2.5 py-1 text-xs font-mono bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none focus:bg-slate-50 dark:focus:bg-slate-800/60 rounded"
           />
           {activeCellRaw.startsWith('=') && (
-            <span className="text-xs font-mono text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap shrink-0">
+            <span className="text-xs text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap shrink-0">
               = {activeCellEvaluated}
             </span>
           )}

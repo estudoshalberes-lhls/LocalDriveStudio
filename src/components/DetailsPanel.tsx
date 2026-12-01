@@ -546,7 +546,7 @@ export function DetailsPanel({
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
               {siblingPositionLabel && (
-                <span className="px-1.5 text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                <span className="px-1.5 text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
                   {siblingPositionLabel}
                 </span>
               )}
@@ -624,7 +624,7 @@ export function DetailsPanel({
           <Activity className="w-3.5 h-3.5" />
           <span>Atividade</span>
           {timelineItems.length > 0 && (
-            <span className="font-mono tabular-nums text-[11px] text-slate-400 dark:text-slate-500">
+            <span className="tabular-nums text-[11px] text-slate-400 dark:text-slate-500">
               {timelineItems.length}
             </span>
           )}
@@ -698,7 +698,7 @@ export function DetailsPanel({
                 <History className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
                 <span>Histórico de versões</span>
               </span>
-              <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+              <span className="tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
                 {snapshotCount}
               </span>
             </button>
@@ -1154,7 +1154,7 @@ export function DetailsPanel({
             {entry.kind === 'file' && (
               <div>
                 <dt className="text-slate-500 dark:text-slate-400">Tamanho</dt>
-                <dd className="text-slate-900 dark:text-slate-100 font-mono tabular-nums mt-0.5">
+                <dd className="text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
                   {formatBytes(entry.size)}
                 </dd>
               </div>

@@ -762,7 +762,7 @@ export function SplitPaneExplorer({
                     </span>
                   ) : null}
                 </div>
-                <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                <span className="text-[11px] tabular-nums text-slate-400 shrink-0">
                   {item.kind === 'directory' ? 'Pasta' : formatBytes(item.size)}
                 </span>
               </div>

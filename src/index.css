@@ -6,6 +6,28 @@
   --font-display: "DM Sans Variable", "DM Sans", system-ui, -apple-system, sans-serif;
   --font-sans: "DM Sans Variable", "DM Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /*
+   * Solid surfaces: anything that sits in the page is separated by a border,
+   * not lifted by a shadow. The two smallest steps are therefore flat, and
+   * only overlays (menus, popovers, dialogs, toasts) cast one crisp shadow.
+   */
+  --shadow-2xs: 0 0 #0000;
+  --shadow-xs: 0 0 #0000;
+  --shadow-sm: 0 1px 1px rgb(16 24 28 / 0.05);
+  --shadow-md: 0 2px 6px -1px rgb(16 24 28 / 0.08), 0 1px 2px rgb(16 24 28 / 0.05);
+  --shadow-lg: 0 8px 20px -6px rgb(16 24 28 / 0.14), 0 2px 4px rgb(16 24 28 / 0.05);
+  --shadow-xl: 0 12px 28px -8px rgb(16 24 28 / 0.18), 0 2px 6px rgb(16 24 28 / 0.06);
+  --shadow-2xl: 0 24px 48px -16px rgb(16 24 28 / 0.26), 0 3px 8px rgb(16 24 28 / 0.08);
+
+  /* Radius hierarchy: 6px controls, 8px fields/rows, 10px panels, 12px dialogs. */
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 10px;
+  --radius-2xl: 12px;
+  --radius-3xl: 16px;
 }
 
 @layer base {

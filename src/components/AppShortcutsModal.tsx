@@ -305,7 +305,7 @@ export function AppShortcutsModal({
                     )}
                     <span>{category}</span>
                   </h3>
-                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                  <span className="text-[11px] text-slate-400 tabular-nums">
                     {defs.length} {defs.length === 1 ? 'atalho' : 'atalhos'}
                   </span>
                 </div>

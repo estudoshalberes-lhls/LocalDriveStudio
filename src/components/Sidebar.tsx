@@ -30,7 +30,6 @@ import {
   Tag,
   Trash2,
   X,
-  Zap,
 } from 'lucide-react';
 import type {
   FileTag,
@@ -403,9 +402,9 @@ export const Sidebar = memo(function Sidebar({
               title={`Abrir ${node.path}`}
             >
               {isCurrent || (hasChildren && isExpanded) ? (
-                <FolderOpen className="w-3.5 h-3.5 shrink-0 text-blue-500 dark:text-blue-400" />
+                <FolderOpen className="w-3.5 h-3.5 shrink-0 text-blue-700 dark:text-blue-400" />
               ) : (
-                <Folder className="w-3.5 h-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+                <Folder className="w-3.5 h-3.5 shrink-0 text-blue-700 dark:text-blue-400" />
               )}
               <span className="truncate flex-1">{node.name}</span>
               {isLocked && (
@@ -770,14 +769,13 @@ export const Sidebar = memo(function Sidebar({
       {/* Navigation */}
       <nav className="flex-1 overflow-y-auto px-3 space-y-4 pb-3">
         {/* Quick Access Pinned HD Folders Selector */}
-        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800/90 bg-white/70 dark:bg-slate-900/60 p-2">
-          <div className="flex items-center justify-between gap-1 px-1">
+        <div>
+          <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
             <button
               type="button"
               onClick={() => setOpenQuickAccess((o) => !o)}
-              className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 transition-colors min-w-0"
+              className="flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors min-w-0"
             >
-              <Zap className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
               <span className="truncate">Acesso rápido</span>
               {quickAccessFolders.length > 0 && (
                 <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400 tabular-nums">
@@ -853,12 +851,10 @@ export const Sidebar = memo(function Sidebar({
                       onCloseMobile();
                     }
                   }}
-                  className="w-full flex items-center gap-2 px-2 py-2 rounded-lg border border-dashed border-slate-300/90 dark:border-slate-700/90 text-left text-[11px] text-slate-500 dark:text-slate-400 hover:border-blue-400 dark:hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50/40 dark:hover:bg-blue-950/30 transition-colors"
+                  className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-left text-[13px] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors"
                 >
-                  <FolderPlus className="w-3.5 h-3.5 shrink-0 text-blue-500 dark:text-blue-400" />
-                  <span className="leading-tight">
-                    Fixar pasta do HD para alternar entre projetos
-                  </span>
+                  <FolderPlus className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                  <span>Fixar uma pasta aqui</span>
                 </button>
               ) : (
                 quickAccessFolders.map((qa) => {
@@ -889,9 +885,9 @@ export const Sidebar = memo(function Sidebar({
                         }
                       >
                         {isActive ? (
-                          <FolderOpen className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                          <FolderOpen className="w-3.5 h-3.5 shrink-0 text-blue-700 dark:text-blue-400" />
                         ) : (
-                          <Folder className="w-3.5 h-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+                          <Folder className="w-3.5 h-3.5 shrink-0 text-blue-700 dark:text-blue-400" />
                         )}
                         <span className="min-w-0 flex-1">
                           <span className="block truncate leading-tight">
@@ -1208,7 +1204,7 @@ export const Sidebar = memo(function Sidebar({
                         className="flex items-center gap-2 min-w-0 flex-1 text-left"
                         title={`Aplicar pasta inteligente "${sf.name}"`}
                       >
-                        <Bookmark className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                        <Bookmark className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
                         <span className="truncate">{sf.name}</span>
                       </button>
                       {onDeleteSmartFolder && (
@@ -1280,9 +1276,9 @@ export const Sidebar = memo(function Sidebar({
                         className="flex items-center gap-2 min-w-0 flex-1 text-left"
                         title={`Abrir "${pf.path || rootName}" (Alt+${idx + 1})`}
                       >
-                        <Folder className="w-3.5 h-3.5 shrink-0 text-amber-500 dark:text-amber-400" />
+                        <Folder className="w-3.5 h-3.5 shrink-0 text-blue-700 dark:text-blue-400" />
                         <span className="truncate flex-1">{pf.name}</span>
-                        <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                        <span className="text-[10px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
                           Alt+{idx + 1}
                         </span>
                       </button>

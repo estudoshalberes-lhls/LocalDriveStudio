@@ -374,7 +374,7 @@ export function BatchFindReplaceModal({
                             {m.entry.path}
                           </span>
                         </div>
-                        <span className="text-[11px] font-mono tabular-nums text-blue-600 dark:text-blue-400 shrink-0">
+                        <span className="text-[11px] tabular-nums text-blue-600 dark:text-blue-400 shrink-0">
                           {m.matchCount}x · {formatBytes(m.entry.size)}
                         </span>
                       </div>

@@ -415,7 +415,7 @@ export function CalendarTimelineModal({
                   </span>
                   {cell.count > 0 ? (
                     <div className="w-full space-y-1">
-                      <div className="text-[11px] font-mono font-semibold tabular-nums text-blue-700 dark:text-blue-300">
+                      <div className="text-[11px] font-semibold tabular-nums text-blue-700 dark:text-blue-300">
                         {cell.count}
                       </div>
                       <div className="h-1 w-full rounded-full bg-slate-200/70 dark:bg-slate-800 overflow-hidden">
@@ -468,7 +468,7 @@ export function CalendarTimelineModal({
                     <span className="capitalize truncate">
                       {formatDayHeading(dayKey)}
                     </span>
-                    <span className="font-mono tabular-nums text-[11px] shrink-0">
+                    <span className="tabular-nums text-[11px] shrink-0">
                       {list.length} {list.length === 1 ? 'arquivo' : 'arquivos'}
                     </span>
                   </button>
@@ -508,7 +508,7 @@ export function CalendarTimelineModal({
                   <h4 className="text-xs sm:text-sm font-semibold capitalize text-slate-800 dark:text-slate-200">
                     {formatDayHeading(group.dayKey)}
                   </h4>
-                  <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  <span className="text-xs tabular-nums text-slate-500 dark:text-slate-400">
                     {group.items.length}{' '}
                     {group.items.length === 1 ? 'arquivo' : 'arquivos'}
                   </span>
@@ -528,7 +528,7 @@ export function CalendarTimelineModal({
                         }}
                         className="flex items-center gap-3 min-w-0 flex-1 text-left"
                       >
-                        <span className="text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500 shrink-0 w-11">
+                        <span className="text-xs tabular-nums text-slate-400 dark:text-slate-500 shrink-0 w-11">
                           {formatTimeOnly(item.lastModified)}
                         </span>
                         <FileTypeIcon

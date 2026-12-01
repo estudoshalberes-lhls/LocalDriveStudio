@@ -463,7 +463,7 @@ export function PhotoGalleryLightboxModal({
           >
             <ZoomOut className="w-4 h-4" />
           </button>
-          <span className="text-[11px] font-mono tabular-nums text-slate-400 w-10 text-center">
+          <span className="text-[11px] tabular-nums text-slate-400 w-10 text-center">
             {Math.round(zoom * 100)}%
           </span>
           <button
@@ -609,14 +609,14 @@ export function PhotoGalleryLightboxModal({
                 </div>
                 <div className="flex justify-between gap-2">
                   <dt className="text-slate-400">Tamanho</dt>
-                  <dd className="text-slate-200 font-mono tabular-nums">
+                  <dd className="text-slate-200 tabular-nums">
                     {formatBytes(current.size)}
                   </dd>
                 </div>
                 {dims && (
                   <div className="flex justify-between gap-2">
                     <dt className="text-slate-400">Resolução</dt>
-                    <dd className="text-slate-200 font-mono tabular-nums">
+                    <dd className="text-slate-200 tabular-nums">
                       {dims.w} × {dims.h} px
                     </dd>
                   </div>
@@ -666,7 +666,7 @@ export function PhotoGalleryLightboxModal({
                   {exif.dateTime && (
                     <div className="flex justify-between gap-2">
                       <dt className="text-slate-400">Captura</dt>
-                      <dd className="text-slate-200 font-mono tabular-nums">
+                      <dd className="text-slate-200 tabular-nums">
                         {exif.dateTime}
                       </dd>
                     </div>
@@ -704,7 +704,7 @@ export function PhotoGalleryLightboxModal({
                     exif.gpsLng !== undefined && (
                       <div className="mt-2 p-2.5 rounded-lg bg-amber-950/50 border border-amber-800/70 text-amber-200 flex items-start gap-2">
                         <MapPin className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
-                        <div className="text-[11px] font-mono tabular-nums">
+                        <div className="text-[11px] tabular-nums">
                           GPS embutido: {exif.gpsLat}, {exif.gpsLng}
                         </div>
                       </div>

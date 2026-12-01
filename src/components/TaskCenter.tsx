@@ -236,7 +236,7 @@ export function TaskCenter({
 
                 {/* Real-time transfer bytes / speed / items row */}
                 {isRunning && (hasByteTelemetry || hasItemTelemetry) && (
-                  <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  <div className="flex items-center justify-between gap-2 text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
                     <span className="truncate">
                       {hasByteTelemetry
                         ? `${formatBytes(transferred)} / ${formatBytes(task.totalBytes!)}`

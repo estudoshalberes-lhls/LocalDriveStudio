@@ -184,7 +184,7 @@ export function CommandPaletteModal({
         subtitle:
           'Renomear múltiplos arquivos com prefixo, sufixo, numeração sequencial ou busca/substituição',
         shortcut: shortcuts.batchRename,
-        icon: <Edit3 className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+        icon: <Edit3 className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
         onRun: onOpenBatchRename,
       });
     }
@@ -198,7 +198,7 @@ export function CommandPaletteModal({
         subtitle:
           'Pesquisar e substituir padrões de texto ou Regex simultaneamente em vários arquivos',
         shortcut: shortcuts.batchFindReplace,
-        icon: <Replace className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+        icon: <Replace className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
         onRun: onOpenBatchFindReplace,
       });
     }
@@ -213,7 +213,7 @@ export function CommandPaletteModal({
           'Converter formatos (WebP, PNG, JPEG), redimensionar e comprimir imagens em massa',
         shortcut: shortcuts.batchImageProcess,
         icon: (
-          <ImageIcon className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+          <ImageIcon className="w-4 h-4 text-slate-500 dark:text-slate-400" />
         ),
         onRun: onOpenBatchImageModal,
       });
@@ -227,7 +227,7 @@ export function CommandPaletteModal({
         keywords: 'pdf lote batch marca d’água marca dagua otimizar merge split',
         subtitle:
           'Manipular múltiplos arquivos PDF diretamente no navegador sem enviar nada',
-        icon: <FileStack className="w-4 h-4 text-rose-600 dark:text-rose-400" />,
+        icon: <FileStack className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
         onRun: onOpenBatchPdf,
       });
     }
@@ -239,7 +239,7 @@ export function CommandPaletteModal({
         label: 'Editor de tags MP3 / ID3 em lote',
         subtitle:
           'Aplicar artista, álbum, ano, capa e numeração automática de faixas (1/N)',
-        icon: <Music2 className="w-4 h-4 text-violet-600 dark:text-violet-400" />,
+        icon: <Music2 className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
         onRun: onOpenBatchAudioTags,
       });
     }
@@ -252,7 +252,7 @@ export function CommandPaletteModal({
         keywords: 'privacidade sanitizar exif gps pdf docx metadata',
         subtitle:
           'Inspecionar e limpar dados ocultos de câmera, GPS e autor em um ou vários arquivos',
-        icon: <Shield className="w-4 h-4 text-teal-600 dark:text-teal-400" />,
+        icon: <Shield className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
         onRun: onOpenPrivacySanitizer,
       });
     }
@@ -266,7 +266,7 @@ export function CommandPaletteModal({
         subtitle:
           'Criar pastas por tipo/regras e ativar auto-organização em tempo real',
         icon: (
-          <FolderTree className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+          <FolderTree className="w-4 h-4 text-slate-500 dark:text-slate-400" />
         ),
         onRun: onOpenFolderOrganizer,
       });
@@ -296,7 +296,7 @@ export function CommandPaletteModal({
               subtitle: `Consultar e editar atalhos (${shortcuts.commandPalette}, ${shortcuts.searchFiles}, ${shortcuts.renameEntry}, ${shortcuts.altCChord})`,
               shortcut: shortcuts.openShortcutsModal,
               icon: (
-                <Keyboard className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <Keyboard className="w-4 h-4 text-slate-500 dark:text-slate-400" />
               ),
               onRun: onOpenShortcutsModal,
             },
@@ -307,7 +307,7 @@ export function CommandPaletteModal({
         group: 'Ações rápidas',
         label: 'Conectar nova pasta do HD local',
         subtitle: 'File System Access API',
-        icon: <FolderPlus className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+        icon: <FolderPlus className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
         onRun: onConnectFolder,
       },
       {
@@ -316,7 +316,7 @@ export function CommandPaletteModal({
         label: 'Analisar espaço e encontrar duplicados',
         keywords: 'armazenamento saúde hd duplicados sha-256 storage',
         subtitle: 'Limpar arquivos 0 bytes, temporários (~$, .tmp), pastas vazias e duplicados',
-        icon: <HardDrive className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
+        icon: <HardDrive className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
         onRun: onOpenStorageAnalyzer,
       },
       ...(onOpenPhotoGallery
@@ -327,7 +327,7 @@ export function CommandPaletteModal({
               label: 'Ver fotos em galeria',
         keywords: 'lightbox exif gps antes depois fotos gallery',
               subtitle: 'Triagem por estrelas, slideshow, comparação lado a lado e limpeza EXIF',
-              icon: <Camera className="w-4 h-4 text-sky-600 dark:text-sky-400" />,
+              icon: <Camera className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
               onRun: onOpenPhotoGallery,
             },
           ]
@@ -353,7 +353,7 @@ export function CommandPaletteModal({
               label: 'Ver todas as ferramentas',
               subtitle: 'Organizar, converter, privacidade e estudo',
               keywords: 'tools ferramentas hub central',
-              icon: <Wrench className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+              icon: <Wrench className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
               onRun: onOpenToolsHub,
             },
           ]
@@ -388,9 +388,9 @@ export function CommandPaletteModal({
               subtitle: `Atalho: ${shortcuts.focusMode}`,
               shortcut: shortcuts.focusMode,
               icon: focusMode ? (
-                <Minimize2 className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <Minimize2 className="w-4 h-4 text-slate-500 dark:text-slate-400" />
               ) : (
-                <Maximize2 className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <Maximize2 className="w-4 h-4 text-slate-500 dark:text-slate-400" />
               ),
               onRun: onToggleFocusMode,
             },
@@ -405,7 +405,7 @@ export function CommandPaletteModal({
         label: 'Juntar PDFs, imagens e notas em um PDF',
         keywords: 'dossiê dossie pdf imagens markdown',
         subtitle: 'Combinar múltiplos formatos com capa e sumário em PDF',
-        icon: <BookOpen className="w-4 h-4 text-violet-600 dark:text-violet-400" />,
+        icon: <BookOpen className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
         onRun: onOpenPdfDossier,
       });
     }
@@ -428,7 +428,7 @@ export function CommandPaletteModal({
         group: 'Ações rápidas',
         label: 'OCR local: extrair texto de imagem ou PDF',
         subtitle: 'Reconhecimento de texto offline em português, inglês e espanhol',
-        icon: <ScanText className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />,
+        icon: <ScanText className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
         onRun: onOpenOcr,
       });
     }
@@ -440,7 +440,7 @@ export function CommandPaletteModal({
         label: 'Abrir quadro branco',
         keywords: 'whiteboard vetorial svg desenho',
         subtitle: 'Desenhar diagramas e fluxos com exportação SVG ou PNG',
-        icon: <PenTool className="w-4 h-4 text-violet-600 dark:text-violet-400" />,
+        icon: <PenTool className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
         onRun: onOpenWhiteboard,
       });
     }
@@ -452,7 +452,7 @@ export function CommandPaletteModal({
         label: 'Encontrar arquivos pela data de edição',
         keywords: 'calendário linha do tempo timeline dia',
         subtitle: 'Encontrar arquivos pela data exata de modificação no HD',
-        icon: <Calendar className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+        icon: <Calendar className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
         onRun: onOpenCalendarTimeline,
       });
     }
@@ -464,7 +464,7 @@ export function CommandPaletteModal({
         label: 'Organizar projetos em uma mesa livre',
         keywords: 'canvas mesa infinita spatial board',
         subtitle: 'Organizar arquivos reais, notas adesivas e conexões visualmente',
-        icon: <LayoutDashboard className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
+        icon: <LayoutDashboard className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
         onRun: onOpenSpatialBoard,
       });
     }
@@ -476,7 +476,7 @@ export function CommandPaletteModal({
         label: 'Ver mapa de espaço em disco',
         keywords: 'treemap disco espaço disk map',
         subtitle: 'Visualizar blocos proporcionais ao tamanho de pastas e arquivos no HD',
-        icon: <PieChart className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />,
+        icon: <PieChart className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
         onRun: onOpenDiskTreemap,
       });
     }
@@ -488,7 +488,7 @@ export function CommandPaletteModal({
           group: 'Ações rápidas',
           label: `Ir para pasta fixada "${pf.name}" (Alt+${idx + 1})`,
           subtitle: pf.path || 'Pasta raiz',
-          icon: <Pin className="w-4 h-4 text-amber-500 dark:text-amber-400" />,
+          icon: <Pin className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
           onRun: () => onNavigatePath(pf.path),
         });
       });
@@ -501,7 +501,7 @@ export function CommandPaletteModal({
           group: 'Ações rápidas',
           label: 'Sync local: backup incremental entre pastas',
           subtitle: 'Comparar e espelhar arquivos novos ou modificados para outra pasta',
-          icon: <FolderSync className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />,
+          icon: <FolderSync className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
           onRun: onOpenFolderSync,
         });
       }
@@ -517,7 +517,7 @@ export function CommandPaletteModal({
             uiProfile === 'essential'
               ? 'Mostrar todas as ferramentas avançadas, notas e painéis'
               : 'Ocultar estúdios avançados e manter apenas o explorador essencial',
-          icon: <SlidersHorizontal className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+          icon: <SlidersHorizontal className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
           onRun: () =>
             onChangeUiProfile(
               uiProfile === 'essential' ? 'studio' : 'essential'
@@ -530,7 +530,7 @@ export function CommandPaletteModal({
           group: 'Ações rápidas',
           label: 'Organizar arquivos automaticamente por tipo',
           subtitle: 'Criar pastas por tipo, extensão, tamanho ou regras e mover direto',
-          icon: <FolderTree className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+          icon: <FolderTree className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
           onRun: onOpenFolderOrganizer,
         });
       }
@@ -546,7 +546,7 @@ export function CommandPaletteModal({
           id: 'act-new-docx',
           group: 'Ações rápidas',
           label: 'Novo documento Word (.docx)',
-          icon: <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+          icon: <FileText className="w-4 h-4 text-[#2a5bd7] dark:text-[#86a8f2]" />,
           onRun: () => onCreateFile('docx'),
         },
         {
@@ -554,7 +554,7 @@ export function CommandPaletteModal({
           group: 'Ações rápidas',
           label: 'Nova planilha Excel (.xlsx)',
           icon: (
-            <FileSpreadsheet className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <FileSpreadsheet className="w-4 h-4 text-[#1f8a4f] dark:text-[#6fd09a]" />
           ),
           onRun: () => onCreateFile('xlsx'),
         },
@@ -562,7 +562,7 @@ export function CommandPaletteModal({
           id: 'act-new-md',
           group: 'Ações rápidas',
           label: 'Nova nota Markdown (.md)',
-          icon: <FileCode2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />,
+          icon: <FileCode2 className="w-4 h-4 text-[#5a55c9] dark:text-[#a9a5f2]" />,
           onRun: () => onCreateFile('md'),
         },
         {
@@ -595,7 +595,7 @@ export function CommandPaletteModal({
           group: 'Espaços de trabalho',
           label: `Alternar para "${ws.name}"`,
           subtitle: 'Espaço de trabalho local',
-          icon: <Folder className="w-4 h-4 text-blue-500" />,
+          icon: <Folder className="w-4 h-4 text-slate-500 dark:text-slate-400" />,
           onRun: () => onSelectWorkspace(ws),
         });
       }
@@ -734,7 +734,7 @@ export function CommandPaletteModal({
               className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
               title="Personalizar atalhos do aplicativo"
             >
-              <Keyboard className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+              <Keyboard className="w-3 h-3 text-slate-500 dark:text-slate-400" />
               <span>Atalhos</span>
             </button>
           )}
@@ -792,7 +792,7 @@ export function CommandPaletteModal({
                       )}
                     </div>
                     {item.shortcut && (
-                      <kbd className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-[10px] font-mono font-semibold text-slate-600 dark:text-slate-300 shrink-0 tabular-nums">
+                      <kbd className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-600 dark:text-slate-300 shrink-0 tabular-nums">
                         {item.shortcut}
                       </kbd>
                     )}

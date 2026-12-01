@@ -249,7 +249,7 @@ export function AudioWaveformScrubber({
       {hoverPct !== null && safeDur > 0 && (
         <div
           style={{ left: `${Math.max(6, Math.min(94, hoverPct))}%` }}
-          className="pointer-events-none absolute -top-6 -translate-x-1/2 px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] font-mono tabular-nums shadow"
+          className="pointer-events-none absolute -top-6 -translate-x-1/2 px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] tabular-nums shadow"
         >
           {formatMediaTime((hoverPct / 100) * safeDur)}
         </div>
@@ -803,7 +803,7 @@ export function VideoProControlsDrawer({
                     onClick={() => onSeekTo(bm.timeSec)}
                     className="inline-flex items-center gap-1.5 hover:underline"
                   >
-                    <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-400">
+                    <span className="font-semibold tabular-nums text-amber-700 dark:text-amber-400">
                       {formatMediaTime(bm.timeSec)}
                     </span>
                     <span className="truncate max-w-[150px]">{bm.label}</span>
@@ -833,7 +833,7 @@ export function VideoProControlsDrawer({
               <Captions className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
               Sincronia & estilo de legenda
             </span>
-            <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+            <span className="text-[11px] text-slate-400 tabular-nums">
               Atalhos: G (-0.5s) / H (+0.5s)
             </span>
           </div>
@@ -854,7 +854,7 @@ export function VideoProControlsDrawer({
             >
               -0.5s
             </button>
-            <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-mono font-semibold tabular-nums text-[11px]">
+            <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold tabular-nums text-[11px]">
               {subtitleSettings.delaySec > 0
                 ? `+${subtitleSettings.delaySec.toFixed(1)}s`
                 : `${subtitleSettings.delaySec.toFixed(1)}s`}

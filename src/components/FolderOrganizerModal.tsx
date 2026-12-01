@@ -939,7 +939,7 @@ export function FolderOrganizerModal({
                                     </span>
                                   )}
                                 </span>
-                                <span className="text-[10px] font-mono text-slate-400 shrink-0 tabular-nums">
+                                <span className="text-[10px] text-slate-400 shrink-0 tabular-nums">
                                   {formatBytes(file.size)}
                                 </span>
                               </label>

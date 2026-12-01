@@ -493,14 +493,14 @@ export function PdfDossierModal({
                     className="flex items-center justify-between gap-2 px-3 py-2"
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="w-5 text-xs font-mono tabular-nums text-slate-400 shrink-0">
+                      <span className="w-5 text-xs tabular-nums text-slate-400 shrink-0">
                         {idx + 1}.
                       </span>
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
                           {item.name}
                         </div>
-                        <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
                           .{item.extension.toUpperCase()} · {formatBytes(item.size)}
                         </div>
                       </div>

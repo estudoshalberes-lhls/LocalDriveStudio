@@ -1415,7 +1415,7 @@ export function StorageAnalyzerModal({
                           · {group.label}
                         </span>
                       </div>
-                      <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                         Recuperável: {formatBytes(group.reclaimableBytes)}
                       </span>
                     </div>
@@ -1467,7 +1467,7 @@ export function StorageAnalyzerModal({
                                     </span>
                                   )}
                                 </div>
-                                <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate tabular-nums">
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
                                   /{item.path} · {formatBytes(item.size)} ·{' '}
                                   {formatDate(item.lastModified)}
                                 </div>
@@ -1514,7 +1514,7 @@ export function StorageAnalyzerModal({
                   <span className="font-semibold text-slate-900 dark:text-slate-100">
                     Distribuição por tipo de arquivo
                   </span>
-                  <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                  <span className="text-slate-500 dark:text-slate-400 tabular-nums">
                     {formatBytes(totalBytes)}
                   </span>
                 </div>
@@ -1557,7 +1557,7 @@ export function StorageAnalyzerModal({
                             </p>
                           </div>
                         </div>
-                        <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 tabular-nums shrink-0">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200 tabular-nums shrink-0">
                           {formatBytes(stat.bytes)}
                         </span>
                       </div>
@@ -1607,7 +1607,7 @@ export function StorageAnalyzerModal({
                         );
                       })}
                   </div>
-                  <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                  <span className="text-slate-500 dark:text-slate-400 tabular-nums">
                     {formatBytes(treemapData.scopeBytes)}
                   </span>
                 </div>
@@ -1662,7 +1662,7 @@ export function StorageAnalyzerModal({
                               <span className="text-[11px] font-semibold leading-tight truncate w-full">
                                 {node.kind === 'folder' ? `📁 ${node.name}` : node.name}
                               </span>
-                              <span className="text-[10px] font-mono opacity-90 tabular-nums truncate w-full">
+                              <span className="text-[10px] opacity-90 tabular-nums truncate w-full">
                                 {formatBytes(node.bytes)} · {node.pct.toFixed(1)}%
                               </span>
                             </>
@@ -1749,7 +1749,7 @@ export function StorageAnalyzerModal({
                   <div className="text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
                     {healthFindings.junkFiles.length}
                   </div>
-                  <div className="text-[11px] font-mono text-amber-600 dark:text-amber-400 tabular-nums">
+                  <div className="text-[11px] text-amber-600 dark:text-amber-400 tabular-nums">
                     {formatBytes(healthFindings.totalJunkBytes)}
                   </div>
                 </div>
@@ -1782,7 +1782,7 @@ export function StorageAnalyzerModal({
                   <div className="text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
                     {healthFindings.staleFiles.length}
                   </div>
-                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                     {formatBytes(healthFindings.totalStaleBytes)}
                   </div>
                 </div>
@@ -1960,7 +1960,7 @@ export function StorageAnalyzerModal({
                                 </div>
                               </div>
                             </button>
-                            <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                            <span className="text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
                               {item.kind === 'directory'
                                 ? 'Pasta'
                                 : formatBytes(item.size)}
@@ -2008,7 +2008,7 @@ export function StorageAnalyzerModal({
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      <span className="font-mono font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                      <span className="font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
                         {formatBytes(file.size)}
                       </span>
                       <button

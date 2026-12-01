@@ -1980,7 +1980,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                     <button
                       type="button"
                       onClick={() => applyZoom(1)}
-                      className="px-1.5 py-0.5 rounded font-mono text-[11px] hover:bg-slate-100 dark:hover:bg-slate-800 tabular-nums"
+                      className="px-1.5 py-0.5 rounded text-[11px] hover:bg-slate-100 dark:hover:bg-slate-800 tabular-nums"
                       title="Resetar para 100%"
                     >
                       {Math.round(zoom * 100)}%
@@ -2289,7 +2289,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
           <button
             type="button"
             onClick={() => applyZoom(1)}
-            className="px-1.5 py-1 rounded-md font-mono text-[11px] font-medium tabular-nums hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="px-1.5 py-1 rounded-md text-[11px] font-medium tabular-nums hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             title="Zoom 100%"
           >
             {Math.round(zoom * 100)}%

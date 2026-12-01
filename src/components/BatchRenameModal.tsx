@@ -207,7 +207,7 @@ export function BatchRenameModal({
                   min={0}
                   value={startNumber}
                   onChange={(e) => setStartNumber(Number(e.target.value) || 0)}
-                  className="w-16 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono tabular-nums"
+                  className="w-16 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 tabular-nums"
                 />
                 <span>Dígitos:</span>
                 <select

@@ -333,7 +333,7 @@ export function OpusAudioReaderPanel({
           {/* Hover timestamp pill */}
           {hoverPct !== null && effectiveDuration > 0 && (
             <div
-              className="pointer-events-none absolute top-1 px-1.5 py-0.5 rounded bg-slate-900/90 text-white text-[10px] font-mono tabular-nums -translate-x-1/2"
+              className="pointer-events-none absolute top-1 px-1.5 py-0.5 rounded bg-slate-900/90 text-white text-[10px] tabular-nums -translate-x-1/2"
               style={{
                 left: `${Math.max(8, Math.min(92, hoverPct))}%`,
               }}

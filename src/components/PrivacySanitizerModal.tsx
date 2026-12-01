@@ -358,7 +358,7 @@ export function PrivacySanitizerModal({
                           <span className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
                             {item.entry.name}
                           </span>
-                          <span className="text-[10px] font-mono text-slate-400 tabular-nums shrink-0">
+                          <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
                             {formatBytes(item.entry.size)}
                           </span>
                         </div>

@@ -512,7 +512,7 @@ export function FolderSyncModal({
                               {item.relativePath}
                             </span>
                           </div>
-                          <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                          <span className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
                             {item.kind === 'extra' ? (
                               <Trash2 className="w-3.5 h-3.5 text-red-500 inline" />
                             ) : (

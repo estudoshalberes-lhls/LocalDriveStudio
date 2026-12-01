@@ -775,7 +775,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
               {mastery.label}
             </button>
             {note.reviewDate && (
-              <span className="inline-flex items-center gap-1 font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+              <span className="inline-flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
                 <Calendar className="w-2.5 h-2.5" />
                 {note.reviewDate}
               </span>
@@ -1078,7 +1078,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
             )}
           </div>
 
-          <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums truncate">
+          <span className="text-[10px] text-slate-400 dark:text-slate-500 tabular-nums truncate">
             {isSaving
               ? 'Salvando...'
               : note.checklist.length > 0
@@ -1170,7 +1170,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
               >
                 <FileText className="w-3 h-3 text-red-500" />
                 <span>Deste PDF</span>
-                <span className="font-mono tabular-nums opacity-75">
+                <span className="tabular-nums opacity-75">
                   ({linkedToActivePdfCount})
                 </span>
               </button>
@@ -1184,7 +1184,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
                 }`}
               >
                 <span>Todas</span>
-                <span className="font-mono tabular-nums opacity-75">
+                <span className="tabular-nums opacity-75">
                   ({notes.filter((n) => !n.trashed && !n.archived).length})
                 </span>
               </button>
@@ -1985,7 +1985,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
                   }`}
                 >
                   {tab.label}{' '}
-                  <span className="font-mono tabular-nums opacity-75">
+                  <span className="tabular-nums opacity-75">
                     {tab.count}
                   </span>
                 </button>
