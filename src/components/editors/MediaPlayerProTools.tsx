@@ -6,18 +6,15 @@ import {
   useState,
 } from 'react';
 import {
-  AudioWaveform,
   Bookmark,
   BookmarkPlus,
   Captions,
   Flame,
   Heart,
   History,
-  Plus,
   Scissors,
   Sparkles,
   Trash2,
-  Volume2,
 } from 'lucide-react';
 import { readEntryFile } from '../../services/fileSystem';
 import type { LocalEntry } from '../../types/files';

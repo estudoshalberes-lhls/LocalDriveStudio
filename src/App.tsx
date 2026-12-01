@@ -77,7 +77,6 @@ import {
   resolveDirectoryByPath,
   resolveFileByPath,
   restoreTrashEntry,
-  TRASH_DIR_NAME,
   writeEntryToDisk,
   writeNewBinaryFileInDirectory,
   type FileTemplateKind,
@@ -155,6 +154,8 @@ import {
   upsertWorkspace,
 } from './services/storage';
 import { useTabKeyboardShortcuts } from './hooks/useTabKeyboardShortcuts';
+import { useThemeClasses } from './hooks/useThemeClasses';
+import { useToasts } from './hooks/useToasts';
 import { MODE_LABELS } from './services/folderOrganizer';
 import {
   createFolderLockRecord,
@@ -201,7 +202,6 @@ import type {
   SortField,
   StudyNote,
   ThemeMode,
-  ToastItem,
   TrashItemMeta,
   UiProfileMode,
   UndoOperation,
@@ -217,6 +217,12 @@ import type {
 import type { SyncDiffEntry } from './components/FolderSyncModal';
 import { buildSearchRegex } from './utils/searchRegex';
 import { isDossierCompatibleEntry } from './utils/dossier';
+import {
+  collectFolderPaths,
+  computeCategoryCounts,
+  computeDisplayedEntries,
+  hasActiveAdvancedFilters,
+} from './utils/entryFilters';
 import { AppSplashIntro } from './components/AppSplashIntro';
 import { FileShelfDrawer } from './components/FileShelfDrawer';
 import {
@@ -228,7 +234,6 @@ import {
 } from './services/watchedFolders';
 import {
   buildSmartFolderDraftFromQuery,
-  matchesSmartSearchEntry,
   parseSmartSearchQuery,
 } from './utils/smartSearchParser';
 import {
@@ -1031,7 +1036,7 @@ export default function App() {
   currentEntriesRef.current = currentEntries;
 
   // Toasts
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const { toasts, addToast, dismissToast } = useToasts();
 
   // Hidden fallback & direct upload inputs
   const fallbackDirInputRef = useRef<HTMLInputElement>(null);
@@ -1043,18 +1048,6 @@ export default function App() {
   const altCChordRef = useRef<number>(0);
 
   const fsApiSupported = useMemo(() => isFileSystemAccessSupported(), []);
-
-  const addToast = useCallback((toast: Omit<ToastItem, 'id'>) => {
-    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 5500);
-  }, []);
-
-  const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
 
   // Persistent Audio/Music Player & Video PiP state
   const handleOpenEntryRef = useRef<
@@ -1237,22 +1230,7 @@ export default function App() {
   }, []);
 
   // Apply Tailwind v4 `.dark` and `.theme-black-blue` classes on <html>
-  useEffect(() => {
-    const root = document.documentElement;
-    root.classList.toggle('dark', theme === 'dark' || theme === 'black-blue');
-    root.classList.toggle('theme-black-blue', theme === 'black-blue');
-    const metaThemeColor = document.querySelector('meta[name="theme-color"]');
-    if (metaThemeColor) {
-      metaThemeColor.setAttribute(
-        'content',
-        theme === 'black-blue'
-          ? '#03050a'
-          : theme === 'dark'
-            ? '#151b26'
-            : '#6994d6'
-      );
-    }
-  }, [theme]);
+  useThemeClasses(theme);
 
   // Persist preferences to IndexedDB
   const persistPrefs = useCallback(
@@ -4019,204 +3997,62 @@ export default function App() {
   }, [currentEntries, indexedEntries]);
 
   // All folder paths for batch move/copy picker & HD subfolder tree (merged live from indexed + current dir)
-  const allFolderPaths = useMemo(() => {
-    const dirSet = new Set<string>();
-    for (const item of indexedEntries) {
-      if (item.kind === 'directory') dirSet.add(item.path);
-    }
-    for (const item of currentEntries) {
-      if (item.kind === 'directory') dirSet.add(item.path);
-    }
-    return Array.from(dirSet).sort((a, b) => a.localeCompare(b, 'pt-BR'));
-  }, [currentEntries, indexedEntries]);
+  const allFolderPaths = useMemo(
+    () => collectFolderPaths(indexedEntries, currentEntries),
+    [currentEntries, indexedEntries]
+  );
 
   // Compute live counts for sidebar categories
-  const categoryCounts = useMemo<Record<FilterCategory, number>>(() => {
-    const pool = indexedEntries.length > 0 ? indexedEntries : currentEntries;
-    const filesOnly = pool.filter((e) => e.kind === 'file');
-    return {
-      all: filesOnly.length,
-      document: filesOnly.filter((e) => e.category === 'document').length,
-      spreadsheet: filesOnly.filter((e) => e.category === 'spreadsheet').length,
-      pdf: filesOnly.filter((e) => e.category === 'pdf').length,
-      text: filesOnly.filter((e) => e.category === 'text').length,
-      media: filesOnly.filter((e) => e.category === 'media').length,
-    };
-  }, [currentEntries, indexedEntries]);
+  const categoryCounts = useMemo<Record<FilterCategory, number>>(
+    () => computeCategoryCounts(indexedEntries.length > 0 ? indexedEntries : currentEntries),
+    [currentEntries, indexedEntries]
+  );
 
   const hasAdvancedFilters = useMemo(
-    () =>
-      advancedFilters.sizeRange !== 'any' ||
-      advancedFilters.dateRange !== 'any' ||
-      advancedFilters.extension.trim().length > 0 ||
-      advancedFilters.tagIds.length > 0,
+    () => hasActiveAdvancedFilters(advancedFilters),
     [advancedFilters]
   );
 
   // Compute displayed entries based on section, filter, advanced filters, search (name vs content), and sort
-  const displayedEntries = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    let list: LocalEntry[] = [];
-
-    if (activeSection === 'recent') {
-      list = recents
-        .map((r) => indexedByPath.get(r.path))
-        .filter((e): e is LocalEntry => Boolean(e));
-    } else if (activeSection === 'favorites') {
-      list = favorites
-        .map((path) => indexedByPath.get(path))
-        .filter((e): e is LocalEntry => Boolean(e));
-    } else if (q || activeFilter !== 'all' || hasAdvancedFilters) {
-      const pool = indexedEntries.length > 0 ? indexedEntries : currentEntries;
-      list = pool;
-    } else {
-      list = currentEntries;
-    }
-
-    if (activeFilter !== 'all') {
-      list = list.filter(
-        (e) => e.kind === 'file' && e.category === activeFilter
-      );
-    }
-
-    if (activeTagId) {
-      const pool =
-        activeSection === 'drive' &&
-        !q &&
-        activeFilter === 'all' &&
-        !hasAdvancedFilters
-          ? indexedEntries.length > 0
-            ? indexedEntries
-            : currentEntries
-          : list;
-      list = pool.filter((e) =>
-        annotationsMap[e.path]?.tags?.includes(activeTagId)
-      );
-    }
-
-    // Combinable advanced filters
-    if (hasAdvancedFilters) {
-      if (advancedFilters.sizeRange !== 'any') {
-        const MB = 1024 * 1024;
-        list = list.filter((e) => {
-          if (e.kind !== 'file') return false;
-          switch (advancedFilters.sizeRange) {
-            case 'small':
-              return e.size < MB;
-            case 'medium':
-              return e.size >= MB && e.size < 10 * MB;
-            case 'large':
-              return e.size >= 10 * MB && e.size < 100 * MB;
-            case 'huge':
-              return e.size >= 100 * MB;
-            default:
-              return true;
-          }
-        });
-      }
-
-      if (advancedFilters.dateRange !== 'any') {
-        const now = Date.now();
-        const DAY = 24 * 60 * 60 * 1000;
-        const maxAge =
-          advancedFilters.dateRange === 'today'
-            ? DAY
-            : advancedFilters.dateRange === 'week'
-              ? 7 * DAY
-              : advancedFilters.dateRange === 'month'
-                ? 30 * DAY
-                : 365 * DAY;
-        list = list.filter((e) => e.lastModified > 0 && now - e.lastModified <= maxAge);
-      }
-
-      if (advancedFilters.extension.trim()) {
-        const exts = advancedFilters.extension
-          .split(/[\s,;]+/)
-          .map((s) => s.trim().replace(/^\./, '').toLowerCase())
-          .filter(Boolean);
-        if (exts.length > 0) {
-          list = list.filter(
-            (e) =>
-              e.kind === 'file' &&
-              exts.includes(e.extension.toLowerCase())
-          );
-        }
-      }
-
-      if (advancedFilters.tagIds.length > 0) {
-        const matchAllTags = (advancedFilters.tagMatchMode ?? 'all') === 'all';
-        list = list.filter((e) => {
-          const entryTags = annotationsMap[e.path]?.tags ?? [];
-          return matchAllTags
-            ? advancedFilters.tagIds.every((id) => entryTags.includes(id))
-            : advancedFilters.tagIds.some((id) => entryTags.includes(id));
-        });
-      }
-    }
-
-    if (q) {
-      if (searchMode === 'content' && q.length >= 2) {
-        list = list.filter((e) => contentHitMap.has(e.path));
-      } else {
-        const parsedQuery = parseSmartSearchQuery(searchQuery);
-        list = list.filter((e) =>
-          matchesSmartSearchEntry(e, parsedQuery, {
-            entryTagIds: annotationsMap[e.path]?.tags,
-            allTags: customTags,
-          })
-        );
-      }
-    }
-
-    const dirFactor = sortDirection === 'asc' ? 1 : -1;
-    return [...list].sort((a, b) => {
-      if (searchMode === 'content' && q.length >= 2) {
-        const hitA = contentHitMap.get(a.path)?.matchCount ?? 0;
-        const hitB = contentHitMap.get(b.path)?.matchCount ?? 0;
-        if (hitA !== hitB) return hitB - hitA;
-      }
-      if (a.kind !== b.kind) {
-        return a.kind === 'directory' ? -1 : 1;
-      }
-      switch (sortField) {
-        case 'size':
-          return (a.size - b.size) * dirFactor;
-        case 'lastModified':
-          return (a.lastModified - b.lastModified) * dirFactor;
-        case 'category':
-          return (
-            a.category.localeCompare(b.category, 'pt-BR') * dirFactor ||
-            a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
-          );
-        case 'name':
-        default:
-          return (
-            a.name.localeCompare(b.name, 'pt-BR', {
-              sensitivity: 'base',
-              numeric: true,
-            }) * dirFactor
-          );
-      }
-    });
-  }, [
-    activeFilter,
-    activeSection,
-    activeTagId,
-    advancedFilters,
-    annotationsMap,
-    contentHitMap,
-    currentEntries,
-    customTags,
-    favorites,
-    hasAdvancedFilters,
-    indexedByPath,
-    indexedEntries,
-    recents,
-    searchMode,
-    searchQuery,
-    sortDirection,
-    sortField,
-  ]);
+  const displayedEntries = useMemo(
+    () =>
+      computeDisplayedEntries({
+        activeFilter,
+        activeSection,
+        activeTagId,
+        advancedFilters,
+        annotationsMap,
+        contentHitMap,
+        currentEntries,
+        customTags,
+        favorites,
+        indexedByPath,
+        indexedEntries,
+        recents,
+        searchMode,
+        searchQuery,
+        sortDirection,
+        sortField,
+      }),
+    [
+      activeFilter,
+      activeSection,
+      activeTagId,
+      advancedFilters,
+      annotationsMap,
+      contentHitMap,
+      currentEntries,
+      customTags,
+      favorites,
+      indexedByPath,
+      indexedEntries,
+      recents,
+      searchMode,
+      searchQuery,
+      sortDirection,
+      sortField,
+    ]
+  );
 
   displayedEntriesRef.current = displayedEntries;
   indexedEntriesRef.current = indexedEntries;
