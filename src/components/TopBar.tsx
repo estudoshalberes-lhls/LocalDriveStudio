@@ -218,7 +218,7 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenMobileMenu}
-          className="lg:hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+          className="hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
           aria-label="Abrir navegação"
         >
           <Menu className="w-5 h-5" />
@@ -411,7 +411,7 @@ export function TopBar({
           <button
             type="button"
             onClick={onOpenShortcutsModal}
-            className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
             title={`Atalhos do aplicativo: personalizar teclas (${shortcuts?.openShortcutsModal || 'Ctrl+/'})`}
             aria-label="Atalhos do aplicativo"
           >
@@ -451,10 +451,12 @@ export function TopBar({
           </button>
         )}
 
-        <PWAInstallButton />
+        <div className="hidden sm:block">
+          <PWAInstallButton />
+        </div>
 
         {/* Completed Operations History Popover */}
-        <div className="relative" ref={historyRef}>
+        <div className="relative hidden sm:block" ref={historyRef}>
           <button
             type="button"
             onClick={() => setHistoryOpen((o) => !o)}

@@ -1,6 +1,29 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Undo2, X } from 'lucide-react';
+import {
+  CalendarDays,
+  Edit3,
+  FileStack,
+  FolderSync,
+  FolderTree,
+  Image as ImageIcon,
+  Images,
+  Keyboard,
+  LayoutDashboard,
+  Map as MapIcon,
+  Music2,
+  PenTool,
+  Replace,
+  ScanSearch,
+  ScanText,
+  ShieldCheck,
+  ShieldOff,
+  StickyNote,
+  Undo2,
+  X,
+} from 'lucide-react';
+import type { ToolsHubItem } from './components/ToolsHubModal';
 import { FileTypeIcon } from './components/FileTypeIcon';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { lazyNamed, PanelLoadingFallback } from './utils/lazyComponent';
 import type { BatchImageOptions } from './components/BatchImageModal';
 import {
@@ -276,6 +299,7 @@ const AppShortcutsModal = lazyNamed(
   () => import('./components/AppShortcutsModal'),
   'AppShortcutsModal'
 );
+const ToolsHubModal = lazyNamed(() => import('./components/ToolsHubModal'), 'ToolsHubModal');
 const VaultCryptoModal = lazyNamed(() => import('./components/VaultCryptoModal'), 'VaultCryptoModal');
 const FileCompareModal = lazy(() =>
   import('./components/FileCompareModal').then((m) => ({
@@ -969,6 +993,7 @@ export default function App() {
 
   // New studio tool modals
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [toolsHubOpen, setToolsHubOpen] = useState(false);
   const [batchRenameOpen, setBatchRenameOpen] = useState(false);
   const [storageAnalyzerOpen, setStorageAnalyzerOpen] = useState(false);
   const [vaultModalState, setVaultModalState] = useState<{
@@ -2226,7 +2251,10 @@ export default function App() {
       title: openInNewTab
         ? `Nova aba aberta: "${tree.rootName}"`
         : 'Pasta aberta em modo cópia',
-      description: `${tree.allEntries.filter((x) => x.kind === 'file').length} arquivos prontos. Salvar baixa uma cópia com as alterações.`,
+      description: (() => {
+        const n = tree.allEntries.filter((x) => x.kind === 'file').length;
+        return `${n} ${n === 1 ? 'arquivo pronto' : 'arquivos prontos'}. Salvar baixa uma cópia com as alterações.`;
+      })(),
     });
   };
 
@@ -11242,6 +11270,7 @@ export default function App() {
         onOpenPhotoGallery={() => handleLaunchPhotoGallery()}
         onOpenPrivacySanitizer={() => handleLaunchPrivacySanitizer()}
         onOpenShortcutsModal={() => setShortcutsModalOpen(true)}
+        onOpenToolsHub={() => setToolsHubOpen(true)}
       />
 
       {/* Main Column */}
@@ -11673,6 +11702,7 @@ export default function App() {
                 onOpenCalendarTimeline={() => setCalendarOpen(true)}
                 onOpenSpatialBoard={() => setSpatialBoardOpen(true)}
                 onOpenDiskTreemap={() => setDiskTreemapOpen(true)}
+                onOpenToolsHub={() => setToolsHubOpen(true)}
                 pinnedFolderPaths={pinnedFolderPathSet}
                 onTogglePinFolder={handleTogglePinFolder}
                 quickAccessFolderPaths={quickAccessPathSet}
@@ -11809,6 +11839,20 @@ export default function App() {
           canMutate={permissionMode === 'granted'}
           onMoveTrack={(entry) => setSingleMoveEntry(entry)}
           onDeleteTrack={handleDeleteEntryRequest}
+        />
+      )}
+
+      {/* Phone / small tablet navigation */}
+      {!openEntry && (
+        <MobileBottomNav
+          activeSection={activeSection}
+          onSelectSection={(section) => {
+            setActiveTagId(null);
+            setActiveSection(section);
+          }}
+          onSearch={() => searchInputRef.current?.focus()}
+          onOpenTools={() => setToolsHubOpen(true)}
+          onOpenMore={() => setMobileMenuOpen(true)}
         />
       )}
 
@@ -11971,6 +12015,46 @@ export default function App() {
       {/* File Conflict Resolution Modal (Replace / Keep Both / Skip) */}
       {activeConflict && <FileConflictModal conflict={activeConflict} />}
 
+      {/* Tools hub: every tool, grouped by what it helps you do */}
+      {toolsHubOpen && (
+        <ToolsHubModal
+          onClose={() => setToolsHubOpen(false)}
+          tools={(() => {
+            const hasFolder = Boolean(rootName) && permissionMode !== 'disconnected';
+            const canWrite = permissionMode === 'granted';
+            const needFolder = hasFolder ? undefined : 'Abra uma pasta primeiro.';
+            const needWrite = !hasFolder
+              ? 'Abra uma pasta primeiro.'
+              : canWrite
+                ? undefined
+                : 'Precisa de gravação direta; a pasta está em modo cópia.';
+            const ic = 'w-4 h-4';
+            const items: ToolsHubItem[] = [
+              { id: 'organizer', category: 'Organizar', label: 'Organizar arquivos', desc: 'Cria pastas por tipo, extensão ou data e move os arquivos.', keywords: 'organizer regras pastas vigiadas', icon: <FolderTree className={ic} />, unavailableReason: needWrite, onRun: () => { setActiveSection('drive'); setFolderOrganizerOpen(true); } },
+              { id: 'rename', category: 'Organizar', label: 'Renomear vários arquivos', desc: 'Prefixo, sufixo, numeração e troca de texto nos nomes.', keywords: 'batch rename lote', icon: <Edit3 className={ic} />, unavailableReason: needWrite, onRun: handleLaunchBatchRename },
+              { id: 'find-replace', category: 'Organizar', label: 'Buscar e substituir em vários arquivos', desc: 'Troca um texto ou regex dentro de muitos arquivos de uma vez.', keywords: 'batch find replace regex', icon: <Replace className={ic} />, unavailableReason: needWrite, onRun: handleLaunchBatchFindReplace },
+              { id: 'sync', category: 'Organizar', label: 'Copiar alterações para outra pasta', desc: 'Backup incremental: só copia o que mudou.', keywords: 'sync backup espelhar', icon: <FolderSync className={ic} />, unavailableReason: needWrite, onRun: () => { setActiveSection('drive'); setFolderSyncOpen(true); } },
+              { id: 'storage', category: 'Organizar', label: 'Analisar espaço e duplicados', desc: 'Mostra o que ocupa mais espaço e arquivos repetidos.', keywords: 'armazenamento duplicados sha', icon: <ScanSearch className={ic} />, unavailableReason: needFolder, onRun: () => setStorageAnalyzerOpen(true) },
+              { id: 'treemap', category: 'Organizar', label: 'Mapa de espaço em disco', desc: 'Retângulos proporcionais ao tamanho de cada pasta.', keywords: 'treemap disco', icon: <MapIcon className={ic} />, unavailableReason: needFolder, onRun: () => setDiskTreemapOpen(true) },
+              { id: 'calendar', category: 'Organizar', label: 'Encontrar pela data de edição', desc: 'Calendário com o que você alterou em cada dia.', keywords: 'calendário linha do tempo timeline', icon: <CalendarDays className={ic} />, unavailableReason: needFolder, onRun: () => setCalendarOpen(true) },
+              { id: 'images', category: 'Converter e editar', label: 'Converter e redimensionar imagens', desc: 'WebP, PNG ou JPEG, com tamanho e qualidade ajustáveis.', keywords: 'bulk image batch webp png jpeg', icon: <ImageIcon className={ic} />, unavailableReason: needFolder, onRun: handleLaunchBatchImageProcess },
+              { id: 'pdf', category: 'Converter e editar', label: 'Unir, dividir e girar PDFs', desc: 'Também aplica marca d’água e reduz o tamanho.', keywords: 'pdf lote merge split', icon: <FileStack className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchBatchPdf() },
+              { id: 'dossier', category: 'Converter e editar', label: 'Juntar PDFs, imagens e notas em um PDF', desc: 'Monta um único PDF com capa e numeração.', keywords: 'dossiê dossie', icon: <FileStack className={ic} />, unavailableReason: needFolder, onRun: () => { const sel = selectedEntries.filter(isDossierCompatibleEntry); setPdfDossierEntries(sel.length > 0 ? sel : displayedEntries.filter(isDossierCompatibleEntry).slice(0, 6)); } },
+              { id: 'ocr', category: 'Converter e editar', label: 'Extrair texto de imagem ou PDF', desc: 'Reconhecimento de texto (OCR) feito no seu computador.', keywords: 'ocr tesseract', icon: <ScanText className={ic} />, onRun: () => setOcrTargetEntry(null) },
+              { id: 'audio-tags', category: 'Converter e editar', label: 'Editar tags de músicas', desc: 'Artista, álbum, ano e capa em vários MP3 de uma vez.', keywords: 'id3 mp3 tags', icon: <Music2 className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchBatchAudioTags() },
+              { id: 'privacy', category: 'Privacidade e segurança', label: 'Remover metadados e localização', desc: 'Limpa dados de câmera, GPS e autor de fotos, PDFs e DOCX.', keywords: 'exif gps sanitizar privacidade', icon: <ShieldOff className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchPrivacySanitizer() },
+              { id: 'integrity', category: 'Privacidade e segurança', label: 'Verificar integridade dos arquivos', desc: 'Gera ou confere códigos SHA-256 para detectar alterações.', keywords: 'sha-256 hash checksum', icon: <ShieldCheck className={ic} />, unavailableReason: needFolder, onRun: () => setIntegrityModalEntries(displayedEntries.filter((e) => e.kind === 'file')) },
+              { id: 'notes', category: 'Estudar e criar', label: 'Notas de estudo', desc: 'Notas em Markdown salvas numa pasta do seu disco.', keywords: 'keep notas', icon: <StickyNote className={ic} />, onRun: () => setActiveSection('notes') },
+              { id: 'gallery', category: 'Estudar e criar', label: 'Ver fotos em galeria', desc: 'Tela cheia, dados EXIF e comparação antes/depois.', keywords: 'lightbox fotos', icon: <Images className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchPhotoGallery() },
+              { id: 'whiteboard', category: 'Estudar e criar', label: 'Quadro branco', desc: 'Desenhe e salve como SVG.', keywords: 'whiteboard svg desenho', icon: <PenTool className={ic} />, onRun: () => setWhiteboardOpen(true) },
+              { id: 'spatial', category: 'Estudar e criar', label: 'Mesa de projetos', desc: 'Espalhe arquivos e notas numa área livre.', keywords: 'canvas mesa infinita', icon: <LayoutDashboard className={ic} />, onRun: () => setSpatialBoardOpen(true) },
+              { id: 'shortcuts', category: 'Estudar e criar', label: 'Atalhos de teclado', desc: 'Veja e personalize as teclas de cada ação.', keywords: 'atalhos teclas keyboard', icon: <Keyboard className={ic} />, onRun: () => setShortcutsModalOpen(true) },
+            ];
+            return items;
+          })()}
+        />
+      )}
+
       {/* Command Palette Modal (Ctrl+K) */}
       {commandPaletteOpen && (
         <CommandPaletteModal
@@ -12032,6 +12116,7 @@ export default function App() {
           onOpenCalendarTimeline={() => setCalendarOpen(true)}
           onOpenSpatialBoard={() => setSpatialBoardOpen(true)}
           onOpenDiskTreemap={() => setDiskTreemapOpen(true)}
+          onOpenToolsHub={() => setToolsHubOpen(true)}
           pinnedFolders={pinnedFolders}
           onNavigatePath={handleSelectPinnedFolder}
           onToggleTheme={() => {
@@ -12760,7 +12845,7 @@ export default function App() {
       {undoOp && (
         <div
           className={`fixed ${
-            isMusicDockVisible ? 'bottom-20' : 'bottom-6'
+            isMusicDockVisible ? 'bottom-40 lg:bottom-20' : 'bottom-24 lg:bottom-6'
           } left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-800 text-white border border-slate-700 shadow-2xl text-xs`}
         >
           <span className="max-w-xs truncate">{undoOp.label}</span>
@@ -12832,7 +12917,7 @@ export default function App() {
           items={shelfEntries}
           currentFolderLabel={currentPath || rootName}
           canMutate={permissionMode === 'granted'}
-          bottomOffsetClass={isMusicDockVisible ? 'bottom-20' : 'bottom-12'}
+          bottomOffsetClass={isMusicDockVisible ? 'bottom-40 lg:bottom-20' : 'bottom-24 lg:bottom-12'}
           leftOffsetClass={
             sidebarCollapsed ? 'left-4 lg:left-[84px]' : 'left-4 lg:left-[272px]'
           }
@@ -12876,7 +12961,7 @@ export default function App() {
         onDismissTask={handleDismissTask}
         onClearFinished={handleClearFinishedTasks}
         onAutoArchiveFinished={handleClearFinishedTasks}
-        bottomOffsetClass={isMusicDockVisible ? 'bottom-20' : 'bottom-4'}
+        bottomOffsetClass={isMusicDockVisible ? 'bottom-40 lg:bottom-20' : 'bottom-24 lg:bottom-4'}
       />
 
       {/* Offline PWA Status Indicator */}

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Wrench,
   BookOpen,
   Calendar,
   Camera,
@@ -97,6 +98,7 @@ interface CommandPaletteModalProps {
   onOpenWhiteboard?: () => void;
   onOpenCalendarTimeline?: () => void;
   onOpenSpatialBoard?: () => void;
+  onOpenToolsHub?: () => void;
   onOpenDiskTreemap?: () => void;
   pinnedFolders?: PinnedFolderShortcut[];
   onNavigatePath?: (path: string) => void;
@@ -141,6 +143,7 @@ export function CommandPaletteModal({
   onOpenWhiteboard,
   onOpenCalendarTimeline,
   onOpenSpatialBoard,
+  onOpenToolsHub,
   onOpenDiskTreemap,
   pinnedFolders = [],
   onNavigatePath,
@@ -342,6 +345,19 @@ export function CommandPaletteModal({
           ),
         onRun: onToggleTheme,
       },
+      ...(onOpenToolsHub
+        ? [
+            {
+              id: 'act-tools-hub',
+              group: 'Ações rápidas' as const,
+              label: 'Ver todas as ferramentas',
+              subtitle: 'Organizar, converter, privacidade e estudo',
+              keywords: 'tools ferramentas hub central',
+              icon: <Wrench className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+              onRun: onOpenToolsHub,
+            },
+          ]
+        : []),
       {
         id: 'act-view',
         group: 'Ações rápidas',
@@ -630,6 +646,7 @@ export function CommandPaletteModal({
     onOpenBatchRename,
     onOpenCalendarTimeline,
     onOpenDiskTreemap,
+    onOpenToolsHub,
     onOpenEntry,
     onOpenFolderOrganizer,
     onOpenFolderSync,
