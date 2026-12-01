@@ -770,7 +770,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
                 );
               }}
               className={`font-medium hover:underline ${mastery.textClass}`}
-              title="Clique para alternar domínio (Revisar → Estudando → Dominado)"
+              title="Clique para alternar domínio (Revisar → estudando → dominado)"
             >
               {mastery.label}
             </button>
@@ -1146,8 +1146,8 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
                 type="button"
                 onClick={onClose}
                 className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100"
-                title="Fechar painel Notas Keep"
-                aria-label="Fechar painel Notas Keep"
+                title="Fechar painel notas Keep"
+                aria-label="Fechar painel notas Keep"
               >
                 <X className="w-4 h-4" />
               </button>

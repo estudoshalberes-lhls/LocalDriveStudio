@@ -1002,7 +1002,7 @@ export function DetailsPanel({
                 {isEncryptedVault ? (
                   <>
                     <Unlock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>Descriptografar Cofre AES-256</span>
+                    <span>Descriptografar cofre AES-256</span>
                   </>
                 ) : (
                   <>

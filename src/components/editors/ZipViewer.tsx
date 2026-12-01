@@ -745,7 +745,7 @@ export function ZipViewer({
                           void handlePreviewEntry(item);
                         }}
                         className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/60"
-                        title="Pré-visualizar / Editar"
+                        title="Pré-visualizar / editar"
                       >
                         <Eye className="w-3.5 h-3.5" />
                       </button>

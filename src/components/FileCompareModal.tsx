@@ -498,7 +498,7 @@ export function FileCompareModal({
                 }`}
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Slider Antes/Depois</span>
+                <span>Slider antes/depois</span>
               </button>
               <button
                 type="button"

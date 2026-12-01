@@ -122,7 +122,7 @@ export function AppSplashIntro({
               transition={{ duration: 0.45, delay: 0.26, ease: EASE_OUT_EXPO }}
               className="mt-1.5 text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400"
             >
-              Explorador e Estúdio Local de Arquivos
+              Explorador e estúdio local de arquivos
             </motion.p>
 
             {/* Sleek timed progress bar */}

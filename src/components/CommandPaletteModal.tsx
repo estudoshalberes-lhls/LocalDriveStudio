@@ -54,10 +54,10 @@ import { FileTypeIcon } from './FileTypeIcon';
 interface CommandItem {
   id: string;
   group:
-    | 'Operações em Lote'
+    | 'Operações em lote'
     | 'Ações rápidas'
-    | 'Espaços de Trabalho'
-    | 'Arquivos e Pastas';
+    | 'Espaços de trabalho'
+    | 'Arquivos e pastas';
   label: string;
   subtitle?: string;
   /** Extra search terms (e.g. English names) that are not shown. */
@@ -176,7 +176,7 @@ export function CommandPaletteModal({
     if (onOpenBatchRename) {
       batchOperations.push({
         id: 'batch-rename',
-        group: 'Operações em Lote',
+        group: 'Operações em lote',
         label: 'Renomear vários arquivos',
         keywords: 'batch rename lote',
         subtitle:
@@ -190,7 +190,7 @@ export function CommandPaletteModal({
     if (onOpenBatchFindReplace) {
       batchOperations.push({
         id: 'batch-find-replace',
-        group: 'Operações em Lote',
+        group: 'Operações em lote',
         label: 'Buscar e substituir em vários arquivos',
         keywords: 'batch find replace regex lote',
         subtitle:
@@ -204,7 +204,7 @@ export function CommandPaletteModal({
     if (onOpenBatchImageModal) {
       batchOperations.push({
         id: 'batch-image-process',
-        group: 'Operações em Lote',
+        group: 'Operações em lote',
         label: 'Converter e redimensionar imagens',
         keywords: 'bulk image batch lote webp png jpeg',
         subtitle:
@@ -220,7 +220,7 @@ export function CommandPaletteModal({
     if (onOpenBatchPdf) {
       batchOperations.push({
         id: 'batch-pdf-ops',
-        group: 'Operações em Lote',
+        group: 'Operações em lote',
         label: 'Unir, dividir e girar PDFs',
         keywords: 'pdf lote batch marca d’água marca dagua otimizar merge split',
         subtitle:
@@ -233,10 +233,10 @@ export function CommandPaletteModal({
     if (onOpenBatchAudioTags) {
       batchOperations.push({
         id: 'batch-audio-tags',
-        group: 'Operações em Lote',
-        label: 'Editor de Tags MP3 / ID3 em Lote',
+        group: 'Operações em lote',
+        label: 'Editor de tags MP3 / ID3 em lote',
         subtitle:
-          'Aplicar Artista, Álbum, Ano, Capa e numeração automática de faixas (1/N)',
+          'Aplicar artista, álbum, ano, capa e numeração automática de faixas (1/N)',
         icon: <Music2 className="w-4 h-4 text-violet-600 dark:text-violet-400" />,
         onRun: onOpenBatchAudioTags,
       });
@@ -245,7 +245,7 @@ export function CommandPaletteModal({
     if (onOpenPrivacySanitizer) {
       batchOperations.push({
         id: 'batch-privacy-sanitizer',
-        group: 'Operações em Lote',
+        group: 'Operações em lote',
         label: 'Remover metadados e dados de localização',
         keywords: 'privacidade sanitizar exif gps pdf docx metadata',
         subtitle:
@@ -258,7 +258,7 @@ export function CommandPaletteModal({
     if (canMutate && onOpenFolderOrganizer) {
       batchOperations.push({
         id: 'batch-organize-folder',
-        group: 'Operações em Lote',
+        group: 'Operações em lote',
         label: 'Organizar arquivos automaticamente',
         keywords: 'pastas vigiadas regras auto organizer lote',
         subtitle:
@@ -360,7 +360,7 @@ export function CommandPaletteModal({
             {
               id: 'act-theme-black-blue',
               group: 'Ações rápidas' as const,
-              label: 'Ativar tema Preto e Azul',
+              label: 'Ativar tema preto e azul',
               subtitle: 'Preto OLED com destaques em azul pastel suave',
               icon: <Palette className="w-4 h-4 text-blue-500" />,
               onRun: () => onSelectTheme('black-blue'),
@@ -372,7 +372,7 @@ export function CommandPaletteModal({
         group: 'Ações rápidas',
         label:
           viewMode === 'list'
-            ? 'Alternar para visualização em Grade'
+            ? 'Alternar para visualização em grade'
             : 'Alternar para visualização em Lista',
         icon: <LayoutGrid className="w-4 h-4 text-slate-500" />,
         onRun: onToggleViewMode,
@@ -392,8 +392,8 @@ export function CommandPaletteModal({
               id: 'act-focus-mode',
               group: 'Ações rápidas' as const,
               label: focusMode
-                ? 'Sair do Modo Foco (restaurar painéis)'
-                : 'Ativar Modo Foco (ocultar barra lateral e detalhes)',
+                ? 'Sair do modo foco (restaurar painéis)'
+                : 'Ativar modo foco (ocultar barra lateral e detalhes)',
               subtitle: `Atalho: ${shortcuts.focusMode}`,
               shortcut: shortcuts.focusMode,
               icon: focusMode ? (
@@ -435,7 +435,7 @@ export function CommandPaletteModal({
       actions.push({
         id: 'act-ocr',
         group: 'Ações rápidas',
-        label: 'OCR Local: extrair texto de imagem ou PDF',
+        label: 'OCR local: extrair texto de imagem ou PDF',
         subtitle: 'Reconhecimento de texto offline em português, inglês e espanhol',
         icon: <ScanText className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />,
         onRun: onOpenOcr,
@@ -508,7 +508,7 @@ export function CommandPaletteModal({
         actions.unshift({
           id: 'act-folder-sync',
           group: 'Ações rápidas',
-          label: 'Sync Local: backup incremental entre pastas',
+          label: 'Sync local: backup incremental entre pastas',
           subtitle: 'Comparar e espelhar arquivos novos ou modificados para outra pasta',
           icon: <FolderSync className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />,
           onRun: onOpenFolderSync,
@@ -601,7 +601,7 @@ export function CommandPaletteModal({
       if (!q || ws.name.toLowerCase().includes(q)) {
         list.push({
           id: `ws-${ws.id}`,
-          group: 'Espaços de Trabalho',
+          group: 'Espaços de trabalho',
           label: `Alternar para "${ws.name}"`,
           subtitle: 'Espaço de trabalho local',
           icon: <Folder className="w-4 h-4 text-blue-500" />,
@@ -622,7 +622,7 @@ export function CommandPaletteModal({
     for (const entry of matchedEntries) {
       list.push({
         id: `entry-${entry.path}`,
-        group: 'Arquivos e Pastas',
+        group: 'Arquivos e pastas',
         label: entry.name,
         subtitle:
           entry.kind === 'directory'

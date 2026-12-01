@@ -294,7 +294,7 @@ export function FolderLockModal({
                   value={hint}
                   onChange={(e) => setHint(e.target.value)}
                   maxLength={80}
-                  placeholder="Ex.: Data importante ou palavra-chave"
+                  placeholder="Ex.: data importante ou palavra-chave"
                   className="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>

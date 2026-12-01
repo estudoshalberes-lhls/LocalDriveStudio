@@ -88,8 +88,8 @@ const QUICK_SEARCH_CHIPS: Array<{
     | 'sheets';
   label: string;
 }> = [
-  { id: 'today', label: 'Editados Hoje' },
-  { id: 'large_videos', label: 'Vídeos Grandes (> 10 MB)' },
+  { id: 'today', label: 'Editados hoje' },
+  { id: 'large_videos', label: 'Vídeos grandes (> 10 MB)' },
   { id: 'pdf', label: 'PDFs' },
   { id: 'docx', label: 'Word (.docx)' },
   { id: 'sheets', label: 'Planilhas' },
@@ -256,10 +256,10 @@ export function TopBar({
                 type="button"
                 onClick={() => onSaveSmartSearchAsFolder(searchQuery)}
                 className="hidden sm:inline-flex items-center gap-1 px-2 py-1 mr-1 rounded-md text-[11px] font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 border border-blue-200/80 dark:border-blue-800/80 transition-colors shrink-0"
-                title="Salvar esta busca como Pasta Inteligente na barra lateral"
+                title="Salvar esta busca como pasta inteligente na barra lateral"
               >
                 <BookmarkPlus className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">Salvar Pasta</span>
+                <span className="hidden xl:inline">Salvar pasta</span>
               </button>
             )}
             {searchQuery && (
@@ -345,7 +345,7 @@ export function TopBar({
                       className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] font-medium hover:opacity-90"
                     >
                       <BookmarkPlus className="w-3 h-3" />
-                      <span>Salvar como Pasta Inteligente</span>
+                      <span>Salvar como pasta inteligente</span>
                     </button>
                   )}
                 </div>
@@ -400,7 +400,7 @@ export function TopBar({
           type="button"
           onClick={onOpenCommandPalette}
           className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
-          title={`Abrir Paleta de Comandos (${shortcuts?.commandPalette || 'Ctrl+K'})`}
+          title={`Abrir paleta de comandos (${shortcuts?.commandPalette || 'Ctrl+K'})`}
         >
           <Command className="w-3.5 h-3.5 text-slate-400" />
           <kbd className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
@@ -413,8 +413,8 @@ export function TopBar({
             type="button"
             onClick={onOpenShortcutsModal}
             className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
-            title={`Atalhos do Aplicativo — Personalizar Teclas (${shortcuts?.openShortcutsModal || 'Ctrl+/'})`}
-            aria-label="Atalhos do Aplicativo"
+            title={`Atalhos do aplicativo: personalizar teclas (${shortcuts?.openShortcutsModal || 'Ctrl+/'})`}
+            aria-label="Atalhos do aplicativo"
           >
             <Keyboard className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
             <span className="hidden lg:inline">Atalhos</span>
@@ -435,10 +435,10 @@ export function TopBar({
             }`}
             title={
               focusMode
-                ? `Sair do Modo Foco (${shortcuts?.focusMode || 'Ctrl+Shift+F'})`
-                : `Modo Foco: expandir área de arquivos (${shortcuts?.focusMode || 'Ctrl+Shift+F'})`
+                ? `Sair do modo foco (${shortcuts?.focusMode || 'Ctrl+Shift+F'})`
+                : `Modo foco: expandir área de arquivos (${shortcuts?.focusMode || 'Ctrl+Shift+F'})`
             }
-            aria-label={focusMode ? 'Sair do Modo Foco' : 'Ativar Modo Foco'}
+            aria-label={focusMode ? 'Sair do modo foco' : 'Ativar modo foco'}
             aria-pressed={focusMode}
           >
             {focusMode ? (
@@ -718,7 +718,7 @@ export function TopBar({
                   },
                   {
                     id: 'black-blue' as ThemeMode,
-                    label: 'Preto e Azul',
+                    label: 'Preto e azul',
                     desc: 'Preto OLED · azul pastel',
                     swatchBg: '#03050a',
                     swatchAccent: '#9ebce8',
@@ -774,13 +774,13 @@ export function TopBar({
                 <>
                   <div className="my-1.5 border-t border-slate-200 dark:border-slate-800" />
                   <div className="px-3 py-1 text-[11px] font-semiboldr text-slate-400 dark:text-slate-400">
-                    Perfil de Interface
+                    Perfil de interface
                   </div>
                   <div className="px-2.5 pb-1.5 space-y-1">
                     <div
                       className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800"
                       role="group"
-                      aria-label="Perfil de Interface"
+                      aria-label="Perfil de interface"
                     >
                       <button
                         type="button"

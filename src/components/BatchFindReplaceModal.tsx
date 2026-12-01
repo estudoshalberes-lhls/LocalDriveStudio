@@ -295,7 +295,7 @@ export function BatchFindReplaceModal({
                       : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                   }`}
                 >
-                  Aa Maiúsc./Minúsc.
+                  Aa maiúsc./minúsc.
                 </button>
                 <button
                   type="button"
@@ -336,7 +336,7 @@ export function BatchFindReplaceModal({
 
           {!canMutate && (
             <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-800 dark:text-amber-200">
-              Modo fallback ativo: a visualização de ocorrências funciona, mas gravar alterações diretamente requer conectar a pasta via File System Access API.
+              Modo cópia: dá para ver as ocorrências, mas para gravar as alterações conecte a pasta com gravação direta.
             </div>
           )}
 

@@ -2176,7 +2176,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 <div className="absolute left-0 top-full mt-1 z-30 w-80 p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl text-xs space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="font-semibold text-slate-800 dark:text-slate-100">
-                      Formatação Condicional
+                      Formatação condicional
                     </span>
                     <button
                       type="button"
@@ -2348,7 +2348,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
               title="Conversor estruturado CSV ↔ JSON ↔ XLSX ↔ Markdown ↔ SQL"
             >
               <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-              <span className="hidden lg:inline">Converter Dados</span>
+              <span className="hidden lg:inline">Converter dados</span>
             </button>
 
             {isCsv && (
@@ -2464,7 +2464,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             onChange={(e) =>
               updateCell(selectedCell.row, selectedCell.col, e.target.value)
             }
-            placeholder="Valor ou fórmula (=SOMA, =MÉDIA, =SE, =SOMA.SE, =CONT.SE, =ARRED, =CONCAT, Aba!A1)..."
+            placeholder="Valor ou fórmula (=SOMA, =MÉDIA, =SE, =SOMA.SE, =CONT.SE, =ARRED, =CONCAT, aba!A1)..."
             className="flex-1 px-2.5 py-1 text-xs font-mono bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none focus:bg-slate-50 dark:focus:bg-slate-800/60 rounded"
           />
           {activeCellRaw.startsWith('=') && (
@@ -3136,7 +3136,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             className="fixed inset-0 z-60 flex items-center justify-center bg-slate-950/55 p-4"
             role="dialog"
             aria-modal="true"
-            aria-label="Conversor de Dados Estruturados"
+            aria-label="Conversor de dados estruturados"
           >
             <div className="w-full max-w-3xl max-h-[88vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
               <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
@@ -3145,7 +3145,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                     Conversor Estruturado ({activeSheet?.name})
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Converta entre CSV, JSON, XLSX, Tabela Markdown e SQL INSERT ou importe dados para uma nova aba
+                    Converta entre CSV, JSON, XLSX, tabela Markdown e SQL INSERT ou importe dados para uma nova aba
                   </p>
                 </div>
                 <button

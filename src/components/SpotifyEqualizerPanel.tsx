@@ -291,7 +291,7 @@ export function SpotifyEqualizerPanel({
             <div className="flex items-center gap-2">
               <Sliders className="w-3.5 h-3.5 text-emerald-600 dark:text-[var(--ld-player-accent)]" />
               <span className="text-xs font-bold text-slate-900 dark:text-white">
-                Equalizador Gráfico · 10 Bandas
+                Equalizador gráfico · 10 bandas
               </span>
               <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                 {eq.enabled

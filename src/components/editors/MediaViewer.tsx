@@ -3161,10 +3161,10 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                           ? 'border-blue-400 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
                           : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                       }`}
-                      title="Comparar Antes / Depois lado a lado"
+                      title="Comparar antes / depois lado a lado"
                     >
                       <Columns2 className="w-3.5 h-3.5" />
-                      <span>Antes/Depois</span>
+                      <span>Antes/depois</span>
                     </button>
                     <button
                       type="button"
@@ -3309,7 +3309,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   </label>
                   <label className="space-y-1">
                     <div className="flex justify-between text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
-                      <span>Preto & Branco</span>
+                      <span>Preto & branco</span>
                       <span>{filters.grayscale}%</span>
                     </div>
                     <input
@@ -3795,7 +3795,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       }}
                       style={{ left: `${splitPct}%` }}
                       className="absolute inset-y-0 -translate-x-1/2 w-7 cursor-ew-resize flex items-center justify-center z-10 select-none touch-none"
-                      title="Arraste para comparar Original e Editada"
+                      title="Arraste para comparar original e editada"
                     >
                       <div className="w-0.5 h-full bg-white shadow-[0_0_6px_rgba(0,0,0,0.75)]" />
                       <div className="absolute w-7 h-7 rounded-full bg-white text-slate-900 shadow-lg border border-slate-300 flex items-center justify-center text-[10px] font-bold">
@@ -4161,7 +4161,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             ? 'bg-blue-600/90 border-blue-400 text-white'
                             : 'bg-black/75 hover:bg-black/90 border-white/15 text-blue-100'
                         }`}
-                        title="Escolher motor de decodificação de vídeo (Automático, FFmpeg.wasm, mpegts.js, Servidor, Nativo)"
+                        title="Escolher motor de decodificação de vídeo (Automático, FFmpeg.wasm, mpegts.js, servidor, nativo)"
                       >
                         <Cpu className="w-3.5 h-3.5 text-blue-400 shrink-0" />
                         <span>
@@ -4400,7 +4400,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-medium text-white transition-colors"
                       >
                         <RotateCw className="w-3.5 h-3.5" />
-                        <span>Tentar via FFmpeg Servidor</span>
+                        <span>Tentar via FFmpeg servidor</span>
                       </button>
                     </div>
                   </div>
@@ -4617,7 +4617,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     className="absolute bottom-20 right-4 z-30 w-60 p-3 rounded-xl bg-slate-950/92 text-white border border-white/15 shadow-2xl space-y-2.5 text-xs backdrop-blur-md"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold">Imagem do Vídeo</span>
+                      <span className="font-semibold">Imagem do vídeo</span>
                       <button
                         type="button"
                         onClick={() => {
@@ -5440,7 +5440,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
                         : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
                     }`}
-                    title="Marcar capítulos no vídeo, ajustar atraso/estilo da legenda e exportar trecho Loop A-B"
+                    title="Marcar capítulos no vídeo, ajustar atraso/estilo da legenda e exportar trecho loop A-B"
                   >
                     <Bookmark className="w-3.5 h-3.5 text-amber-500" />
                     <span>
@@ -6148,7 +6148,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                 }`}
                               >
                                 <Tag className="w-3.5 h-3.5" />
-                                <span>Capa &amp; Tags (.mp3)</span>
+                                <span>Capa &amp; tags (.mp3)</span>
                               </button>
                             )}
 
@@ -6352,7 +6352,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             <div className="flex items-center justify-between gap-2">
                               <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
                                 <Tag className="w-3.5 h-3.5 text-emerald-600 dark:text-[var(--ld-player-accent)]" />
-                                <span>Capa do Álbum e Metadados ID3 (.mp3)</span>
+                                <span>Capa do álbum e metadados ID3 (.mp3)</span>
                               </span>
                               <button
                                 type="button"
@@ -6457,7 +6457,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                   </label>
                                   <label className="space-y-1">
                                     <span className="text-[11px] text-slate-600 dark:text-slate-400">
-                                      Faixa Nº
+                                      Faixa nº
                                     </span>
                                     <input
                                       type="text"

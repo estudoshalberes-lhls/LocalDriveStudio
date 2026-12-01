@@ -351,7 +351,7 @@ export function SplitPaneExplorer({
 
   return (
     <section
-      aria-label="Painel secundário (Modo Dividido)"
+      aria-label="Painel secundário (Modo dividido)"
       onDragOver={(e) => {
         if (!canMutate) return;
         e.preventDefault();
@@ -534,7 +534,7 @@ export function SplitPaneExplorer({
                 title="Mover, recortar ou copiar selecionados diretamente para outra pasta"
               >
                 <FolderInput className="w-3 h-3 text-blue-600 dark:text-blue-400" />
-                <span>Mover / Copiar</span>
+                <span>Mover / copiar</span>
               </button>
             )}
             <button

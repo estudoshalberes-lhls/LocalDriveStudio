@@ -329,7 +329,7 @@ export function PdfDossierModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Montador de Dossiê PDF Misto"
+      aria-label="Montador de dossiê PDF misto"
       onClick={building ? undefined : onClose}
     >
       <div
@@ -343,7 +343,7 @@ export function PdfDossierModal({
             </div>
             <div className="min-w-0">
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Montador de Dossiê PDF Misto
+                Montador de dossiê PDF misto
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 Combine arquivos PDF, Imagens (PNG/JPG/WebP) e Markdown/Texto em um único PDF organizado.
@@ -389,8 +389,8 @@ export function PdfDossierModal({
                 }
                 className="w-full h-9 px-3 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100"
               >
-                <option value="portrait">A4 Retrato</option>
-                <option value="landscape">A4 Paisagem</option>
+                <option value="portrait">A4 retrato</option>
+                <option value="landscape">A4 paisagem</option>
               </select>
             </div>
           </div>

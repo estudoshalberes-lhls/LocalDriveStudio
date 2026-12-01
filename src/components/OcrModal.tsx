@@ -264,7 +264,7 @@ export function OcrModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="OCR Local — Extração de Texto"
+      aria-label="OCR local — Extração de texto"
     >
       <div className="w-full max-w-4xl max-h-[90vh] rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}

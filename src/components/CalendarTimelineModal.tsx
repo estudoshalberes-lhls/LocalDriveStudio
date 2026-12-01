@@ -210,7 +210,7 @@ export function CalendarTimelineModal({
       className="fixed inset-0 z-50 flex flex-col bg-slate-50 dark:bg-slate-950"
       role="dialog"
       aria-modal="true"
-      aria-label="Calendário e Linha do Tempo de arquivos"
+      aria-label="Calendário e linha do tempo de arquivos"
     >
       {/* Header */}
       <header className="flex flex-wrap items-center justify-between gap-4 px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
@@ -220,7 +220,7 @@ export function CalendarTimelineModal({
           </div>
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
-              Calendário e Linha do Tempo
+              Calendário e linha do tempo
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
               {rootName} · {filteredFiles.length} arquivos indexados por data de modificação

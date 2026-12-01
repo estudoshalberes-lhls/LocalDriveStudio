@@ -232,7 +232,7 @@ export function BatchRenameModal({
                 <option value="keep">Manter original</option>
                 <option value="lower">minúsculas</option>
                 <option value="upper">MAIÚSCULAS</option>
-                <option value="title">Primeira Maiúscula</option>
+                <option value="title">Primeira Maiúscula em Cada Palavra</option>
               </select>
             </label>
           </div>

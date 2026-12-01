@@ -1064,7 +1064,7 @@ export function StorageAnalyzerModal({
             </div>
             <div className="min-w-0">
               <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Analisador de HD e Detector de Duplicados
+                Analisador de HD e detector de duplicados
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
                 {fileEntries.length} arquivos · {formatBytes(totalBytes)} totais
@@ -1145,7 +1145,7 @@ export function StorageAnalyzerModal({
             }`}
           >
             <PieChart className="w-3.5 h-3.5" />
-            <span>Uso por Tipo e Pasta</span>
+            <span>Uso por tipo e pasta</span>
           </button>
           <button
             type="button"
@@ -1193,7 +1193,7 @@ export function StorageAnalyzerModal({
                   }`}
                 >
                   <FileSearch className="w-3.5 h-3.5" />
-                  <span>Nomes / Versões</span>
+                  <span>Nomes / versões</span>
                 </button>
                 <button
                   type="button"
@@ -1205,7 +1205,7 @@ export function StorageAnalyzerModal({
                   }`}
                 >
                   <ImageIcon className="w-3.5 h-3.5" />
-                  <span>Imagens Semelhantes</span>
+                  <span>Imagens semelhantes</span>
                 </button>
               </div>
 
@@ -1236,8 +1236,8 @@ export function StorageAnalyzerModal({
                     <option value="pdf">PDFs</option>
                     <option value="document">Word</option>
                     <option value="spreadsheet">Planilhas</option>
-                    <option value="media">Imagens e Mídia</option>
-                    <option value="text">Texto e Código</option>
+                    <option value="media">Imagens e mídia</option>
+                    <option value="text">Texto e código</option>
                     <option value="other">Outros</option>
                   </select>
                 )}
@@ -1571,7 +1571,7 @@ export function StorageAnalyzerModal({
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="font-semibold text-slate-900 dark:text-slate-100">
-                      Mapa Treemap Interativo:
+                      Mapa Treemap interativo:
                     </span>
                     <button
                       type="button"
@@ -1744,7 +1744,7 @@ export function StorageAnalyzerModal({
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Temporários / Lixo
+                    Temporários / lixo
                   </div>
                   <div className="text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
                     {healthFindings.junkFiles.length}
@@ -1766,7 +1766,7 @@ export function StorageAnalyzerModal({
                 </div>
                 <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Pastas Vazias
+                    Pastas vazias
                   </div>
                   <div className="text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
                     {healthFindings.emptyFolders.length}

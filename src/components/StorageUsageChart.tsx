@@ -46,13 +46,13 @@ const CATEGORY_CONFIG: {
   },
   {
     category: 'text',
-    label: 'Texto e Código',
+    label: 'Texto e código',
     color: '#4f46e5',
     filterKey: 'text',
   },
   {
     category: 'media',
-    label: 'Imagens e Mídia',
+    label: 'Imagens e mídia',
     color: '#d97706',
     filterKey: 'media',
   },

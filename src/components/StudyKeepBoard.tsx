@@ -1064,7 +1064,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                         handleOpenPdfSideBySide(entry);
                       }}
                       className="p-1 rounded-md text-amber-600 dark:text-amber-400 hover:bg-amber-500/15 transition-colors shrink-0"
-                      title="Abrir este PDF ao lado das Notas Keep"
+                      title="Abrir este PDF ao lado das notas Keep"
                       aria-label={`Abrir ${fileName} ao lado`}
                     >
                       <Columns2 className="w-3.5 h-3.5" />
@@ -1568,14 +1568,14 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
           <div
             role="separator"
             aria-orientation="vertical"
-            aria-label="Redimensionar PDF e Notas Keep"
+            aria-label="Redimensionar PDF e notas Keep"
             onMouseDown={() => setIsResizingSplit(true)}
             className={`w-1.5 shrink-0 cursor-col-resize transition-colors flex items-center justify-center group ${
               isResizingSplit
                 ? 'bg-amber-500/80'
                 : 'bg-slate-200/90 dark:bg-slate-800 hover:bg-amber-400/70 dark:hover:bg-amber-500/60'
             }`}
-            title="Arraste para ajustar a largura do PDF e das Notas Keep"
+            title="Arraste para ajustar a largura do PDF e das notas Keep"
           >
             <div className="w-0.5 h-10 rounded-full bg-slate-400/70 group-hover:bg-white transition-colors" />
           </div>
@@ -1618,7 +1618,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
               </span>
             </div>
             <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              Notas de Estudo
+              Notas de estudo
             </h1>
           </div>
 
@@ -1627,7 +1627,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
               type="button"
               onClick={() => handleOpenPdfSideBySide(activePdfEntry)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 transition-colors whitespace-nowrap shrink-0 shadow-xs"
-              title="Abrir painel dividido com PDF na esquerda e Notas Keep na direita"
+              title="Abrir painel dividido com PDF na esquerda e notas Keep na direita"
             >
               <Columns2 className="w-3.5 h-3.5" />
               <span>PDF + Keep lado a lado</span>
@@ -1657,7 +1657,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                 type="button"
                 onClick={() => void onReloadFromDisk()}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-                title="Recarregar arquivos .md da pasta Notas de Estudo no HD"
+                title="Recarregar arquivos .md da pasta notas de estudo no HD"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
                 <span>Sincronizar HD</span>
@@ -1753,7 +1753,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                     list="study-subjects-datalist"
                     value={cSubject}
                     onChange={(e) => setCSubject(e.target.value)}
-                    placeholder="Matéria / Disciplina"
+                    placeholder="Matéria / disciplina"
                     className="px-2.5 py-1.5 text-xs rounded-lg border border-black/10 dark:border-white/10 bg-white/70 dark:bg-slate-950/50 text-slate-800 dark:text-slate-200 placeholder:text-slate-400"
                   />
                   <select
@@ -1762,9 +1762,9 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                     className="px-2.5 py-1.5 text-xs rounded-lg border border-black/10 dark:border-white/10 bg-white/70 dark:bg-slate-950/50 text-slate-800 dark:text-slate-200"
                     aria-label="Nível de domínio"
                   >
-                    <option value="to_review">Status: Revisar</option>
-                    <option value="learning">Status: Estudando</option>
-                    <option value="mastered">Status: Dominado</option>
+                    <option value="to_review">Status: revisar</option>
+                    <option value="learning">Status: estudando</option>
+                    <option value="mastered">Status: dominado</option>
                   </select>
                   <input
                     type="date"
@@ -1919,7 +1919,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                         setCLabelInput('');
                       }
                     }}
-                    placeholder="Adicionar marcador (ex: Prova P1, Fórmulas) + Enter"
+                    placeholder="Adicionar marcador (ex: prova P1, fórmulas) + Enter"
                     className="flex-1 bg-transparent text-xs text-slate-700 dark:text-slate-300 placeholder:text-slate-400 focus:outline-none"
                   />
                 </div>
@@ -2328,7 +2328,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1">
-                    Matéria / Disciplina
+                    Matéria / disciplina
                   </label>
                   <input
                     type="text"
@@ -2337,7 +2337,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                     onChange={(e) =>
                       patchEditingNote((prev) => ({ ...prev, subject: e.target.value }))
                     }
-                    placeholder="Ex.: Direito, Cálculo, Inglês"
+                    placeholder="Ex.: direito, cálculo, Inglês"
                     className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-black/10 dark:border-white/10 bg-white/70 dark:bg-slate-950/50 text-slate-800 dark:text-slate-200"
                   />
                 </div>

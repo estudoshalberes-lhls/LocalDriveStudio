@@ -84,8 +84,8 @@ const CATEGORY_META: {
   { category: 'document', label: 'Documentos', color: '#2563eb', filterKey: 'document' },
   { category: 'spreadsheet', label: 'Planilhas', color: '#059669', filterKey: 'spreadsheet' },
   { category: 'pdf', label: 'PDFs', color: '#dc2626', filterKey: 'pdf' },
-  { category: 'text', label: 'Texto e Código', color: '#4f46e5', filterKey: 'text' },
-  { category: 'media', label: 'Imagens e Mídia', color: '#d97706', filterKey: 'media' },
+  { category: 'text', label: 'Texto e código', color: '#4f46e5', filterKey: 'text' },
+  { category: 'media', label: 'Imagens e mídia', color: '#d97706', filterKey: 'media' },
   { category: 'other', label: 'Outros', color: '#64748b' },
 ];
 
@@ -425,7 +425,7 @@ export const DashboardPanel = memo(function DashboardPanel({
               <HardDrive className="w-5 h-5" />
             </div>
             <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              Painel do seu HD Local
+              Painel do seu HD local
             </h1>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 max-w-xl leading-relaxed">
               Conecte uma pasta do computador para visualizar estatísticas reais de uso do disco, os 5 arquivos mais pesados e a linha do tempo de atividades recentes. Nenhum dado sai do seu dispositivo.
@@ -437,7 +437,7 @@ export const DashboardPanel = memo(function DashboardPanel({
                 className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-xl bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap"
               >
                 <FolderPlus className="w-4 h-4 shrink-0" />
-                <span>Conectar Pasta Local</span>
+                <span>Conectar pasta local</span>
               </button>
               <button
                 type="button"
@@ -453,11 +453,11 @@ export const DashboardPanel = memo(function DashboardPanel({
                 className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-xl text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors whitespace-nowrap"
               >
                 <StickyNote className="w-4 h-4 shrink-0" />
-                <span>Abrir Notas de Estudo</span>
+                <span>Abrir notas de estudo</span>
               </button>
             </div>
             <p className="mt-4 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              Nota: Chrome e Edge bloqueiam pastas raiz do sistema (como <span className="font-mono">C:\</span>, <span className="font-mono">Área de Trabalho</span> ou <span className="font-mono">Documentos</span>). Selecione uma subpasta específica (ex.: <span className="font-mono">Documentos/Estudos</span>).
+              Nota: Chrome e Edge bloqueiam pastas raiz do sistema (como <span className="font-mono">C:\</span>, <span className="font-mono">Área de trabalho</span> ou <span className="font-mono">Documentos</span>). Selecione uma subpasta específica (ex.: <span className="font-mono">Documentos/estudos</span>).
             </p>
           </div>
         </div>
@@ -568,7 +568,7 @@ export const DashboardPanel = memo(function DashboardPanel({
               className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100/70 dark:hover:bg-slate-900 p-4 transition-colors"
             >
               <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-                <span>Notas de Estudo no HD</span>
+                <span>Notas de estudo no HD</span>
                 <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
               </div>
               <div className="mt-2 font-mono text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
@@ -587,7 +587,7 @@ export const DashboardPanel = memo(function DashboardPanel({
               className="text-left rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40 hover:bg-slate-100/70 dark:hover:bg-slate-900 p-4 transition-colors"
             >
               <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-                <span>Alterados (7 dias) e Lixeira</span>
+                <span>Alterados (7 dias) e lixeira</span>
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
               </div>
               <div className="mt-2 font-mono text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">

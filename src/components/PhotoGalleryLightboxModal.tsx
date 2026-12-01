@@ -328,7 +328,7 @@ export function PhotoGalleryLightboxModal({
       className="fixed inset-0 z-50 bg-slate-950 text-slate-100 flex flex-col select-none"
       role="dialog"
       aria-modal="true"
-      aria-label="Galeria de Fotos Profissional"
+      aria-label="Galeria de fotos profissional"
     >
       {/* Top Toolbar */}
       <div className="h-14 px-4 border-b border-slate-800 bg-slate-900/95 flex items-center justify-between gap-3 shrink-0">
@@ -446,10 +446,10 @@ export function PhotoGalleryLightboxModal({
                   ? 'bg-indigo-600 text-white'
                   : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
               }`}
-              title="Comparar Antes/Depois com outra foto (C)"
+              title="Comparar antes/depois com outra foto (C)"
             >
               <Columns2 className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">Antes/Depois</span>
+              <span className="hidden lg:inline">Antes/depois</span>
             </button>
           )}
 
@@ -494,7 +494,7 @@ export function PhotoGalleryLightboxModal({
             type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg bg-slate-800 hover:bg-red-600 text-slate-200 transition-colors ml-1"
-            aria-label="Fechar Galeria"
+            aria-label="Fechar galeria"
           >
             <X className="w-4 h-4" />
           </button>
@@ -572,7 +572,7 @@ export function PhotoGalleryLightboxModal({
                   max={100}
                   value={splitPos}
                   onChange={(e) => setSplitPos(Number(e.target.value))}
-                  aria-label="Controle deslizante de comparação Antes e Depois"
+                  aria-label="Controle deslizante de comparação antes e depois"
                   className="absolute inset-0 w-full h-full opacity-0 cursor-ew-resize"
                 />
               </div>
@@ -598,7 +598,7 @@ export function PhotoGalleryLightboxModal({
           <aside className="w-72 sm:w-80 border-l border-slate-800 bg-slate-900/95 p-4 overflow-y-auto space-y-4 shrink-0">
             <div>
               <h3 className="text-xs font-semibold text-slate-200 mb-2">
-                Detalhes da Imagem
+                Detalhes da imagem
               </h3>
               <dl className="space-y-1.5 text-xs">
                 <div className="flex justify-between gap-2">
@@ -651,7 +651,7 @@ export function PhotoGalleryLightboxModal({
 
             <div className="pt-3 border-t border-slate-800">
               <h3 className="text-xs font-semibold text-slate-200 mb-2">
-                Metadados EXIF / Câmera
+                Metadados EXIF / câmera
               </h3>
               {exif && exif.hasExif ? (
                 <dl className="space-y-1.5 text-xs">

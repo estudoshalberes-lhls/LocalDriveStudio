@@ -536,7 +536,7 @@ export function FolderOrganizerModal({
                   >
                     <option value="upper">Nome: PDF, JPG...</option>
                     <option value="dot">Nome: .pdf, .jpg...</option>
-                    <option value="descriptive">Nome: Arquivos PDF...</option>
+                    <option value="descriptive">Nome: arquivos PDF...</option>
                   </select>
                 )}
                 <select
@@ -546,7 +546,7 @@ export function FolderOrganizerModal({
                   aria-label="Idade mínima dos arquivos"
                   className="h-7 px-2 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200"
                 >
-                  <option value={0}>Idade: Qualquer data</option>
+                  <option value={0}>Idade: qualquer data</option>
                   <option value={7}>Mais antigos que 7 dias</option>
                   <option value={30}>Mais antigos que 30 dias</option>
                   <option value={90}>Mais antigos que 90 dias</option>
@@ -558,19 +558,19 @@ export function FolderOrganizerModal({
               {[
                 {
                   id: 'type' as const,
-                  label: 'Tipo de Arquivo',
+                  label: 'Tipo de arquivo',
                   desc: 'Imagens, Vídeos, Áudios, PDFs...',
                   icon: <Sparkles className="w-3.5 h-3.5" />,
                 },
                 {
                   id: 'extension' as const,
-                  label: 'Por Extensão',
+                  label: 'Por extensão',
                   desc: '1 pasta por extensão (.pdf...)',
                   icon: <FileCode2 className="w-3.5 h-3.5" />,
                 },
                 {
                   id: 'date' as const,
-                  label: 'Ano / Mês',
+                  label: 'Ano / mês',
                   desc: '2026/2026-11...',
                   icon: <Calendar className="w-3.5 h-3.5" />,
                 },
@@ -622,7 +622,7 @@ export function FolderOrganizerModal({
                   value={baseSubfolder}
                   disabled={running}
                   onChange={(e) => setBaseSubfolder(e.target.value)}
-                  placeholder="Vazio = criar aqui (ou ex.: Organizados)"
+                  placeholder="Vazio = criar aqui (ou ex.: organizados)"
                   className="h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
                 />
               </label>
@@ -717,7 +717,7 @@ export function FolderOrganizerModal({
                   type="text"
                   value={newRuleFolder}
                   onChange={(e) => setNewRuleFolder(e.target.value)}
-                  placeholder="Pasta destino (ex.: Compactados)"
+                  placeholder="Pasta destino (ex.: compactados)"
                   disabled={running}
                   className="h-8 flex-1 min-w-[160px] px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
                 />
@@ -1071,7 +1071,7 @@ export function FolderOrganizerModal({
                 <div className="min-w-0">
                   <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5">
                     <Radio className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>Pasta Vigiada (Auto-Regras em Tempo Real)</span>
+                    <span>Pasta vigiada (Auto-Regras em tempo real)</span>
                   </span>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                     Sempre que novos arquivos entrarem em "{currentFolderLabel}",

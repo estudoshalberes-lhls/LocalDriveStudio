@@ -628,7 +628,7 @@ export function VectorWhiteboardModal({
       className="fixed inset-0 z-50 flex flex-col bg-slate-100 dark:bg-slate-950"
       role="dialog"
       aria-modal="true"
-      aria-label="Quadro Branco e Editor Vetorial SVG"
+      aria-label="Quadro branco e editor vetorial SVG"
     >
       {/* Top Toolbar */}
       <header className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">

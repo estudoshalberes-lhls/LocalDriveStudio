@@ -487,7 +487,7 @@ export function MusicStudioDspBar({
           [
             { id: 'normal', label: 'Original' },
             { id: 'subbass', label: 'Sub-Bass+' },
-            { id: 'spatial8d', label: '8D Espacial' },
+            { id: 'spatial8d', label: '8D espacial' },
             { id: 'nightcore', label: 'Nightcore' },
             { id: 'slowed', label: 'Slowed' },
           ] as { id: StudioDspModeId; label: string }[]
@@ -579,7 +579,7 @@ export function AudioSmartFilterChips({
   const items: { id: AudioSmartFilterId; label: string; icon?: typeof Heart }[] = [
     { id: 'all', label: 'Todas' },
     { id: 'liked', label: `Curtidas (${likedCount})`, icon: Heart },
-    { id: 'most-played', label: 'Mais Tocadas', icon: Flame },
+    { id: 'most-played', label: 'Mais tocadas', icon: Flame },
     { id: 'recent', label: 'Recentes', icon: History },
   ];
 
@@ -751,7 +751,7 @@ export function VideoProControlsDrawer({
                 disabled={exportingAbClip}
                 onClick={onExportAbLoopClip}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[11px] font-medium transition-colors"
-                title="Salva o trecho do Loop A-B diretamente na pasta atual"
+                title="Salva o trecho do loop A-B diretamente na pasta atual"
               >
                 <Scissors className="w-3 h-3" />
                 <span>
@@ -831,7 +831,7 @@ export function VideoProControlsDrawer({
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
               <Captions className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              Sincronia & Estilo de Legenda
+              Sincronia & estilo de legenda
             </span>
             <span className="text-[11px] text-slate-400 font-mono tabular-nums">
               Atalhos: G (-0.5s) / H (+0.5s)
@@ -840,7 +840,7 @@ export function VideoProControlsDrawer({
 
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              Atraso/Avanço:
+              Atraso/avanço:
             </span>
             <button
               type="button"

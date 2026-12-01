@@ -4602,7 +4602,7 @@ export default function App() {
         updateTask(taskId, { status: 'error', detail: msg });
         addToast({
           type: 'error',
-          title: 'Falha ao remover da Lixeira',
+          title: 'Falha ao remover da lixeira',
           description: msg,
         });
       }
@@ -4633,14 +4633,14 @@ export default function App() {
       addToast({
         type: 'success',
         title: 'Lixeira esvaziada',
-        description: 'Todos os itens da Lixeira foram removidos do disco.',
+        description: 'Todos os itens da lixeira foram removidos do disco.',
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao limpar Lixeira.';
       updateTask(taskId, { status: 'error', detail: msg });
       addToast({
         type: 'error',
-        title: 'Falha ao esvaziar Lixeira',
+        title: 'Falha ao esvaziar lixeira',
         description: msg,
       });
     }
@@ -4695,7 +4695,7 @@ export default function App() {
       if (!entry) {
         addToast({
           type: 'error',
-          title: 'Arquivo não encontrado na Lixeira',
+          title: 'Arquivo não encontrado na lixeira',
           description: `"${item.originalName}" não pôde ser localizado em .localdrive_trash.`,
         });
         return;
@@ -6820,7 +6820,7 @@ export default function App() {
       setActiveSmartFolderId(folder.id);
       addToast({
         type: 'success',
-        title: 'Pasta Inteligente salva',
+        title: 'Pasta inteligente salva',
         description: `"${name}" foi fixada na barra lateral.`,
       });
     },
@@ -6849,7 +6849,7 @@ export default function App() {
       setActiveSmartFolderId(folder.id);
       addToast({
         type: 'success',
-        title: 'Busca salva como Pasta Inteligente',
+        title: 'Busca salva como pasta inteligente',
         description: `"${folder.name}" agora aparece em Pastas Inteligentes na barra lateral.`,
       });
     },
@@ -6903,7 +6903,7 @@ export default function App() {
         saveWatchedFolderRules(workspaceKeyRef.current, updatedRules);
         addToast({
           type: 'info',
-          title: 'Pasta Vigiada aplicada automaticamente',
+          title: 'Pasta vigiada aplicada automaticamente',
           description: `${totalAutoMoved} arquivo(s) organizado(s) em tempo real pelas regras ativas.`,
         });
       }
@@ -9617,7 +9617,7 @@ export default function App() {
       setShelfPaths((prev) => Array.from(new Set([...prev, ...paths])));
       addToast({
         type: 'info',
-        title: 'Adicionado à Prateleira',
+        title: 'Adicionado à prateleira',
         description: `${paths.length} item(ns) guardado(s) na Prateleira persistente.`,
       });
     },
@@ -9666,7 +9666,7 @@ export default function App() {
       }
       addToast({
         type: 'success',
-        title: 'ZIP da Prateleira criado',
+        title: 'ZIP da prateleira criado',
         description: `${fileName} (${formatBytes(zipBlob.size)})`,
       });
     } catch (err) {
@@ -9676,7 +9676,7 @@ export default function App() {
       });
       addToast({
         type: 'error',
-        title: 'Erro ao compactar Prateleira',
+        title: 'Erro ao compactar prateleira',
         description: err instanceof Error ? err.message : 'Erro inesperado.',
       });
     }
@@ -9698,7 +9698,7 @@ export default function App() {
         addToast({
           type: 'warning',
           title: 'Nenhuma pasta conectada',
-          description: 'Conecte uma pasta local primeiro para usar PDF em Lote.',
+          description: 'Conecte uma pasta local primeiro para usar PDF em lote.',
         });
         return;
       }
@@ -10538,14 +10538,14 @@ export default function App() {
           await saveQuickAccessFolders(next);
           addToast({
             type: 'info',
-            title: 'Removido do Acesso Rápido',
+            title: 'Removido do acesso rápido',
             description: `"${existingItem.name}" foi desafixado da barra lateral.`,
           });
           return;
         }
         addToast({
           type: 'info',
-          title: 'Pasta já fixada no Acesso Rápido',
+          title: 'Pasta já fixada no acesso rápido',
           description: `"${existingItem.name}" já está disponível na barra lateral.`,
           action: {
             label: 'Abrir agora',
@@ -10594,7 +10594,7 @@ export default function App() {
 
       addToast({
         type: 'success',
-        title: 'Pasta fixada no Acesso Rápido',
+        title: 'Pasta fixada no acesso rápido',
         description: `Clique em "${created.name}" na barra lateral para alternar a qualquer momento.`,
         action: {
           label: 'Abrir agora',
@@ -10700,7 +10700,7 @@ export default function App() {
       if (target) {
         addToast({
           type: 'info',
-          title: 'Removido do Acesso Rápido',
+          title: 'Removido do acesso rápido',
           description: `"${target.name}" foi removido da barra lateral (os arquivos no HD permanecem intactos).`,
         });
       }
@@ -12867,7 +12867,7 @@ export default function App() {
             if (compatible.length === 0) {
               addToast({
                 type: 'info',
-                title: 'Nenhum item compatível com Dossiê PDF',
+                title: 'Nenhum item compatível com dossiê PDF',
                 description:
                   'Adicione PDFs, imagens ou arquivos de texto/Markdown na Prateleira.',
               });

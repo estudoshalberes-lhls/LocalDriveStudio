@@ -303,7 +303,7 @@ export function IntegrityCheckerModal({
                 : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
-            Conferir Manifesto .sha256
+            Conferir manifesto .sha256
           </button>
         </div>
 

@@ -220,7 +220,7 @@ export function OpusAudioReaderPanel({
             OPUS
           </span>
           <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
-            Leitor de Áudio Opus
+            Leitor de áudio Opus
           </span>
           {opusInfo?.container && (
             <span className="hidden sm:inline text-[11px] text-slate-500 dark:text-slate-400">

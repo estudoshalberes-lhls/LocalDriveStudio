@@ -431,13 +431,13 @@ export const Sidebar = memo(function Sidebar({
                 }`}
                 title={
                   isTabPinned
-                    ? 'Desanexar pasta da barra de abas'
-                    : 'Anexar pasta na barra de abas'
+                    ? 'Remover pasta fixada da barra de abas'
+                    : 'Fixar pasta na barra de abas'
                 }
                 aria-label={
                   isTabPinned
-                    ? `Desanexar ${node.name} das abas`
-                    : `Anexar ${node.name} nas abas`
+                    ? `Desafixar ${node.name} das abas`
+                    : `Fixar ${node.name} nas abas`
                 }
               >
                 <Pin className="w-3 h-3" />
@@ -460,8 +460,8 @@ export const Sidebar = memo(function Sidebar({
       count?: number;
     }[] = [
       { id: 'dashboard', label: 'Painel', icon: LayoutDashboard },
-      { id: 'drive', label: 'Meu HD Conectado', icon: HardDrive },
-      { id: 'notes', label: 'Notas de Estudo', icon: StickyNote, count: studyNotesCount },
+      { id: 'drive', label: 'Meu HD conectado', icon: HardDrive },
+      { id: 'notes', label: 'Notas de estudo', icon: StickyNote, count: studyNotesCount },
       { id: 'recent', label: 'Recentes', icon: Clock, count: recentCount },
       { id: 'favorites', label: 'Favoritos', icon: Star, count: favoritesCount },
       { id: 'trash', label: 'Lixeira', icon: Trash2, count: trashCount },
@@ -481,8 +481,8 @@ export const Sidebar = memo(function Sidebar({
     { id: 'document', label: 'Documentos', icon: FileText },
     { id: 'spreadsheet', label: 'Planilhas', icon: FileSpreadsheet },
     { id: 'pdf', label: 'PDFs', icon: FileText },
-    { id: 'text', label: 'Texto e Código', icon: FileCode2 },
-    { id: 'media', label: 'Imagens e Mídia', icon: ImageIcon },
+    { id: 'text', label: 'Texto e código', icon: FileCode2 },
+    { id: 'media', label: 'Imagens e mídia', icon: ImageIcon },
   ];
 
   const renderPermissionStatus = () => {
@@ -582,8 +582,8 @@ export const Sidebar = memo(function Sidebar({
         type="button"
         onClick={onConnectFolder}
         className="w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 flex items-center justify-center transition-colors"
-        title="Conectar Pasta Local"
-        aria-label="Conectar Pasta Local"
+        title="Conectar pasta local"
+        aria-label="Conectar pasta local"
       >
         <FolderPlus className="w-4 h-4" />
       </button>
@@ -622,8 +622,8 @@ export const Sidebar = memo(function Sidebar({
             <button
               type="button"
               onClick={onPinHdFolder}
-              title="Fixar pasta do HD no Acesso Rápido"
-              aria-label="Fixar pasta do HD no Acesso Rápido"
+              title="Fixar pasta do HD no acesso rápido"
+              aria-label="Fixar pasta do HD no acesso rápido"
               className="w-10 h-7 rounded-lg text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center justify-center transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -771,7 +771,7 @@ export const Sidebar = memo(function Sidebar({
           className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium rounded-xl bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap"
         >
           <FolderPlus className="w-4 h-4 shrink-0" />
-          <span>Conectar Pasta Local</span>
+          <span>Conectar pasta local</span>
         </button>
 
         <button
@@ -798,7 +798,7 @@ export const Sidebar = memo(function Sidebar({
               className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 transition-colors min-w-0"
             >
               <Zap className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-              <span className="truncate">Acesso Rápido</span>
+              <span className="truncate">Acesso rápido</span>
               {quickAccessFolders.length > 0 && (
                 <span className="text-[11px] font-normal text-slate-400 dark:text-slate-500 tabular-nums">
                   ({quickAccessFolders.length})
@@ -850,8 +850,8 @@ export const Sidebar = memo(function Sidebar({
                     onCloseMobile();
                   }}
                   className="p-1 rounded-md text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
-                  title="Fixar pasta específica do HD no Acesso Rápido"
-                  aria-label="Fixar pasta do HD no Acesso Rápido"
+                  title="Fixar pasta específica do HD no acesso rápido"
+                  aria-label="Fixar pasta do HD no acesso rápido"
                 >
                   <Plus className="w-3.5 h-3.5" />
                 </button>
@@ -955,7 +955,7 @@ export const Sidebar = memo(function Sidebar({
                               onRemoveQuickAccessFolder(qa.id);
                             }}
                             className="p-0.5 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
-                            title="Remover do Acesso Rápido (não apaga do HD)"
+                            title="Remover do acesso rápido (não apaga do HD)"
                             aria-label={`Remover ${qa.name} do Acesso Rápido`}
                           >
                             <X className="w-3 h-3" />
@@ -1198,7 +1198,7 @@ export const Sidebar = memo(function Sidebar({
                 className="flex items-center gap-1.5 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
               >
                 <Zap className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                <span>Operações em Lote</span>
+                <span>Operações em lote</span>
                 {openBatchOps ? (
                   <ChevronDown className="w-3.5 h-3.5" />
                 ) : (
@@ -1240,7 +1240,7 @@ export const Sidebar = memo(function Sidebar({
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       <Edit3 className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
-                      <span className="truncate">Renomear em Lote</span>
+                      <span className="truncate">Renomear em lote</span>
                     </span>
                     <kbd className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
                       {shortcuts?.batchRename || 'Ctrl+Shift+R'}
@@ -1265,7 +1265,7 @@ export const Sidebar = memo(function Sidebar({
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       <Replace className="w-3.5 h-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
-                      <span className="truncate">Busca e Substituição</span>
+                      <span className="truncate">Busca e substituição</span>
                     </span>
                     <kbd className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
                       {shortcuts?.batchFindReplace || 'Ctrl+Shift+H'}
@@ -1290,7 +1290,7 @@ export const Sidebar = memo(function Sidebar({
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       <ImageIcon className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                      <span className="truncate">Imagens em Lote</span>
+                      <span className="truncate">Imagens em lote</span>
                     </span>
                     <kbd className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
                       {shortcuts?.batchImageProcess || 'Ctrl+Shift+I'}
@@ -1315,7 +1315,7 @@ export const Sidebar = memo(function Sidebar({
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       <FileStack className="w-3.5 h-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
-                      <span className="truncate">PDF em Lote</span>
+                      <span className="truncate">PDF em lote</span>
                     </span>
                   </button>
                 )}
@@ -1337,7 +1337,7 @@ export const Sidebar = memo(function Sidebar({
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       <Music2 className="w-3.5 h-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
-                      <span className="truncate">Tags MP3 em Lote</span>
+                      <span className="truncate">Tags MP3 em lote</span>
                     </span>
                   </button>
                 )}
@@ -1352,14 +1352,14 @@ export const Sidebar = memo(function Sidebar({
                     disabled={!rootName}
                     title={
                       rootName
-                        ? 'Abrir Galeria de Fotos Profissional (Lightbox, EXIF/GPS e Antes/Depois)'
+                        ? 'Abrir galeria de fotos (EXIF, GPS e comparação antes/depois)'
                         : 'Conecte uma pasta com fotos primeiro'
                     }
                     className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 disabled:opacity-45 disabled:pointer-events-none transition-colors"
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       <Camera className="w-3.5 h-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
-                      <span className="truncate">Galeria de Fotos</span>
+                      <span className="truncate">Galeria de fotos</span>
                     </span>
                   </button>
                 )}
@@ -1381,7 +1381,7 @@ export const Sidebar = memo(function Sidebar({
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       <Shield className="w-3.5 h-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
-                      <span className="truncate">Sanitizar Privacidade</span>
+                      <span className="truncate">Sanitizar privacidade</span>
                     </span>
                   </button>
                 )}
@@ -1393,12 +1393,12 @@ export const Sidebar = memo(function Sidebar({
                       onOpenShortcutsModal();
                       onCloseMobile();
                     }}
-                    title={`Abrir painel de Atalhos do Aplicativo (${shortcuts?.openShortcutsModal || 'Ctrl+/'})`}
+                    title={`Abrir atalhos do aplicativo (${shortcuts?.openShortcutsModal || 'Ctrl+/'})`}
                     className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200 transition-colors"
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       <Keyboard className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                      <span className="truncate">Atalhos do Aplicativo</span>
+                      <span className="truncate">Atalhos do aplicativo</span>
                     </span>
                     <kbd className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
                       {shortcuts?.openShortcutsModal || 'Ctrl+/'}

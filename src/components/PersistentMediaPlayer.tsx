@@ -1953,7 +1953,7 @@ export function MusicDock({
         <div
           className="absolute right-4 bottom-full mb-3 w-[360px] max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-[0_20px_50px_rgba(15,23,42,0.18)] dark:shadow-[0_20px_50px_rgba(0,0,0,0.75)] overflow-hidden z-40"
           role="region"
-          aria-label="Fila de reprodução e Playlists"
+          aria-label="Fila de reprodução e playlists"
         >
           <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
             <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 p-0.5">
@@ -3024,7 +3024,7 @@ export function FloatingMediaPip({
 
         return (
           <aside
-            aria-label="Picture-in-Picture de Música"
+            aria-label="Picture-in-Picture de música"
             onContextMenu={(e) => {
               e.preventDefault();
               setPipCtxMenu({ kind: 'music', x: e.clientX, y: e.clientY });
@@ -3266,7 +3266,7 @@ export function FloatingMediaPip({
       {/* Draggable & Resizable Floating Video PiP Window */}
       {showVideoPip && videoPip && (
         <aside
-          aria-label="Picture-in-Picture de Vídeo"
+          aria-label="Picture-in-Picture de vídeo"
           onContextMenu={(e) => {
             e.preventDefault();
             setPipCtxMenu({ kind: 'video', x: e.clientX, y: e.clientY });

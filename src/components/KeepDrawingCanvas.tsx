@@ -158,21 +158,21 @@ const PAPER_SIZE_PRESETS: {
 }[] = [
   {
     id: 'standard',
-    label: 'Padrão Amplo',
+    label: 'Padrão amplo',
     desc: '2200 × 2800 px (~82 linhas)',
     width: 2200,
     height: 2800,
   },
   {
     id: 'tall',
-    label: 'Caderno Longo',
+    label: 'Caderno longo',
     desc: '2200 × 4200 px (~123 linhas)',
     width: 2200,
     height: 4200,
   },
   {
     id: 'wide',
-    label: 'Lousa Larga',
+    label: 'Lousa larga',
     desc: '3200 × 2600 px (mapas e diagramas)',
     width: 3200,
     height: 2600,
@@ -1369,7 +1369,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                 ? 'bg-blue-100/90 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300'
                 : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
-            title="Mover papel / navegar com zoom (atalho H ou segure Espaço)"
+            title="Mover papel / navegar com zoom (atalho H ou segure espaço)"
             aria-label="Mover papel"
           >
             <Hand className="w-4 h-4" />
@@ -1803,7 +1803,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                   ? 'bg-slate-200/85 dark:bg-slate-800 text-slate-950 dark:text-white'
                   : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
-              title="Tipo de folha (Pautado, Quadriculado, Pontilhado, Em branco)"
+              title="Tipo de folha (Pautado, quadriculado, pontilhado, em branco)"
             >
               <Grid3X3 className="w-4 h-4" />
               <ChevronDown className="w-3 h-3 opacity-70" />

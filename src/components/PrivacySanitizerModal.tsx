@@ -162,7 +162,7 @@ export function PrivacySanitizerModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Sanitizador de Privacidade e Metadados"
+      aria-label="Sanitizador de privacidade e metadados"
     >
       <div className="w-full max-w-3xl max-h-[88vh] rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
@@ -173,7 +173,7 @@ export function PrivacySanitizerModal({
             </div>
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
-                Editor de Metadados e Sanitizador de Privacidade
+                Editor de metadados e sanitizador de privacidade
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 Remova GPS, câmera EXIF, autor, empresa e histórico de imagens,
@@ -185,7 +185,7 @@ export function PrivacySanitizerModal({
             type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-            aria-label="Fechar Sanitizador"
+            aria-label="Fechar sanitizador"
           >
             <X className="w-4 h-4" />
           </button>
@@ -209,7 +209,7 @@ export function PrivacySanitizerModal({
                       : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
                   }`}
                 >
-                  Limpar Tudo
+                  Limpar tudo
                 </button>
                 <button
                   type="button"

@@ -345,7 +345,7 @@ export function SpatialCanvasModal({
         : 120;
       const note: SpatialBoardNote = {
         id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title: 'Bloco / Etapa',
+        title: 'Bloco / etapa',
         text: 'Escreva observações, tarefas ou etapas do projeto...',
         x: Math.round(cx),
         y: Math.round(cy),
@@ -418,7 +418,7 @@ export function SpatialCanvasModal({
       className="fixed inset-0 z-50 flex flex-col bg-slate-100 dark:bg-slate-950"
       role="dialog"
       aria-modal="true"
-      aria-label="Mesa Infinita Visual de Projetos"
+      aria-label="Mesa infinita visual de projetos"
     >
       {/* Top Toolbar */}
       <header className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
@@ -452,7 +452,7 @@ export function SpatialCanvasModal({
               }`}
             >
               <MousePointer2 className="w-3.5 h-3.5" />
-              <span>Mover / Pan</span>
+              <span>Mover / pan</span>
             </button>
             <button
               type="button"
@@ -674,7 +674,7 @@ export function SpatialCanvasModal({
               <div className="max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 p-6 shadow-sm backdrop-blur-xs">
                 <LayoutGrid className="w-8 h-8 text-indigo-600 dark:text-indigo-400 mx-auto mb-3" />
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Monte sua Mesa Infinita Visual
+                  Monte sua mesa infinita visual
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 leading-relaxed">
                   Escolha arquivos reais na barra à esquerda, crie notas de

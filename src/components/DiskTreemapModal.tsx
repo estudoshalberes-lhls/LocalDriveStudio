@@ -463,7 +463,7 @@ export function DiskTreemapModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-3 sm:p-5"
       role="dialog"
       aria-modal="true"
-      aria-label="Mapeador Visual de Espaço em Disco (Treemap Interativo)"
+      aria-label="Mapeador visual de espaço em disco (Treemap interativo)"
     >
       <div className="w-full max-w-6xl h-[90vh] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col">
         {/* Top Header */}
@@ -507,7 +507,7 @@ export function DiskTreemapModal({
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                Por Categoria
+                Por categoria
               </button>
               <button
                 type="button"
@@ -529,7 +529,7 @@ export function DiskTreemapModal({
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                Por Idade
+                Por idade
               </button>
             </div>
 
@@ -627,12 +627,12 @@ export function DiskTreemapModal({
               className="h-7 px-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
             >
               <option value="all">Todas as categorias</option>
-              <option value="media">Mídia (Vídeos, Fotos, Áudio)</option>
+              <option value="media">Mídia (Vídeos, fotos, áudio)</option>
               <option value="pdf">PDFs</option>
               <option value="document">Documentos Word</option>
               <option value="spreadsheet">Planilhas</option>
-              <option value="text">Texto e Código</option>
-              <option value="other">Outros / Compactados</option>
+              <option value="text">Texto e código</option>
+              <option value="other">Outros / compactados</option>
             </select>
 
             <select
