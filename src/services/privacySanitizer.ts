@@ -1,5 +1,3 @@
-import JSZip from 'jszip';
-import { PDFDocument } from 'pdf-lib';
 import type { LocalEntry } from '../types/files';
 import { readEntryAsArrayBuffer, readEntryFile } from './fileSystem';
 import {
@@ -144,7 +142,7 @@ export async function inspectFileMetadata(
   }
 
   if (kind === 'pdf') {
-    const pdfDoc = await PDFDocument.load(buffer, {
+    const pdfDoc = await (await import('pdf-lib')).PDFDocument.load(buffer, {
       ignoreEncryption: true,
       updateMetadata: false,
     });
@@ -173,7 +171,7 @@ export async function inspectFileMetadata(
   }
 
   if (kind === 'docx') {
-    const zip = await JSZip.loadAsync(buffer);
+    const zip = await (await import('jszip')).default.loadAsync(buffer);
     const coreFile = zip.file('docProps/core.xml');
     const appFile = zip.file('docProps/app.xml');
     if (coreFile) {
@@ -258,7 +256,7 @@ export async function sanitizeFileMetadata(
 
   if (kind === 'pdf') {
     const ab = await readEntryAsArrayBuffer(entry);
-    const pdfDoc = await PDFDocument.load(ab, { ignoreEncryption: true });
+    const pdfDoc = await (await import('pdf-lib')).PDFDocument.load(ab, { ignoreEncryption: true });
     const titleVal = options.stripAll ? '' : (options.title ?? '');
     const authorVal = options.stripAll ? '' : (options.author ?? '');
     const subjectVal = options.stripAll ? '' : (options.subject ?? '');
@@ -294,7 +292,7 @@ export async function sanitizeFileMetadata(
 
   if (kind === 'docx') {
     const ab = await readEntryAsArrayBuffer(entry);
-    const zip = await JSZip.loadAsync(ab);
+    const zip = await (await import('jszip')).default.loadAsync(ab);
 
     const coreFile = zip.file('docProps/core.xml');
     if (coreFile) {

@@ -1,4 +1,3 @@
-import * as XLSX from 'xlsx';
 import {
   decodeBytesWithEncoding,
   type SupportedTextEncoding,
@@ -110,6 +109,7 @@ export async function parseXlsxInWorker(
   }
 
   // Fallback for non-Worker environments
+  const XLSX = await import('xlsx');
   const workbook = XLSX.read(buffer, { type: 'array', cellHTML: false });
   return workbook.SheetNames.map((name) => {
     const sheet = workbook.Sheets[name];

@@ -41,6 +41,7 @@ import {
   generateImageThumbnailInWorker,
 } from '../services/thumbnailQueue';
 import { FileTypeIcon } from './FileTypeIcon';
+import { loadPdfjs } from '../services/pdfjsLoader';
 
 const THUMB_MAX_DIM = 240;
 
@@ -420,11 +421,7 @@ const GridPdfThumbnail = memo(function GridPdfThumbnail({
         if (cancelled) return;
         const buf = await file.arrayBuffer();
         if (cancelled) return;
-        const pdfjsLib = await import('pdfjs-dist');
-        pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-          'pdfjs-dist/build/pdf.worker.min.mjs',
-          import.meta.url
-        ).toString();
+        const pdfjsLib = await loadPdfjs();
         const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
         const cleanupPdf = () => {
           void (pdf as unknown as { destroy?: () => Promise<void> }).destroy?.();

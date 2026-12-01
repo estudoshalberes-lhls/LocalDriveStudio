@@ -1,4 +1,4 @@
-import { PDFDocument, StandardFonts, rgb, type PDFFont } from 'pdf-lib';
+import type { PDFDocument, PDFFont } from 'pdf-lib';
 import { DOCX_MAMMOTH_STYLE_MAP } from '../utils/fileHelpers';
 
 export interface LocalConvertParams {
@@ -79,6 +79,7 @@ async function renderTextToPdfBytes(
   title: string,
   bodyText: string
 ): Promise<Uint8Array> {
+  const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib');
   const pdfDoc = await PDFDocument.create();
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
@@ -295,6 +296,7 @@ export async function buildImagesToPdf(
   items: Array<{ blob: Blob; name: string }>,
   onProgress?: (progress: number, detail?: string) => void
 ): Promise<Uint8Array> {
+  const { PDFDocument } = await import('pdf-lib');
   const pdfDoc = await PDFDocument.create();
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];

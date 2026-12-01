@@ -1,14 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Undo2, X } from 'lucide-react';
 import { FileTypeIcon } from './components/FileTypeIcon';
-import {
-  BatchImageModal,
-  type BatchImageOptions,
-} from './components/BatchImageModal';
-import { BatchRenameModal } from './components/BatchRenameModal';
-import { BatchVideoModal } from './components/BatchVideoModal';
-import { CommandPaletteModal } from './components/CommandPaletteModal';
-import { AppShortcutsModal } from './components/AppShortcutsModal';
+import { lazyNamed, PanelLoadingFallback } from './utils/lazyComponent';
+import type { BatchImageOptions } from './components/BatchImageModal';
 import {
   loadCustomShortcuts,
   matchesShortcutCombo,
@@ -16,14 +10,11 @@ import {
   type AppShortcutId,
   type ShortcutMap,
 } from './utils/appShortcuts';
-import { DashboardPanel } from './components/DashboardPanel';
-import { DetailsPanel } from './components/DetailsPanel';
 import {
   FileConflictModal,
   type ConflictResolutionAction,
   type FileConflictPrompt,
 } from './components/FileConflictModal';
-import { QuickLookModal } from './components/QuickLookModal';
 import {
   ConfirmBatchDeleteDialog,
   ConfirmDeleteDialog,
@@ -35,7 +26,6 @@ import {
   FolderLockModal,
   type FolderLockModalMode,
 } from './components/FolderLockModal';
-import { EditorModal } from './components/editors/EditorModal';
 import { FileExplorer } from './components/FileExplorer';
 import { OfflineIndicator } from './components/PWAControls';
 import {
@@ -45,12 +35,9 @@ import {
   type VideoPipState,
 } from './components/PersistentMediaPlayer';
 import { Sidebar } from './components/Sidebar';
-import { SplitPaneExplorer } from './components/SplitPaneExplorer';
-import { StudyKeepBoard } from './components/StudyKeepBoard';
 import { TaskCenter } from './components/TaskCenter';
 import { ToastContainer } from './components/ToastContainer';
 import { TopBar } from './components/TopBar';
-import { VaultCryptoModal } from './components/VaultCryptoModal';
 import { ContentSearchController } from './services/contentSearch';
 import {
   createStudyNoteMarkdownBlob,
@@ -254,6 +241,37 @@ import {
   isVideoExtension,
 } from './utils/fileHelpers';
 
+const lazyFallback = <PanelLoadingFallback />;
+const EditorModal = lazyNamed(() => import('./components/editors/EditorModal'), 'EditorModal');
+const QuickLookModal = lazyNamed(() => import('./components/QuickLookModal'), 'QuickLookModal');
+const DetailsPanel = lazyNamed(() => import('./components/DetailsPanel'), 'DetailsPanel');
+const DashboardPanel = lazyNamed(
+  () => import('./components/DashboardPanel'),
+  'DashboardPanel',
+  lazyFallback
+);
+const StudyKeepBoard = lazyNamed(
+  () => import('./components/StudyKeepBoard'),
+  'StudyKeepBoard',
+  lazyFallback
+);
+const SplitPaneExplorer = lazyNamed(
+  () => import('./components/SplitPaneExplorer'),
+  'SplitPaneExplorer',
+  lazyFallback
+);
+const BatchImageModal = lazyNamed(() => import('./components/BatchImageModal'), 'BatchImageModal');
+const BatchVideoModal = lazyNamed(() => import('./components/BatchVideoModal'), 'BatchVideoModal');
+const BatchRenameModal = lazyNamed(() => import('./components/BatchRenameModal'), 'BatchRenameModal');
+const CommandPaletteModal = lazyNamed(
+  () => import('./components/CommandPaletteModal'),
+  'CommandPaletteModal'
+);
+const AppShortcutsModal = lazyNamed(
+  () => import('./components/AppShortcutsModal'),
+  'AppShortcutsModal'
+);
+const VaultCryptoModal = lazyNamed(() => import('./components/VaultCryptoModal'), 'VaultCryptoModal');
 const FileCompareModal = lazy(() =>
   import('./components/FileCompareModal').then((m) => ({
     default: m.FileCompareModal,

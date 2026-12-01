@@ -50,8 +50,13 @@ import type {
   UiProfileMode,
   WorkspaceRecord,
 } from '../types/files';
-import { StorageUsageChart } from './StorageUsageChart';
+import { lazyNamed } from '../utils/lazyComponent';
 import type { ShortcutMap } from '../utils/appShortcuts';
+
+const StorageUsageChart = lazyNamed(
+  () => import('./StorageUsageChart'),
+  'StorageUsageChart'
+);
 
 interface SidebarProps {
   rootName: string | null;

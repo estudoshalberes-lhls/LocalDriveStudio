@@ -1,4 +1,3 @@
-import heic2any from 'heic2any';
 import { readEntryFile } from '../services/fileSystem';
 import type { LocalEntry } from '../types/files';
 import { isHeicExtension } from './fileHelpers';
@@ -15,6 +14,7 @@ export async function resolveRenderableImageBlob(
     return { blob: file, convertedFromHeic: false };
   }
 
+  const { default: heic2any } = await import('heic2any');
   const out = await heic2any({
     blob: file,
     toType: 'image/jpeg',

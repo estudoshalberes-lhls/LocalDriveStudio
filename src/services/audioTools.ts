@@ -1,4 +1,3 @@
-import { Mp3Encoder } from '@breezystack/lamejs';
 
 export async function decodeMediaAudioBuffer(file: File): Promise<AudioBuffer> {
   const arrayBuffer = await file.arrayBuffer();
@@ -68,6 +67,7 @@ export async function encodeAudioBufferToMp3Blob(
   const leftInt16 = floatToInt16(leftFloat);
   const rightInt16 = rightFloat ? floatToInt16(rightFloat) : undefined;
 
+  const { Mp3Encoder } = await import('@breezystack/lamejs');
   const encoder = new Mp3Encoder(channels, sampleRate, kbps);
   const blockSize = 1152;
   const mp3Chunks: Uint8Array[] = [];
