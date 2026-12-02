@@ -289,6 +289,7 @@ export function saveLikedAudioPaths(set: Set<string>): void {
   } catch {
     // Ignore storage error
   }
+  notifyMusicStatsChanged();
 }
 
 export function loadAudioPlayStats(): Record<string, AudioPlayStat> {
@@ -317,36 +318,51 @@ export function recordAudioTrackPlay(path: string): Record<string, AudioPlayStat
   } catch {
     // Ignore
   }
+  notifyMusicStatsChanged();
   return next;
 }
 
-export function useAudioFavoritesAndStats(activeTrackPath?: string | null) {
+/** Fired whenever plays or likes change so every view stays in sync. */
+export const MUSIC_STATS_EVENT = 'localdrive:music-stats-changed';
+
+function notifyMusicStatsChanged(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(MUSIC_STATS_EVENT));
+}
+
+/**
+ * Likes and play counts. Plays are recorded by the music engine (after 30 s
+ * or half the track); this hook only reads them and stays in sync.
+ */
+export function useAudioFavoritesAndStats() {
   const [likedPaths, setLikedPaths] = useState<Set<string>>(() =>
     loadLikedAudioPaths()
   );
   const [playStats, setPlayStats] = useState<Record<string, AudioPlayStat>>(() =>
     loadAudioPlayStats()
   );
-  const lastRecordedTrackRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!activeTrackPath) return;
-    if (lastRecordedTrackRef.current === activeTrackPath) return;
-    lastRecordedTrackRef.current = activeTrackPath;
-    setPlayStats(recordAudioTrackPlay(activeTrackPath));
-  }, [activeTrackPath]);
+    const sync = () => {
+      setLikedPaths(loadLikedAudioPaths());
+      setPlayStats(loadAudioPlayStats());
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === LIKED_AUDIO_STORAGE_KEY || e.key === AUDIO_PLAY_STATS_KEY) sync();
+    };
+    window.addEventListener(MUSIC_STATS_EVENT, sync);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(MUSIC_STATS_EVENT, sync);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
 
   const toggleLikeTrack = useCallback((path: string) => {
-    setLikedPaths((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) {
-        next.delete(path);
-      } else {
-        next.add(path);
-      }
-      saveLikedAudioPaths(next);
-      return next;
-    });
+    const next = loadLikedAudioPaths();
+    if (next.has(path)) next.delete(path);
+    else next.add(path);
+    setLikedPaths(next);
+    saveLikedAudioPaths(next);
   }, []);
 
   const isTrackLiked = useCallback(
@@ -381,6 +397,8 @@ export interface MusicStudioDspSettings {
   spatial8dEnabled: boolean;
   preservePitch: boolean;
   mode: StudioDspModeId;
+  /** Level tracks with the ReplayGain stored in their tags. */
+  replayGainEnabled: boolean;
 }
 
 const DSP_STORAGE_KEY = 'localdrive_music_studio_dsp_v1';
@@ -393,6 +411,7 @@ export const DEFAULT_STUDIO_DSP: MusicStudioDspSettings = {
   spatial8dEnabled: false,
   preservePitch: true,
   mode: 'normal',
+  replayGainEnabled: true,
 };
 
 export function loadStudioDspSettings(): MusicStudioDspSettings {
@@ -521,6 +540,20 @@ export function MusicStudioDspBar({
           title="Normaliza automaticamente o volume entre músicas baixas e altas"
         >
           Auto-Gain {dsp.normalizerEnabled ? 'ON' : 'OFF'}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onChangeDsp({ ...dsp, replayGainEnabled: !dsp.replayGainEnabled })}
+          aria-pressed={dsp.replayGainEnabled}
+          className={`px-2 py-0.5 rounded-md font-medium transition-colors whitespace-nowrap ${
+            dsp.replayGainEnabled
+              ? 'bg-blue-600 text-white'
+              : 'bg-white dark:bg-white/10 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/15'
+          }`}
+          title="Usa o ajuste de volume (ReplayGain) gravado nas tags de cada música"
+        >
+          ReplayGain {dsp.replayGainEnabled ? 'ON' : 'OFF'}
         </button>
 
         <button

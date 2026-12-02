@@ -303,6 +303,8 @@ const AppShortcutsModal = lazyNamed(
 );
 const LanTransferModal = lazyNamed(() => import('./components/LanTransferModal'), 'LanTransferModal');
 const ToolsHubModal = lazyNamed(() => import('./components/ToolsHubModal'), 'ToolsHubModal');
+const MusicLibrary = lazyNamed(() => import('./components/MusicLibrary'), 'MusicLibrary');
+const NowPlayingView = lazyNamed(() => import('./components/NowPlayingView'), 'NowPlayingView');
 const VaultCryptoModal = lazyNamed(() => import('./components/VaultCryptoModal'), 'VaultCryptoModal');
 const FileCompareModal = lazy(() =>
   import('./components/FileCompareModal').then((m) => ({
@@ -997,6 +999,8 @@ export default function App() {
   // New studio tool modals
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [toolsHubOpen, setToolsHubOpen] = useState(false);
+  const [musicLibraryOpen, setMusicLibraryOpen] = useState(false);
+  const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [lanTransfer, setLanTransfer] = useState<{
     mode: 'send' | 'receive';
     entries: LocalEntry[];
@@ -1135,6 +1139,26 @@ export default function App() {
     }
     return null;
   }, []);
+
+  /** Reads "song.lrc" / "song.cue" next to an audio file (any letter case). */
+  const loadMusicCompanionText = useCallback(
+    async (track: LocalEntry, extension: 'lrc' | 'cue'): Promise<string | null> => {
+      const base = track.path.replace(/\.[^./]+$/, '');
+      const target = `${base}.${extension}`.toLowerCase();
+      const pool = [...indexedEntriesRef.current, ...displayedEntriesRef.current];
+      let found = pool.find((e) => e.kind === 'file' && e.path.toLowerCase() === target) ?? null;
+      if (!found && rootHandleRef.current) {
+        found = await resolveFileByPath(rootHandleRef.current, `${base}.${extension}`).catch(() => null);
+      }
+      if (!found) return null;
+      try {
+        return await (await readEntryFile(found)).text();
+      } catch {
+        return null;
+      }
+    },
+    []
+  );
 
   const { musicState, musicControls, audioElement } = usePersistentMusicPlayer({
     workspaceKey,
@@ -11087,6 +11111,13 @@ export default function App() {
       );
   }, [currentEntries, indexedEntries]);
 
+  const workspacePlaylistFiles = useMemo(() => {
+    const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
+    return source.filter(
+      (item) => item.kind === 'file' && ['m3u', 'm3u8'].includes(item.extension.toLowerCase())
+    );
+  }, [currentEntries, indexedEntries]);
+
   const allWorkspaceVideoEntries = useMemo(() => {
     const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
     return source
@@ -11278,6 +11309,7 @@ export default function App() {
         onOpenPrivacySanitizer={() => handleLaunchPrivacySanitizer()}
         onOpenShortcutsModal={() => setShortcutsModalOpen(true)}
         onOpenToolsHub={() => setToolsHubOpen(true)}
+        onOpenMusicLibrary={() => setMusicLibraryOpen(true)}
       />
 
       {/* Main Column */}
@@ -11682,6 +11714,14 @@ export default function App() {
                 onPlayAudioBackground={(entry, mode) =>
                   void handlePlayAudioBackgroundStable(entry, mode)
                 }
+                onEnqueueAudio={(entries, position) => {
+                  if (entries.length === 0) return;
+                  if (!musicState.activeTrack) {
+                    musicControls.playTrack(entries[0], entries, { autoPlay: true, surfaceMode: 'dock' });
+                  } else {
+                    musicControls.enqueueTracks(entries, { position });
+                  }
+                }}
                 onPlayVideoPip={(entry) => void handlePlayVideoPipStable(entry)}
                 uiProfile={uiProfile}
                 onOpenFolderOrganizer={() => setFolderOrganizerOpen(true)}
@@ -11844,6 +11884,8 @@ export default function App() {
         <MusicDock
           musicState={musicState}
           musicControls={musicControls}
+          onOpenLibrary={() => setMusicLibraryOpen(true)}
+          onOpenNowPlaying={() => setNowPlayingOpen(true)}
           canMutate={permissionMode === 'granted'}
           onMoveTrack={(entry) => setSingleMoveEntry(entry)}
           onDeleteTrack={handleDeleteEntryRequest}
@@ -11976,6 +12018,8 @@ export default function App() {
           allAudioEntries={allWorkspaceAudioEntries}
           allVideoEntries={allWorkspaceVideoEntries}
           onBrowseAudioDirectory={handleBrowseAudioDirectory}
+          onOpenMusicLibrary={() => setMusicLibraryOpen(true)}
+          onOpenNowPlaying={() => setNowPlayingOpen(true)}
           onMinimizeToExplorer={() => {
             setOpenHistoryOnMount(false);
             setMediaLaunchOpts({});
@@ -12035,6 +12079,30 @@ export default function App() {
       )}
 
       {/* Tools hub: every tool, grouped by what it helps you do */}
+      {musicLibraryOpen && (
+        <MusicLibrary
+          open
+          onClose={() => setMusicLibraryOpen(false)}
+          workspaceKey={workspaceKey}
+          entries={allWorkspaceAudioEntries}
+          playlistFiles={workspacePlaylistFiles}
+          musicState={musicState}
+          musicControls={musicControls}
+          onNotify={addToast}
+          onOpenNowPlaying={() => setNowPlayingOpen(true)}
+        />
+      )}
+
+      {nowPlayingOpen && musicState.activeTrack && (
+        <NowPlayingView
+          open
+          onClose={() => setNowPlayingOpen(false)}
+          musicState={musicState}
+          musicControls={musicControls}
+          loadCompanionText={loadMusicCompanionText}
+        />
+      )}
+
       {toolsHubOpen && (
         <ToolsHubModal
           onClose={() => setToolsHubOpen(false)}
@@ -12063,6 +12131,7 @@ export default function App() {
               { id: 'audio-tags', category: 'Converter e editar', label: 'Editar tags de músicas', desc: 'Artista, álbum, ano e capa em vários MP3 de uma vez.', keywords: 'id3 mp3 tags', icon: <Music2 className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchBatchAudioTags() },
               { id: 'privacy', category: 'Privacidade e segurança', label: 'Remover metadados e localização', desc: 'Limpa dados de câmera, GPS e autor de fotos, PDFs e DOCX.', keywords: 'exif gps sanitizar privacidade', icon: <ShieldOff className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchPrivacySanitizer() },
               { id: 'integrity', category: 'Privacidade e segurança', label: 'Verificar integridade dos arquivos', desc: 'Gera ou confere códigos SHA-256 para detectar alterações.', keywords: 'sha-256 hash checksum', icon: <ShieldCheck className={ic} />, unavailableReason: needFolder, onRun: () => setIntegrityModalEntries(displayedEntries.filter((e) => e.kind === 'file')) },
+              { id: 'music-library', category: 'Estudar e criar', label: 'Biblioteca de músicas', desc: 'Artistas, álbuns, gêneros, busca e playlists automáticas.', keywords: 'música player artista álbum playlist m3u', icon: <Music2 className={ic} />, unavailableReason: needFolder, onRun: () => setMusicLibraryOpen(true) },
               { id: 'notes', category: 'Estudar e criar', label: 'Notas de estudo', desc: 'Notas em Markdown salvas numa pasta do seu disco.', keywords: 'keep notas', icon: <StickyNote className={ic} />, onRun: () => setActiveSection('notes') },
               { id: 'gallery', category: 'Estudar e criar', label: 'Ver fotos em galeria', desc: 'Tela cheia, dados EXIF e comparação antes/depois.', keywords: 'lightbox fotos', icon: <Images className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchPhotoGallery() },
               { id: 'whiteboard', category: 'Estudar e criar', label: 'Quadro branco', desc: 'Desenhe e salve como SVG.', keywords: 'whiteboard svg desenho', icon: <PenTool className={ic} />, onRun: () => setWhiteboardOpen(true) },

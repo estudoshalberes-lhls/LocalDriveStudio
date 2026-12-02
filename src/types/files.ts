@@ -571,6 +571,10 @@ export interface Mp3Id3Metadata {
   coverDataUrl: string | null;
   coverMime: string | null;
   coverBytes: Uint8Array | null;
+  /** Genre (ID3 TCON / Vorbis GENRE), when present. */
+  genre?: string;
+  /** Track gain in dB from REPLAYGAIN_TRACK_GAIN / R128_TRACK_GAIN tags. */
+  replayGainDb?: number | null;
 }
 
 export type StudyNoteColor =

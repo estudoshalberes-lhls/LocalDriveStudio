@@ -41,6 +41,7 @@ import {
   ListVideo,
   Loader2,
   Lock,
+  Library,
   Maximize2,
   Mic,
   Minimize2,
@@ -175,6 +176,8 @@ import {
   type PlayerResizeEdge,
 } from './mediaViewerHelpers';
 import { VideoQueuePanel } from './VideoQueuePanel';
+import { useQueueTouchGestures } from '../../hooks/useQueueTouchGestures';
+import { findCueTrackIndex, parseCue, type CueTrack } from '../../utils/playlistFormats';
 import { MediaTrimPanel, VideoStoryboardStrip } from './MediaTrimPanel';
 import { OpusAudioReaderPanel } from './OpusAudioReaderPanel';
 import {
@@ -221,6 +224,9 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       allAudioEntries = [],
       allVideoEntries = [],
       onBrowseAudioDirectory,
+      cueSiblings = [],
+      onOpenMusicLibrary,
+      onOpenNowPlaying,
     },
     ref
   ) {
@@ -659,12 +665,46 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       likedPaths,
       playStats: audioStatsMap,
       toggleLikeTrack,
-    } = useAudioFavoritesAndStats(isAudio ? activeAudioEntry.path : null);
+    } = useAudioFavoritesAndStats();
     const {
       bookmarks: videoBookmarks,
       addBookmark: addVideoBookmark,
       removeBookmark: removeVideoBookmark,
     } = useVideoBookmarks(entry.path);
+
+    const queueGestures = useQueueTouchGestures({
+      onReorder: (from, to) => musicControls?.reorderQueue(from, to),
+      onRemove: (index) => {
+        const item = musicState?.queue[index];
+        if (item) musicControls?.removeTrackByPath(item.path);
+      },
+    });
+
+    // CUE sheet next to the active track ("Album.flac" + "Album.cue").
+    const [cueTracks, setCueTracks] = useState<CueTrack[]>([]);
+    useEffect(() => {
+      setCueTracks([]);
+      if (!isAudio || cueSiblings.length === 0) return;
+      const base = activeAudioEntry.name.replace(/\.[^.]+$/, '').toLowerCase();
+      const match = cueSiblings.find(
+        (c) => c.name.replace(/\.[^.]+$/, '').toLowerCase() === base
+      );
+      if (!match) return;
+      let cancelled = false;
+      void readEntryFile(match)
+        .then((f) => f.text())
+        .then((text) => {
+          if (!cancelled) setCueTracks(parseCue(text).tracks);
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }, [activeAudioEntry.name, cueSiblings, isAudio]);
+    const activeCueIdx = useMemo(
+      () => findCueTrackIndex(cueTracks, musicState?.currentTime ?? 0),
+      [cueTracks, musicState?.currentTime]
+    );
 
     // Load directory contents inside the right sidebar "Pastas" browser tab
     useEffect(() => {
@@ -5828,6 +5868,28 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                               <PictureInPicture2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[var(--ld-player-accent)]" />
                               <span>Miniplayer PiP</span>
                             </button>
+                            {onOpenNowPlaying && (
+                              <button
+                                type="button"
+                                onClick={onOpenNowPlaying}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-white/10 hover:bg-slate-100 dark:hover:bg-white/15 border border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-700 dark:text-white shadow-xs dark:shadow-none transition-colors whitespace-nowrap shrink-0"
+                                title="Capa grande, letra e controles em tela cheia"
+                              >
+                                <Maximize2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[var(--ld-player-accent)]" />
+                                <span>Tela cheia</span>
+                              </button>
+                            )}
+                            {onOpenMusicLibrary && (
+                              <button
+                                type="button"
+                                onClick={onOpenMusicLibrary}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-white/10 hover:bg-slate-100 dark:hover:bg-white/15 border border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-700 dark:text-white shadow-xs dark:shadow-none transition-colors whitespace-nowrap shrink-0"
+                                title="Artistas, álbuns, gêneros e playlists"
+                              >
+                                <Library className="w-3.5 h-3.5 text-emerald-600 dark:text-[var(--ld-player-accent)]" />
+                                <span>Biblioteca</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => toggleLikeTrack(activeTrackItem.path)}
@@ -6223,25 +6285,33 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                 const v = e.target.value;
                                 if (v === 'off') {
                                   musicControls.setSleepTimerMinutes(null);
+                                  musicControls.setSleepAtTrackEnd(false);
+                                } else if (v === 'track-end') {
+                                  musicControls.setSleepAtTrackEnd(true);
                                 } else if (v) {
                                   musicControls.setSleepTimerMinutes(Number(v));
                                 }
                               }}
-                              aria-label="Sleep timer"
+                              aria-label="Timer para dormir"
                               className="h-8 px-2.5 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-800 dark:text-white tabular-nums focus:outline-none focus:ring-1 focus:ring-[var(--ld-player-accent)]"
                             >
                               <option value="" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
-                                {musicState.sleepRemainingSec !== null
-                                  ? `Timer: ${formatPlayerTime(musicState.sleepRemainingSec)}`
-                                  : 'Timer: Desligado'}
+                                {musicState.sleepAtTrackEnd
+                                  ? 'Timer: fim da faixa'
+                                  : musicState.sleepRemainingSec !== null
+                                    ? `Timer: ${formatPlayerTime(musicState.sleepRemainingSec)}`
+                                    : 'Timer: desligado'}
                               </option>
-                              {musicState.sleepRemainingSec !== null && (
+                              {(musicState.sleepRemainingSec !== null || musicState.sleepAtTrackEnd) && (
                                 <option value="off" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
                                   Desativar timer
                                 </option>
                               )}
                               <option value="5" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
                                 Pausar em 5 min
+                              </option>
+                              <option value="track-end" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
+                                Pausar no fim da faixa
                               </option>
                               <option value="15" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
                                 Pausar em 15 min
@@ -6654,7 +6724,32 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             </div>
                           )}
 
-                        <div className="flex-1 overflow-y-auto px-2 pb-3 space-y-0.5">
+                        {cueTracks.length > 0 && (
+                          <details className="mx-3.5 mb-2 rounded-lg border border-slate-200 dark:border-slate-800" open>
+                            <summary className="cursor-pointer px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                              Faixas deste arquivo (CUE) · {cueTracks.length}
+                            </summary>
+                            <ol className="max-h-56 overflow-y-auto px-1 pb-1.5">
+                              {cueTracks.map((t, i) => (
+                                <li key={`${t.number}-${t.startSec}`}>
+                                  <button
+                                    type="button"
+                                    onClick={() => musicControls.seekTo(t.startSec)}
+                                    aria-current={i === activeCueIdx ? 'true' : undefined}
+                                    className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left text-xs hover:bg-slate-100 dark:hover:bg-white/10 ${
+                                      i === activeCueIdx ? 'bg-emerald-50 dark:bg-white/10 font-semibold text-emerald-800 dark:text-[var(--ld-player-accent)]' : 'text-slate-700 dark:text-slate-200'
+                                    }`}
+                                  >
+                                    <span className="w-5 text-right tabular-nums text-slate-500 dark:text-slate-400">{t.number}</span>
+                                    <span className="flex-1 truncate">{t.title}</span>
+                                    <span className="tabular-nums text-slate-500 dark:text-slate-400">{formatPlayerTime(t.startSec)}</span>
+                                  </button>
+                                </li>
+                              ))}
+                            </ol>
+                          </details>
+                        )}
+                        <div className="flex-1 overflow-y-auto overflow-x-hidden px-2 pb-3 space-y-0.5" data-queue-scroll>
                           {filteredQueue.length === 0 ? (
                             <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
                               Nenhuma faixa encontrada na fila.
@@ -6676,9 +6771,14 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                 queueDropTarget?.index === qIdx &&
                                 queueDropTarget.position === 'after';
 
+                              const touchOver =
+                                queueGestures.touchDrag &&
+                                queueGestures.touchDrag.over === qIdx &&
+                                queueGestures.touchDrag.from !== qIdx;
                               return (
                                 <div
                                   key={trackItem.path}
+                                  {...queueGestures.rowProps(qIdx)}
                                   draggable={canDrag}
                                   onDragStart={(e) => {
                                     if (!canDrag) return;
@@ -6751,15 +6851,18 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                     setDraggedQueueIdx(null);
                                     setQueueDropTarget(null);
                                   }}
-                                  onClick={() =>
+                                  onClick={() => {
+                                    if (queueGestures.shouldSuppressClick()) return;
                                     musicControls.playTrack(
                                       trackItem,
                                       musicState.queue,
                                       { autoPlay: true }
-                                    )
-                                  }
+                                    );
+                                  }}
                                   className={`group/row w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left cursor-pointer transition-colors ${
-                                    isDragging ? 'opacity-40 bg-slate-200 dark:bg-white/10' : ''
+                                    isDragging || queueGestures.touchDrag?.from === qIdx ? 'opacity-40 bg-slate-200 dark:bg-white/10' : ''
+                                  } ${
+                                    touchOver ? 'ring-2 ring-emerald-600 dark:ring-[var(--ld-player-accent)]' : ''
                                   } ${
                                     indicatorBefore
                                       ? 'border-t-2 border-t-[var(--ld-player-accent)]'
@@ -6776,7 +6879,8 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                 >
                                   {canDrag && (
                                     <span
-                                      className="text-slate-300 dark:text-white/20 group-hover/row:text-slate-500 dark:group-hover/row:text-white/60 cursor-grab active:cursor-grabbing shrink-0"
+                                      {...queueGestures.handleProps(qIdx)}
+                                      className="-m-1.5 p-1.5 text-slate-400 dark:text-white/40 group-hover/row:text-slate-500 dark:group-hover/row:text-white/60 cursor-grab active:cursor-grabbing shrink-0"
                                       title="Arraste para alterar a ordem"
                                     >
                                       <GripVertical className="w-3.5 h-3.5" />

@@ -11,6 +11,7 @@ import {
   Disc3,
   FolderInput,
   GripVertical,
+  Library,
   ListMusic,
   ListVideo,
   Maximize2,
@@ -34,6 +35,7 @@ import {
 } from 'lucide-react';
 import { readEntryFile } from '../services/fileSystem';
 import { readMp3Tags } from '../services/mp3Tags';
+import { readFlacTags } from '../services/audioLibraryTags';
 import {
   parseOpusMetadata,
   prepareOpusPlaybackBlob,
@@ -60,12 +62,24 @@ import type {
 } from '../types/files';
 import { isTranscodeRecommendedVideoExtension } from '../utils/fileHelpers';
 import {
+  analyzeTrackWaveform,
   loadStudioDspSettings,
+  recordAudioTrackPlay,
   saveStudioDspSettings,
   type MusicStudioDspSettings,
 } from './editors/MediaPlayerProTools';
+import { useQueueTouchGestures } from '../hooks/useQueueTouchGestures';
+import {
+  clearMusicSession,
+  loadMusicSession,
+  saveMusicSession,
+} from '../services/musicSession';
 
 export type MusicSurfaceMode = 'dock' | 'pip' | 'closed';
+
+const SLEEP_FADE_SEC = 15;
+/** A play counts after 30 s or half the track, like most music apps. */
+const PLAY_COUNT_MIN_SEC = 30;
 
 interface SpotifySliderProps {
   value: number;
@@ -76,6 +90,10 @@ interface SpotifySliderProps {
   ariaLabel: string;
   className?: string;
   alwaysGreen?: boolean;
+  /** Waveform peaks (0..1). When given, the track is drawn as bars. */
+  peaks?: number[] | null;
+  /** Accessible text for the current value, e.g. "1:02 de 3:45". */
+  valueText?: string;
 }
 
 export function SpotifySlider({
@@ -87,10 +105,45 @@ export function SpotifySlider({
   ariaLabel,
   className = 'w-full',
   alwaysGreen = false,
+  peaks,
+  valueText,
 }: SpotifySliderProps) {
   const safeMax = max > min ? max : min + 0.1;
   const clamped = Math.max(min, Math.min(safeMax, value));
   const pct = ((clamped - min) / (safeMax - min)) * 100;
+
+  if (peaks && peaks.length > 0) {
+    return (
+      <div className={`relative h-7 flex items-center cursor-pointer select-none ${className}`}>
+        <div className="w-full h-full flex items-center gap-[1px]" aria-hidden="true">
+          {peaks.map((p, i) => {
+            const played = ((i + 0.5) / peaks.length) * 100 <= pct;
+            return (
+              <span
+                key={i}
+                className={`flex-1 min-w-[1px] rounded-full ${
+                  played ? 'bg-emerald-600 dark:bg-[var(--ld-player-accent)]' : 'bg-slate-300 dark:bg-white/25'
+                }`}
+                style={{ height: `${Math.max(12, Math.round(p * 100))}%` }}
+              />
+            );
+          })}
+        </div>
+        <input
+          type="range"
+          min={min}
+          max={safeMax}
+          step={step}
+          value={clamped}
+          onChange={(e) => onChange(Number(e.target.value))}
+          aria-label={ariaLabel}
+          aria-valuetext={valueText}
+          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer m-0 peer"
+        />
+        <span className="pointer-events-none absolute -inset-0.5 rounded-md ring-2 ring-emerald-600 opacity-0 peer-focus-visible:opacity-100" />
+      </div>
+    );
+  }
 
   return (
     <div
@@ -118,6 +171,7 @@ export function SpotifySlider({
         value={clamped}
         onChange={(e) => onChange(Number(e.target.value))}
         aria-label={ariaLabel}
+        aria-valuetext={valueText}
         className="absolute inset-0 w-full h-full opacity-0 cursor-pointer m-0"
       />
     </div>
@@ -218,6 +272,10 @@ export interface PersistentMusicState {
   resumedFromSec: number | null;
   activeTrackMeta: Mp3Id3Metadata | null;
   dsp: MusicStudioDspSettings;
+  /** Pause when the current track ends (sleep timer "fim da faixa"). */
+  sleepAtTrackEnd: boolean;
+  /** ReplayGain applied to the current track, in dB (null when the file has none). */
+  replayGainDb: number | null;
 }
 
 export interface PersistentMusicControls {
@@ -259,6 +317,9 @@ export interface PersistentMusicControls {
   setEqLimiter: (enabled: boolean) => void;
   resetEq: () => void;
   setSleepTimerMinutes: (minutes: number | null) => void;
+  setSleepAtTrackEnd: (enabled: boolean) => void;
+  /** Creates a saved playlist from paths (used by .m3u import). */
+  createPlaylist: (name: string, trackPaths: string[]) => Promise<void>;
   saveCurrentQueueAsPlaylist: (name: string) => Promise<void>;
   addTrackToPlaylist: (playlistId: string, track: LocalEntry) => Promise<void>;
   loadPlaylist: (playlist: MusicPlaylist) => Promise<void>;
@@ -356,6 +417,19 @@ export function usePersistentMusicPlayer({
   const crossfadeGainRef = useRef<GainNode | null>(null);
   const limiterNodeRef = useRef<DynamicsCompressorNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
+  const replayGainNodeRef = useRef<GainNode | null>(null);
+  const flacCoverUrlRef = useRef<string | null>(null);
+  const swapFlacCoverUrl = (url: string) => {
+    if (flacCoverUrlRef.current) URL.revokeObjectURL(flacCoverUrlRef.current);
+    flacCoverUrlRef.current = url;
+    return url;
+  };
+  const playCountedPathRef = useRef<string | null>(null);
+  const preloadRef = useRef<{ path: string; url: string } | null>(null);
+  const preloadingPathRef = useRef<string | null>(null);
+  const sessionRestoredKeyRef = useRef<string | null>(null);
+  const lastSessionSaveRef = useRef(0);
+  const playerClosedRef = useRef(false);
   const freqBinsRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
 
   const [activeTrack, setActiveTrack] = useState<LocalEntry | null>(null);
@@ -385,6 +459,9 @@ export function usePersistentMusicPlayer({
     loadStudioDspSettings()
   );
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
+  const [sleepAtTrackEnd, setSleepAtTrackEndState] = useState(false);
+  const sleepAtTrackEndRef = useRef(false);
+  sleepAtTrackEndRef.current = sleepAtTrackEnd;
   const [playlists, setPlaylists] = useState<MusicPlaylist[]>([]);
   const [resumedFromSec, setResumedFromSec] = useState<number | null>(null);
   const [activeTrackMeta, setActiveTrackMeta] = useState<Mp3Id3Metadata | null>(null);
@@ -397,6 +474,8 @@ export function usePersistentMusicPlayer({
 
   const mediaResumeMapRef = useRef(mediaResumeMap);
   mediaResumeMapRef.current = mediaResumeMap;
+  const replayGainDb =
+    typeof activeTrackMeta?.replayGainDb === 'number' ? activeTrackMeta.replayGainDb : null;
   const eqRef = useRef(eq);
   eqRef.current = eq;
   const dspRef = useRef(dsp);
@@ -571,7 +650,12 @@ export function usePersistentMusicPlayer({
         analyser.fftSize = 128;
         analyser.smoothingTimeConstant = 0.8;
 
+        const replayGainNode = ctx.createGain();
+        replayGainNode.gain.value = 1;
+
         let node: AudioNode = source;
+        node.connect(replayGainNode);
+        node = replayGainNode;
         node.connect(preamp);
         node = preamp;
         for (const f of filters) {
@@ -592,6 +676,7 @@ export function usePersistentMusicPlayer({
 
         audioCtxRef.current = ctx;
         mediaSourceRef.current = source;
+        replayGainNodeRef.current = replayGainNode;
         preampNodeRef.current = preamp;
         eqFiltersRef.current = filters;
         bassBoostFilterRef.current = bassBoost;
@@ -638,6 +723,28 @@ export function usePersistentMusicPlayer({
     };
   }, [dsp.spatial8dEnabled, isPlaying]);
 
+  // ReplayGain: level each track using the gain stored in its tags.
+  useEffect(() => {
+    const node = replayGainNodeRef.current;
+    const ctx = audioCtxRef.current;
+    if (!node) return;
+    const db = dsp.replayGainEnabled && replayGainDb !== null ? Math.max(-15, Math.min(6, replayGainDb)) : 0;
+    const linear = Math.pow(10, db / 20);
+    if (ctx) node.gain.setTargetAtTime(linear, ctx.currentTime, 0.05);
+    else node.gain.value = linear;
+  }, [dsp.replayGainEnabled, replayGainDb, isPlaying]);
+
+  // Sleep timer fade-out: lower the volume over the last 15 seconds.
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (sleepRemainingSec !== null && sleepRemainingSec > 0 && sleepRemainingSec <= SLEEP_FADE_SEC) {
+      audio.volume = Math.max(0, volume * (sleepRemainingSec / SLEEP_FADE_SEC));
+    } else if (sleepRemainingSec === null) {
+      audio.volume = volume;
+    }
+  }, [sleepRemainingSec, volume]);
+
   // Sleep Timer 1s countdown
   useEffect(() => {
     if (sleepRemainingSec === null) return;
@@ -647,6 +754,7 @@ export function usePersistentMusicPlayer({
         shouldAutoPlayRef.current = false;
         audio.pause();
       }
+      if (audio) audio.volume = volume;
       setSleepRemainingSec(null);
       onNotify({
         type: 'info',
@@ -661,7 +769,7 @@ export function usePersistentMusicPlayer({
       );
     }, 1000);
     return () => window.clearTimeout(id);
-  }, [onNotify, sleepRemainingSec]);
+  }, [onNotify, sleepRemainingSec, volume]);
 
   // Load real local File blob URL when activeTrack changes
   useEffect(() => {
@@ -696,6 +804,18 @@ export function usePersistentMusicPlayer({
     setDuration(0);
     opusDurationFallbackRef.current = null;
     opusWavFallbackAttemptedRef.current = null;
+    playCountedPathRef.current = null;
+
+    // Next track was read ahead of time: switch without waiting for the disk.
+    const preloaded = preloadRef.current;
+    if (preloaded && preloaded.path === activeTrack.path) {
+      preloadRef.current = null;
+      if (activeUrlRef.current) URL.revokeObjectURL(activeUrlRef.current);
+      activeUrlRef.current = preloaded.url;
+      setAudioSrc(preloaded.url);
+      setLoading(false);
+      return;
+    }
 
     void readEntryFile(activeTrack)
       .then(async (file) => {
@@ -749,15 +869,32 @@ export function usePersistentMusicPlayer({
       return;
     }
     const ext = activeTrack.extension.toLowerCase();
-    if (ext !== 'mp3' && ext !== 'opus') {
+    if (ext !== 'mp3' && ext !== 'opus' && ext !== 'flac') {
       setActiveTrackMeta(null);
       return;
     }
     let cancelled = false;
     void readEntryFile(activeTrack)
-      .then(async (file) => {
+      .then(async (file): Promise<Mp3Id3Metadata | null> => {
         if (ext === 'mp3') {
           return await readMp3Tags(file);
+        }
+        if (ext === 'flac') {
+          const { tags, coverBlob } = await readFlacTags(file);
+          const coverBytes = coverBlob ? new Uint8Array(await coverBlob.arrayBuffer()) : null;
+          return {
+            title: tags.title ?? '',
+            artist: tags.artist ?? '',
+            album: tags.album ?? '',
+            year: tags.year ?? '',
+            track: tags.track ?? '',
+            lyrics: '',
+            coverDataUrl: coverBlob ? swapFlacCoverUrl(URL.createObjectURL(coverBlob)) : null,
+            coverMime: coverBlob?.type ?? null,
+            coverBytes,
+            genre: tags.genre,
+            replayGainDb: tags.replayGainDb ?? null,
+          };
         }
         const opusInfo = await parseOpusMetadata(file);
         if (!opusInfo) return null;
@@ -783,6 +920,13 @@ export function usePersistentMusicPlayer({
           coverDataUrl: opusInfo.coverDataUrl ?? null,
           coverMime: null,
           coverBytes: null,
+          genre: opusInfo.genre,
+          replayGainDb: (() => {
+            const rg = parseFloat(opusInfo.tags.REPLAYGAIN_TRACK_GAIN ?? '');
+            if (Number.isFinite(rg)) return rg;
+            const r128 = Number(opusInfo.tags.R128_TRACK_GAIN);
+            return Number.isFinite(r128) && opusInfo.tags.R128_TRACK_GAIN ? r128 / 256 + 5 : null;
+          })(),
         };
         return mapped;
       })
@@ -848,6 +992,7 @@ export function usePersistentMusicPlayer({
       }
     ) => {
       const autoPlay = opts?.autoPlay ?? true;
+      playerClosedRef.current = false;
       explicitSeekTimeRef.current =
         typeof opts?.seekTime === 'number' ? opts.seekTime : null;
       setResumedFromSec(null);
@@ -1080,10 +1225,12 @@ export function usePersistentMusicPlayer({
       void document.exitPictureInPicture().catch(() => {});
     }
     shouldAutoPlayRef.current = false;
+    playerClosedRef.current = true;
+    clearMusicSession(workspaceKey);
     setActiveTrack(null);
     setQueue([]);
     setSurfaceMode('closed');
-  }, []);
+  }, [workspaceKey]);
 
   const openInEditor = useCallback(() => {
     if (stateSnapshotRef.current.activeTrack) {
@@ -1491,14 +1638,51 @@ export function usePersistentMusicPlayer({
         setSleepRemainingSec(null);
         return;
       }
+      setSleepAtTrackEndState(false);
       setSleepRemainingSec(Math.round(minutes * 60));
       onNotify({
         type: 'info',
         title: `Temporizador definido (${minutes} min)`,
-        description: 'A música será pausada automaticamente ao zerar.',
+        description: 'O volume baixa aos poucos e a música pausa ao zerar.',
       });
     },
     [onNotify]
+  );
+
+  const setSleepAtTrackEnd = useCallback(
+    (enabled: boolean) => {
+      setSleepAtTrackEndState(enabled);
+      if (enabled) {
+        setSleepRemainingSec(null);
+        onNotify({
+          type: 'info',
+          title: 'Parar no fim da faixa',
+          description: 'A música será pausada quando a faixa atual terminar.',
+        });
+      }
+    },
+    [onNotify]
+  );
+
+  const createPlaylist = useCallback(
+    async (rawName: string, trackPaths: string[]) => {
+      const name = rawName.trim() || 'Playlist importada';
+      if (trackPaths.length === 0) return;
+      const now = Date.now();
+      const created: MusicPlaylist = {
+        id: `pl-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        trackPaths: [...new Set(trackPaths)],
+        createdAt: now,
+        updatedAt: now,
+      };
+      setPlaylists((prev) => {
+        const next = [created, ...prev].slice(0, 50);
+        void saveMusicPlaylists(workspaceKey, next);
+        return next;
+      });
+    },
+    [workspaceKey]
   );
 
   const saveCurrentQueueAsPlaylist = useCallback(
@@ -1644,8 +1828,12 @@ export function usePersistentMusicPlayer({
       resumedFromSec,
       activeTrackMeta,
       dsp,
+      sleepAtTrackEnd,
+      replayGainDb,
     }),
     [
+      sleepAtTrackEnd,
+      replayGainDb,
       activeTrack,
       activeTrackMeta,
       autoPlayNext,
@@ -1699,6 +1887,8 @@ export function usePersistentMusicPlayer({
       setEqLimiter,
       resetEq,
       setSleepTimerMinutes,
+      setSleepAtTrackEnd,
+      createPlaylist,
       saveCurrentQueueAsPlaylist,
       addTrackToPlaylist,
       loadPlaylist,
@@ -1734,6 +1924,8 @@ export function usePersistentMusicPlayer({
       setEqPreset,
       setPlaybackRate,
       setSleepTimerMinutes,
+      setSleepAtTrackEnd,
+      createPlaylist,
       setVolume,
       toggleAutoPlayNext,
       toggleLoopTrack,
@@ -1743,6 +1935,135 @@ export function usePersistentMusicPlayer({
       toggleSystemPip,
     ]
   );
+
+  // --- Session, play counts and read-ahead -------------------------------
+  const persistSession = useCallback(
+    (force = false) => {
+      const snap = stateSnapshotRef.current;
+      if (!snap.activeTrack || !workspaceKey || playerClosedRef.current) return;
+      const now = Date.now();
+      if (!force && now - lastSessionSaveRef.current < 5000) return;
+      lastSessionSaveRef.current = now;
+      saveMusicSession(workspaceKey, {
+        queuePaths: snap.queue.map((t) => t.path),
+        activePath: snap.activeTrack.path,
+        positionSec: audioRef.current?.currentTime ?? snap.currentTime,
+        savedAt: now,
+      });
+    },
+    [workspaceKey]
+  );
+
+  const preloadNextTrack = useCallback(() => {
+    const snap = stateSnapshotRef.current;
+    if (!snap.activeTrack || snap.shuffle || snap.loopTrack || !snap.autoPlayNext) return;
+    if (snap.queue.length < 2) return;
+    const idx = getNextQueueIndex(snap.queue, snap.activeTrack.path, 1, false);
+    const next = snap.queue[idx];
+    if (!next || next.path === snap.activeTrack.path) return;
+    if (preloadRef.current?.path === next.path || preloadingPathRef.current === next.path) return;
+    preloadingPathRef.current = next.path;
+    void readEntryFile(next)
+      .then(async (file) => {
+        const ext = next.extension.toLowerCase();
+        const blob =
+          ext === 'opus' || ext === 'oga' || ext === 'weba'
+            ? (await prepareOpusPlaybackBlob(file)).blob
+            : file;
+        if (preloadingPathRef.current !== next.path) return;
+        if (preloadRef.current) URL.revokeObjectURL(preloadRef.current.url);
+        preloadRef.current = { path: next.path, url: URL.createObjectURL(blob) };
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (preloadingPathRef.current === next.path) preloadingPathRef.current = null;
+      });
+  }, []);
+
+  const onPlaybackProgress = (cur: number, dur: number) => {
+    const track = stateSnapshotRef.current.activeTrack;
+    if (!track) return;
+    if (
+      playCountedPathRef.current !== track.path &&
+      (cur >= PLAY_COUNT_MIN_SEC || (Number.isFinite(dur) && dur > 0 && cur >= dur / 2))
+    ) {
+      playCountedPathRef.current = track.path;
+      recordAudioTrackPlay(track.path);
+    }
+    if (Number.isFinite(dur) && dur > 0 && dur - cur < 25) preloadNextTrack();
+    persistSession();
+  };
+
+  // Drop a read-ahead that no longer matches the queue.
+  useEffect(() => {
+    const pre = preloadRef.current;
+    if (pre && !queue.some((t) => t.path === pre.path)) {
+      URL.revokeObjectURL(pre.url);
+      preloadRef.current = null;
+    }
+  }, [queue]);
+
+  useEffect(
+    () => () => {
+      if (preloadRef.current) URL.revokeObjectURL(preloadRef.current.url);
+      preloadRef.current = null;
+    },
+    []
+  );
+
+  // Save the session whenever the track or queue changes.
+  useEffect(() => {
+    if (activeTrack) persistSession(true);
+  }, [activeTrack, queue, persistSession]);
+
+  // Pick up where the music stopped the last time this folder was open.
+  useEffect(() => {
+    if (!workspaceKey || !resolveTrackByPath) return;
+    if (sessionRestoredKeyRef.current === workspaceKey) return;
+    const saved = loadMusicSession(workspaceKey);
+    if (!saved) {
+      sessionRestoredKeyRef.current = workspaceKey;
+      return;
+    }
+    let cancelled = false;
+    const timers: number[] = [];
+    const attempt = async (left: number) => {
+      if (cancelled || stateSnapshotRef.current.activeTrack) {
+        sessionRestoredKeyRef.current = workspaceKey;
+        return;
+      }
+      const active = await resolveTrackByPath(saved.activePath);
+      if (cancelled) return;
+      if (!active) {
+        if (left > 0) timers.push(window.setTimeout(() => void attempt(left - 1), 2500));
+        else sessionRestoredKeyRef.current = workspaceKey;
+        return;
+      }
+      sessionRestoredKeyRef.current = workspaceKey;
+      const resolved: LocalEntry[] = [];
+      for (const p of saved.queuePaths) {
+        if (p === active.path) {
+          resolved.push(active);
+          continue;
+        }
+        const found = await resolveTrackByPath(p);
+        if (found) resolved.push(found);
+        if (cancelled) return;
+      }
+      if (cancelled || stateSnapshotRef.current.activeTrack) return;
+      playTrack(active, resolved, {
+        autoPlay: false,
+        surfaceMode: 'dock',
+        seekTime: saved.positionSec,
+      });
+      if (saved.positionSec > 5) setResumedFromSec(saved.positionSec);
+    };
+    timers.push(window.setTimeout(() => void attempt(4), 800));
+    return () => {
+      cancelled = true;
+      timers.forEach((t) => window.clearTimeout(t));
+    };
+  }, [playTrack, resolveTrackByPath, workspaceKey]);
 
   const audioElement = (
     <audio
@@ -1793,6 +2114,7 @@ export function usePersistentMusicPlayer({
       onTimeUpdate={(e) => {
         const cur = e.currentTarget.currentTime;
         setCurrentTime(cur);
+        onPlaybackProgress(cur, e.currentTarget.duration);
         // Smooth Crossfade gain envelope at track boundaries
         const cfSec = dspRef.current.crossfadeSec;
         const snap = stateSnapshotRef.current;
@@ -1812,7 +2134,8 @@ export function usePersistentMusicPlayer({
               rem <= 0.35 &&
               snap.queue.length > 1 &&
               snap.activeTrack &&
-              crossfadeAdvancedTrackRef.current !== snap.activeTrack.path
+              crossfadeAdvancedTrackRef.current !== snap.activeTrack.path &&
+              !sleepAtTrackEndRef.current
             ) {
               crossfadeAdvancedTrackRef.current = snap.activeTrack.path;
               stepQueue(1, true);
@@ -1826,10 +2149,26 @@ export function usePersistentMusicPlayer({
         ensureAudioGraph();
         setIsPlaying(true);
       }}
-      onPause={() => setIsPlaying(false)}
+      onPause={() => {
+        setIsPlaying(false);
+        persistSession(true);
+      }}
       onEnded={() => {
         setIsPlaying(false);
         const snap = stateSnapshotRef.current;
+        if (snap.activeTrack && playCountedPathRef.current !== snap.activeTrack.path) {
+          playCountedPathRef.current = snap.activeTrack.path;
+          recordAudioTrackPlay(snap.activeTrack.path);
+        }
+        if (sleepAtTrackEndRef.current) {
+          setSleepAtTrackEndState(false);
+          onNotify({
+            type: 'info',
+            title: 'Faixa terminou',
+            description: 'A reprodução foi pausada como você pediu.',
+          });
+          return;
+        }
         if (!snap.loopTrack && snap.autoPlayNext && snap.queue.length > 1) {
           stepQueue(1, true);
         }
@@ -1877,6 +2216,8 @@ interface MusicDockProps {
   canMutate?: boolean;
   onMoveTrack?: (entry: LocalEntry) => void;
   onDeleteTrack?: (entry: LocalEntry) => void;
+  onOpenLibrary?: () => void;
+  onOpenNowPlaying?: () => void;
 }
 
 export function MusicDock({
@@ -1885,7 +2226,34 @@ export function MusicDock({
   canMutate = false,
   onMoveTrack,
   onDeleteTrack,
+  onOpenLibrary,
+  onOpenNowPlaying,
 }: MusicDockProps) {
+  const queueGestures = useQueueTouchGestures({
+    onReorder: musicControls.reorderQueue,
+    onRemove: (index) => {
+      const item = musicState.queue[index];
+      if (item) musicControls.removeTrackByPath(item.path);
+    },
+  });
+  const [dockPeaks, setDockPeaks] = useState<number[] | null>(null);
+  const dockTrack = musicState.surfaceMode === 'dock' ? musicState.activeTrack : null;
+  useEffect(() => {
+    setDockPeaks(null);
+    if (!dockTrack) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void analyzeTrackWaveform(dockTrack, 120)
+        .then((res) => {
+          if (!cancelled && res) setDockPeaks(res.peaks);
+        })
+        .catch(() => {});
+    }, 600);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [dockTrack]);
   const [queueOpen, setQueueOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'queue' | 'playlists'>('queue');
   const [newPlaylistName, setNewPlaylistName] = useState('');
@@ -1990,10 +2358,10 @@ export function MusicDock({
             </button>
           </div>
           {drawerTab === 'queue' ? (
-            <div className="max-h-72 overflow-y-auto py-1.5">
+            <div className="max-h-72 overflow-y-auto overflow-x-hidden py-1.5" data-queue-scroll>
               {musicState.queue.length > 1 && (
-                <p className="px-4 pb-1 text-[10px] text-slate-400 dark:text-slate-500">
-                  Arraste as faixas para reordenar
+                <p className="px-4 pb-1 text-[11px] text-slate-500 dark:text-slate-400">
+                  Arraste pela alça para reordenar · no celular, deslize para a esquerda para tirar da fila
                 </p>
               )}
             {musicState.queue.map((qItem, qIdx) => {
@@ -2004,9 +2372,15 @@ export function MusicDock({
               const indicatorAfter =
                 dropTarget?.index === qIdx && dropTarget.position === 'after';
 
+              const touchOver =
+                queueGestures.touchDrag &&
+                queueGestures.touchDrag.over === qIdx &&
+                queueGestures.touchDrag.from !== qIdx;
+              const gesture = queueGestures.rowProps(qIdx);
               return (
                 <div
                   key={qItem.path}
+                  {...gesture}
                   draggable={musicState.queue.length > 1}
                   onDragStart={(e) => {
                     setDragIdx(qIdx);
@@ -2048,13 +2422,16 @@ export function MusicDock({
                     setDragIdx(null);
                     setDropTarget(null);
                   }}
-                  onClick={() =>
+                  onClick={() => {
+                    if (queueGestures.shouldSuppressClick()) return;
                     musicControls.playTrack(qItem, musicState.queue, {
                       autoPlay: true,
-                    })
-                  }
+                    });
+                  }}
                   className={`group/qrow mx-1.5 flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left cursor-pointer transition-colors ${
-                    isDragging ? 'opacity-40 bg-slate-200 dark:bg-white/10' : ''
+                    isDragging || queueGestures.touchDrag?.from === qIdx ? 'opacity-40 bg-slate-200 dark:bg-white/10' : ''
+                  } ${
+                    touchOver ? 'ring-2 ring-emerald-600 dark:ring-[var(--ld-player-accent)]' : ''
                   } ${
                     indicatorBefore ? 'border-t-2 border-t-[var(--ld-player-accent)]' : ''
                   } ${
@@ -2067,7 +2444,8 @@ export function MusicDock({
                 >
                   {musicState.queue.length > 1 && (
                     <span
-                      className="text-slate-300 dark:text-white/30 group-hover/qrow:text-slate-600 dark:group-hover/qrow:text-white/70 cursor-grab active:cursor-grabbing shrink-0"
+                      {...queueGestures.handleProps(qIdx)}
+                      className="-m-1.5 p-1.5 text-slate-400 dark:text-white/40 group-hover/qrow:text-slate-600 dark:group-hover/qrow:text-white/70 cursor-grab active:cursor-grabbing shrink-0"
                       title="Arrastar para reordenar"
                     >
                       <GripVertical className="w-3.5 h-3.5" />
@@ -2190,10 +2568,10 @@ export function MusicDock({
         <div className="flex items-center gap-3 min-w-0 w-full sm:w-[28%] sm:min-w-[200px] sm:max-w-[340px]">
           <button
             type="button"
-            onClick={musicControls.openInEditor}
+            onClick={onOpenNowPlaying ?? musicControls.openInEditor}
             className="relative w-12 h-12 rounded-md overflow-hidden shrink-0 group/art focus:outline-none focus:ring-2 focus:ring-[var(--ld-player-accent)]"
-            title="Abrir player completo"
-            aria-label="Abrir player completo"
+            title={onOpenNowPlaying ? 'Tocando agora (tela cheia)' : 'Abrir player completo'}
+            aria-label={onOpenNowPlaying ? 'Tocando agora (tela cheia)' : 'Abrir player completo'}
           >
             {coverUrl ? (
               <img
@@ -2320,6 +2698,8 @@ export function MusicDock({
               step={0.25}
               onChange={(val) => musicControls.seekTo(val)}
               ariaLabel="Progresso da música"
+              valueText={`${formatPlayerTime(musicState.currentTime)} de ${formatPlayerTime(musicState.duration)}`}
+              peaks={dockPeaks}
               className="flex-1"
             />
             <span className="w-10 shrink-0">
@@ -2382,6 +2762,18 @@ export function MusicDock({
               <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[var(--ld-player-accent)]" />
             )}
           </button>
+
+          {onOpenLibrary && (
+            <button
+              type="button"
+              onClick={onOpenLibrary}
+              className="p-1.5 rounded-full transition-colors shrink-0 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+              title="Biblioteca de músicas"
+              aria-label="Biblioteca de músicas"
+            >
+              <Library className="w-4 h-4" />
+            </button>
+          )}
 
           {musicState.queue.length > 0 && (
             <button

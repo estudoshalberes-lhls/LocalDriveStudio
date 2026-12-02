@@ -70,6 +70,10 @@ export interface MediaViewerProps extends BaseEditorProps {
   allAudioEntries?: LocalEntry[];
   allVideoEntries?: LocalEntry[];
   onBrowseAudioDirectory?: (dirPath: string) => Promise<LocalEntry[]>;
+  /** .cue files in the same folder (album rips with one audio file). */
+  cueSiblings?: LocalEntry[];
+  onOpenMusicLibrary?: () => void;
+  onOpenNowPlaying?: () => void;
 }
 
 

@@ -161,6 +161,35 @@ function parseUsltPayload(payload: Uint8Array): string {
   return decodeId3TextPayload(synthetic);
 }
 
+/** Parses "-6.20 dB" / "+1.5 dB" into a number of decibels. */
+export function parseReplayGainDb(raw: string | undefined | null): number | null {
+  if (!raw) return null;
+  const m = /([-+]?\d+(?:[.,]\d+)?)/.exec(raw);
+  if (!m) return null;
+  const n = Number(m[1].replace(',', '.'));
+  return Number.isFinite(n) && Math.abs(n) <= 30 ? n : null;
+}
+
+/** TXXX: user-defined text (description \0 value). Only ReplayGain is used. */
+function applyTxxx(result: Mp3Id3Metadata, payload: Uint8Array): void {
+  if (payload.length < 3) return;
+  const encoding = payload[0];
+  const isUtf16 = encoding === 1 || encoding === 2;
+  const descEnd = findNullTerminator(payload, 1, isUtf16);
+  const descPayload = new Uint8Array(1 + descEnd - 1);
+  descPayload[0] = encoding;
+  descPayload.set(payload.subarray(1, descEnd), 1);
+  const description = decodeId3TextPayload(descPayload).toUpperCase();
+  if (description !== 'REPLAYGAIN_TRACK_GAIN') return;
+  const valueStart = descEnd + (isUtf16 ? 2 : 1);
+  if (valueStart >= payload.length) return;
+  const valuePayload = new Uint8Array(1 + payload.length - valueStart);
+  valuePayload[0] = encoding;
+  valuePayload.set(payload.subarray(valueStart), 1);
+  const gain = parseReplayGainDb(decodeId3TextPayload(valuePayload));
+  if (gain !== null) result.replayGainDb = gain;
+}
+
 /** Reads ID3v2.3 / ID3v2.4 metadata and cover art from an MP3 File or ArrayBuffer */
 export async function readMp3Tags(source: File | ArrayBuffer): Promise<Mp3Id3Metadata> {
   const result: Mp3Id3Metadata = { ...EMPTY_ID3 };
@@ -234,6 +263,8 @@ export async function readMp3Tags(source: File | ArrayBuffer): Promise<Mp3Id3Met
       else if (id === 'TAL' && !result.album) result.album = decodeId3TextPayload(payload);
       else if (id === 'TYE' && !result.year) result.year = decodeId3TextPayload(payload);
       else if (id === 'TRK' && !result.track) result.track = decodeId3TextPayload(payload);
+      else if (id === 'TCO' && !result.genre) result.genre = decodeId3TextPayload(payload);
+      else if (id === 'TXX') applyTxxx(result, payload);
       cursor += frameSize;
     }
     return result;
@@ -261,6 +292,8 @@ export async function readMp3Tags(source: File | ArrayBuffer): Promise<Mp3Id3Met
     else if (frameId === 'TYER' || frameId === 'TDRC') {
       if (!result.year) result.year = decodeId3TextPayload(payload).slice(0, 10);
     } else if (frameId === 'TRCK') result.track = decodeId3TextPayload(payload);
+    else if (frameId === 'TCON' && !result.genre) result.genre = decodeId3TextPayload(payload);
+    else if (frameId === 'TXXX') applyTxxx(result, payload);
     else if (frameId === 'USLT' && !result.lyrics) {
       result.lyrics = parseUsltPayload(payload);
     } else if (frameId === 'APIC' && !result.coverDataUrl) {
