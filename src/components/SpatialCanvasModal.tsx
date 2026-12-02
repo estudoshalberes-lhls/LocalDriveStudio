@@ -423,7 +423,7 @@ export function SpatialCanvasModal({
       {/* Top Toolbar */}
       <header className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-indigo-600/10 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+          <div className="w-8 h-8 rounded-lg bg-blue-600/10 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
             <LayoutGrid className="w-4 h-4" />
           </div>
           <div className="min-w-0">
@@ -612,7 +612,7 @@ export function SpatialCanvasModal({
                         <div className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
                           {item.name}
                         </div>
-                        <div className="text-[10px] text-slate-400 truncate tabular-nums">
+                        <div className="text-[11px] text-slate-400 truncate tabular-nums">
                           {item.kind === 'directory'
                             ? 'Pasta'
                             : formatBytes(item.size)}
@@ -672,7 +672,7 @@ export function SpatialCanvasModal({
           {board.cards.length === 0 && board.notes.length === 0 && (
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-8 text-center">
               <div className="max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 p-6 shadow-sm backdrop-blur-xs">
-                <LayoutGrid className="w-8 h-8 text-indigo-600 dark:text-indigo-400 mx-auto mb-3" />
+                <LayoutGrid className="w-8 h-8 text-blue-600 dark:text-blue-400 mx-auto mb-3" />
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Monte sua mesa infinita visual
                 </h3>
@@ -927,7 +927,7 @@ export function SpatialCanvasModal({
                           <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                             {card.entryName}
                           </div>
-                          <div className="text-[10px] text-slate-400 truncate tabular-nums">
+                          <div className="text-[11px] text-slate-400 truncate tabular-nums">
                             {card.parentPath || rootName}
                             {liveEntry && liveEntry.kind === 'file'
                               ? ` · ${formatBytes(liveEntry.size)}`
@@ -985,7 +985,7 @@ export function SpatialCanvasModal({
                             <span>Abrir</span>
                           </button>
                         ) : (
-                          <span className="text-[10px] text-amber-600 dark:text-amber-400">
+                          <span className="text-[11px] text-amber-600 dark:text-amber-400">
                             Não encontrado no HD
                           </span>
                         )}

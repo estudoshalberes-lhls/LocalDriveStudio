@@ -30,7 +30,7 @@ interface FileTypeIconProps {
  */
 const TYPE_COLOR = {
   folder:
-    'text-[#165a67] dark:text-[#7cc3cd] fill-[#d5ebee] dark:fill-[#15464f]',
+    'text-[#5b6472] dark:text-[#a8aebb] fill-[#e4e7ec] dark:fill-[#262a33]',
   document: 'text-[#2a5bd7] dark:text-[#86a8f2]',
   epub: 'text-[#8a4fc7] dark:text-[#c3a2ee]',
   spreadsheet: 'text-[#1f8a4f] dark:text-[#6fd09a]',

@@ -775,7 +775,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
               {mastery.label}
             </button>
             {note.reviewDate && (
-              <span className="inline-flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+              <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                 <Calendar className="w-2.5 h-2.5" />
                 {note.reviewDate}
               </span>
@@ -1078,7 +1078,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
             )}
           </div>
 
-          <span className="text-[10px] text-slate-400 dark:text-slate-500 tabular-nums truncate">
+          <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums truncate">
             {isSaving
               ? 'Salvando...'
               : note.checklist.length > 0
@@ -1105,10 +1105,10 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
               <StickyNote className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-xs font-display font-bold text-slate-900 dark:text-slate-100 truncate">
+              <h2 className="text-xs font-display font-semibold text-slate-900 dark:text-slate-100 truncate">
                 Notas Keep
               </h2>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate flex items-center gap-1">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate flex items-center gap-1">
                 <HardDrive className="w-2.5 h-2.5 shrink-0 text-blue-500" />
                 {canWriteDisk
                   ? `${rootName}/${STUDY_NOTES_DIR_NAME}/`
@@ -1190,7 +1190,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
               </button>
             </div>
             <span
-              className="text-[10px] text-slate-400 dark:text-slate-500 truncate max-w-[140px]"
+              className="text-[11px] text-slate-400 dark:text-slate-500 truncate max-w-[140px]"
               title={activePdfEntry.name}
             >
               {activePdfEntry.name}
@@ -1224,7 +1224,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
             </button>
 
             <div className="flex items-center gap-1">
-              <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 mr-1">
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mr-1">
                 {savingNoteIds.has(editingNote.id) ? 'Salvando...' : 'Salvo'}
               </span>
 
@@ -1270,7 +1270,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
                 patchEditingNote((prev) => ({ ...prev, title: e.target.value }))
               }
               placeholder="Título da nota"
-              className="w-full bg-transparent font-display text-base font-bold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+              className="w-full bg-transparent font-display text-base font-semibold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
             />
 
             {/* Subject / Mastery / Review Date */}
@@ -1496,7 +1496,7 @@ export const KeepNotesSidePanel = memo(function KeepNotesSidePanel({
               </div>
             )}
 
-            <div className="text-[10px] font-mono text-slate-400 dark:text-slate-500 flex items-center justify-between">
+            <div className="text-[11px] font-mono text-slate-400 dark:text-slate-500 flex items-center justify-between">
               <span className="truncate">{editingNote.fileName}</span>
               <span className="tabular-nums shrink-0">
                 {formatDate(editingNote.updatedAt)}

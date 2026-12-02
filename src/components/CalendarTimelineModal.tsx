@@ -428,7 +428,7 @@ export function CalendarTimelineModal({
                       </div>
                     </div>
                   ) : (
-                    <span className="text-[10px] text-slate-300 dark:text-slate-700">
+                    <span className="text-[11px] text-slate-300 dark:text-slate-700">
                       —
                     </span>
                   )}

@@ -1,0 +1,81 @@
+/**
+ * Prepares desktop-app/, the folder electron-builder packages:
+ *   main.cjs     Electron entry (from desktop/)
+ *   server.mjs   server.ts bundled into one file (production mode)
+ *   dist/        the built web app (run `vite build` first)
+ *   node_modules only the native image library (sharp) for the target OS
+ *
+ * Usage: node scripts/desktop-stage.mjs [--platform=win32|linux|darwin] [--arch=x64|arm64]
+ */
+import { build } from 'esbuild';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const out = path.join(root, 'desktop-app');
+const arg = (name, fallback) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1] ?? fallback;
+const platform = arg('platform', process.platform);
+const arch = arg('arch', process.arch);
+
+const rootPkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) {
+  console.error('dist/ não encontrado: rode "npm run build" antes.');
+  process.exit(1);
+}
+
+fs.rmSync(out, { recursive: true, force: true });
+fs.mkdirSync(out, { recursive: true });
+
+// 1. Server in one ESM file. Native/optional modules stay outside the bundle.
+await build({
+  entryPoints: [path.join(root, 'server.ts')],
+  outfile: path.join(out, 'server.mjs'),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  external: ['sharp', 'vite', 'fsevents', 'lightningcss', '@tailwindcss/*', 'rolldown'],
+  banner: {
+    js: "import { createRequire as __ldCreateRequire } from 'node:module'; const require = __ldCreateRequire(import.meta.url);",
+  },
+  legalComments: 'none',
+  logLevel: 'warning',
+});
+
+// 2. Web app and Electron entry.
+fs.cpSync(path.join(root, 'dist'), path.join(out, 'dist'), { recursive: true });
+fs.copyFileSync(path.join(root, 'desktop', 'main.cjs'), path.join(out, 'main.cjs'));
+fs.copyFileSync(path.join(root, 'desktop', 'icon.png'), path.join(out, 'icon.png'));
+
+// 3. Minimal package.json for the packaged app.
+const version = rootPkg.desktopVersion ?? (rootPkg.version === '0.0.0' ? '1.0.0' : rootPkg.version);
+const sharpVersion = rootPkg.dependencies.sharp;
+fs.writeFileSync(
+  path.join(out, 'package.json'),
+  JSON.stringify(
+    {
+      name: 'localdrive-studio',
+      productName: 'LocalDrive Studio',
+      version,
+      description: 'Gerenciador e editor de arquivos local, sem nuvem.',
+      author: 'LocalDrive Studio',
+      main: 'main.cjs',
+      type: 'commonjs',
+      dependencies: { sharp: sharpVersion },
+    },
+    null,
+    2
+  )
+);
+
+// 4. sharp with the prebuilt binary for the target system.
+console.log(`Instalando sharp para ${platform}-${arch}...`);
+execFileSync(
+  process.platform === 'win32' ? 'npm.cmd' : 'npm',
+  ['install', '--omit=dev', '--no-package-lock', '--no-audit', '--no-fund', `--os=${platform}`, `--cpu=${arch}`],
+  { cwd: out, stdio: 'inherit', shell: process.platform === 'win32' }
+);
+
+console.log(`desktop-app/ pronto (versão ${version}, ${platform}-${arch}).`);

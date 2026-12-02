@@ -1660,9 +1660,9 @@ export function StorageAnalyzerModal({
                           {showText && (
                             <>
                               <span className="text-[11px] font-semibold leading-tight truncate w-full">
-                                {node.kind === 'folder' ? `📁 ${node.name}` : node.name}
+                                {node.kind === 'folder' ? `${node.name}` : node.name}
                               </span>
-                              <span className="text-[10px] opacity-90 tabular-nums truncate w-full">
+                              <span className="text-[11px] opacity-90 tabular-nums truncate w-full">
                                 {formatBytes(node.bytes)} · {node.pct.toFixed(1)}%
                               </span>
                             </>

@@ -1418,7 +1418,7 @@ const PdfPageSurface = memo(function PdfPageSurface({
                 )}px`,
                 transform: 'rotate(-45deg)',
               }}
-              className="font-bold tracking-wider whitespace-nowrap select-none"
+              className="font-semibold tracking-wider whitespace-nowrap select-none"
             >
               {watermark.text}
             </span>
@@ -4264,7 +4264,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   onClick={() => setShowSignModal(true)}
                   className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors ${
                     showSignModal
-                      ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
+                      ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                   title="Assinar ou aplicar carimbo rápido na página atual"
@@ -5188,7 +5188,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                             >
                               <span className="truncate">{item.title}</span>
                               {item.pageIndex !== null && (
-                                <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
+                                <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
                                   {item.pageIndex + 1}
                                 </span>
                               )}
@@ -5229,7 +5229,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                     aria-label="Expandir miniaturas de páginas"
                   >
                     <Layers className="w-3.5 h-3.5" />
-                    <span className="text-[9px] font-semibold leading-none tabular-nums">
+                    <span className="text-[11px] font-semibold leading-none tabular-nums">
                       {pages.length}
                     </span>
                   </button>
@@ -5919,7 +5919,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                         type="button"
                         onClick={() => applyQuickStamp(st.label, st.color)}
                         style={{ borderColor: st.color, color: st.color }}
-                        className="px-2.5 py-1 text-xs font-bold tracking-wide rounded-lg border-2 hover:opacity-80 transition-opacity"
+                        className="px-2.5 py-1 text-xs font-semibold tracking-wide rounded-lg border-2 hover:opacity-80 transition-opacity"
                       >
                         {st.label}
                       </button>

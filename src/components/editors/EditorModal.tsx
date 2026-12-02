@@ -1045,23 +1045,23 @@ export function EditorModal({
         );
       case 'epub':
         return (
-          <BookOpen className="w-5 h-5 text-teal-600 dark:text-teal-400 shrink-0" />
+          <BookOpen className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0" />
         );
       case 'font':
         return (
-          <Type className="w-5 h-5 text-violet-600 dark:text-violet-400 shrink-0" />
+          <Type className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0" />
         );
       case 'rich-read':
         return (
-          <FileText className="w-5 h-5 text-sky-600 dark:text-sky-400 shrink-0" />
+          <FileText className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0" />
         );
       case 'sqlite':
         return (
-          <Database className="w-5 h-5 text-cyan-600 dark:text-cyan-400 shrink-0" />
+          <Database className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0" />
         );
       default:
         return (
-          <FileCode2 className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+          <FileCode2 className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0" />
         );
     }
   };
@@ -1096,7 +1096,7 @@ export function EditorModal({
             >
               <FolderOpen className="w-3.5 h-3.5 shrink-0" />
               <span>Explorar pastas</span>
-              <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px] tabular-nums">
+              <span className="px-1.5 py-0.2 rounded-full bg-white/20 text-[11px] tabular-nums">
                 {openTabs.length}
               </span>
             </button>
@@ -1122,7 +1122,7 @@ export function EditorModal({
                     isActive
                       ? 'bg-white dark:bg-slate-900 border-blue-500/60 dark:border-blue-500/60 text-blue-600 dark:text-blue-400 shadow-xs ring-1 ring-blue-500/20'
                       : isRightPaneTab
-                        ? 'bg-white dark:bg-slate-900 border-emerald-500/60 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-400 shadow-xs'
+                        ? 'bg-white dark:bg-slate-900 border-slate-400/70 dark:border-slate-500/70 text-slate-800 dark:text-slate-200 shadow-xs'
                         : 'bg-slate-200/70 dark:bg-slate-900/50 border-slate-300/70 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
                   }`}
                 >
@@ -1140,7 +1140,7 @@ export function EditorModal({
                     <span className="truncate">{displayTabName}</span>
                     {isRightPaneTab && !isActive && (
                       <Columns2
-                        className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0"
+                        className="w-3 h-3 text-slate-500 dark:text-slate-400 shrink-0"
                         aria-label="Aberto no painel direito"
                       />
                     )}
@@ -1436,7 +1436,7 @@ export function EditorModal({
                       className="w-full text-left px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between"
                     >
                       <span>{conv.label}</span>
-                      <span className="font-mono text-[10px] uppercase text-slate-400">
+                      <span className="font-mono text-[11px] uppercase text-slate-400">
                         .{conv.ext}
                       </span>
                     </button>
@@ -1827,11 +1827,11 @@ export function EditorModal({
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 {activePane === 'left' && (
-                  <span className="hidden xl:inline text-[10px] font-medium text-blue-600/80 dark:text-blue-400/80 whitespace-nowrap">
+                  <span className="hidden xl:inline text-[11px] font-medium text-blue-600/80 dark:text-blue-400/80 whitespace-nowrap">
                     Painel ativo
                   </span>
                 )}
-                <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 uppercase tracking-wider">
                   Esquerda
                 </span>
               </div>
@@ -2519,10 +2519,10 @@ export function EditorModal({
                             className="grid grid-cols-2 divide-x divide-slate-200 dark:divide-slate-800"
                           >
                             <div className={`flex items-start gap-2 px-3 py-1 whitespace-pre-wrap break-words ${leftBg}`}>
-                              <span className="w-8 shrink-0 text-right text-[10px] text-slate-400 dark:text-slate-500 select-none tabular-nums">
+                              <span className="w-8 shrink-0 text-right text-[11px] text-slate-400 dark:text-slate-500 select-none tabular-nums">
                                 {row.leftLineNo ?? ''}
                               </span>
-                              <span className="w-3 shrink-0 select-none font-bold opacity-70">
+                              <span className="w-3 shrink-0 select-none font-semibold opacity-70">
                                 {row.kind === 'removed'
                                   ? '−'
                                   : row.kind === 'changed'
@@ -2532,10 +2532,10 @@ export function EditorModal({
                               <span className="flex-1 min-w-0">{row.leftText || ' '}</span>
                             </div>
                             <div className={`flex items-start gap-2 px-3 py-1 whitespace-pre-wrap break-words ${rightBg}`}>
-                              <span className="w-8 shrink-0 text-right text-[10px] text-slate-400 dark:text-slate-500 select-none tabular-nums">
+                              <span className="w-8 shrink-0 text-right text-[11px] text-slate-400 dark:text-slate-500 select-none tabular-nums">
                                 {row.rightLineNo ?? ''}
                               </span>
-                              <span className="w-3 shrink-0 select-none font-bold opacity-70">
+                              <span className="w-3 shrink-0 select-none font-semibold opacity-70">
                                 {row.kind === 'added'
                                   ? '+'
                                   : row.kind === 'changed'

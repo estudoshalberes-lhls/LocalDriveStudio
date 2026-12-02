@@ -211,11 +211,11 @@ export function OpusAudioReaderPanel({
   }, [opusInfo?.inputSampleRate, waveform?.sampleRate]);
 
   return (
-    <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-3.5 space-y-3">
+    <div className="rounded-xl border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/20 p-3.5 space-y-3">
       {/* Header row with Opus badge + quick voice/podcast controls */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[11px] font-semibold shrink-0">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-600 text-white text-[11px] font-semibold shrink-0">
             <AudioLines className="w-3 h-3" />
             OPUS
           </span>
@@ -257,7 +257,7 @@ export function OpusAudioReaderPanel({
               onClick={() => onSetPlaybackRate(spd)}
               className={`px-1.5 py-1 rounded-md text-[11px] font-mono tabular-nums transition-colors ${
                 Math.abs(playbackRate - spd) < 0.01
-                  ? 'bg-emerald-600 text-white font-semibold'
+                  ? 'bg-blue-600 text-white font-semibold'
                   : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
               }`}
               title={`Reproduzir a ${spd}x`}
@@ -297,11 +297,11 @@ export function OpusAudioReaderPanel({
               handleSkipBy(-5);
             }
           }}
-          className="relative h-16 w-full rounded-lg bg-white dark:bg-slate-900 border border-emerald-200/70 dark:border-slate-800 px-2.5 flex items-center gap-[2px] cursor-pointer select-none overflow-hidden"
+          className="relative h-16 w-full rounded-lg bg-white dark:bg-slate-900 border border-blue-200/70 dark:border-slate-800 px-2.5 flex items-center gap-[2px] cursor-pointer select-none overflow-hidden"
         >
           {loadingAnalysis ? (
             <div className="w-full flex items-center justify-center gap-2 text-xs text-slate-400">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
               <span>Analisando forma de onda Opus...</span>
             </div>
           ) : waveform && waveform.peaks.length > 0 ? (
@@ -315,9 +315,9 @@ export function OpusAudioReaderPanel({
                   key={idx}
                   className={`flex-1 rounded-full transition-colors duration-75 ${
                     isPlayed
-                      ? 'bg-emerald-600 dark:bg-emerald-400'
+                      ? 'bg-blue-600 dark:bg-blue-400'
                       : isHovered
-                        ? 'bg-emerald-300 dark:bg-emerald-700'
+                        ? 'bg-blue-300 dark:bg-blue-700'
                         : 'bg-slate-200 dark:bg-slate-700'
                   }`}
                   style={{ height: `${heightPct}%` }}
@@ -333,7 +333,7 @@ export function OpusAudioReaderPanel({
           {/* Hover timestamp pill */}
           {hoverPct !== null && effectiveDuration > 0 && (
             <div
-              className="pointer-events-none absolute top-1 px-1.5 py-0.5 rounded bg-slate-900/90 text-white text-[10px] tabular-nums -translate-x-1/2"
+              className="pointer-events-none absolute top-1 px-1.5 py-0.5 rounded bg-slate-900/90 text-white text-[11px] tabular-nums -translate-x-1/2"
               style={{
                 left: `${Math.max(8, Math.min(92, hoverPct))}%`,
               }}
@@ -348,7 +348,7 @@ export function OpusAudioReaderPanel({
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 dark:text-slate-300 tabular-nums">
           <span className="inline-flex items-center gap-1">
-            <Info className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+            <Info className="w-3 h-3 text-blue-600 dark:text-blue-400" />
             <span>{opusInfo?.channelLabel || (waveform?.channels === 1 ? 'Mono' : 'Estéreo')}</span>
           </span>
           <span>{sampleRateKhz}</span>
@@ -373,7 +373,7 @@ export function OpusAudioReaderPanel({
               onClick={() => setShowTagsDrawer((s) => !s)}
               className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium transition-colors ${
                 showTagsDrawer
-                  ? 'border-emerald-500 bg-emerald-100/70 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                  ? 'border-blue-500 bg-blue-100/70 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300'
                   : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
               }`}
             >
@@ -389,9 +389,9 @@ export function OpusAudioReaderPanel({
             title="Converter este arquivo Opus para MP3 localmente"
           >
             {convertingFormat === 'mp3' ? (
-              <Loader2 className="w-3 h-3 animate-spin text-emerald-600" />
+              <Loader2 className="w-3 h-3 animate-spin text-blue-600" />
             ) : (
-              <Download className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+              <Download className="w-3 h-3 text-blue-600 dark:text-blue-400" />
             )}
             <span>Converter p/ MP3</span>
           </button>
@@ -403,7 +403,7 @@ export function OpusAudioReaderPanel({
             title="Converter este arquivo Opus para WAV sem perdas localmente"
           >
             {convertingFormat === 'wav' ? (
-              <Loader2 className="w-3 h-3 animate-spin text-emerald-600" />
+              <Loader2 className="w-3 h-3 animate-spin text-blue-600" />
             ) : (
               <Download className="w-3 h-3 text-blue-600 dark:text-blue-400" />
             )}
@@ -413,14 +413,14 @@ export function OpusAudioReaderPanel({
       </div>
 
       {convertStatus && (
-        <div className="text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+        <div className="text-[11px] text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
           <Loader2 className="w-3 h-3 animate-spin" />
           <span>{convertStatus}</span>
         </div>
       )}
 
       {convertSuccessMsg && !convertStatus && (
-        <div className="text-[11px] text-emerald-700 dark:text-emerald-300 bg-emerald-100/70 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 rounded-lg px-2.5 py-1.5">
+        <div className="text-[11px] text-blue-700 dark:text-blue-300 bg-blue-100/70 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900 rounded-lg px-2.5 py-1.5">
           {convertSuccessMsg}
         </div>
       )}
@@ -437,7 +437,7 @@ export function OpusAudioReaderPanel({
                 key={k}
                 className="flex items-baseline gap-2 bg-slate-50 dark:bg-slate-800/60 rounded px-2 py-1 min-w-0"
               >
-                <span className="text-[10px] font-mono font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                <span className="text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400 shrink-0">
                   {k}:
                 </span>
                 <span className="text-slate-700 dark:text-slate-200 truncate" title={v}>

@@ -414,7 +414,7 @@ export function SplitPaneExplorer({
               ))}
             </select>
             {isDifferentWorkspace && (
-              <span className="px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-950/80 text-[10px] font-semibold text-blue-700 dark:text-blue-300 whitespace-nowrap shrink-0">
+              <span className="px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-950/80 text-[11px] font-semibold text-blue-700 dark:text-blue-300 whitespace-nowrap shrink-0">
                 Entre pastas
               </span>
             )}
@@ -748,14 +748,14 @@ export function SplitPaneExplorer({
                   <span className="truncate font-medium">{item.name}</span>
                   {isLockedFolder ? (
                     <span
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 text-[10px] font-medium shrink-0"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 text-[11px] font-medium shrink-0"
                       title="Pasta protegida por senha"
                     >
                       <Lock className="w-2.5 h-2.5" />
                     </span>
                   ) : isProtectedFolder ? (
                     <span
-                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium shrink-0"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium shrink-0"
                       title="Pasta protegida (desbloqueada nesta sessão)"
                     >
                       <LockOpen className="w-2.5 h-2.5" />

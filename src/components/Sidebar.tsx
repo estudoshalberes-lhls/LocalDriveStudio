@@ -490,7 +490,7 @@ export const Sidebar = memo(function Sidebar({
                 onClick={() => onSelectQuickAccessFolder?.(qa)}
                 title={`Acesso Rápido: ${qa.name}${qa.relativePath ? ` (${qa.relativePath})` : ''}`}
                 aria-label={`Alternar para projeto ${qa.name}`}
-                className={`w-10 h-9 rounded-lg text-[11px] font-bold tracking-tight flex items-center justify-center transition-colors ${
+                className={`w-10 h-9 rounded-lg text-[11px] font-semibold tracking-tight flex items-center justify-center transition-colors ${
                   isActive
                     ? 'bg-blue-600 text-white shadow-sm'
                     : 'bg-slate-200/70 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 hover:text-blue-700 dark:hover:text-blue-300'
@@ -651,7 +651,7 @@ export const Sidebar = memo(function Sidebar({
       <div className="flex items-center justify-between px-4 h-16 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <BrandMark className="w-8 h-8" />
-          <span className="font-display text-[15px] font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
+          <span className="font-display text-[15px] font-semibold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
             LocalDrive Studio
           </span>
         </div>
@@ -818,7 +818,7 @@ export const Sidebar = memo(function Sidebar({
                             {qa.name}
                           </span>
                           {subtitle && subtitle !== qa.name && (
-                            <span className="block truncate text-[10px] text-slate-400 dark:text-slate-500 leading-tight">
+                            <span className="block truncate text-[11px] text-slate-400 dark:text-slate-500 leading-tight">
                               {subtitle}
                             </span>
                           )}
@@ -871,7 +871,7 @@ export const Sidebar = memo(function Sidebar({
         </div>
 
         <div className="space-y-0.5">
-          {navItems.map((item) => {
+          {navItems.filter((item) => item.id !== 'trash').map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id && !activeTagId;
             const isDriveItem = item.id === 'drive';
@@ -969,45 +969,84 @@ export const Sidebar = memo(function Sidebar({
           })}
         </div>
 
-        {onOpenToolsHub && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenToolsHub();
-              onCloseMobile();
-            }}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors"
-          >
-            <Wrench className="w-4 h-4 shrink-0" />
-            <span>Ferramentas</span>
-          </button>
+        {(onOpenMusicLibrary || onOpenVideoLibrary) && (
+          <div className="space-y-0.5">
+            <p className="px-3 pt-2 pb-1 text-xs font-medium text-slate-500 dark:text-slate-400">Mídia</p>
+            {onOpenMusicLibrary && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenMusicLibrary();
+                  onCloseMobile();
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors"
+              >
+                <Music2 className="w-4 h-4 shrink-0" />
+                <span>Músicas</span>
+              </button>
+            )}
+            {onOpenVideoLibrary && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenVideoLibrary();
+                  onCloseMobile();
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors"
+              >
+                <Clapperboard className="w-4 h-4 shrink-0" />
+                <span>Vídeos</span>
+              </button>
+            )}
+          </div>
         )}
-        {onOpenMusicLibrary && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenMusicLibrary();
-              onCloseMobile();
-            }}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors"
-          >
-            <Music2 className="w-4 h-4 shrink-0" />
-            <span>Músicas</span>
-          </button>
-        )}
-        {onOpenVideoLibrary && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenVideoLibrary();
-              onCloseMobile();
-            }}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors"
-          >
-            <Clapperboard className="w-4 h-4 shrink-0" />
-            <span>Vídeos</span>
-          </button>
-        )}
+
+        <div className="space-y-0.5 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+          {onOpenToolsHub && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenToolsHub();
+                onCloseMobile();
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors"
+            >
+              <Wrench className="w-4 h-4 shrink-0" />
+              <span>Ferramentas</span>
+            </button>
+          )}
+          {navItems
+            .filter((item) => item.id === 'trash')
+            .map((item) => {
+              const Icon = item.icon;
+              const active = activeSection === item.id && !activeTagId;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectTag(null);
+                    onSelectSection(item.id);
+                    onCloseMobile();
+                  }}
+                  aria-current={active ? 'page' : undefined}
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                    active
+                      ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {typeof item.count === 'number' && item.count > 0 && (
+                    <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">{item.count}</span>
+                  )}
+                </button>
+              );
+            })}
+        </div>
 
         {/* Category filters (collapsible) */}
         <div>
@@ -1240,7 +1279,7 @@ export const Sidebar = memo(function Sidebar({
                       >
                         <Folder className="w-3.5 h-3.5 shrink-0 text-blue-700 dark:text-blue-400" />
                         <span className="truncate flex-1">{pf.name}</span>
-                        <span className="text-[10px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                        <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
                           Alt+{idx + 1}
                         </span>
                       </button>

@@ -37,7 +37,7 @@ export function FileConflictModal({ conflict }: FileConflictModalProps) {
             <AlertTriangle className="w-5 h-5" />
           </div>
           <div className="min-w-0">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Arquivo já existe no destino
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 break-words">

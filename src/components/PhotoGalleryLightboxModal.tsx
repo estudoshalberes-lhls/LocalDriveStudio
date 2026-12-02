@@ -443,7 +443,7 @@ export function PhotoGalleryLightboxModal({
               }
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
                 compareIdx !== null
-                  ? 'bg-indigo-600 text-white'
+                  ? 'bg-blue-600 text-white'
                   : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
               }`}
               title="Comparar antes/depois com outra foto (C)"
@@ -758,12 +758,12 @@ export function PhotoGalleryLightboxModal({
                   className="w-full h-full object-cover"
                 />
               ) : (
-                <div className="w-full h-full bg-slate-800 flex items-center justify-center text-[10px] text-slate-400">
+                <div className="w-full h-full bg-slate-800 flex items-center justify-center text-[11px] text-slate-400">
                   {img.extension.toUpperCase()}
                 </div>
               )}
               {tri?.rating ? (
-                <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/75 text-[9px] font-mono text-amber-400">
+                <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/75 text-[11px] font-mono text-amber-400">
                   ★{tri.rating}
                 </span>
               ) : null}

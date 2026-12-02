@@ -1309,7 +1309,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                 {activePdfEntry ? activePdfEntry.name : 'Selecione um PDF para estudar'}
               </span>
               {pdfDirty && (
-                <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400 shrink-0">
+                <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400 shrink-0">
                   • Alterado
                 </span>
               )}
@@ -1419,7 +1419,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                           <div className="min-w-0">
                             <div className="truncate">{pdf.name}</div>
                             {pdf.parentPath && (
-                              <div className="text-[10px] text-slate-400 truncate">
+                              <div className="text-[11px] text-slate-400 truncate">
                                 {pdf.parentPath}
                               </div>
                             )}
@@ -1488,7 +1488,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                       <FileText className="w-5 h-5" />
                     </div>
                     <div>
-                      <h2 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
+                      <h2 className="font-display font-semibold text-base text-slate-900 dark:text-slate-100">
                         Coloque um PDF aqui à esquerda
                       </h2>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
@@ -1549,7 +1549,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                             <div className="min-w-0 flex-1">
                               <div className="font-medium truncate">{pdf.name}</div>
                               {pdf.parentPath && (
-                                <div className="text-[10px] text-slate-400 truncate">
+                                <div className="text-[11px] text-slate-400 truncate">
                                   {pdf.parentPath}
                                 </div>
                               )}
@@ -1617,7 +1617,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                     : 'Nenhuma pasta aberta: conecte uma pasta para salvar as notas no disco'}
               </span>
             </div>
-            <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            <h1 className="mt-1 font-display text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
               Notas de estudo
             </h1>
           </div>
@@ -2287,7 +2287,7 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
                   patchEditingNote((prev) => ({ ...prev, title: e.target.value }))
                 }
                 placeholder="Título da nota"
-                className="flex-1 bg-transparent font-display text-lg font-bold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+                className="flex-1 bg-transparent font-display text-lg font-semibold text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
               />
               <div className="flex items-center gap-1 shrink-0">
                 {!editingNote.trashed && (

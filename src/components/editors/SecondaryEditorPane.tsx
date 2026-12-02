@@ -513,7 +513,7 @@ export const SecondaryEditorPane = forwardRef<
                         {item.name}
                       </span>
                       {isLeft && (
-                        <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 shrink-0">
+                        <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 shrink-0">
                           (na esquerda)
                         </span>
                       )}
@@ -656,7 +656,7 @@ export const SecondaryEditorPane = forwardRef<
           )}
 
           {entry && isActivePane && (
-            <span className="hidden xl:inline text-[10px] font-medium text-blue-600/80 dark:text-blue-400/80 whitespace-nowrap shrink-0">
+            <span className="hidden xl:inline text-[11px] font-medium text-blue-600/80 dark:text-blue-400/80 whitespace-nowrap shrink-0">
               Painel ativo
             </span>
           )}

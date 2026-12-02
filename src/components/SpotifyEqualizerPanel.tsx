@@ -97,7 +97,7 @@ function VerticalFader({
       }`}
     >
       <span
-        className={`text-[10px] font-mono tabular-nums font-semibold h-4 leading-4 ${
+        className={`text-[11px] font-mono tabular-nums font-semibold h-4 leading-4 ${
           value !== 0 && !disabled
             ? textAccent
             : 'text-slate-500 dark:text-slate-400'
@@ -175,11 +175,11 @@ function VerticalFader({
       </div>
 
       <div className="text-center leading-tight">
-        <span className="block font-mono text-[10px] font-semibold text-slate-700 dark:text-slate-200">
+        <span className="block font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200">
           {label}
         </span>
         {sublabel && (
-          <span className="block text-[9px] text-slate-400 dark:text-slate-500">
+          <span className="block text-[11px] text-slate-400 dark:text-slate-500">
             {sublabel}
           </span>
         )}
@@ -290,10 +290,10 @@ export function SpotifyEqualizerPanel({
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Sliders className="w-3.5 h-3.5 text-emerald-600 dark:text-[var(--ld-player-accent)]" />
-              <span className="text-xs font-bold text-slate-900 dark:text-white">
+              <span className="text-xs font-semibold text-slate-900 dark:text-white">
                 Equalizador gráfico · 10 bandas
               </span>
-              <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                 {eq.enabled
                   ? eq.preset === 'custom'
                     ? 'Personalizado'
@@ -354,7 +354,7 @@ export function SpotifyEqualizerPanel({
 
       {/* Interactive Smooth Frequency Curve */}
       <div className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2 py-2 relative overflow-hidden">
-        <div className="flex items-center justify-between px-2 pb-1 text-[10px] font-mono text-slate-400 dark:text-slate-500">
+        <div className="flex items-center justify-between px-2 pb-1 text-[11px] font-mono text-slate-400 dark:text-slate-500">
           <span>+12 dB</span>
           <span className="text-slate-500 dark:text-slate-400">
             Arraste os pontos na curva ou nos controles abaixo · Clique duplo zera

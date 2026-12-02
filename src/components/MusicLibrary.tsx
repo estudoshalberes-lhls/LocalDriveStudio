@@ -269,7 +269,7 @@ export function MusicLibrary({
       <li key={t.path} className="relative group">
         <div
           className={`flex items-center gap-3 px-2 sm:px-3 py-1.5 rounded-lg ${
-            active ? 'bg-emerald-50 dark:bg-emerald-950/30' : 'hover:bg-slate-100 dark:hover:bg-slate-800/60'
+            active ? 'bg-blue-50 dark:bg-blue-950/30' : 'hover:bg-slate-100 dark:hover:bg-slate-800/60'
           }`}
         >
           <button
@@ -280,7 +280,7 @@ export function MusicLibrary({
           >
             {opts.showNo ? (
               <span className="w-7 shrink-0 text-right text-xs tabular-nums text-slate-500 dark:text-slate-400">
-                {active && musicState.isPlaying ? <Pause className="w-3.5 h-3.5 ml-auto text-emerald-700 dark:text-emerald-400" /> : t.trackNo || idx + 1}
+                {active && musicState.isPlaying ? <Pause className="w-3.5 h-3.5 ml-auto text-blue-700 dark:text-blue-400" /> : t.trackNo || idx + 1}
               </span>
             ) : opts.showCover !== false ? (
               <span className="relative shrink-0">
@@ -293,7 +293,7 @@ export function MusicLibrary({
               </span>
             ) : null}
             <span className="min-w-0 flex-1">
-              <span className={`block truncate text-sm font-medium ${active ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'}`}>
+              <span className={`block truncate text-sm font-medium ${active ? 'text-blue-700 dark:text-blue-400' : 'text-slate-900 dark:text-slate-100'}`}>
                 {t.title}
               </span>
               <span className="block truncate text-xs text-slate-500 dark:text-slate-400">
@@ -396,7 +396,7 @@ export function MusicLibrary({
                     e.stopPropagation();
                     playList(g.tracks);
                   }}
-                  className="absolute right-2 bottom-2 w-10 h-10 rounded-full bg-emerald-600 text-white shadow-lg flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                  className="absolute right-2 bottom-2 w-10 h-10 rounded-full bg-blue-600 text-white shadow-lg flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
                 >
                   <Play className="w-4 h-4 fill-current ml-0.5" />
                 </span>
@@ -425,7 +425,7 @@ export function MusicLibrary({
         type="button"
         onClick={() => playList(tracks)}
         disabled={tracks.length === 0}
-        className="inline-flex items-center gap-2 h-10 px-5 rounded-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-semibold"
+        className="inline-flex items-center gap-2 h-10 px-5 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold"
       >
         <Play className="w-4 h-4 fill-current" /> Tocar
       </button>
@@ -535,7 +535,7 @@ export function MusicLibrary({
                   onClick={() => openList(p.name, p.description, p.tracks)}
                   className="w-full flex items-center gap-3 p-3 rounded-xl bg-slate-100/70 dark:bg-slate-800/50 hover:bg-slate-200/70 dark:hover:bg-slate-800 text-left"
                 >
-                  <span className="w-11 h-11 shrink-0 rounded-lg bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 flex items-center justify-center">
+                  <span className="w-11 h-11 shrink-0 rounded-lg bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-400 flex items-center justify-center">
                     {icons[p.id]}
                   </span>
                   <span className="min-w-0">
@@ -559,7 +559,7 @@ export function MusicLibrary({
           <h2 className="text-lg font-semibold text-slate-900 dark:text-white mb-3">Álbuns</h2>
           {groupGrid(albums.slice(0, 12), 'album')}
           {albums.length > 12 && (
-            <button type="button" onClick={() => setView('albums')} className="mt-2 text-sm font-medium text-emerald-700 dark:text-emerald-400 hover:underline">
+            <button type="button" onClick={() => setView('albums')} className="mt-2 text-sm font-medium text-blue-700 dark:text-blue-400 hover:underline">
               Ver todos os {albums.length} álbuns
             </button>
           )}
@@ -686,7 +686,7 @@ export function MusicLibrary({
           <section>
             <div className="flex items-center justify-between gap-2 mb-2">
               <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Músicas ({results.length})</h2>
-              <button type="button" onClick={() => playList(results)} className="text-sm font-medium text-emerald-700 dark:text-emerald-400 hover:underline">
+              <button type="button" onClick={() => playList(results)} className="text-sm font-medium text-blue-700 dark:text-blue-400 hover:underline">
                 Tocar todas
               </button>
             </div>
@@ -729,7 +729,7 @@ export function MusicLibrary({
       className="fixed inset-0 z-[70] flex flex-col bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
     >
       <header className="shrink-0 flex items-center gap-2 sm:gap-3 px-3 sm:px-5 h-14 border-b border-slate-200 dark:border-slate-800">
-        <Library className="hidden sm:block w-5 h-5 text-emerald-700 dark:text-emerald-400" />
+        <Library className="hidden sm:block w-5 h-5 text-blue-700 dark:text-blue-400" />
         <h1 className="hidden sm:block text-base font-semibold whitespace-nowrap">Músicas</h1>
         <div className="relative flex-1 max-w-xl sm:ml-4">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 dark:text-slate-400" />
@@ -743,7 +743,7 @@ export function MusicLibrary({
             }}
             placeholder="Buscar música, artista ou álbum"
             aria-label="Buscar na biblioteca"
-            className="w-full h-10 pl-9 pr-3 rounded-full bg-slate-100 dark:bg-slate-900 border border-transparent focus:border-emerald-600 focus:outline-none text-sm placeholder:text-slate-500 dark:placeholder:text-slate-400"
+            className="w-full h-10 pl-9 pr-3 rounded-full bg-slate-100 dark:bg-slate-900 border border-transparent focus:border-blue-600 focus:outline-none text-sm placeholder:text-slate-500 dark:placeholder:text-slate-400"
           />
         </div>
         {library.scanning && (
@@ -782,7 +782,7 @@ export function MusicLibrary({
                     aria-current={active ? 'page' : undefined}
                     className={`w-full flex items-center gap-2.5 h-10 px-3 rounded-lg text-sm font-medium whitespace-nowrap ${
                       active
-                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300'
+                        ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300'
                         : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                     }`}
                   >
@@ -857,7 +857,7 @@ function MiniNowPlaying({
   return (
     <footer className="shrink-0 relative border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 sm:px-5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
       <div className="absolute left-0 right-0 top-0 h-0.5 bg-slate-200 dark:bg-slate-800">
-        <div className="h-full bg-emerald-600" style={{ width: `${pct}%` }} />
+        <div className="h-full bg-blue-600" style={{ width: `${pct}%` }} />
       </div>
       <div className="flex items-center gap-3">
         <button
@@ -886,7 +886,7 @@ function MiniNowPlaying({
           type="button"
           onClick={musicControls.togglePlay}
           aria-label={musicState.isPlaying ? 'Pausar' : 'Tocar'}
-          className="w-11 h-11 shrink-0 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center"
+          className="w-11 h-11 shrink-0 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center"
         >
           {musicState.isPlaying ? <Pause className="w-5 h-5 fill-current" /> : <Play className="w-5 h-5 fill-current ml-0.5" />}
         </button>

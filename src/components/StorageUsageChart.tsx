@@ -195,7 +195,7 @@ export function StorageUsageChart({
               <span className="text-[11px] font-semibold text-slate-900 dark:text-slate-100 tabular-nums leading-tight">
                 {formatBytes(totalBytes)}
               </span>
-              <span className="text-[10px] text-slate-400 dark:text-slate-500 tabular-nums">
+              <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
                 {totalFiles} {totalFiles === 1 ? 'arq.' : 'arqs.'}
               </span>
             </div>

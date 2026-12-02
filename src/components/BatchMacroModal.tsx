@@ -279,7 +279,7 @@ export function BatchMacroModal({
           <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 space-y-3">
             <label className="flex items-center justify-between gap-2 cursor-pointer">
               <span className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
-                <Tag className="w-4 h-4 text-violet-600 dark:text-violet-400" />
+                <Tag className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                 <span>3. Aplicar etiquetas</span>
               </span>
               <input

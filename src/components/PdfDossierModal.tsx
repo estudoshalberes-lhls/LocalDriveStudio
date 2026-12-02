@@ -500,7 +500,7 @@ export function PdfDossierModal({
                         <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
                           {item.name}
                         </div>
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                           .{item.extension.toUpperCase()} · {formatBytes(item.size)}
                         </div>
                       </div>

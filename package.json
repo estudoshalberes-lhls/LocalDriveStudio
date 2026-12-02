@@ -10,7 +10,11 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/*.test.ts"
+    "test": "tsx --test tests/*.test.ts",
+    "desktop:stage": "node scripts/desktop-stage.mjs",
+    "desktop:start": "npm run build && node scripts/desktop-stage.mjs && electron desktop-app",
+    "desktop:win": "npm run build && node scripts/desktop-stage.mjs --platform=win32 --arch=x64 && electron-builder --win --x64",
+    "desktop:dist": "npm run build && node scripts/desktop-stage.mjs && electron-builder"
   },
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",
@@ -63,9 +67,12 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
+    "electron": "45.6.0",
+    "electron-builder": "26.18.0",
     "esbuild": "^0.25.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2"
-  }
+  },
+  "desktopVersion": "1.0.0"
 }

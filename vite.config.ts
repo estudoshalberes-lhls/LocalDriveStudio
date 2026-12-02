@@ -19,8 +19,8 @@ export default defineConfig(() => {
           short_name: 'LocalDrive',
           description:
             'Abra, edite e organize arquivos do seu computador (Word, Excel, PDF, texto e mídia) sem enviar nada para a internet.',
-          theme_color: '#1b6c7b',
-          background_color: '#f6f8f8',
+          theme_color: '#2f5bd3',
+          background_color: '#f6f7f9',
           display: 'standalone',
           start_url: '/',
           scope: '/',

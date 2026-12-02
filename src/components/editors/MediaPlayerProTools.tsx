@@ -237,9 +237,9 @@ export function AudioWaveformScrubber({
             style={{ height: `${Math.round(peak * 100)}%` }}
             className={`flex-1 min-w-[2px] rounded-full transition-colors duration-100 ${
               isPlayed
-                ? 'bg-emerald-600 dark:bg-[var(--ld-player-accent)]'
+                ? 'bg-blue-600 dark:bg-[var(--ld-player-accent)]'
                 : isHovered
-                  ? 'bg-emerald-400/70 dark:bg-emerald-400/50'
+                  ? 'bg-blue-400/70 dark:bg-blue-400/50'
                   : 'bg-slate-300 dark:bg-white/20'
             }`}
           />
@@ -249,7 +249,7 @@ export function AudioWaveformScrubber({
       {hoverPct !== null && safeDur > 0 && (
         <div
           style={{ left: `${Math.max(6, Math.min(94, hoverPct))}%` }}
-          className="pointer-events-none absolute -top-6 -translate-x-1/2 px-1.5 py-0.5 rounded bg-slate-900 text-white text-[10px] tabular-nums shadow"
+          className="pointer-events-none absolute -top-6 -translate-x-1/2 px-1.5 py-0.5 rounded bg-slate-900 text-white text-[11px] tabular-nums shadow"
         >
           {formatMediaTime((hoverPct / 100) * safeDur)}
         </div>
@@ -499,7 +499,7 @@ export function MusicStudioDspBar({
     <div className="px-3 py-2 rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-100/80 dark:bg-white/[0.03] flex flex-wrap items-center justify-between gap-2 text-[11px]">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-200 mr-1">
-          <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+          <Sparkles className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
           Estúdio DSP:
         </span>
         {(
@@ -517,7 +517,7 @@ export function MusicStudioDspBar({
             onClick={() => applyPresetMode(item.id)}
             className={`px-2 py-0.5 rounded-md font-medium transition-colors whitespace-nowrap ${
               dsp.mode === item.id
-                ? 'bg-emerald-600 text-white'
+                ? 'bg-blue-600 text-white'
                 : 'bg-white dark:bg-white/10 text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/15'
             }`}
           >
@@ -566,7 +566,7 @@ export function MusicStudioDspBar({
           }}
           className={`px-2 py-0.5 rounded-md font-medium tabular-nums transition-colors whitespace-nowrap ${
             dsp.crossfadeSec > 0
-              ? 'bg-violet-600 text-white'
+              ? 'bg-blue-600 text-white'
               : 'bg-white dark:bg-white/10 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/15'
           }`}
           title="Transição suave (Crossfade) ao trocar de faixa"
@@ -628,7 +628,7 @@ export function AudioSmartFilterChips({
             onClick={() => onSelectFilter(item.id)}
             className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
               active
-                ? 'bg-emerald-600 text-white'
+                ? 'bg-blue-600 text-white'
                 : 'bg-slate-200/70 dark:bg-white/10 text-slate-600 dark:text-slate-300 hover:bg-slate-300/70 dark:hover:bg-white/15'
             }`}
           >
@@ -930,7 +930,7 @@ export function VideoProControlsDrawer({
                   onClick={() =>
                     onChangeSubtitleSettings({ ...subtitleSettings, fontSize: sz })
                   }
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                  className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${
                     subtitleSettings.fontSize === sz
                       ? 'bg-blue-600 text-white'
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
@@ -959,7 +959,7 @@ export function VideoProControlsDrawer({
                       textColor: c.id,
                     })
                   }
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                  className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${
                     subtitleSettings.textColor === c.id
                       ? 'bg-blue-600 text-white'
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
@@ -988,7 +988,7 @@ export function VideoProControlsDrawer({
                       bgMode: b.id,
                     })
                   }
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                  className={`px-1.5 py-0.5 rounded text-[11px] font-medium ${
                     subtitleSettings.bgMode === b.id
                       ? 'bg-blue-600 text-white'
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'

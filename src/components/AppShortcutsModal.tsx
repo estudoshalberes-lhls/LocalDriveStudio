@@ -204,7 +204,7 @@ export function AppShortcutsModal({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                   Atalhos do aplicativo
                 </h2>
                 {customizedCount > 0 && (
@@ -336,7 +336,7 @@ export function AppShortcutsModal({
                               {def.label}
                             </span>
                             {isModified && (
-                              <span className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">
+                              <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
                                 · Personalizado (padrão: {def.defaultCombo})
                               </span>
                             )}

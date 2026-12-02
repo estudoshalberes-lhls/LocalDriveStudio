@@ -196,7 +196,7 @@ export function VideoLibrary({ open, onClose, workspaceKey, entries, resumeMap, 
             <button
               type="button"
               onClick={() => play(g.upNext!)}
-              className="inline-flex items-center gap-2 h-10 px-5 rounded-full bg-red-600 hover:bg-red-700 text-white text-sm font-semibold"
+              className="inline-flex items-center gap-2 h-10 px-5 rounded-full bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold"
             >
               <Play className="w-4 h-4 fill-current" />
               {g.upNext.progress > 0 ? 'Continuar' : 'Assistir'} {formatEpisodeCode(g.upNext.episode!)}
@@ -270,7 +270,7 @@ export function VideoLibrary({ open, onClose, workspaceKey, entries, resumeMap, 
           <Tv className="w-5 h-5" />,
           <ul className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2 sm:gap-3">{series.slice(0, 10).map(seriesCard)}</ul>,
           series.length > 10 ? (
-            <button type="button" onClick={() => setView('series')} className="text-sm font-medium text-red-700 dark:text-red-400 hover:underline">
+            <button type="button" onClick={() => setView('series')} className="text-sm font-medium text-blue-700 dark:text-blue-400 hover:underline">
               Ver todas ({series.length})
             </button>
           ) : undefined
@@ -282,7 +282,7 @@ export function VideoLibrary({ open, onClose, workspaceKey, entries, resumeMap, 
           <Film className="w-5 h-5" />,
           grid(movies.slice(0, 15)),
           movies.length > 15 ? (
-            <button type="button" onClick={() => setView('movies')} className="text-sm font-medium text-red-700 dark:text-red-400 hover:underline">
+            <button type="button" onClick={() => setView('movies')} className="text-sm font-medium text-blue-700 dark:text-blue-400 hover:underline">
               Ver todos ({movies.length})
             </button>
           ) : undefined
@@ -326,7 +326,7 @@ export function VideoLibrary({ open, onClose, workspaceKey, entries, resumeMap, 
   return (
     <div role="dialog" aria-modal="true" aria-label="Biblioteca de vídeos" className="fixed inset-0 z-[70] flex flex-col bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <header className="shrink-0 flex items-center gap-2 sm:gap-3 px-3 sm:px-5 h-14 border-b border-slate-200 dark:border-slate-800">
-        <Clapperboard className="hidden sm:block w-5 h-5 text-red-700 dark:text-red-400" />
+        <Clapperboard className="hidden sm:block w-5 h-5 text-blue-700 dark:text-blue-400" />
         <h1 className="hidden sm:block text-base font-semibold whitespace-nowrap">Vídeos</h1>
         <div className="relative flex-1 max-w-xl sm:ml-4">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 dark:text-slate-400" />
@@ -340,7 +340,7 @@ export function VideoLibrary({ open, onClose, workspaceKey, entries, resumeMap, 
             }}
             placeholder="Buscar filme, série, episódio ou pasta"
             aria-label="Buscar vídeos"
-            className="w-full h-10 pl-9 pr-3 rounded-full bg-slate-100 dark:bg-slate-900 border border-transparent focus:border-red-600 focus:outline-none text-sm placeholder:text-slate-500 dark:placeholder:text-slate-400"
+            className="w-full h-10 pl-9 pr-3 rounded-full bg-slate-100 dark:bg-slate-900 border border-transparent focus:border-blue-600 focus:outline-none text-sm placeholder:text-slate-500 dark:placeholder:text-slate-400"
           />
         </div>
         <button
@@ -369,7 +369,7 @@ export function VideoLibrary({ open, onClose, workspaceKey, entries, resumeMap, 
                     }}
                     aria-current={active ? 'page' : undefined}
                     className={`w-full flex items-center gap-2.5 h-10 px-3 rounded-lg text-sm font-medium whitespace-nowrap ${
-                      active ? 'bg-red-50 dark:bg-red-950/40 text-red-800 dark:text-red-300' : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                      active ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300' : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                     }`}
                   >
                     <Icon className="w-4 h-4 shrink-0" />

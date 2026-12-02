@@ -3104,7 +3104,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                             execCommand('hiliteColor', c.value);
                             setActivePopover(null);
                           }}
-                          className="w-5 h-5 rounded border border-slate-300 dark:border-slate-600 hover:scale-110 transition-transform flex items-center justify-center text-[10px]"
+                          className="w-5 h-5 rounded border border-slate-300 dark:border-slate-600 hover:scale-110 transition-transform flex items-center justify-center text-[11px]"
                           style={{
                             backgroundColor:
                               c.value === 'transparent' ? '#ffffff' : c.value,
@@ -3639,7 +3639,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 title="Tom da folha: automático (segue o tema do app), sépia ou noturno"
               >
                 {paperTheme === 'night' ? (
-                  <Moon className="w-3.5 h-3.5 text-indigo-500" />
+                  <Moon className="w-3.5 h-3.5 text-blue-500" />
                 ) : (
                   <Sun
                     className={`w-3.5 h-3.5 ${
@@ -3665,7 +3665,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         {docMode === 'edit' && showRuler && !focusMode && !loading && (
           <div className="hidden sm:flex items-center justify-center bg-white dark:bg-slate-900 border-b border-slate-200/90 dark:border-slate-800 h-6 select-none overflow-hidden shrink-0">
             <div
-              className="relative h-full flex items-center text-[9px] font-mono text-slate-400 dark:text-slate-500"
+              className="relative h-full flex items-center text-[11px] font-mono text-slate-400 dark:text-slate-500"
               style={{ width: `${pageWidthPx}px` }}
             >
               {/* Shaded left/right page margins */}
@@ -3951,7 +3951,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
               >
                 <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400 flex items-center justify-between">
                   <span>Inserir bloco rápido</span>
-                  <span className="font-mono text-[10px]">↑↓ Enter</span>
+                  <span className="font-mono text-[11px]">↑↓ Enter</span>
                 </div>
                 {filteredSlashCommands.map((cmd, idx) => {
                   const active = idx === slashMenu.selectedIndex;
@@ -3978,13 +3978,13 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                         ) : cmd.id === 'quote' ? (
                           <Quote className="w-3.5 h-3.5 shrink-0 text-amber-600" />
                         ) : cmd.id === 'date' ? (
-                          <Calendar className="w-3.5 h-3.5 shrink-0 text-indigo-600" />
+                          <Calendar className="w-3.5 h-3.5 shrink-0 text-blue-600" />
                         ) : (
                           <Type className="w-3.5 h-3.5 shrink-0 text-slate-400" />
                         )}
                         <span className="truncate">{cmd.label}</span>
                       </span>
-                      <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500 shrink-0">
+                      <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500 shrink-0">
                         {cmd.shortcut}
                       </span>
                     </button>
@@ -4135,8 +4135,8 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
             <span>
               ~{readingMinutes} min leitura · ~{Math.max(1, Math.ceil(wordCount / 130))} min fala
             </span>
-            <span className="hidden xl:inline text-slate-400">
-              Digite <kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px]">/</kbd> para comandos · <kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px]">Tab</kbd> recuo
+            <span className="hidden xl:inline text-slate-500 dark:text-slate-400">
+              Digite <kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[11px]">/</kbd> para comandos · <kbd className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[11px]">Tab</kbd> recuo
             </span>
           </div>
         </div>

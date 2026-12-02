@@ -774,7 +774,7 @@ export function DiskTreemapModal({
                         <div className="flex items-start justify-between gap-1 min-w-0">
                           <span className="text-xs font-semibold leading-tight truncate">
                             {node.kind === 'folder'
-                              ? `📁 ${node.name}`
+                              ? `${node.name}`
                               : node.name}
                           </span>
                           {!node.isAggregatedRest &&
@@ -805,7 +805,7 @@ export function DiskTreemapModal({
                             {formatBytes(node.bytes)} · {node.pctOfScope.toFixed(1)}%
                           </div>
                           {showSubMeta && (
-                            <div className="text-[10px] text-white/80 truncate tabular-nums">
+                            <div className="text-[11px] text-white/80 truncate tabular-nums">
                               {node.kind === 'folder'
                                 ? `${node.fileCount} ${node.fileCount === 1 ? 'arquivo' : 'arquivos'}`
                                 : node.lastModified
@@ -968,7 +968,7 @@ export function DiskTreemapModal({
                           }`}
                         />
                       </div>
-                      <span className="text-[10px] tabular-nums text-slate-500 dark:text-slate-400 w-11 text-right">
+                      <span className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400 w-11 text-right">
                         {item.pctOfScope.toFixed(1)}%
                       </span>
                     </div>
@@ -1006,7 +1006,7 @@ export function DiskTreemapModal({
                           <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
                             {file.name}
                           </div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
                             /{file.parentPath || ''} · {pct.toFixed(1)}%
                           </div>
                         </div>

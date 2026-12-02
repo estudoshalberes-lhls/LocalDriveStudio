@@ -13106,7 +13106,7 @@ export default function App() {
         >
           <span className="max-w-xs truncate">{undoOp.label}</span>
           {undoStack.length > 1 && (
-            <span className="px-1.5 py-0.5 rounded bg-slate-800 dark:bg-slate-700 text-[10px] font-mono text-slate-300">
+            <span className="px-1.5 py-0.5 rounded bg-slate-800 dark:bg-slate-700 text-[11px] font-mono text-slate-300">
               {undoStack.length} ações
             </span>
           )}

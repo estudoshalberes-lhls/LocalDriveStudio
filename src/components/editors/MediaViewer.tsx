@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from 'react';
 import {
   AudioLines,
@@ -44,6 +45,7 @@ import {
   Lock,
   Library,
   Maximize2,
+  MoreHorizontal,
   Mic,
   Minimize2,
   MonitorUp,
@@ -363,6 +365,26 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     const [videoBrightness, setVideoBrightness] = useState(100);
     const [videoContrast, setVideoContrast] = useState(100);
     const [showVideoTune, setShowVideoTune] = useState(false);
+    const [showMoreVideoControls, setShowMoreVideoControls] = useState(false);
+    useEffect(() => {
+      if (!showMoreVideoControls) return;
+      const close = (e: Event) => {
+        if (e instanceof KeyboardEvent) {
+          if (e.key !== 'Escape') return;
+          // Esc closes only this menu, not the whole player.
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+        if (e instanceof PointerEvent && (e.target as HTMLElement | null)?.closest('[aria-label="Mais opções do vídeo"]')) return;
+        setShowMoreVideoControls(false);
+      };
+      document.addEventListener('pointerdown', close);
+      window.addEventListener('keydown', close, true);
+      return () => {
+        document.removeEventListener('pointerdown', close);
+        window.removeEventListener('keydown', close, true);
+      };
+    }, [showMoreVideoControls]);
     const [loopA, setLoopA] = useState<number | null>(null);
     const [loopB, setLoopB] = useState<number | null>(null);
 
@@ -2134,7 +2156,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     const videoGestures = useVideoTouchGestures({
       onSeek: (delta) => {
         seekVideoRelative(delta);
-        flashVideoOsd(delta < 0 ? `⏪ ${delta}s` : `⏩ +${delta}s`);
+        flashVideoOsd(delta < 0 ? `${delta}s` : `+${delta}s`);
       },
       onTogglePlay: toggleVideoPlay,
       onTap: revealVideoHud,
@@ -2142,14 +2164,14 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         setMuted(false);
         setVolume((vol) => {
           const next = Math.max(0, Math.min(1, vol + delta));
-          flashVideoOsd(`🔊 Volume ${Math.round(next * 100)}%`);
+          flashVideoOsd(`Volume ${Math.round(next * 100)}%`);
           return next;
         });
       },
       onBrightnessDelta: (delta) => {
         setVideoBrightness((b) => {
           const next = Math.max(30, Math.min(160, Math.round(b + delta * 100)));
-          flashVideoOsd(`☀ Brilho ${next}%`);
+          flashVideoOsd(`Brilho ${next}%`);
           return next;
         });
       },
@@ -2170,7 +2192,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       const target = Math.min(Number.isFinite(v.duration) ? v.duration - 1 : introSkipSec, Math.max(v.currentTime, introSkipSec));
       v.currentTime = target;
       setCurrentTime(target);
-      flashVideoOsd('⏭ Abertura pulada');
+      flashVideoOsd('Abertura pulada');
     }, [flashVideoOsd, introSkipSec]);
 
     const markIntroEndHere = useCallback(() => {
@@ -2510,32 +2532,32 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
             e.preventDefault();
             const delta = k === 'j' ? -10 : -5;
             seekVideoRelative(delta);
-            flashVideoOsd(`⏪ ${delta}s`);
+            flashVideoOsd(`${delta}s`);
           } else if (e.key === 'ArrowRight' || k === 'l') {
             e.preventDefault();
             const delta = k === 'l' ? 10 : 5;
             seekVideoRelative(delta);
-            flashVideoOsd(`⏩ +${delta}s`);
+            flashVideoOsd(`+${delta}s`);
           } else if (e.key === 'ArrowUp') {
             e.preventDefault();
             setMuted(false);
             setVolume((vol) => {
               const next = Math.min(1, Math.round((vol + 0.05) * 20) / 20);
-              flashVideoOsd(`🔊 Volume ${Math.round(next * 100)}%`);
+              flashVideoOsd(`Volume ${Math.round(next * 100)}%`);
               return next;
             });
           } else if (e.key === 'ArrowDown') {
             e.preventDefault();
             setVolume((vol) => {
               const next = Math.max(0, Math.round((vol - 0.05) * 20) / 20);
-              flashVideoOsd(`🔉 Volume ${Math.round(next * 100)}%`);
+              flashVideoOsd(`Volume ${Math.round(next * 100)}%`);
               return next;
             });
           } else if (k === 'm') {
             e.preventDefault();
             setMuted((m) => {
               const next = !m;
-              flashVideoOsd(next ? '🔇 Silenciado' : '🔊 Som ativado');
+              flashVideoOsd(next ? 'Silenciado' : 'Som ativado');
               return next;
             });
           } else if (k === 'f') {
@@ -2575,7 +2597,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           } else if (k === 'b') {
             e.preventDefault();
             addVideoBookmark(currentTime);
-            flashVideoOsd(`🔖 Capítulo em ${formatMediaTime(currentTime)}`);
+            flashVideoOsd(`Capítulo em ${formatMediaTime(currentTime)}`);
           }
         } else if (isAudio && musicControls && musicState) {
           // Same conventions as common media players.
@@ -3421,7 +3443,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   onClick={() => void handleCopyImageToClipboard()}
                   className={`p-1.5 rounded-md transition-colors ${
                     copiedImage
-                      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400'
+                      ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                   title="Copiar imagem para a área de transferência"
@@ -3715,7 +3737,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       {formatBytes(estimatedSize)}
                     </strong>
                     {entry.size > 0 && estimatedSize < entry.size && (
-                      <span className="ml-1 text-emerald-600 dark:text-emerald-400">
+                      <span className="ml-1 text-blue-600 dark:text-blue-400">
                         (-{Math.round((1 - estimatedSize / entry.size) * 100)}%)
                       </span>
                     )}
@@ -4112,14 +4134,14 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       title="Arraste para comparar original e editada"
                     >
                       <div className="w-0.5 h-full bg-white shadow-[0_0_6px_rgba(0,0,0,0.75)]" />
-                      <div className="absolute w-7 h-7 rounded-full bg-white text-slate-900 shadow-lg border border-slate-300 flex items-center justify-center text-[10px] font-bold">
+                      <div className="absolute w-7 h-7 rounded-full bg-white text-slate-900 shadow-lg border border-slate-300 flex items-center justify-center text-[11px] font-semibold">
                         ↔
                       </div>
                     </div>
-                    <span className="pointer-events-none absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-black/70 text-white text-[10px] font-medium">
+                    <span className="pointer-events-none absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-black/70 text-white text-[11px] font-medium">
                       Original
                     </span>
-                    <span className="pointer-events-none absolute top-2.5 right-2.5 px-2 py-0.5 rounded bg-blue-600/85 text-white text-[10px] font-medium">
+                    <span className="pointer-events-none absolute top-2.5 right-2.5 px-2 py-0.5 rounded bg-blue-600/85 text-white text-[11px] font-medium">
                       Editada
                     </span>
                   </>
@@ -4240,8 +4262,8 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   isFullscreen
                     ? 'w-screen h-screen rounded-none'
                     : playerCustomSize
-                      ? 'w-full h-full rounded-xl border border-slate-200 dark:border-slate-800 shadow-lg'
-                      : 'w-full aspect-video max-h-[70vh] rounded-xl border border-slate-200 dark:border-slate-800 shadow-lg'
+                      ? 'w-full h-full rounded-xl'
+                      : 'w-full aspect-video max-h-[70vh] rounded-xl'
                 }`}
               >
                 <video
@@ -4303,10 +4325,10 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
                     if (relX < 0.28) {
                       seekVideoRelative(-10);
-                      flashVideoOsd('⏪ -10s');
+                      flashVideoOsd('-10s');
                     } else if (relX > 0.72) {
                       seekVideoRelative(10);
-                      flashVideoOsd('⏩ +10s');
+                      flashVideoOsd('+10s');
                     } else {
                       void toggleFullscreen();
                     }
@@ -4320,7 +4342,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         0,
                         Math.min(1, Math.round((vol + delta) * 20) / 20)
                       );
-                      flashVideoOsd(`🔊 Volume ${Math.round(next * 100)}%`);
+                      flashVideoOsd(`Volume ${Math.round(next * 100)}%`);
                       return next;
                     });
                   }}
@@ -4499,7 +4521,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     ref={decoderMenuRef}
                     onClick={(e) => e.stopPropagation()}
                     className={`absolute top-3 left-3 z-30 flex flex-wrap items-center gap-2 transition-opacity duration-200 ${
-                      hudVisible || !isPlaying || showDecoderMenu || Boolean(universalError)
+                      showDecoderMenu || Boolean(universalError) || ((hudVisible || !isPlaying) && videoEngine !== 'native')
                         ? 'opacity-100'
                         : 'opacity-0 pointer-events-none'
                     }`}
@@ -4531,14 +4553,14 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                               <p className="text-xs font-semibold text-white">
                                 Motor de Decodificação (.{ext.toUpperCase()})
                               </p>
-                              <p className="text-[10px] text-slate-400">
+                              <p className="text-[11px] text-slate-400">
                                 Alterne entre MSE local, FFmpeg.wasm ou servidor se o vídeo não reproduzir.
                               </p>
                             </div>
                           </div>
 
                           {flvProbeInfo && (
-                            <div className="mt-2 px-2 py-1.5 rounded-lg bg-white/5 border border-white/10 text-[10px] text-slate-300 flex items-center justify-between gap-2">
+                            <div className="mt-2 px-2 py-1.5 rounded-lg bg-white/5 border border-white/10 text-[11px] text-slate-300 flex items-center justify-between gap-2">
                               <span className="truncate">
                                 <strong className="text-blue-300">Codec detectado:</strong>{' '}
                                 {flvProbeInfo.summary}
@@ -4546,7 +4568,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                               <span
                                 className={`px-1.5 py-0.5 rounded font-semibold shrink-0 ${
                                   flvProbeInfo.mseCompatible
-                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    ? 'bg-blue-500/20 text-blue-300'
                                     : 'bg-amber-500/20 text-amber-300'
                                 }`}
                               >
@@ -4584,12 +4606,12 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                         {opt.label}
                                       </span>
                                       {opt.badge && (
-                                        <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-semibold text-blue-200">
+                                        <span className="px-1.5 py-0.5 rounded bg-white/10 text-[11px] font-semibold text-blue-200">
                                           {opt.badge}
                                         </span>
                                       )}
                                     </div>
-                                    <p className="text-[10px] text-slate-400 leading-snug mt-0.5">
+                                    <p className="text-[11px] text-slate-400 leading-snug mt-0.5">
                                       {opt.description}
                                     </p>
                                   </div>
@@ -4598,7 +4620,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             })}
                           </div>
                           {/* OPFS Persistent Video Cache status & clear button */}
-                          <div className="px-3 py-2 border-t border-white/10 bg-white/[0.03] flex items-center justify-between gap-2 text-[10px]">
+                          <div className="px-3 py-2 border-t border-white/10 bg-white/[0.03] flex items-center justify-between gap-2 text-[11px]">
                             <span className="text-slate-400">
                               Cache OPFS:{' '}
                               <strong className="text-slate-200">
@@ -4666,7 +4688,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     )}
 
                     {wasmVideoResult?.audioDropped && (
-                      <span className="px-2 py-1 rounded-md bg-amber-500/20 border border-amber-400/40 text-[10px] font-medium text-amber-200">
+                      <span className="px-2 py-1 rounded-md bg-amber-500/20 border border-amber-400/40 text-[11px] font-medium text-amber-200">
                         Vídeo recuperado sem faixa de áudio incompatível
                       </span>
                     )}
@@ -4878,14 +4900,28 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
 
                 {/* 2x Speed Boost & MPV Gesture OSD Pill */}
                 {(temp2xBoost || videoOsdHud) && (
-                  <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-black/85 border border-white/15 text-white text-xs font-bold shadow-xl backdrop-blur-md">
+                  <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-black/85 border border-white/15 text-white text-xs font-semibold shadow-xl backdrop-blur-md">
                     {temp2xBoost ? (
                       <>
                         <FastForward className="w-3.5 h-3.5 text-amber-400 animate-pulse" />
                         <span>Velocidade 2x</span>
                       </>
                     ) : (
-                      <span className="tabular-nums">{videoOsdHud}</span>
+                      <>
+                        {(() => {
+                          const t = videoOsdHud ?? '';
+                          const cls = 'w-3.5 h-3.5 shrink-0';
+                          if (/^Silenciado/.test(t)) return <VolumeX className={cls} />;
+                          if (/^(Volume|Som ativado)/.test(t)) return <Volume2 className={cls} />;
+                          if (/^Brilho/.test(t)) return <SunMedium className={cls} />;
+                          if (/^Abertura/.test(t)) return <SkipForward className={cls} />;
+                          if (/^(Capítulo|Marcador)/.test(t)) return <Bookmark className={cls} />;
+                          if (/^-\d/.test(t)) return <Rewind className={cls} />;
+                          if (/^\+\d/.test(t)) return <FastForward className={cls} />;
+                          return null;
+                        })()}
+                        <span className="tabular-nums">{videoOsdHud}</span>
+                      </>
                     )}
                   </div>
                 )}
@@ -4917,7 +4953,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         subtitleAppearance.textColor === 'yellow'
                           ? 'text-amber-300'
                           : subtitleAppearance.textColor === 'cyan'
-                            ? 'text-cyan-300'
+                            ? 'text-blue-300'
                             : 'text-white'
                       } ${
                         subtitleAppearance.bgMode === 'dark'
@@ -4999,7 +5035,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                           aria-pressed={secondaryLabel === opt.entry.name}
                           aria-label={`Mostrar ${opt.label} como segunda legenda, no alto`}
                           title="Segunda legenda (no alto da tela)"
-                          className={`shrink-0 h-7 px-1.5 rounded-md text-[10px] font-semibold ${
+                          className={`shrink-0 h-7 px-1.5 rounded-md text-[11px] font-semibold ${
                             secondaryLabel === opt.entry.name ? 'bg-amber-400 text-slate-950' : 'bg-white/10 text-slate-200 hover:bg-white/20'
                           }`}
                         >
@@ -5043,7 +5079,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                               onClick={() => void loadEmbeddedSubtitle(st.index, st.codec, label, 'secondary')}
                               aria-label={`Mostrar ${label} como segunda legenda`}
                               title="Segunda legenda (no alto da tela)"
-                              className={`shrink-0 h-7 px-1.5 rounded-md text-[10px] font-semibold ${
+                              className={`shrink-0 h-7 px-1.5 rounded-md text-[11px] font-semibold ${
                                 secondaryLabel === label ? 'bg-amber-400 text-slate-950' : 'bg-white/10 text-slate-200 hover:bg-white/20'
                               }`}
                             >
@@ -5135,7 +5171,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
 
                     {subtitleCues.length > 0 && (
                       <div className="border-t border-white/10 mt-1.5 pt-2 px-1 space-y-1.5">
-                        <div className="flex items-center justify-between text-[10px] text-slate-400">
+                        <div className="flex items-center justify-between text-[11px] text-slate-400">
                           <span>Sincronia da legenda</span>
                           <span className="font-mono text-white">
                             {subtitleOffsetSec > 0 ? '+' : ''}
@@ -5148,14 +5184,14 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             onClick={() =>
                               setSubtitleOffsetSec((v) => Math.round((v - 0.5) * 10) / 10)
                             }
-                            className="h-6 rounded bg-white/10 hover:bg-white/20 text-[10px] font-mono text-white"
+                            className="h-6 rounded bg-white/10 hover:bg-white/20 text-[11px] font-mono text-white"
                           >
                             -0.5s
                           </button>
                           <button
                             type="button"
                             onClick={() => setSubtitleOffsetSec(0)}
-                            className="h-6 rounded bg-white/10 hover:bg-white/20 text-[10px] text-slate-200"
+                            className="h-6 rounded bg-white/10 hover:bg-white/20 text-[11px] text-slate-200"
                           >
                             0.0s
                           </button>
@@ -5164,7 +5200,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             onClick={() =>
                               setSubtitleOffsetSec((v) => Math.round((v + 0.5) * 10) / 10)
                             }
-                            className="h-6 rounded bg-white/10 hover:bg-white/20 text-[10px] font-mono text-white"
+                            className="h-6 rounded bg-white/10 hover:bg-white/20 text-[11px] font-mono text-white"
                           >
                             +0.5s
                           </button>
@@ -5287,7 +5323,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             className="w-36 aspect-video object-cover rounded"
                           />
                         )}
-                        <span className="text-[10px] tabular-nums text-white leading-tight px-1">
+                        <span className="text-[11px] tabular-nums text-white leading-tight px-1">
                           {formatMediaTime(hoverTime.time)}
                         </span>
                       </div>
@@ -5405,7 +5441,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       )}
 
                       {videoQueue.length > 1 && currentVideoIndex >= 0 && (
-                        <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-white/10 text-[10px] tabular-nums text-slate-200 whitespace-nowrap shrink-0">
+                        <span className="hidden sm:inline-block px-1.5 py-0.5 rounded bg-white/10 text-[11px] tabular-nums text-slate-200 whitespace-nowrap shrink-0">
                           {currentVideoIndex + 1}/{videoQueue.length}
                         </span>
                       )}
@@ -5491,165 +5527,33 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       </button>
                     </div>
 
-                    <div className="flex items-center gap-1">
-                      {/* A-B Loop Controls */}
-                      <div className="hidden lg:inline-flex items-center gap-0.5 mr-1 px-1.5 py-0.5 rounded-lg bg-white/10 text-[10px] font-mono">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setLoopA(currentTime);
-                            if (loopB !== null && loopB <= currentTime) {
-                              setLoopB(null);
-                            }
-                          }}
-                          className={`px-1.5 py-0.5 rounded transition-colors ${
-                            loopA !== null
-                              ? 'bg-amber-400 text-slate-950 font-semibold'
-                              : 'hover:bg-white/15 text-slate-200'
-                          }`}
-                          title="Marcar início do trecho A-B"
-                        >
-                          A{loopA !== null ? ` ${formatMediaTime(loopA)}` : ''}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (loopA === null) {
-                              setLoopA(0);
-                            }
-                            setLoopB(currentTime);
-                          }}
-                          className={`px-1.5 py-0.5 rounded transition-colors ${
-                            loopB !== null
-                              ? 'bg-amber-400 text-slate-950 font-semibold'
-                              : 'hover:bg-white/15 text-slate-200'
-                          }`}
-                          title="Marcar fim do trecho A-B"
-                        >
-                          B{loopB !== null ? ` ${formatMediaTime(loopB)}` : ''}
-                        </button>
-                        {(loopA !== null || loopB !== null) && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setLoopA(null);
-                              setLoopB(null);
-                            }}
-                            className="p-0.5 text-slate-300 hover:text-white"
-                            title="Limpar loop A-B"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        )}
-                      </div>
-
-                      {/* Auto-advance next video toggle */}
-                      {onToggleAutoPlayNextVideo && (
-                        <button
-                          type="button"
-                          onClick={onToggleAutoPlayNextVideo}
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                            autoPlayNextVideo
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-white/10 hover:bg-white/20 text-slate-200'
-                          }`}
-                          title={
-                            autoPlayNextVideo
-                              ? 'Reprodução automática ativada (clique para desativar)'
-                              : 'Reprodução automática desativada (clique para ativar)'
-                          }
-                          aria-pressed={autoPlayNextVideo}
-                        >
-                          <ListVideo className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">Auto</span>
-                        </button>
-                      )}
-
-                      {videoQueue.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={toggleShuffleVideoQueue}
-                          className={`p-1.5 rounded-lg transition-colors shrink-0 ${
-                            shuffleVideoQueue
-                              ? 'bg-violet-600 text-white'
-                              : 'bg-white/10 hover:bg-white/20 text-slate-200'
-                          }`}
-                          title={
-                            shuffleVideoQueue
-                              ? 'Modo aleatório ativado'
-                              : 'Ativar modo aleatório na pasta'
-                          }
-                          aria-label="Modo aleatório"
-                          aria-pressed={shuffleVideoQueue}
-                        >
-                          <Shuffle className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-
-                      {videoQueue.length > 1 && !isFullscreen && (
-                        <button
-                          type="button"
-                          onClick={toggleVideoQueuePanel}
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-                            showVideoQueuePanel
-                              ? 'bg-white/25 text-white'
-                              : 'bg-white/10 hover:bg-white/20 text-slate-200'
-                          }`}
-                          title={
-                            showVideoQueuePanel
-                              ? 'Ocultar fila de próximos vídeos'
-                              : 'Mostrar fila de próximos vídeos ao lado'
-                          }
-                          aria-pressed={showVideoQueuePanel}
-                        >
-                          <ListVideo className="w-3.5 h-3.5" />
-                          <span className="hidden md:inline">Fila</span>
-                        </button>
-                      )}
-
+                    <div className="relative flex items-center gap-1">
                       {/* Speed */}
                       <select
                         value={playbackRate}
                         onChange={(e) => setPlaybackRate(Number(e.target.value))}
                         aria-label="Velocidade de reprodução"
-                        className="h-7 px-1.5 rounded-md bg-white/10 hover:bg-white/20 text-[11px] font-mono text-white focus:outline-none cursor-pointer"
+                        className="h-8 px-1.5 rounded-md bg-transparent hover:bg-white/15 text-[12px] tabular-nums text-white focus:outline-none cursor-pointer"
                       >
                         {VIDEO_SPEEDS.map((r) => (
                           <option key={r} value={r} className="bg-slate-900 text-white">
-                            {r}x
+                            {r === 1 ? 'Normal' : `${r}×`}
                           </option>
                         ))}
                       </select>
 
                       <button
                         type="button"
-                        onClick={() => setLoopMedia((l) => !l)}
-                        className={`p-1.5 rounded-lg transition-colors shrink-0 ${
-                          loopMedia
-                            ? 'bg-blue-600 text-white'
-                            : 'hover:bg-white/15 text-slate-200'
-                        }`}
-                        title="Repetir vídeo continuamente"
-                      >
-                        <Repeat className="w-3.5 h-3.5" />
-                      </button>
-
-                      <button
-                        type="button"
                         onClick={() => {
                           setShowVideoTune(false);
+                          setShowMoreVideoControls(false);
                           setShowSubtitleMenu((s) => !s);
                         }}
+                        aria-pressed={showSubtitleMenu}
                         className={`p-1.5 rounded-lg transition-colors shrink-0 ${
-                          showSubtitleMenu || subtitleCues.length > 0
-                            ? 'bg-blue-600 text-white'
-                            : 'hover:bg-white/15 text-slate-200'
-                        }`}
-                        title={
-                          subtitleSourceLabel
-                            ? `Legenda ativa: ${subtitleSourceLabel}`
-                            : 'Legendas (.srt / .vtt)'
-                        }
+                          showSubtitleMenu || subtitleCues.length > 0 ? 'text-blue-300' : 'text-slate-200'
+                        } hover:bg-white/15`}
+                        title={subtitleSourceLabel ? `Legenda: ${subtitleSourceLabel}` : 'Legendas e áudio'}
                         aria-label="Legendas"
                       >
                         <Captions className="w-4 h-4" />
@@ -5659,95 +5563,15 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         type="button"
                         onClick={() => {
                           setShowSubtitleMenu(false);
-                          setShowVideoTune((s) => !s);
+                          setShowMoreVideoControls((v) => !v);
                         }}
-                        className={`p-1.5 rounded-lg transition-colors shrink-0 ${
-                          showVideoTune ||
-                          videoBrightness !== 100 ||
-                          videoContrast !== 100 ||
-                          videoRotation !== 0
-                            ? 'bg-blue-600 text-white'
-                            : 'hover:bg-white/15 text-slate-200'
-                        }`}
-                        title="Ajustes de brilho, contraste e rotação"
+                        aria-haspopup="menu"
+                        aria-expanded={showMoreVideoControls}
+                        aria-label="Mais opções do vídeo"
+                        title="Mais opções"
+                        className={`p-1.5 rounded-lg transition-colors shrink-0 hover:bg-white/15 ${showMoreVideoControls ? 'bg-white/15 text-white' : 'text-slate-200'}`}
                       >
-                        <SunMedium className="w-4 h-4" />
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => void handleCaptureVideoFrame()}
-                        className="p-1.5 rounded-lg hover:bg-white/15 text-slate-200 transition-colors shrink-0"
-                        title="Capturar quadro atual em PNG"
-                      >
-                        <Camera className="w-4 h-4" />
-                      </button>
-
-                      {onEnterVideoPip ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const v = videoRef.current;
-                              if (v) v.pause();
-                              const handedOffSession =
-                                universalSessionIdRef.current ?? undefined;
-                              universalSessionIdRef.current = null;
-                              onEnterVideoPip({
-                                entry,
-                                currentTime: v?.currentTime ?? currentTime,
-                                isPlaying: v ? !v.paused : isPlaying,
-                                volume,
-                                muted,
-                                playbackRate,
-                                loopMedia,
-                                overrideStreamUrl: universalStream?.streamUrl,
-                                overrideStreamSessionId: handedOffSession,
-                              });
-                            }}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-100 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0"
-                            title="Minimizar para janela flutuante Picture-in-Picture (mantém tocando ao navegar)"
-                          >
-                            <PictureInPicture2 className="w-3.5 h-3.5" />
-                            <span className="hidden md:inline">PiP</span>
-                          </button>
-
-                          {typeof document !== 'undefined' &&
-                            'pictureInPictureEnabled' in document && (
-                              <button
-                                type="button"
-                                onClick={() => void togglePictureInPicture()}
-                                className="hidden sm:inline-flex p-1.5 rounded-lg hover:bg-white/15 text-slate-200 transition-colors shrink-0"
-                                title="PiP nativo do navegador"
-                                aria-label="PiP nativo do navegador"
-                              >
-                                <MonitorUp className="w-4 h-4" />
-                              </button>
-                            )}
-                        </>
-                      ) : (
-                        typeof document !== 'undefined' &&
-                        'pictureInPictureEnabled' in document && (
-                          <button
-                            type="button"
-                            onClick={() => void togglePictureInPicture()}
-                            className="inline-flex p-1.5 rounded-lg hover:bg-white/15 text-slate-200 transition-colors shrink-0"
-                            title="Picture-in-Picture (janela flutuante)"
-                          >
-                            <PictureInPicture2 className="w-4 h-4" />
-                          </button>
-                        )
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => setCinemaMode((c) => !c)}
-                        aria-pressed={cinemaMode}
-                        aria-label="Modo cinema"
-                        className={`hidden sm:inline-flex p-1.5 rounded-lg hover:bg-white/15 transition-colors shrink-0 ${cinemaMode ? 'text-amber-300' : 'text-slate-200'}`}
-                        title="Modo cinema: escurece o resto da tela (T)"
-                      >
-                        <RectangleHorizontal className="w-4 h-4" />
+                        <MoreHorizontal className="w-4 h-4" />
                       </button>
 
                       <button
@@ -5755,24 +5579,133 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         onClick={() => void toggleFullscreen()}
                         className="p-1.5 rounded-lg hover:bg-white/15 text-slate-200 transition-colors shrink-0"
                         title="Tela cheia (F)"
+                        aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
                       >
-                        {isFullscreen ? (
-                          <Minimize2 className="w-4 h-4" />
-                        ) : (
-                          <Expand className="w-4 h-4" />
-                        )}
+                        {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Expand className="w-4 h-4" />}
                       </button>
 
-                      {canMutate && onRequestDeleteEntry && (
-                        <button
-                          type="button"
-                          onClick={() => onRequestDeleteEntry(entry)}
-                          className="p-1.5 rounded-lg hover:bg-red-600/80 text-red-300 hover:text-white transition-colors shrink-0"
-                          title="Excluir este vídeo"
-                          aria-label="Excluir vídeo"
+                      {showMoreVideoControls && (
+                        <div
+                          role="menu"
+                          aria-label="Mais opções do vídeo"
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute bottom-full right-0 mb-2 z-40 w-64 max-h-[60vh] overflow-y-auto py-1.5 rounded-xl bg-slate-950/95 border border-white/10 text-white text-[13px] shadow-2xl backdrop-blur-md"
                         >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                          {(() => {
+                            const item = (
+                              key: string,
+                              icon: ReactNode,
+                              label: string,
+                              onSelect: () => void,
+                              opts: { checked?: boolean; hint?: string; danger?: boolean } = {}
+                            ) => (
+                              <button
+                                key={key}
+                                type="button"
+                                role={opts.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+                                aria-checked={opts.checked}
+                                onClick={() => {
+                                  onSelect();
+                                  if (opts.checked === undefined) setShowMoreVideoControls(false);
+                                }}
+                                className={`w-full flex items-center gap-2.5 px-3 py-2 text-left hover:bg-white/10 focus:bg-white/10 focus:outline-none ${opts.danger ? 'text-red-300' : ''}`}
+                              >
+                                <span className="w-4 h-4 shrink-0 flex items-center justify-center text-slate-300">{icon}</span>
+                                <span className="flex-1">{label}</span>
+                                {opts.hint && <kbd className="text-[11px] font-mono text-slate-400">{opts.hint}</kbd>}
+                                {opts.checked && <Check className="w-3.5 h-3.5 text-blue-300" />}
+                              </button>
+                            );
+                            const nativePip = typeof document !== 'undefined' && 'pictureInPictureEnabled' in document;
+                            return (
+                              <>
+                                {onToggleAutoPlayNextVideo &&
+                                  item('auto', <ListVideo className="w-4 h-4" />, 'Tocar o próximo sozinho', onToggleAutoPlayNextVideo, { checked: autoPlayNextVideo })}
+                                {videoQueue.length > 1 &&
+                                  item('shuffle', <Shuffle className="w-4 h-4" />, 'Ordem aleatória', toggleShuffleVideoQueue, { checked: shuffleVideoQueue })}
+                                {item('loop', <Repeat className="w-4 h-4" />, 'Repetir este vídeo', () => setLoopMedia((l) => !l), { checked: loopMedia })}
+                                {videoQueue.length > 1 && !isFullscreen &&
+                                  item('queue', <ListVideo className="w-4 h-4" />, 'Mostrar fila ao lado', toggleVideoQueuePanel, { checked: showVideoQueuePanel })}
+                                <div role="separator" className="my-1 border-t border-white/10" />
+                                <div role="group" aria-label="Repetir um trecho" className="px-3 py-1.5">
+                                  <p aria-hidden="true" className="text-[11px] text-slate-400 mb-1">Repetir um trecho</p>
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setLoopA(currentTime);
+                                        if (loopB !== null && loopB <= currentTime) setLoopB(null);
+                                      }}
+                                      className={`flex-1 h-8 rounded-md text-[12px] tabular-nums ${loopA !== null ? 'bg-blue-600 text-white' : 'bg-white/10 hover:bg-white/15'}`}
+                                    >
+                                      Início{loopA !== null ? ` ${formatMediaTime(loopA)}` : ''}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        if (loopA === null) setLoopA(0);
+                                        setLoopB(currentTime);
+                                      }}
+                                      className={`flex-1 h-8 rounded-md text-[12px] tabular-nums ${loopB !== null ? 'bg-blue-600 text-white' : 'bg-white/10 hover:bg-white/15'}`}
+                                    >
+                                      Fim{loopB !== null ? ` ${formatMediaTime(loopB)}` : ''}
+                                    </button>
+                                    {(loopA !== null || loopB !== null) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setLoopA(null);
+                                          setLoopB(null);
+                                        }}
+                                        role="menuitem"
+                                        aria-label="Limpar trecho"
+                                        className="w-8 h-8 rounded-md bg-white/10 hover:bg-white/15 flex items-center justify-center"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                                <div role="separator" className="my-1 border-t border-white/10" />
+                                {item('tune', <SunMedium className="w-4 h-4" />, 'Brilho, contraste e rotação', () => {
+                                  setShowSubtitleMenu(false);
+                                  setShowVideoTune(true);
+                                })}
+                                {item('shot', <Camera className="w-4 h-4" />, 'Salvar foto da cena', () => void handleCaptureVideoFrame())}
+                                {onEnterVideoPip
+                                  ? item('pip', <PictureInPicture2 className="w-4 h-4" />, 'Janela flutuante', () => {
+                                      const v = videoRef.current;
+                                      if (v) v.pause();
+                                      const handedOffSession = universalSessionIdRef.current ?? undefined;
+                                      universalSessionIdRef.current = null;
+                                      onEnterVideoPip({
+                                        entry,
+                                        currentTime: v?.currentTime ?? currentTime,
+                                        isPlaying: v ? !v.paused : isPlaying,
+                                        volume,
+                                        muted,
+                                        playbackRate,
+                                        loopMedia,
+                                        overrideStreamUrl: universalStream?.streamUrl,
+                                        overrideStreamSessionId: handedOffSession,
+                                      });
+                                    })
+                                  : nativePip && item('pip', <PictureInPicture2 className="w-4 h-4" />, 'Janela flutuante', () => void togglePictureInPicture())}
+                                {onEnterVideoPip && nativePip &&
+                                  item('pip-native', <MonitorUp className="w-4 h-4" />, 'Janela flutuante do sistema', () => void togglePictureInPicture())}
+                                {item('cinema', <RectangleHorizontal className="w-4 h-4" />, 'Modo cinema', () => setCinemaMode((c) => !c), { checked: cinemaMode, hint: 'T' })}
+                                {canMutate && onRequestDeleteEntry && (
+                                  <>
+                                    <div role="separator" className="my-1 border-t border-white/10" />
+                                    {item('delete', <Trash2 className="w-4 h-4" />, 'Excluir este vídeo', () => onRequestDeleteEntry(entry), { danger: true })}
+                                  </>
+                                )}
+                              </>
+                            );
+                          })()}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -5903,7 +5836,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
               </div>
 
               {/* Clean Video Info, Foto da Cena, Storyboard, Trim & MP3 Extract Strip */}
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1 py-1 text-xs text-slate-500 dark:text-slate-400">
                 <div className="flex flex-wrap items-center gap-2 tabular-nums">
                   {videoDims && videoDims.w > 0 && (
                     <>
@@ -5948,7 +5881,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   {!universalStream && wasmVideoResult && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="font-mono text-[11px] font-medium text-violet-600 dark:text-violet-400">
+                      <span className="font-mono text-[11px] font-medium text-blue-600 dark:text-blue-400">
                         {wasmVideoResult.mode === 'wasm-remux'
                           ? 'FFmpeg.wasm Remux (MP4)'
                           : wasmVideoResult.mode === 'wasm-webm'
@@ -5956,7 +5889,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             : wasmVideoResult.audioDropped
                               ? 'FFmpeg.wasm H.264 (só vídeo)'
                               : 'FFmpeg.wasm H.264/AAC'}
-                        {wasmFromOpfsCache ? ' · Cache OPFS ⚡' : ''}
+                        {wasmFromOpfsCache ? ' · já convertido antes' : ''}
                       </span>
                     </>
                   )}
@@ -5980,35 +5913,35 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       type="button"
                       disabled={universalDecoding}
                       onClick={() => void activateUniversalDecoder()}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 text-[11px] font-medium transition-colors"
+                      className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg text-[12px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
                       title="Decodificar com leitor universal FFmpeg / WebAssembly (útil para codecs sem som ou formatos legados)"
                     >
                       {universalDecoding ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
                       ) : (
-                        <Film className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                        <Film className="w-3.5 h-3.5" />
                       )}
-                      <span>Leitor universal</span>
+                      <span>Converter para tocar</span>
                     </button>
                   )}
 
                   <button
                     type="button"
                     onClick={() => void handleCaptureVideoFrame()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-medium transition-colors"
+                    className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg text-[12px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                     title="Salvar o quadro atual do vídeo como foto .png na mesma pasta"
                   >
-                    <Camera className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                    <span>Foto da cena (.png)</span>
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Foto da cena</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={toggleVideoQueuePanel}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg text-[12px] font-medium transition-colors ${
                       showVideoQueuePanel
-                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                     }`}
                     title={
                       showVideoQueuePanel
@@ -6017,23 +5950,23 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     }
                     aria-pressed={showVideoQueuePanel}
                   >
-                    <ListVideo className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                    <span>Fila &amp; Pastas ({videoQueue.length})</span>
+                    <ListVideo className="w-3.5 h-3.5" />
+                    <span>Fila ({videoQueue.length})</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setShowVideoProDrawer((s) => !s)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg text-[12px] font-medium transition-colors ${
                       showVideoProDrawer || videoBookmarks.length > 0
-                        ? 'border-amber-500 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                     }`}
                     title="Marcar capítulos no vídeo, ajustar atraso/estilo da legenda e exportar trecho loop A-B"
                   >
-                    <Bookmark className="w-3.5 h-3.5 text-amber-500" />
+                    <Bookmark className="w-3.5 h-3.5" />
                     <span>
-                      Capítulos &amp; Legenda
+                      Marcadores
                       {videoBookmarks.length > 0 ? ` (${videoBookmarks.length})` : ''}
                     </span>
                   </button>
@@ -6041,14 +5974,14 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   <button
                     type="button"
                     onClick={() => void generateStoryboard()}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg text-[12px] font-medium transition-colors ${
                       showStoryboard
-                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                     }`}
                     title="Gerar tira de cenas clicável ao longo do vídeo"
                   >
-                    <Film className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <Film className="w-3.5 h-3.5" />
                     <span>Cenas</span>
                   </button>
 
@@ -6056,7 +5989,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     type="button"
                     disabled={mediaExportBusy}
                     onClick={() => void runMediaConversionOrTrim('full-mp3')}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-medium transition-colors"
+                    className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg text-[12px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-50"
                     title="Converter áudio do vídeo para .mp3 diretamente na mesma pasta"
                   >
                     {mediaExportBusy ? (
@@ -6064,7 +5997,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     ) : (
                       <AudioLines className="w-3.5 h-3.5" />
                     )}
-                    <span>Converter em .MP3</span>
+                    <span>Extrair áudio (MP3)</span>
                   </button>
 
                   <button
@@ -6075,10 +6008,10 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       }
                       setShowMediaTrimPanel((s) => !s);
                     }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg text-[12px] font-medium transition-colors ${
                       showMediaTrimPanel
-                        ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                     }`}
                   >
                     <Scissors className="w-3.5 h-3.5" />
@@ -6089,7 +6022,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     <button
                       type="button"
                       onClick={() => onRequestDeleteEntry(entry)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-900/70 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-[11px] font-medium transition-colors"
+                      className="inline-flex items-center gap-1.5 px-2.5 h-8 rounded-lg text-[12px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
                       title="Excluir este vídeo"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -6279,7 +6212,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                           className="w-full h-full object-cover scale-110 blur-3xl opacity-20 dark:opacity-30 saturate-150"
                         />
                       ) : (
-                        <div className="w-full h-full bg-gradient-to-b from-[var(--ld-player-accent)]/15 via-emerald-500/10 dark:from-[var(--ld-player-accent)]/18 dark:via-slate-900/30 to-transparent" />
+                        <div className="w-full h-full bg-gradient-to-b from-[var(--ld-player-accent)]/15 via-blue-500/10 dark:from-[var(--ld-player-accent)]/18 dark:via-slate-900/30 to-transparent" />
                       )}
                       <div className="absolute inset-0 bg-gradient-to-b from-slate-50/35 via-slate-50/85 to-slate-50 dark:from-slate-950/25 dark:via-slate-950/80 dark:to-slate-950" />
                     </div>
@@ -6298,7 +6231,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                           ) : (
                             <div className="w-full h-full bg-gradient-to-br from-slate-100 via-slate-50 to-white dark:from-slate-800 dark:via-slate-900 dark:to-slate-950 flex items-center justify-center">
                               <Disc3
-                                className={`w-20 h-20 text-emerald-600 dark:text-[var(--ld-player-accent)] ${
+                                className={`w-20 h-20 text-blue-600 dark:text-[var(--ld-player-accent)] ${
                                   musicState.isPlaying ? 'animate-spin' : ''
                                 }`}
                                 style={
@@ -6366,7 +6299,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                   musicControls.setSurfaceMode('dock');
                                   onMinimizeMusicEditor();
                                 }}
-                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--ld-player-accent)] hover:bg-[var(--ld-player-accent-hover)] active:scale-[0.98] text-slate-950 text-xs font-bold transition-all whitespace-nowrap shrink-0 shadow-md"
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--ld-player-accent)] hover:bg-[var(--ld-player-accent-hover)] active:scale-[0.98] text-slate-950 text-xs font-semibold transition-all whitespace-nowrap shrink-0 shadow-md"
                                 title="Continuar tocando na barra inferior enquanto navega ou troca de aba"
                               >
                                 <Minimize2 className="w-3.5 h-3.5" />
@@ -6382,7 +6315,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-white/10 hover:bg-slate-100 dark:hover:bg-white/15 border border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-700 dark:text-white shadow-xs dark:shadow-none transition-colors whitespace-nowrap shrink-0"
                               title="Abrir como miniplayer flutuante Picture-in-Picture"
                             >
-                              <PictureInPicture2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[var(--ld-player-accent)]" />
+                              <PictureInPicture2 className="w-3.5 h-3.5 text-blue-600 dark:text-[var(--ld-player-accent)]" />
                               <span>Miniplayer PiP</span>
                             </button>
                             {onOpenNowPlaying && (
@@ -6392,7 +6325,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-white/10 hover:bg-slate-100 dark:hover:bg-white/15 border border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-700 dark:text-white shadow-xs dark:shadow-none transition-colors whitespace-nowrap shrink-0"
                                 title="Capa grande, letra e controles em tela cheia"
                               >
-                                <Maximize2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[var(--ld-player-accent)]" />
+                                <Maximize2 className="w-3.5 h-3.5 text-blue-600 dark:text-[var(--ld-player-accent)]" />
                                 <span>Tela cheia</span>
                               </button>
                             )}
@@ -6403,7 +6336,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white dark:bg-white/10 hover:bg-slate-100 dark:hover:bg-white/15 border border-slate-200 dark:border-white/10 text-xs font-semibold text-slate-700 dark:text-white shadow-xs dark:shadow-none transition-colors whitespace-nowrap shrink-0"
                                 title="Artistas, álbuns, gêneros e playlists"
                               >
-                                <Library className="w-3.5 h-3.5 text-emerald-600 dark:text-[var(--ld-player-accent)]" />
+                                <Library className="w-3.5 h-3.5 text-blue-600 dark:text-[var(--ld-player-accent)]" />
                                 <span>Biblioteca</span>
                               </button>
                             )}
@@ -6497,7 +6430,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                               onClick={musicControls.toggleShuffle}
                               className={`relative p-2 rounded-full transition-colors ${
                                 musicState.shuffle
-                                  ? 'text-emerald-600 dark:text-[var(--ld-player-accent)] hover:text-emerald-700 dark:hover:text-[var(--ld-player-accent-hover)]'
+                                  ? 'text-blue-600 dark:text-[var(--ld-player-accent)] hover:text-blue-700 dark:hover:text-[var(--ld-player-accent-hover)]'
                                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5'
                               }`}
                               title="Ordem aleatória"
@@ -6505,7 +6438,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             >
                               <Shuffle className="w-4 h-4" />
                               {musicState.shuffle && (
-                                <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[var(--ld-player-accent)]" />
+                                <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-blue-600 dark:bg-[var(--ld-player-accent)]" />
                               )}
                             </button>
 
@@ -6514,7 +6447,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                               onClick={musicControls.toggleLoopTrack}
                               className={`relative p-2 rounded-full transition-colors ${
                                 musicState.loopTrack
-                                  ? 'text-emerald-600 dark:text-[var(--ld-player-accent)] hover:text-emerald-700 dark:hover:text-[var(--ld-player-accent-hover)]'
+                                  ? 'text-blue-600 dark:text-[var(--ld-player-accent)] hover:text-blue-700 dark:hover:text-[var(--ld-player-accent-hover)]'
                                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5'
                               }`}
                               title="Repetir faixa atual"
@@ -6522,7 +6455,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             >
                               <Repeat className="w-4 h-4" />
                               {musicState.loopTrack && (
-                                <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-emerald-600 dark:bg-[var(--ld-player-accent)]" />
+                                <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-blue-600 dark:bg-[var(--ld-player-accent)]" />
                               )}
                             </button>
 
@@ -6531,7 +6464,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                               onClick={musicControls.toggleAutoPlayNext}
                               className={`relative inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                                 musicState.autoPlayNext
-                                  ? 'bg-emerald-500/15 dark:bg-[var(--ld-player-accent)]/15 text-emerald-700 dark:text-[var(--ld-player-accent)]'
+                                  ? 'bg-blue-500/15 dark:bg-[var(--ld-player-accent)]/15 text-blue-700 dark:text-[var(--ld-player-accent)]'
                                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5'
                               }`}
                               title="Continuar reproduzindo fila automaticamente"
@@ -6656,7 +6589,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
 
                       {/* Auto-Resume Banner */}
                       {musicState.resumedFromSec !== null && (
-                        <div className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-emerald-50 dark:bg-[var(--ld-player-accent)]/10 border border-emerald-200 dark:border-[var(--ld-player-accent)]/30 text-xs text-emerald-900 dark:text-[var(--ld-player-accent-soft)]">
+                        <div className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-blue-50 dark:bg-[var(--ld-player-accent)]/10 border border-blue-200 dark:border-[var(--ld-player-accent)]/30 text-xs text-blue-900 dark:text-[var(--ld-player-accent-soft)]">
                           <span className="tabular-nums">
                             Retomado de {formatPlayerTime(musicState.resumedFromSec)}
                           </span>
@@ -6667,14 +6600,14 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                 musicControls.seekTo(0);
                                 musicControls.dismissResumedHint();
                               }}
-                              className="font-bold text-emerald-700 dark:text-[var(--ld-player-accent)] hover:underline"
+                              className="font-semibold text-blue-700 dark:text-[var(--ld-player-accent)] hover:underline"
                             >
                               Do início
                             </button>
                             <button
                               type="button"
                               onClick={musicControls.dismissResumedHint}
-                              className="text-emerald-700/70 hover:text-emerald-950 dark:text-white/60 dark:hover:text-white"
+                              className="text-blue-700/70 hover:text-blue-950 dark:text-white/60 dark:hover:text-white"
                               aria-label="Fechar aviso"
                             >
                               <X className="w-3.5 h-3.5" />
@@ -6735,7 +6668,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                 spotifyRightTab === 'lyrics'
                                   ? 'bg-[var(--ld-player-accent)] text-slate-950'
                                   : lrcLines.length > 0
-                                    ? 'bg-white dark:bg-slate-800 border border-emerald-300 dark:border-slate-700 text-emerald-700 dark:text-[var(--ld-player-accent)] hover:bg-emerald-50 dark:hover:bg-slate-700'
+                                    ? 'bg-white dark:bg-slate-800 border border-blue-300 dark:border-slate-700 text-blue-700 dark:text-[var(--ld-player-accent)] hover:bg-blue-50 dark:hover:bg-slate-700'
                                     : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
                               }`}
                             >
@@ -6792,7 +6725,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             <Clock
                               className={`w-3.5 h-3.5 ${
                                 musicState.sleepRemainingSec !== null
-                                  ? 'text-emerald-600 dark:text-[var(--ld-player-accent)]'
+                                  ? 'text-blue-600 dark:text-[var(--ld-player-accent)]'
                                   : 'text-slate-400 dark:text-slate-500'
                               }`}
                             />
@@ -6915,7 +6848,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                   !newPlaylistName.trim() ||
                                   musicState.queue.length === 0
                                 }
-                                className="h-9 px-4 rounded-full bg-[var(--ld-player-accent)] hover:bg-[var(--ld-player-accent-hover)] disabled:opacity-45 text-slate-950 text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
+                                className="h-9 px-4 rounded-full bg-[var(--ld-player-accent)] hover:bg-[var(--ld-player-accent-hover)] disabled:opacity-45 text-slate-950 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors"
                               >
                                 Salvar fila
                               </button>
@@ -6969,8 +6902,8 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         {showTagEditorPanel && isActiveAudioMp3 && (
                           <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3 text-xs">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
-                                <Tag className="w-3.5 h-3.5 text-emerald-600 dark:text-[var(--ld-player-accent)]" />
+                              <span className="font-semibold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                                <Tag className="w-3.5 h-3.5 text-blue-600 dark:text-[var(--ld-player-accent)]" />
                                 <span>Capa do álbum e metadados ID3 (.mp3)</span>
                               </span>
                               <button
@@ -6994,7 +6927,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                 ) : (
                                   <div className="w-24 h-24 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 gap-1">
                                     <Disc3 className="w-6 h-6" />
-                                    <span className="text-[10px]">Sem capa</span>
+                                    <span className="text-[11px]">Sem capa</span>
                                   </div>
                                 )}
                                 <div className="flex items-center gap-1.5">
@@ -7094,7 +7027,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
 
                             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                               {tagStatusMsg ? (
-                                <span className="text-[11px] font-semibold text-emerald-600 dark:text-[var(--ld-player-accent)]">
+                                <span className="text-[11px] font-semibold text-blue-600 dark:text-[var(--ld-player-accent)]">
                                   {tagStatusMsg}
                                 </span>
                               ) : (
@@ -7106,7 +7039,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                 type="button"
                                 disabled={tagSaving}
                                 onClick={() => void handleSaveMp3Tags()}
-                                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[var(--ld-player-accent)] hover:bg-[var(--ld-player-accent-hover)] disabled:opacity-45 text-slate-950 font-bold transition-colors"
+                                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[var(--ld-player-accent)] hover:bg-[var(--ld-player-accent-hover)] disabled:opacity-45 text-slate-950 font-semibold transition-colors"
                               >
                                 {tagSaving ? (
                                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -7138,7 +7071,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         <button
                           type="button"
                           onClick={() => setSpotifyRightTab('queue')}
-                          className={`px-3 py-1.5 rounded-full text-xs font-bold transition-colors whitespace-nowrap ${
+                          className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
                             spotifyRightTab === 'queue'
                               ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
                               : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -7149,7 +7082,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         <button
                           type="button"
                           onClick={() => setSpotifyRightTab('folders')}
-                          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-bold transition-colors whitespace-nowrap ${
+                          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
                             spotifyRightTab === 'folders'
                               ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
                               : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -7165,7 +7098,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             setSpotifyRightTab('lyrics');
                             setShowLyricsPanel(true);
                           }}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-colors whitespace-nowrap ${
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap ${
                             spotifyRightTab === 'lyrics'
                               ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
                               : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -7173,7 +7106,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         >
                           <span>Letras</span>
                           {lrcLines.length > 0 && (
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-[var(--ld-player-accent)]" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-blue-500 dark:bg-[var(--ld-player-accent)]" />
                           )}
                         </button>
                       </div>
@@ -7187,7 +7120,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             setShowTagEditorPanel(false);
                             setShowPlaylistsPanel(true);
                           }}
-                          className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-[var(--ld-player-accent)] transition-colors whitespace-nowrap"
+                          className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-[var(--ld-player-accent)] transition-colors whitespace-nowrap"
                           title="Salvar esta fila como playlist"
                         >
                           Salvar fila
@@ -7235,7 +7168,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         {musicState.queue.length > 1 &&
                           !normalizedSearch &&
                           audioSmartFilter === 'all' && (
-                            <div className="px-4 py-1.5 text-[10px] font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between shrink-0">
+                            <div className="px-4 py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between shrink-0">
                               <span>Próximas na fila</span>
                               <span>Arraste para reordenar</span>
                             </div>
@@ -7254,7 +7187,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                     onClick={() => musicControls.seekTo(t.startSec)}
                                     aria-current={i === activeCueIdx ? 'true' : undefined}
                                     className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left text-xs hover:bg-slate-100 dark:hover:bg-white/10 ${
-                                      i === activeCueIdx ? 'bg-emerald-50 dark:bg-white/10 font-semibold text-emerald-800 dark:text-[var(--ld-player-accent)]' : 'text-slate-700 dark:text-slate-200'
+                                      i === activeCueIdx ? 'bg-blue-50 dark:bg-white/10 font-semibold text-blue-800 dark:text-[var(--ld-player-accent)]' : 'text-slate-700 dark:text-slate-200'
                                     }`}
                                   >
                                     <span className="w-5 text-right tabular-nums text-slate-500 dark:text-slate-400">{t.number}</span>
@@ -7379,7 +7312,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                   className={`group/row w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left cursor-pointer transition-colors ${
                                     isDragging || queueGestures.touchDrag?.from === qIdx ? 'opacity-40 bg-slate-200 dark:bg-white/10' : ''
                                   } ${
-                                    touchOver ? 'ring-2 ring-emerald-600 dark:ring-[var(--ld-player-accent)]' : ''
+                                    touchOver ? 'ring-2 ring-blue-600 dark:ring-[var(--ld-player-accent)]' : ''
                                   } ${
                                     indicatorBefore
                                       ? 'border-t-2 border-t-[var(--ld-player-accent)]'
@@ -7432,7 +7365,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                     <span
                                       className={`block text-[13px] truncate leading-snug ${
                                         isActive
-                                          ? 'font-bold text-emerald-700 dark:text-[var(--ld-player-accent)]'
+                                          ? 'font-semibold text-blue-700 dark:text-[var(--ld-player-accent)]'
                                           : 'font-medium text-slate-800 dark:text-white'
                                       }`}
                                     >
@@ -7553,18 +7486,18 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                   className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-[var(--ld-player-accent)]"
                                 >
                                   <option value="">
-                                    📁 {rootName || 'Pasta raiz'}
+                                    {rootName || 'Pasta raiz'}
                                   </option>
                                   {browseFolderPaths
                                     .filter((p) => Boolean(p))
                                     .map((p) => (
                                       <option key={p} value={p}>
-                                        📁 {p}
+                                        {p}
                                       </option>
                                     ))}
                                   {allAudioEntries.length > 0 && (
                                     <option value="__ALL_AUDIO__">
-                                      🎵 Todas as músicas ({allAudioEntries.length})
+                                      Todas as músicas ({allAudioEntries.length})
                                     </option>
                                   )}
                                 </select>
@@ -7578,7 +7511,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                     onClick={() => setBrowseFolderPath('')}
                                     className={`hover:text-slate-900 dark:hover:text-white whitespace-nowrap ${
                                       !browseFolderPath
-                                        ? 'font-bold text-slate-900 dark:text-white'
+                                        ? 'font-semibold text-slate-900 dark:text-white'
                                         : ''
                                     }`}
                                   >
@@ -7600,7 +7533,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                           onClick={() => setBrowseFolderPath(subPath)}
                                           className={`hover:text-slate-900 dark:hover:text-white whitespace-nowrap ${
                                             isLast
-                                              ? 'font-bold text-slate-900 dark:text-white'
+                                              ? 'font-semibold text-slate-900 dark:text-white'
                                               : ''
                                           }`}
                                         >
@@ -7659,7 +7592,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                           { autoPlay: true }
                                         );
                                       }}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--ld-player-accent)] hover:bg-[var(--ld-player-accent-hover)] text-slate-950 text-[11px] font-bold transition-colors"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--ld-player-accent)] hover:bg-[var(--ld-player-accent-hover)] text-slate-950 text-[11px] font-semibold transition-colors"
                                       title="Substituir fila atual e tocar todas as músicas desta pasta"
                                     >
                                       <Play className="w-3 h-3 fill-current" />
@@ -7688,7 +7621,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             <div className="flex-1 overflow-y-auto px-2 py-2 space-y-0.5">
                               {browseFolderLoading && !browseGlobalAudioMode ? (
                                 <div className="py-12 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                                  <Loader2 className="w-5 h-5 animate-spin text-emerald-600 dark:text-[var(--ld-player-accent)]" />
+                                  <Loader2 className="w-5 h-5 animate-spin text-blue-600 dark:text-[var(--ld-player-accent)]" />
                                   <span>Lendo pasta...</span>
                                 </div>
                               ) : visibleSubFolders.length === 0 &&
@@ -7706,7 +7639,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                         }
                                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-white transition-colors"
                                       >
-                                        <Music2 className="w-3.5 h-3.5 text-emerald-600 dark:text-[var(--ld-player-accent)]" />
+                                        <Music2 className="w-3.5 h-3.5 text-blue-600 dark:text-[var(--ld-player-accent)]" />
                                         <span>
                                           Ver todas as músicas ({allAudioEntries.length})
                                         </span>
@@ -7769,14 +7702,14 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                                 isPlaying={musicState.isPlaying}
                                               />
                                             ) : (
-                                              <Play className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300 group-hover/brow:text-emerald-600 dark:group-hover/brow:text-[var(--ld-player-accent)] fill-current" />
+                                              <Play className="w-3.5 h-3.5 text-slate-600 dark:text-slate-300 group-hover/brow:text-blue-600 dark:group-hover/brow:text-[var(--ld-player-accent)] fill-current" />
                                             )}
                                           </span>
                                           <div className="min-w-0 flex-1">
                                             <p
                                               className={`text-[13px] truncate leading-snug ${
                                                 isCurrentPlaying
-                                                  ? 'font-bold text-emerald-600 dark:text-[var(--ld-player-accent)]'
+                                                  ? 'font-semibold text-blue-600 dark:text-[var(--ld-player-accent)]'
                                                   : 'font-medium text-slate-800 dark:text-white'
                                               }`}
                                             >
@@ -7802,7 +7735,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                           }}
                                           className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-colors shrink-0 ${
                                             isInQueue
-                                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-[var(--ld-player-accent)]'
+                                              ? 'bg-blue-500/15 text-blue-700 dark:text-[var(--ld-player-accent)]'
                                               : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
                                           }`}
                                           title={
@@ -7871,7 +7804,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                 onClick={handleStampCurrentLrcTime}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-white text-[11px] font-semibold tabular-nums"
                               >
-                                <Clock className="w-3 h-3 text-emerald-600 dark:text-[var(--ld-player-accent)]" />
+                                <Clock className="w-3 h-3 text-blue-600 dark:text-[var(--ld-player-accent)]" />
                                 <span>
                                   + {formatLrcTimestamp(activeAudioTime)}
                                 </span>
@@ -7880,7 +7813,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                 type="button"
                                 disabled={lrcSaving || !lrcDraftText.trim()}
                                 onClick={() => void handleSaveLrcFile()}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[var(--ld-player-accent)] hover:bg-[var(--ld-player-accent-hover)] disabled:opacity-45 text-slate-950 text-[11px] font-bold"
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[var(--ld-player-accent)] hover:bg-[var(--ld-player-accent-hover)] disabled:opacity-45 text-slate-950 text-[11px] font-semibold"
                               >
                                 {lrcSaving ? (
                                   <Loader2 className="w-3 h-3 animate-spin" />
@@ -7903,11 +7836,11 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                           </div>
                         ) : lrcLines.length === 0 ? (
                           <div className="flex-1 flex flex-col items-center justify-center text-center px-4 space-y-3">
-                            <div className="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-emerald-600 dark:text-[var(--ld-player-accent)]">
+                            <div className="w-12 h-12 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-blue-600 dark:text-[var(--ld-player-accent)]">
                               <Mic className="w-5 h-5" />
                             </div>
                             <div className="space-y-1">
-                              <p className="text-sm font-bold text-slate-900 dark:text-white">
+                              <p className="text-sm font-semibold text-slate-900 dark:text-white">
                                 Sem letra carregada
                               </p>
                               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -7917,7 +7850,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                             <button
                               type="button"
                               onClick={() => setLrcEditMode(true)}
-                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--ld-player-accent)] hover:bg-[var(--ld-player-accent-hover)] text-slate-950 text-xs font-bold transition-colors"
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--ld-player-accent)] hover:bg-[var(--ld-player-accent-hover)] text-slate-950 text-xs font-semibold transition-colors"
                             >
                               <Plus className="w-3.5 h-3.5" />
                               <span>Criar letra .lrc</span>
@@ -7939,13 +7872,13 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                     isActive
                                       ? 'text-slate-900 dark:text-white text-lg font-extrabold leading-snug bg-slate-100 dark:bg-white/[0.06]'
                                       : isPast
-                                        ? 'text-slate-400 dark:text-white/35 hover:text-slate-700 dark:hover:text-white/75 text-base font-bold leading-snug'
-                                        : 'text-slate-600 dark:text-white/65 hover:text-slate-900 dark:hover:text-white text-base font-bold leading-snug'
+                                        ? 'text-slate-400 dark:text-white/35 hover:text-slate-700 dark:hover:text-white/75 text-base font-semibold leading-snug'
+                                        : 'text-slate-600 dark:text-white/65 hover:text-slate-900 dark:hover:text-white text-base font-semibold leading-snug'
                                   }`}
                                 >
                                   <span className="block">{line.text || '♪'}</span>
                                   {isActive && (
-                                    <span className="text-[10px] tabular-nums text-emerald-600 dark:text-[var(--ld-player-accent)] mt-0.5 block">
+                                    <span className="text-[11px] tabular-nums text-blue-600 dark:text-[var(--ld-player-accent)] mt-0.5 block">
                                       {formatLrcTimestamp(line.timeSec)}
                                     </span>
                                   )}
@@ -7956,7 +7889,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         )}
 
                         {lrcStatusMsg && (
-                          <p className="text-[11px] font-semibold text-emerald-600 dark:text-[var(--ld-player-accent)] shrink-0">
+                          <p className="text-[11px] font-semibold text-blue-600 dark:text-[var(--ld-player-accent)] shrink-0">
                             {lrcStatusMsg}
                           </p>
                         )}
@@ -7968,7 +7901,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
             })() : (
               <div className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-2xl p-6 space-y-4 shadow-lg dark:shadow-2xl">
                 <div>
-                  <h3 className="text-lg font-bold text-slate-900 dark:text-white truncate">
+                  <h3 className="text-lg font-semibold text-slate-900 dark:text-white truncate">
                     {entry.name}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
@@ -8025,7 +7958,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     onClick={() => setLoopMedia((l) => !l)}
                     className={`p-1.5 rounded-full transition-colors ${
                       loopMedia
-                        ? 'text-emerald-600 dark:text-[var(--ld-player-accent)] bg-emerald-500/15 dark:bg-[var(--ld-player-accent)]/15'
+                        ? 'text-blue-600 dark:text-[var(--ld-player-accent)] bg-blue-500/15 dark:bg-[var(--ld-player-accent)]/15'
                         : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800'
                     }`}
                     title="Repetir áudio"

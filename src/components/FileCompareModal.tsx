@@ -558,7 +558,7 @@ export function FileCompareModal({
               >
                 {name}
                 {(!inLeft || !inRight) && (
-                  <span className="ml-1 text-[10px] opacity-75">
+                  <span className="ml-1 text-[11px] opacity-75">
                     ({inLeft ? 'só 1º' : 'só 2º'})
                   </span>
                 )}
@@ -644,7 +644,7 @@ export function FileCompareModal({
                   className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_8px_rgba(0,0,0,0.6)] pointer-events-none"
                   style={{ left: `${sliderPct}%` }}
                 >
-                  <div className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white text-slate-900 shadow-lg border border-slate-300 flex items-center justify-center text-[11px] font-bold">
+                  <div className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white text-slate-900 shadow-lg border border-slate-300 flex items-center justify-center text-[11px] font-semibold">
                     ↔
                   </div>
                 </div>

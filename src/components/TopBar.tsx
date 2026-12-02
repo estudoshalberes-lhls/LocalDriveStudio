@@ -243,7 +243,7 @@ export function TopBar({
             />
             {!searchQuery && (
               <kbd
-                className="hidden md:inline-flex items-center justify-center h-5 min-w-5 px-1.5 mr-1.5 rounded border border-slate-300/80 dark:border-slate-600 bg-white/70 dark:bg-slate-800 text-[10px] font-mono text-slate-400 dark:text-slate-400 pointer-events-none select-none shrink-0"
+                className="hidden md:inline-flex items-center justify-center h-5 min-w-5 px-1.5 mr-1.5 rounded border border-slate-300/80 dark:border-slate-600 bg-white/70 dark:bg-slate-800 text-[11px] font-mono text-slate-400 dark:text-slate-400 pointer-events-none select-none shrink-0"
                 aria-hidden="true"
               >
                 {shortcuts?.quickSearchSlash || '/'}
@@ -401,10 +401,7 @@ export function TopBar({
           aria-label="Abrir paleta de comandos"
           title={`Abrir paleta de comandos (${shortcuts?.commandPalette || 'Ctrl+K'})`}
         >
-          <Command className="w-3.5 h-3.5 text-slate-400" />
-          <kbd className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-            {shortcuts?.commandPalette || 'Ctrl+K'}
-          </kbd>
+          <Command className="w-4 h-4" />
         </button>
 
 
@@ -430,9 +427,7 @@ export function TopBar({
             ) : (
               <Maximize2 className="w-3.5 h-3.5" />
             )}
-            <span className="hidden xl:inline">
-              {focusMode ? 'Sair do foco' : 'Foco'}
-            </span>
+
           </button>
         )}
 
@@ -455,7 +450,7 @@ export function TopBar({
           >
             <History className="w-4 h-4" />
             {operationHistory.length > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-blue-600 text-white text-[10px] font-semibold flex items-center justify-center tabular-nums">
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-blue-600 text-white text-[11px] font-semibold flex items-center justify-center tabular-nums">
                 {operationHistory.length > 99 ? '99+' : operationHistory.length}
               </span>
             )}
@@ -514,7 +509,7 @@ export function TopBar({
                           <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
                             {item.title}
                           </p>
-                          <span className="text-[10px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
                             {formatHistoryTime(item.finishedAt)}
                           </span>
                         </div>
@@ -525,7 +520,7 @@ export function TopBar({
                         )}
                         {((typeof item.totalBytes === 'number' && item.totalBytes > 0) ||
                           (typeof item.totalItems === 'number' && item.totalItems > 0)) && (
-                          <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums">
+                          <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums">
                             {typeof item.totalItems === 'number' && item.totalItems > 0
                               ? `${item.totalItems} ${item.totalItems === 1 ? 'item' : 'itens'}`
                               : ''}
@@ -677,9 +672,9 @@ export function TopBar({
                   {
                     id: 'light' as ThemeMode,
                     label: 'Claro',
-                    desc: 'Papel claro, destaque petróleo',
+                    desc: 'Papel claro, destaque azul',
                     swatchBg: '#f6f8f8',
-                    swatchAccent: '#1b6c7b',
+                    swatchAccent: '#2f5bd3',
                     swatchBorder: '#c3ced1',
                   },
                   {
@@ -725,7 +720,7 @@ export function TopBar({
                       <p className="text-xs font-semibold leading-tight">
                         {opt.label}
                       </p>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                         {opt.desc}
                       </p>
                     </div>
@@ -771,7 +766,7 @@ export function TopBar({
                         Estúdio
                       </button>
                     </div>
-                    <p className="px-0.5 text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
+                    <p className="px-0.5 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
                       {uiProfile === 'essential'
                         ? 'Visual limpo focado em pastas, busca, player e organização.'
                         : 'Todas as ferramentas avançadas, notas e painéis ativos.'}

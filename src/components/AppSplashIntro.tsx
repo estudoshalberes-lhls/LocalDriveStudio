@@ -76,7 +76,7 @@ export function AppSplashIntro({
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.5, delay: 0.14, ease: EASE_OUT_EXPO }}
-              className="mt-5 font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50"
+              className="mt-5 font-display text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-50"
             >
               LocalDrive Studio
             </motion.h1>

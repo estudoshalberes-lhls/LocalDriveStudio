@@ -424,7 +424,7 @@ export const DashboardPanel = memo(function DashboardPanel({
             <div className="w-11 h-11 rounded-xl bg-blue-600/10 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center mb-5">
               <HardDrive className="w-5 h-5" />
             </div>
-            <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            <h1 className="font-display text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
               Painel do seu HD local
             </h1>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 max-w-xl leading-relaxed">
@@ -487,7 +487,7 @@ export const DashboardPanel = memo(function DashboardPanel({
                   : 'Modo cópia'}
               </span>
             </div>
-            <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            <h1 className="mt-1 font-display text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
               Visão geral do disco e atividades
             </h1>
           </div>
@@ -527,7 +527,7 @@ export const DashboardPanel = memo(function DashboardPanel({
               <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                 Espaço indexado no diretório
               </div>
-              <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
+              <div className="mt-2 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
                 {indexing && diskStats.totalFiles === 0
                   ? 'Calculando...'
                   : formatBytes(diskStats.totalBytes)}
@@ -571,7 +571,7 @@ export const DashboardPanel = memo(function DashboardPanel({
                 <span>Notas de estudo no HD</span>
                 <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
               </div>
-              <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
+              <div className="mt-2 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
                 {diskStats.activeNotesCount}
               </div>
               <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -590,7 +590,7 @@ export const DashboardPanel = memo(function DashboardPanel({
                 <span>Alterados (7 dias) e lixeira</span>
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
               </div>
-              <div className="mt-2 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
+              <div className="mt-2 text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
                 {diskStats.modifiedLast7Days}
               </div>
               <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -665,7 +665,7 @@ export const DashboardPanel = memo(function DashboardPanel({
                     </PieChart>
                   </ResponsiveContainer>
                   <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                    <span className="text-sm font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                    <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
                       {formatBytes(diskStats.totalBytes)}
                     </span>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
