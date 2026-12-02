@@ -237,14 +237,41 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
   );
 });
 
-const GridVideoThumbnail = memo(function GridVideoThumbnail({
+export interface VideoProgressBadge {
+  ratio: number;
+  watched: boolean;
+}
+
+/** Thin progress bar (and "Assistido" mark) over a video thumbnail. */
+export function VideoProgressOverlay({ progress }: { progress: VideoProgressBadge | null | undefined }) {
+  if (!progress || (!progress.watched && progress.ratio <= 0.01)) return null;
+  return (
+    <>
+      {progress.watched && (
+        <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-semibold text-white">
+          <Check className="w-3 h-3" aria-hidden="true" /> Assistido
+        </span>
+      )}
+      <span className="absolute left-0 right-0 bottom-0 h-1 bg-white/30" aria-hidden="true">
+        <span className="block h-full bg-red-600" style={{ width: `${Math.round((progress.watched ? 1 : progress.ratio) * 100)}%` }} />
+      </span>
+    </>
+  );
+}
+
+export const GridVideoThumbnail = memo(function GridVideoThumbnail({
   entry,
   workspaceKey,
   compact,
+  progress,
+  className,
 }: {
   entry: LocalEntry;
   workspaceKey?: string;
   compact: boolean;
+  progress?: VideoProgressBadge | null;
+  /** Replaces the default size/margin classes (used by the video library). */
+  className?: string;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const entryRef = useRef(entry);
@@ -282,8 +309,8 @@ const GridVideoThumbnail = memo(function GridVideoThumbnail({
           const file = await readEntryFile(current);
           if (cancelled || ac.signal.aborted) return;
           const tempUrl = URL.createObjectURL(file);
+          const vid = document.createElement('video');
           try {
-            const vid = document.createElement('video');
             vid.muted = true;
             vid.playsInline = true;
             vid.preload = 'metadata';
@@ -328,6 +355,10 @@ const GridVideoThumbnail = memo(function GridVideoThumbnail({
             }
           }
           } finally {
+            // Stop the element from reading before the temporary URL goes away.
+            vid.onerror = null;
+            vid.removeAttribute('src');
+            vid.load();
             URL.revokeObjectURL(tempUrl);
           }
         }, ac.signal);
@@ -356,7 +387,7 @@ const GridVideoThumbnail = memo(function GridVideoThumbnail({
   return (
     <div
       ref={containerRef}
-      className={`relative ${compact ? 'mt-2 h-24' : 'mt-2.5 h-28'} w-full rounded-lg overflow-hidden bg-slate-900/90 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
+      className={`relative ${className ?? `${compact ? 'mt-2 h-24' : 'mt-2.5 h-28'} border border-slate-200/70 dark:border-slate-700/60`} w-full rounded-lg overflow-hidden bg-slate-900/90 flex items-center justify-center shrink-0`}
     >
       {thumbUrl ? (
         <img
@@ -374,6 +405,7 @@ const GridVideoThumbnail = memo(function GridVideoThumbnail({
           {String(Math.floor(durationSec % 60)).padStart(2, '0')}
         </span>
       )}
+      <VideoProgressOverlay progress={progress} />
     </div>
   );
 });
@@ -1046,10 +1078,13 @@ export interface FileExplorerItemProps {
     targetDirPath: string
   ) => void;
   onTargetDrop: (e: React.DragEvent<HTMLElement>, targetDirPath: string) => void;
+  /** Watch progress for video files. */
+  videoProgress?: VideoProgressBadge | null;
 }
 
 export const FileExplorerItem = memo(function FileExplorerItem({
   entry,
+  videoProgress,
   workspaceKey,
   variant,
   density,
@@ -1317,6 +1352,26 @@ export const FileExplorerItem = memo(function FileExplorerItem({
               {isDropTarget && (
                 <span className="text-xs font-medium text-blue-600 dark:text-blue-400 whitespace-nowrap shrink-0">
                   · {isCopyDrag ? 'Copiar aqui' : 'Mover aqui'}
+                </span>
+              )}
+              {videoProgress && (videoProgress.watched || videoProgress.ratio > 0.01) && (
+                <span
+                  className="inline-flex items-center gap-1.5 shrink-0 text-[11px] font-medium text-slate-600 dark:text-slate-300"
+                  title={videoProgress.watched ? 'Assistido' : `Assistido até ${Math.round(videoProgress.ratio * 100)}%`}
+                >
+                  {videoProgress.watched ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+                      <span className="hidden sm:inline">Assistido</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="w-10 h-1 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden" aria-hidden="true">
+                        <span className="block h-full bg-red-600" style={{ width: `${Math.round(videoProgress.ratio * 100)}%` }} />
+                      </span>
+                      <span className="tabular-nums">{Math.round(videoProgress.ratio * 100)}%</span>
+                    </>
+                  )}
                 </span>
               )}
             </div>
@@ -1596,6 +1651,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           entry={entry}
           workspaceKey={workspaceKey}
           compact={isCompact}
+          progress={videoProgress}
         />
       )}
       {entry.kind === 'file' &&

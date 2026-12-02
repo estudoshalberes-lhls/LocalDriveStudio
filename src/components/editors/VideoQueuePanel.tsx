@@ -358,7 +358,7 @@ export function VideoQueuePanel({
           >
             <ListVideo className="w-3.5 h-3.5" />
             <span>Fila</span>
-            <span className="tabular-nums text-[10px] opacity-80">
+            <span className="tabular-nums text-[11px]">
               {currentVideoIndex >= 0 ? currentVideoIndex + 1 : 1}/{videoQueue.length}
             </span>
           </button>

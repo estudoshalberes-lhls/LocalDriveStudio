@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import {
   Music2,
+  Clapperboard,
   Wrench,
   Bookmark,
   ChevronDown,
@@ -125,6 +126,7 @@ interface SidebarProps {
   onOpenShortcutsModal?: () => void;
   onOpenToolsHub?: () => void;
   onOpenMusicLibrary?: () => void;
+  onOpenVideoLibrary?: () => void;
 }
 
 interface HdFolderTreeNode {
@@ -249,6 +251,7 @@ export const Sidebar = memo(function Sidebar({
   onOpenShortcutsModal,
   onOpenToolsHub,
   onOpenMusicLibrary,
+  onOpenVideoLibrary,
 }: SidebarProps) {
   const [openQuickAccess, setOpenQuickAccess] = useState(true);
   const [openHdSubfolders, setOpenHdSubfolders] = useState(true);
@@ -557,6 +560,17 @@ export const Sidebar = memo(function Sidebar({
             className="w-10 h-10 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
           >
             <Music2 className="w-4 h-4" />
+          </button>
+        )}
+        {onOpenVideoLibrary && (
+          <button
+            type="button"
+            onClick={onOpenVideoLibrary}
+            title="Vídeos"
+            aria-label="Vídeos"
+            className="w-10 h-10 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
+          >
+            <Clapperboard className="w-4 h-4" />
           </button>
         )}
 
@@ -979,6 +993,19 @@ export const Sidebar = memo(function Sidebar({
           >
             <Music2 className="w-4 h-4 shrink-0" />
             <span>Músicas</span>
+          </button>
+        )}
+        {onOpenVideoLibrary && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenVideoLibrary();
+              onCloseMobile();
+            }}
+            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors"
+          >
+            <Clapperboard className="w-4 h-4 shrink-0" />
+            <span>Vídeos</span>
           </button>
         )}
 

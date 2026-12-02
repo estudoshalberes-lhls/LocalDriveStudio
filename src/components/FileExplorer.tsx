@@ -139,7 +139,7 @@ import {
   isImageExtension,
   isVideoExtension,
 } from '../utils/fileHelpers';
-import { FileExplorerItem } from './FileExplorerItem';
+import { FileExplorerItem, type VideoProgressBadge } from './FileExplorerItem';
 import { FileTypeIcon } from './FileTypeIcon';
 import { ViewOptionsMenu } from './ViewOptionsMenu';
 import { CopyModeBadge } from './CopyModeBadge';
@@ -307,6 +307,8 @@ export interface FileExplorerProps {
   onPlayAudioBackground?: (entry: LocalEntry, mode: 'dock' | 'pip') => void;
   /** Adds audio files to the music queue (right after the current song or at the end). */
   onEnqueueAudio?: (entries: LocalEntry[], position: 'next' | 'end') => void;
+  /** Watch progress per video path (for the bar on thumbnails). */
+  videoProgressByPath?: Map<string, VideoProgressBadge>;
   onPlayVideoPip?: (entry: LocalEntry) => void;
   workspaceKey?: string;
   onOpenFolderOrganizer?: () => void;
@@ -366,6 +368,7 @@ function computeGridCols(width: number): number {
 
 interface SharedVirtualRowData {
   workspaceKey?: string;
+  videoProgressByPath?: Map<string, VideoProgressBadge>;
   density: ListDensity;
   favorites: Set<string>;
   selectedPaths: Set<string>;
@@ -456,6 +459,7 @@ function VirtualizedListRow({
   index,
   style,
   workspaceKey,
+  videoProgressByPath,
   entries,
   density,
   favorites,
@@ -516,6 +520,7 @@ function VirtualizedListRow({
         className="h-full w-full"
       >
         <FileExplorerItem
+          videoProgress={videoProgressByPath?.get(entry.path)}
           entry={entry}
           workspaceKey={workspaceKey}
           variant="list"
@@ -564,6 +569,7 @@ function VirtualizedGridRow({
   index,
   style,
   workspaceKey,
+  videoProgressByPath,
   rows,
   gridCols,
   density,
@@ -712,6 +718,7 @@ function VirtualizedGridRow({
               className="h-full"
             >
               <FileExplorerItem
+                videoProgress={videoProgressByPath?.get(file.path)}
                 entry={file}
                 workspaceKey={workspaceKey}
                 variant="grid-file"
@@ -907,6 +914,7 @@ export const FileExplorer = memo(function FileExplorer({
   onOpenEntryHistory,
   onPlayAudioBackground,
   onEnqueueAudio,
+  videoProgressByPath,
   onPlayVideoPip,
   workspaceKey,
   onOpenFolderOrganizer,
@@ -1821,6 +1829,7 @@ export const FileExplorer = memo(function FileExplorer({
   const sharedRowData = useMemo<SharedVirtualRowData>(
     () => ({
       workspaceKey,
+      videoProgressByPath,
       density,
       favorites,
       selectedPaths,
@@ -1887,6 +1896,7 @@ export const FileExplorer = memo(function FileExplorer({
       lockedFolderPaths,
       unlockedFolderPaths,
       workspaceKey,
+      videoProgressByPath,
     ]
   );
 
@@ -4679,6 +4689,7 @@ export const FileExplorer = memo(function FileExplorer({
                             className={`w-full ${rowHeightClass}`}
                           >
                             <FileExplorerItem
+                              videoProgress={videoProgressByPath?.get(entry.path)}
                               entry={entry}
                               workspaceKey={workspaceKey}
                               variant="list"
@@ -4930,6 +4941,7 @@ export const FileExplorer = memo(function FileExplorer({
                                 className="h-full"
                               >
                                 <FileExplorerItem
+                                  videoProgress={videoProgressByPath?.get(file.path)}
                                   entry={file}
                                   workspaceKey={workspaceKey}
                                   variant="grid-file"
