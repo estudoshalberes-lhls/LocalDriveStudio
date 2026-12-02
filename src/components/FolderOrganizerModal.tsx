@@ -606,7 +606,7 @@ export function FolderOrganizerModal({
                     {opt.icon}
                     <span className="truncate">{opt.label}</span>
                   </div>
-                  <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                     {opt.desc}
                   </div>
                 </button>
@@ -667,7 +667,7 @@ export function FolderOrganizerModal({
                 <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                   Regras personalizadas (extensão → subpasta)
                 </span>
-                <span className="text-[10px] text-slate-400">
+                <span className="text-[11px] text-slate-400">
                   Separe extensões por vírgula
                 </span>
               </div>
@@ -906,7 +906,7 @@ export function FolderOrganizerModal({
                             {selectedInGroup.length}/{group.files.length}{' '}
                             {group.files.length === 1 ? 'item' : 'itens'}
                           </div>
-                          <div className="text-[10px] font-mono text-slate-400">
+                          <div className="text-[11px] font-mono text-slate-400">
                             {formatBytes(totalBytes)}
                           </div>
                         </div>
@@ -934,12 +934,12 @@ export function FolderOrganizerModal({
                                   </span>
                                   {file.parentPath !==
                                     sanitizeFolderSubpath(currentFolderPath) && (
-                                    <span className="text-[10px] font-mono text-slate-400 truncate">
+                                    <span className="text-[11px] font-mono text-slate-400 truncate">
                                       ({file.parentPath || 'Raiz'})
                                     </span>
                                   )}
                                 </span>
-                                <span className="text-[10px] text-slate-400 shrink-0 tabular-nums">
+                                <span className="text-[11px] text-slate-400 shrink-0 tabular-nums">
                                   {formatBytes(file.size)}
                                 </span>
                               </label>
@@ -1005,7 +1005,7 @@ export function FolderOrganizerModal({
                           <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                             {rt.name}
                           </div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
                             {MODE_LABELS[rt.mode] ?? rt.mode}
                             {rt.baseSubfolder ? ` · /${rt.baseSubfolder}` : ''}
                             {rt.minAgeDays > 0
@@ -1100,7 +1100,7 @@ export function FolderOrganizerModal({
                         <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
                           {rule.name}
                         </div>
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
                           Pasta: /{rule.folderPath || 'Raiz'} ·{' '}
                           {MODE_LABELS[rule.mode] ?? rule.mode}
                           {rule.baseSubfolder ? ` · /${rule.baseSubfolder}` : ''}

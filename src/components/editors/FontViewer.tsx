@@ -68,7 +68,7 @@ export function FontViewer({ entry, onError }: FontViewerProps) {
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center h-full gap-2 bg-white dark:bg-slate-950 text-slate-500 dark:text-slate-400">
-        <Loader2 className="w-6 h-6 animate-spin text-teal-600" />
+        <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
         <span className="text-xs font-medium">Carregando glifos de {entry.name}...</span>
       </div>
     );
@@ -81,7 +81,7 @@ export function FontViewer({ entry, onError }: FontViewerProps) {
         <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-11 h-11 rounded-xl bg-teal-50 dark:bg-teal-950/60 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
+              <div className="w-11 h-11 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
                 <Type className="w-5 h-5" />
               </div>
               <div className="min-w-0">
@@ -130,7 +130,7 @@ export function FontViewer({ entry, onError }: FontViewerProps) {
               value={sampleText}
               onChange={(e) => setSampleText(e.target.value)}
               placeholder="Digite um texto para testar a fonte..."
-              className="flex-1 min-w-[240px] h-10 px-3 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500"
+              className="flex-1 min-w-[240px] h-10 px-3 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
             <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
               <span>Espaçamento:</span>
@@ -141,7 +141,7 @@ export function FontViewer({ entry, onError }: FontViewerProps) {
                 step={0.01}
                 value={letterSpacing}
                 onChange={(e) => setLetterSpacing(Number(e.target.value))}
-                className="w-24 accent-teal-600"
+                className="w-24 accent-blue-600"
               />
               <span className="font-mono w-12">{letterSpacing.toFixed(2)}em</span>
             </label>
@@ -196,7 +196,7 @@ export function FontViewer({ entry, onError }: FontViewerProps) {
                 style={{
                   fontFamily: fontFamilyName ? `"${fontFamilyName}", sans-serif` : undefined,
                 }}
-                className="h-11 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-teal-400 dark:hover:border-teal-600 hover:bg-teal-50/40 dark:hover:bg-teal-950/40 flex items-center justify-center text-xl text-slate-900 dark:text-slate-100 transition-colors"
+                className="h-11 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-blue-400 dark:hover:border-blue-600 hover:bg-blue-50/40 dark:hover:bg-blue-950/40 flex items-center justify-center text-xl text-slate-900 dark:text-slate-100 transition-colors"
                 title={`Copiar "${ch}" (U+${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')})`}
               >
                 {ch}

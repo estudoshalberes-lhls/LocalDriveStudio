@@ -312,7 +312,7 @@ export function EpubViewer({ entry, workspaceKey, onError }: EpubViewerProps) {
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center h-full gap-3 bg-white dark:bg-slate-950 text-slate-500 dark:text-slate-400">
-        <Loader2 className="w-7 h-7 animate-spin text-violet-600" />
+        <Loader2 className="w-7 h-7 animate-spin text-blue-600" />
         <span className="text-xs font-medium">
           Extraindo capítulos e ilustrações de {entry.name}...
         </span>
@@ -330,7 +330,7 @@ export function EpubViewer({ entry, workspaceKey, onError }: EpubViewerProps) {
             onClick={() => setTocOpen((o) => !o)}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
               tocOpen
-                ? 'border-violet-300 dark:border-violet-700 bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300'
+                ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
                 : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
@@ -443,7 +443,7 @@ export function EpubViewer({ entry, workspaceKey, onError }: EpubViewerProps) {
         {tocOpen && (
           <aside className="w-64 sm:w-72 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-y-auto shrink-0 p-2.5 space-y-0.5">
             <div className="px-2 py-1.5 text-[11px] font-semibold text-slate-400 flex items-center gap-1.5">
-              <BookOpen className="w-3.5 h-3.5 text-violet-500" />
+              <BookOpen className="w-3.5 h-3.5 text-blue-500" />
               <span>Capítulos</span>
             </div>
             {chapters.map((ch) => {
@@ -458,11 +458,11 @@ export function EpubViewer({ entry, workspaceKey, onError }: EpubViewerProps) {
                   }}
                   className={`w-full text-left px-2.5 py-2 rounded-lg text-xs transition-colors flex items-center gap-2 ${
                     active
-                      ? 'bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 font-semibold'
+                      ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
-                  <span className="text-[10px] text-slate-400 tabular-nums w-5 shrink-0">
+                  <span className="text-[11px] text-slate-400 tabular-nums w-5 shrink-0">
                     {ch.index + 1}
                   </span>
                   <span className="truncate">{ch.title}</span>
@@ -495,7 +495,7 @@ export function EpubViewer({ entry, workspaceKey, onError }: EpubViewerProps) {
                     ? 'Georgia, Cambria, "Times New Roman", Times, serif'
                     : 'system-ui, -apple-system, sans-serif',
               }}
-              className={`max-w-3xl mx-auto ${themeClasses.prose} [&_img]:max-w-full [&_img]:h-auto [&_img]:mx-auto [&_img]:my-4 [&_img]:rounded-lg [&_h1]:text-2xl [&_h1]:font-bold [&_h1]:mb-4 [&_h2]:text-xl [&_h2]:font-semibold [&_h2]:mt-6 [&_h2]:mb-3 [&_p]:mb-4`}
+              className={`max-w-3xl mx-auto ${themeClasses.prose} [&_img]:max-w-full [&_img]:h-auto [&_img]:mx-auto [&_img]:my-4 [&_img]:rounded-lg [&_h1]:text-2xl [&_h1]:font-semibold [&_h1]:mb-4 [&_h2]:text-xl [&_h2]:font-semibold [&_h2]:mt-6 [&_h2]:mb-3 [&_p]:mb-4`}
               dangerouslySetInnerHTML={{ __html: currentChapter.html }}
             />
           )}

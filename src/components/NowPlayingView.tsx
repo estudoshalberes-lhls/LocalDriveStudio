@@ -224,7 +224,7 @@ export function NowPlayingView({ open, onClose, musicState, musicControls, loadC
                 onClick={musicControls.toggleShuffle}
                 aria-pressed={musicState.shuffle}
                 aria-label="Ordem aleatória"
-                className={`w-11 h-11 rounded-full flex items-center justify-center hover:bg-white/10 ${musicState.shuffle ? 'text-emerald-300' : 'text-white/75'}`}
+                className={`w-11 h-11 rounded-full flex items-center justify-center hover:bg-white/10 ${musicState.shuffle ? 'text-blue-300' : 'text-white/75'}`}
               >
                 <Shuffle className="w-5 h-5" />
               </button>
@@ -247,7 +247,7 @@ export function NowPlayingView({ open, onClose, musicState, musicControls, loadC
                 onClick={musicControls.toggleLoopTrack}
                 aria-pressed={musicState.loopTrack}
                 aria-label="Repetir esta faixa"
-                className={`w-11 h-11 rounded-full flex items-center justify-center hover:bg-white/10 ${musicState.loopTrack ? 'text-emerald-300' : 'text-white/75'}`}
+                className={`w-11 h-11 rounded-full flex items-center justify-center hover:bg-white/10 ${musicState.loopTrack ? 'text-blue-300' : 'text-white/75'}`}
               >
                 <Repeat1 className="w-5 h-5" />
               </button>

@@ -507,7 +507,7 @@ export function IntegrityCheckerModal({
                             <div className="font-medium text-slate-800 dark:text-slate-200 truncate">
                               {row.filePath}
                             </div>
-                            <div className="font-mono text-[10px] text-slate-400 truncate">
+                            <div className="font-mono text-[11px] text-slate-400 truncate">
                               {row.expectedHash}
                             </div>
                           </div>

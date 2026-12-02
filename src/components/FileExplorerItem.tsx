@@ -248,12 +248,12 @@ export function VideoProgressOverlay({ progress }: { progress: VideoProgressBadg
   return (
     <>
       {progress.watched && (
-        <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-semibold text-white">
+        <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/75 text-[11px] font-semibold text-white">
           <Check className="w-3 h-3" aria-hidden="true" /> Assistido
         </span>
       )}
       <span className="absolute left-0 right-0 bottom-0 h-1 bg-white/30" aria-hidden="true">
-        <span className="block h-full bg-red-600" style={{ width: `${Math.round((progress.watched ? 1 : progress.ratio) * 100)}%` }} />
+        <span className="block h-full bg-blue-600" style={{ width: `${Math.round((progress.watched ? 1 : progress.ratio) * 100)}%` }} />
       </span>
     </>
   );
@@ -400,7 +400,7 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
         <Film className="w-7 h-7 text-blue-400 opacity-75" />
       )}
       {durationSec !== null && durationSec > 0 && (
-        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] tabular-nums text-white">
+        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[11px] tabular-nums text-white">
           {Math.floor(durationSec / 60)}:
           {String(Math.floor(durationSec % 60)).padStart(2, '0')}
         </span>
@@ -527,7 +527,7 @@ const GridPdfThumbnail = memo(function GridPdfThumbnail({
         />
       )}
       {pageCount !== null && pageCount > 0 && (
-        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-slate-900/80 text-[10px] tabular-nums text-white">
+        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-slate-900/80 text-[11px] tabular-nums text-white">
           {pageCount} pág.
         </span>
       )}
@@ -628,7 +628,7 @@ const GridAudioThumbnail = memo(function GridAudioThumbnail({
   return (
     <div
       ref={containerRef}
-      className={`relative ${compact ? 'mt-2 h-24' : 'mt-2.5 h-28'} w-full rounded-lg overflow-hidden bg-gradient-to-br from-emerald-50 via-teal-50 to-slate-100 dark:from-emerald-950/60 dark:via-slate-900 dark:to-slate-800 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
+      className={`relative ${compact ? 'mt-2 h-24' : 'mt-2.5 h-28'} w-full rounded-lg overflow-hidden bg-gradient-to-br from-emerald-50 via-blue-50 to-slate-100 dark:from-emerald-950/60 dark:via-slate-900 dark:to-slate-800 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
     >
       {coverUrl ? (
         <img
@@ -642,7 +642,7 @@ const GridAudioThumbnail = memo(function GridAudioThumbnail({
           <div className="w-11 h-11 rounded-full bg-white/80 dark:bg-slate-800/90 border border-emerald-200/80 dark:border-emerald-800/50 flex items-center justify-center shadow-2xs">
             <Disc3 className="w-6 h-6 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-700/80 dark:text-emerald-300/80">
+          <span className="text-[11px] font-mono uppercase tracking-wider text-emerald-700/80 dark:text-emerald-300/80">
             {entry.extension || 'ÁUDIO'}
           </span>
         </div>
@@ -779,7 +779,7 @@ const GridEpubThumbnail = memo(function GridEpubThumbnail({
   return (
     <div
       ref={containerRef}
-      className={`relative ${compact ? 'mt-2 h-24' : 'mt-2.5 h-28'} w-full rounded-lg overflow-hidden bg-gradient-to-br from-teal-50 to-slate-100 dark:from-teal-950/60 dark:to-slate-900 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
+      className={`relative ${compact ? 'mt-2 h-24' : 'mt-2.5 h-28'} w-full rounded-lg overflow-hidden bg-gradient-to-br from-blue-50 to-slate-100 dark:from-blue-950/60 dark:to-slate-900 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
     >
       {coverUrl ? (
         <img
@@ -790,8 +790,8 @@ const GridEpubThumbnail = memo(function GridEpubThumbnail({
         />
       ) : (
         <div className="flex flex-col items-center gap-1">
-          <BookOpen className="w-7 h-7 text-teal-600 dark:text-teal-400 opacity-80" />
-          <span className="text-[10px] font-mono uppercase tracking-wider text-teal-700/80 dark:text-teal-300/80">
+          <BookOpen className="w-7 h-7 text-blue-600 dark:text-blue-400 opacity-80" />
+          <span className="text-[11px] font-mono uppercase tracking-wider text-blue-700/80 dark:text-blue-300/80">
             EPUB
           </span>
         </div>
@@ -1004,7 +1004,7 @@ function HoverMediaPreviewPortal({
               style={{ width: `${progressPct}%` }}
             />
           </div>
-          <div className="flex items-center justify-between text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
+          <div className="flex items-center justify-between text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center gap-1">
               <Film className="w-3 h-3 text-blue-600 dark:text-blue-400" />
               <span>Prévia dos primeiros {Math.round(capSec)}s (sem áudio)</span>
@@ -1026,7 +1026,7 @@ function HoverMediaPreviewPortal({
           )}
           <span className="truncate">{entry.name}</span>
         </span>
-        <span className="text-[10px] tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+        <span className="text-[11px] tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
           {dims ? `${dims.w}×${dims.h} · ` : ''}
           {formatBytes(entry.size)}
         </span>
@@ -1313,7 +1313,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
               </span>
               {entry.kind === 'directory' && folderLockState === 'locked' && (
                 <span
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 text-[10px] font-semibold shrink-0"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 text-[11px] font-semibold shrink-0"
                   title="Pasta protegida por senha"
                 >
                   <Lock className="w-2.5 h-2.5" />
@@ -1322,7 +1322,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
               )}
               {entry.kind === 'directory' && folderLockState === 'unlocked' && (
                 <span
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold shrink-0"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold shrink-0"
                   title="Pasta protegida (desbloqueada nesta sessão)"
                 >
                   <LockOpen className="w-2.5 h-2.5" />
@@ -1367,7 +1367,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
                   ) : (
                     <>
                       <span className="w-10 h-1 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden" aria-hidden="true">
-                        <span className="block h-full bg-red-600" style={{ width: `${Math.round(videoProgress.ratio * 100)}%` }} />
+                        <span className="block h-full bg-blue-600" style={{ width: `${Math.round(videoProgress.ratio * 100)}%` }} />
                       </span>
                       <span className="tabular-nums">{Math.round(videoProgress.ratio * 100)}%</span>
                     </>

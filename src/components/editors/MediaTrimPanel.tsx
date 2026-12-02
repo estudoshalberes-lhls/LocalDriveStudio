@@ -18,7 +18,7 @@ export function VideoStoryboardStrip({
     <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
       <div className="flex items-center justify-between text-xs">
         <span className="font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5">
-          <Film className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+          <Film className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
           <span>Tira de cenas (clique para ir ao momento)</span>
         </span>
         <button
@@ -54,7 +54,7 @@ export function VideoStoryboardStrip({
                 alt={`Cena ${formatMediaTime(frame.timeSec)}`}
                 className="w-full aspect-video object-cover group-hover:scale-105 transition-transform"
               />
-              <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/75 text-[10px] tabular-nums text-white">
+              <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/75 text-[11px] tabular-nums text-white">
                 {formatMediaTime(frame.timeSec)}
               </span>
             </button>
@@ -222,7 +222,7 @@ export function MediaTrimPanel({
                 type="button"
                 disabled={exportBusy}
                 onClick={() => onRunAction('trim-mp4')}
-                className="h-7 px-2.5 rounded-lg bg-violet-600 hover:bg-violet-700 disabled:opacity-45 text-white font-medium"
+                className="h-7 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white font-medium"
                 title="Salvar trecho recortado em .MP4 (FFmpeg / WASM) direto na pasta"
               >
                 Salvar trecho .MP4
@@ -264,7 +264,7 @@ export function MediaTrimPanel({
                 type="button"
                 disabled={exportBusy}
                 onClick={() => onRunAction('trim-mute')}
-                className="h-7 px-2.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 font-medium"
+                className="h-7 px-2.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 font-medium"
                 title="Remover faixa de áudio e salvar vídeo mudo (.mp4) na pasta"
               >
                 Vídeo sem áudio (Mudo)
@@ -319,7 +319,7 @@ export function MediaTrimPanel({
           >
             <div
               className={`h-full transition-[width] duration-150 ${
-                isVideoVariant ? 'bg-emerald-600' : 'bg-blue-600'
+                isVideoVariant ? 'bg-blue-600' : 'bg-blue-600'
               }`}
               style={{ width: `${Math.max(4, exportPct)}%` }}
             />
@@ -328,7 +328,7 @@ export function MediaTrimPanel({
       )}
 
       {exportDoneMsg && !exportBusy && (
-        <div className="flex items-center justify-between text-[11px] text-emerald-700 dark:text-emerald-400">
+        <div className="flex items-center justify-between text-[11px] text-blue-700 dark:text-blue-400">
           <span>{exportDoneMsg}</span>
           <button
             type="button"

@@ -188,7 +188,7 @@ export const VideoQueueThumbnail = memo(function VideoQueueThumbnail({
         <div className="flex flex-col items-center justify-center gap-0.5 text-slate-400">
           <Film className="w-4 h-4 text-blue-400/90" />
           {extLabel && (
-            <span className="text-[9px] font-mono font-semibold uppercase tracking-wide text-slate-300">
+            <span className="text-[11px] font-mono font-semibold uppercase tracking-wide text-slate-300">
               {extLabel}
             </span>
           )}
@@ -210,7 +210,7 @@ export const VideoQueueThumbnail = memo(function VideoQueueThumbnail({
       )}
 
       {durationSec !== null && durationSec > 0 && (
-        <span className="absolute bottom-1 right-1 px-1 py-px rounded bg-black/80 text-[9px] tabular-nums text-white leading-tight">
+        <span className="absolute bottom-1 right-1 px-1 py-px rounded bg-black/80 text-[11px] tabular-nums text-white leading-tight">
           {formatMediaTime(durationSec)}
         </span>
       )}
@@ -383,7 +383,7 @@ export function VideoQueuePanel({
             onClick={onToggleShuffleQueue}
             className={`p-1 rounded transition-colors ${
               shuffleQueue
-                ? 'bg-violet-600 text-white'
+                ? 'bg-blue-600 text-white'
                 : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700'
             }`}
             title={
@@ -401,7 +401,7 @@ export function VideoQueuePanel({
             <button
               type="button"
               onClick={onToggleAutoPlayNextVideo}
-              className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-colors ${
+              className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-colors ${
                 autoPlayNextVideo
                   ? 'bg-blue-600 text-white'
                   : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-300 dark:hover:bg-slate-700'
@@ -461,18 +461,18 @@ export function VideoQueuePanel({
                 aria-label="Selecionar pasta de vídeos"
               >
                 <option value="">
-                  📁 {rootName || 'Pasta Raiz'}
+                  {rootName || 'Pasta Raiz'}
                 </option>
                 {browseFolderPaths
                   .filter((p) => p !== '')
                   .map((p) => (
                     <option key={p} value={p}>
-                      📁 {p}
+                      {p}
                     </option>
                   ))}
                 {allVideoEntries.length > 0 && (
                   <option value="__all__">
-                    🎬 Todos os vídeos do HD ({allVideoEntries.length})
+                    Todos os vídeos do HD ({allVideoEntries.length})
                   </option>
                 )}
               </select>
@@ -554,11 +554,11 @@ export function VideoQueuePanel({
                           {vid.name}
                         </p>
                         {showAllWorkspaceVideos && vid.parentPath && (
-                          <p className="text-[10px] text-slate-400 truncate mt-0.5">
-                            📁 {vid.parentPath}
+                          <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                            {vid.parentPath}
                           </p>
                         )}
-                        <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                           <span className="font-mono uppercase">
                             {vid.extension}
                           </span>
@@ -625,7 +625,7 @@ export function VideoQueuePanel({
             <span className="text-[11px] font-semibold text-blue-700 dark:text-blue-400">
               Reproduzindo agora
             </span>
-            <span className="text-[10px] tabular-nums text-blue-700/80 dark:text-blue-300/80">
+            <span className="text-[11px] tabular-nums text-blue-700/80 dark:text-blue-300/80">
               {formatMediaTime(currentTime)}
               {duration > 0 ? ` / ${formatMediaTime(duration)}` : ''}
             </span>
@@ -645,10 +645,7 @@ export function VideoQueuePanel({
               >
                 {entry.name}
               </p>
-              <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-                <span className="px-1 py-px rounded bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300 font-mono font-medium uppercase">
-                  {entry.extension}
-                </span>
+              <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                 <span>{formatBytes(entry.size)}</span>
               </div>
             </div>
@@ -661,7 +658,7 @@ export function VideoQueuePanel({
             <div className="px-3 py-1.5 bg-slate-50/80 dark:bg-slate-800/40 text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center justify-between">
               <span>A seguir na pasta ({upcomingVideos.length})</span>
               {shuffleQueue && (
-                <span className="text-violet-600 dark:text-violet-400 font-medium normal-case">
+                <span className="text-blue-600 dark:text-blue-400 font-medium normal-case">
                   Aleatório ativo
                 </span>
               )}
@@ -690,11 +687,11 @@ export function VideoQueuePanel({
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 mb-0.5">
-                        <span className="text-[10px] tabular-nums text-slate-400">
+                        <span className="text-[11px] tabular-nums text-slate-400">
                           #{folderIndex + 1}
                         </span>
                         {isImmediateNext && (
-                          <span className="px-1.5 py-px rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
+                          <span className="px-1.5 py-px rounded bg-blue-100 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 text-[11px] font-semibold">
                             Próximo
                           </span>
                         )}
@@ -702,9 +699,7 @@ export function VideoQueuePanel({
                       <p className="text-xs font-medium text-slate-800 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 line-clamp-2 leading-snug transition-colors">
                         {item.name}
                       </p>
-                      <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-                        <span className="font-mono uppercase">{item.extension}</span>
-                        <span aria-hidden="true">·</span>
+                      <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                         <span>{formatBytes(item.size)}</span>
                         {savedResume && savedResume.duration > 0 && (
                           <>
@@ -758,15 +753,13 @@ export function VideoQueuePanel({
                       progressPct={savedPct}
                     />
                     <div className="min-w-0 flex-1">
-                      <span className="text-[10px] tabular-nums text-slate-400">
+                      <span className="text-[11px] tabular-nums text-slate-400">
                         #{folderIndex + 1}
                       </span>
                       <p className="text-xs font-medium text-slate-700 dark:text-slate-200 group-hover:text-blue-600 dark:group-hover:text-blue-400 line-clamp-2 leading-snug transition-colors">
                         {item.name}
                       </p>
-                      <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-                        <span className="font-mono uppercase">{item.extension}</span>
-                        <span aria-hidden="true">·</span>
+                      <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                         <span>{formatBytes(item.size)}</span>
                         {savedResume && savedResume.duration > 0 && (
                           <>

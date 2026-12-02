@@ -362,7 +362,7 @@ export function BatchAudioTagsModal({
                   <span>{coverMode === 'clear' ? 'Remover capa' : 'Limpar'}</span>
                 </button>
               </div>
-              <span className="text-[10px] text-slate-400">
+              <span className="text-[11px] text-slate-400">
                 {coverMode === 'keep'
                   ? 'Manter capas atuais'
                   : coverMode === 'replace'

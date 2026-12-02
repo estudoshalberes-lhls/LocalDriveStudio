@@ -826,7 +826,7 @@ export function CommandPaletteModal({
                       )}
                     </div>
                     {item.shortcut && (
-                      <kbd className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold text-slate-600 dark:text-slate-300 shrink-0 tabular-nums">
+                      <kbd className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0 tabular-nums">
                         {item.shortcut}
                       </kbd>
                     )}

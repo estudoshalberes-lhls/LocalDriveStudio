@@ -32,33 +32,33 @@
 
 @layer base {
   :root {
-    --ld-player-accent: #84cfa6;
-    --ld-player-accent-hover: #73c297;
-    --ld-player-accent-soft: #dff5ea;
+    --ld-player-accent: #7d9bff;
+    --ld-player-accent-hover: #6d8cf0;
+    --ld-player-accent-soft: #e0e8fb;
 
-    --color-slate-50: #f6f8f8;
-    --color-slate-100: #edf1f2;
-    --color-slate-200: #dce3e5;
-    --color-slate-300: #c3ced1;
-    --color-slate-400: #5f6e74;
-    --color-slate-500: #52616a;
-    --color-slate-600: #414f57;
-    --color-slate-700: #323e45;
-    --color-slate-800: #232d33;
-    --color-slate-900: #172024;
-    --color-slate-950: #0e1518;
+    --color-slate-50: #f6f7f9;
+    --color-slate-100: #eef0f3;
+    --color-slate-200: #e4e7ec;
+    --color-slate-300: #cdd2da;
+    --color-slate-400: #687080;
+    --color-slate-500: #5b6472;
+    --color-slate-600: #4b5563;
+    --color-slate-700: #374151;
+    --color-slate-800: #1f2937;
+    --color-slate-900: #111827;
+    --color-slate-950: #0b0f17;
 
-    --color-blue-50: #eef6f7;
-    --color-blue-100: #d5ebee;
-    --color-blue-200: #addade;
-    --color-blue-300: #7cc0c9;
-    --color-blue-400: #4aa1ae;
-    --color-blue-500: #258595;
-    --color-blue-600: #1b6c7b;
-    --color-blue-700: #165a67;
-    --color-blue-800: #144a55;
-    --color-blue-900: #123d46;
-    --color-blue-950: #0a272e;
+    --color-blue-50: #eef3fd;
+    --color-blue-100: #e0e8fb;
+    --color-blue-200: #c6d4f7;
+    --color-blue-300: #9fb6f0;
+    --color-blue-400: #6f8fe6;
+    --color-blue-500: #4a72dc;
+    --color-blue-600: #2f5bd3;
+    --color-blue-700: #2448ad;
+    --color-blue-800: #213e8c;
+    --color-blue-900: #1f366f;
+    --color-blue-950: #152347;
 
     --color-indigo-50: #f3f4fc;
     --color-indigo-100: #e6e8f9;
@@ -238,31 +238,31 @@
   html.dark {
     color-scheme: dark;
     letter-spacing: 0.005em;
-    --ld-player-accent: #86cfa8;
-    --ld-player-accent-hover: #9cdbbd;
-    --ld-player-accent-soft: #d5efe2;
+    --ld-player-accent: #8fa8ff;
+    --ld-player-accent-hover: #a9bdff;
+    --ld-player-accent-soft: #d3deff;
 
-    --color-slate-950: #0b1013;
-    --color-slate-900: #11181c;
-    --color-slate-800: #1a2328;
-    --color-slate-700: #263137;
-    --color-slate-600: #384750;
-    --color-slate-500: #7d8f97;
-    --color-slate-400: #9aabb2;
-    --color-slate-300: #c6d2d6;
-    --color-slate-200: #dfe7e9;
-    --color-slate-100: #eef3f4;
-    --color-slate-50: #f7fafa;
+    --color-slate-950: #0c0e12;
+    --color-slate-900: #111318;
+    --color-slate-800: #1b1e25;
+    --color-slate-700: #262a33;
+    --color-slate-600: #3a3f4a;
+    --color-slate-500: #8f95a3;
+    --color-slate-400: #a8aebb;
+    --color-slate-300: #cdd1da;
+    --color-slate-200: #e2e5eb;
+    --color-slate-100: #eef0f4;
+    --color-slate-50: #f7f8fa;
 
-    --color-blue-950: #0c262c;
-    --color-blue-900: #10343c;
-    --color-blue-800: #15464f;
-    --color-blue-700: #1b5e6a;
-    --color-blue-600: #23798a;
-    --color-blue-500: #4ea7b5;
-    --color-blue-400: #7cc3cd;
-    --color-blue-300: #a9dbe1;
-    --color-blue-200: #cfeef1;
+    --color-blue-950: #111a33;
+    --color-blue-900: #172447;
+    --color-blue-800: #1f3266;
+    --color-blue-700: #2a4389;
+    --color-blue-600: #3e5ec4;
+    --color-blue-500: #6d8cf0;
+    --color-blue-400: #8fa8ff;
+    --color-blue-300: #b3c4ff;
+    --color-blue-200: #d3deff;
 
     --color-indigo-950: #1b1e33;
     --color-indigo-900: #252947;
@@ -408,7 +408,7 @@
 
 
   html.dark ::selection {
-    background-color: rgba(78, 167, 181, 0.32);
+    background-color: rgba(111, 143, 230, 0.32);
     color: #f7f9fc;
   }
 
@@ -435,7 +435,7 @@
   [role='button']:focus-visible,
   [tabindex]:not([tabindex='-1']):focus-visible {
     /* ≥3:1 against light surfaces (WCAG 2.4.11 / 1.4.11) */
-    outline: 2px solid #1b6c7b;
+    outline: 2px solid #2f5bd3;
     outline-offset: 2px;
   }
 
@@ -443,7 +443,7 @@
   html.dark a:focus-visible,
   html.dark select:focus-visible,
   html.dark input:focus-visible {
-    outline-color: #7cc3cd;
+    outline-color: #8fa8ff;
   }
 
 
@@ -647,12 +647,12 @@
 }
 
 .ld-prose a {
-  color: #1b6c7b;
+  color: #2f5bd3;
   text-decoration: underline;
 }
 
 .dark .ld-prose a {
-  color: #7cc3cd;
+  color: #8fa8ff;
 }
 
 

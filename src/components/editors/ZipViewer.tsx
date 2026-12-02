@@ -780,7 +780,7 @@ export function ZipViewer({
                 ) : previewItem?.kind === 'pdf' ? (
                   <FileText className="w-4 h-4 text-red-500 shrink-0" />
                 ) : (
-                  <FileCode2 className="w-4 h-4 text-indigo-500 shrink-0" />
+                  <FileCode2 className="w-4 h-4 text-blue-500 shrink-0" />
                 )}
                 <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                   {previewItem?.name || 'Carregando...'}

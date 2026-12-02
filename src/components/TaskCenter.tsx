@@ -102,7 +102,7 @@ export function TaskCenter({
                 : 'Operações concluídas'}
             </span>
             {activeCount === 0 && (
-              <span className="block text-[10px] text-slate-500 dark:text-slate-400 truncate">
+              <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
                 {hovered
                   ? 'Salvo no histórico · tire o mouse para fechar'
                   : 'Salvo no histórico · fechando automaticamente...'}
@@ -236,7 +236,7 @@ export function TaskCenter({
 
                 {/* Real-time transfer bytes / speed / items row */}
                 {isRunning && (hasByteTelemetry || hasItemTelemetry) && (
-                  <div className="flex items-center justify-between gap-2 text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
+                  <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                     <span className="truncate">
                       {hasByteTelemetry
                         ? `${formatBytes(transferred)} / ${formatBytes(task.totalBytes!)}`

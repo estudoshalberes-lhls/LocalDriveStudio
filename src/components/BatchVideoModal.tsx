@@ -202,11 +202,11 @@ export function BatchVideoModal({
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-violet-600 text-white flex items-center justify-center shadow-xs shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-xs shrink-0">
               <Film className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
                 Conversor de Vídeos em Lote ({items.length})
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
@@ -240,7 +240,7 @@ export function BatchVideoModal({
                 onClick={() => setTargetFormat('mp4')}
                 className={`h-9 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center justify-center gap-1.5 ${
                   targetFormat === 'mp4'
-                    ? 'border-violet-600 bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300'
+                    ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
                     : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                 }`}
               >
@@ -308,17 +308,17 @@ export function BatchVideoModal({
 
         {/* Overall Progress */}
         {running && (
-          <div className="px-6 py-2.5 bg-violet-50/70 dark:bg-violet-950/30 border-b border-violet-200/70 dark:border-violet-900/50">
-            <div className="flex items-center justify-between text-xs font-medium text-violet-900 dark:text-violet-200 mb-1.5">
+          <div className="px-6 py-2.5 bg-blue-50/70 dark:bg-blue-950/30 border-b border-blue-200/70 dark:border-blue-900/50">
+            <div className="flex items-center justify-between text-xs font-medium text-blue-900 dark:text-blue-200 mb-1.5">
               <span className="inline-flex items-center gap-1.5">
                 <Cpu className="w-3.5 h-3.5 animate-pulse" />
                 Processando lote ({completedCount}/{items.length} concluídos)
               </span>
               <span className="font-mono">{totalPct}%</span>
             </div>
-            <div className="w-full h-1.5 rounded-full bg-violet-200/80 dark:bg-violet-900 overflow-hidden">
+            <div className="w-full h-1.5 rounded-full bg-blue-200/80 dark:bg-blue-900 overflow-hidden">
               <div
-                className="h-full bg-violet-600 transition-all duration-200"
+                className="h-full bg-blue-600 transition-all duration-200"
                 style={{ width: `${totalPct}%` }}
               />
             </div>
@@ -335,9 +335,9 @@ export function BatchVideoModal({
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
                   {item.status === 'running' ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-violet-600 shrink-0" />
+                    <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
                   ) : item.status === 'done' ? (
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                    <CheckCircle2 className="w-4 h-4 text-blue-500 shrink-0" />
                   ) : item.status === 'error' ? (
                     <AlertCircle className="w-4 h-4 text-red-500 shrink-0" />
                   ) : (
@@ -356,7 +356,7 @@ export function BatchVideoModal({
                       item.status === 'error'
                         ? 'text-red-600 dark:text-red-400'
                         : item.status === 'done'
-                          ? 'text-emerald-600 dark:text-emerald-400'
+                          ? 'text-blue-600 dark:text-blue-400'
                           : 'text-slate-500 dark:text-slate-400'
                     }`}
                   >
@@ -399,7 +399,7 @@ export function BatchVideoModal({
                   type="button"
                   onClick={() => void handleStartBatch()}
                   disabled={completedCount === items.length}
-                  className="h-9 px-4 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs"
+                  className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs"
                 >
                   <Play className="w-3.5 h-3.5" />
                   <span>

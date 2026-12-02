@@ -1827,7 +1827,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                   >
                     <div>
                       <div>{opt.label}</div>
-                      <div className="text-[10px] font-normal text-slate-400">
+                      <div className="text-[11px] font-normal text-slate-400">
                         {opt.desc}
                       </div>
                     </div>
@@ -1864,7 +1864,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                     >
                       <div>
                         <div>{preset.label}</div>
-                        <div className="text-[10px] font-normal text-slate-400">
+                        <div className="text-[11px] font-normal text-slate-400">
                           {preset.desc}
                         </div>
                       </div>
@@ -1900,7 +1900,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
         <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
           {penDetected && (
             <span
-              className="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 text-[10px] font-medium mr-1"
+              className="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 text-[11px] font-medium mr-1"
               title="Mesa digitalizadora / caneta stylus detectada com pressão ativa"
             >
               <PenTool className="w-2.5 h-2.5" />
@@ -1996,7 +1996,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                     <button
                       type="button"
                       onClick={handleFitZoom}
-                      className="px-1.5 py-0.5 rounded text-[10px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50"
+                      className="px-1.5 py-0.5 rounded text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50"
                       title="Ajustar largura da folha à tela"
                     >
                       Ajustar
@@ -2010,7 +2010,7 @@ export const KeepDrawingCanvas = memo(function KeepDrawingCanvas({
                     <div className="font-medium text-slate-700 dark:text-slate-200">
                       Somente caneta (Palm Rejection)
                     </div>
-                    <div className="text-[10px] text-slate-400">
+                    <div className="text-[11px] text-slate-400">
                       Ignora toque da mão na tela ao usar mesa/stylus
                     </div>
                   </div>
@@ -2360,7 +2360,7 @@ export const KeepDrawingThumbnail = memo(function KeepDrawingThumbnail({
         }`}
         draggable={false}
       />
-      <div className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-900/75 text-white text-[10px] font-medium backdrop-blur-xs">
+      <div className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-900/75 text-white text-[11px] font-medium backdrop-blur-xs">
         <PenTool className="w-2.5 h-2.5 text-amber-300" />
         <span className="tabular-nums">
           {pages.length > 1 ? `1/${pages.length} págs` : 'Desenho'}

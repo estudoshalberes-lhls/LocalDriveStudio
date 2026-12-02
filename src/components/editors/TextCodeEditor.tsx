@@ -1284,7 +1284,7 @@ export const TextCodeEditor = forwardRef<EditorHandle, BaseEditorProps>(
                     <span className="w-10 text-right pr-2 text-slate-400 select-none tabular-nums shrink-0">
                       {line.newNum ?? ''}
                     </span>
-                    <span className="w-5 select-none shrink-0 font-bold">
+                    <span className="w-5 select-none shrink-0 font-semibold">
                       {line.type === 'added'
                         ? '+'
                         : line.type === 'removed'

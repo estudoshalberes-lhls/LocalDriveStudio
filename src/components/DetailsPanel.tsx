@@ -163,13 +163,13 @@ function renderActivityIcon(kind: ActivityTimelineEntry['kind']) {
     case 'modified':
       return <Save className={`${cls} text-blue-600 dark:text-blue-400`} />;
     case 'moved':
-      return <FolderInput className={`${cls} text-indigo-600 dark:text-indigo-400`} />;
+      return <FolderInput className={`${cls} text-blue-600 dark:text-blue-400`} />;
     case 'copied':
-      return <Copy className={`${cls} text-sky-600 dark:text-sky-400`} />;
+      return <Copy className={`${cls} text-blue-600 dark:text-blue-400`} />;
     case 'restored':
-      return <RotateCcw className={`${cls} text-teal-600 dark:text-teal-400`} />;
+      return <RotateCcw className={`${cls} text-blue-600 dark:text-blue-400`} />;
     case 'tagged':
-      return <Tag className={`${cls} text-violet-600 dark:text-violet-400`} />;
+      return <Tag className={`${cls} text-blue-600 dark:text-blue-400`} />;
     case 'note':
       return <StickyNote className={`${cls} text-amber-600 dark:text-amber-400`} />;
     case 'favorited':
@@ -546,7 +546,7 @@ export function DetailsPanel({
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
               {siblingPositionLabel && (
-                <span className="px-1.5 text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
+                <span className="px-1.5 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                   {siblingPositionLabel}
                 </span>
               )}
@@ -729,7 +729,7 @@ export function DetailsPanel({
                       </span>
                       <time
                         dateTime={new Date(item.timestamp).toISOString()}
-                        className="text-[10px] text-slate-400 dark:text-slate-500 tabular-nums whitespace-nowrap shrink-0"
+                        className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums whitespace-nowrap shrink-0"
                       >
                         {formatDate(item.timestamp)}
                       </time>
@@ -852,7 +852,7 @@ export function DetailsPanel({
                   </p>
                 )}
               </div>
-              <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 text-[10px] text-slate-400 tabular-nums">
+              <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-400 tabular-nums">
                 Word (.docx) · ~{docxPreview.wordCount} palavras
               </div>
             </div>
@@ -868,7 +868,7 @@ export function DetailsPanel({
                         key={sName}
                         type="button"
                         onClick={() => setActiveSheetName(sName)}
-                        className={`px-2 py-0.5 rounded text-[10px] font-medium whitespace-nowrap transition-colors ${
+                        className={`px-2 py-0.5 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${
                           active
                             ? 'bg-emerald-600 text-white'
                             : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
@@ -881,7 +881,7 @@ export function DetailsPanel({
                 </div>
               )}
               <div className="overflow-x-auto rounded border border-slate-200 dark:border-slate-800">
-                <table className="w-full border-collapse text-[10px] font-mono">
+                <table className="w-full border-collapse text-[11px] font-mono">
                   <tbody>
                     {(() => {
                       const activeRows =
@@ -919,7 +919,7 @@ export function DetailsPanel({
                   </tbody>
                 </table>
               </div>
-              <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
                 {sheetPreview.sheetNames.length}{' '}
                 {sheetPreview.sheetNames.length === 1 ? 'aba' : 'abas'}:{' '}
                 {sheetPreview.sheetNames.slice(0, 3).join(', ')}
@@ -1208,7 +1208,7 @@ export function DetailsPanel({
                 </dt>
                 <dd className="mt-1">
                   {sha256 ? (
-                    <span className="font-mono text-[10px] break-all text-slate-600 dark:text-slate-300">
+                    <span className="font-mono text-[11px] break-all text-slate-600 dark:text-slate-300">
                       {sha256}
                     </span>
                   ) : (

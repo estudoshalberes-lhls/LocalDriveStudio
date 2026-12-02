@@ -205,7 +205,7 @@ export function FileShelfDrawer({
                       <p className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
                         {item.name}
                       </p>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
                         {item.parentPath || 'Raiz'} ·{' '}
                         {item.kind === 'directory'
                           ? 'Pasta'

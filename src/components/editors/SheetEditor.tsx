@@ -2260,7 +2260,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 <Highlighter className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Formatação</span>
                 {condRules.length > 0 && (
-                  <span className="px-1 rounded bg-amber-200/80 dark:bg-amber-900 text-[10px] tabular-nums">
+                  <span className="px-1 rounded bg-amber-200/80 dark:bg-amber-900 text-[11px] tabular-nums">
                     {condRules.length}
                   </span>
                 )}
@@ -2440,7 +2440,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
               className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap"
               title="Conversor estruturado CSV ↔ JSON ↔ XLSX ↔ Markdown ↔ SQL"
             >
-              <ArrowRightLeft className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+              <ArrowRightLeft className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
               <span className="hidden lg:inline">Converter dados</span>
             </button>
 
