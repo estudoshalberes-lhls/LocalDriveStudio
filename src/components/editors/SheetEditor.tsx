@@ -65,6 +65,7 @@ import {
   type SupportedTextEncoding,
 } from '../../utils/encoding';
 import type { BaseEditorProps, EditorHandle } from './types';
+import { MenuBar, type MenuBarMenu } from './MenuBar';
 
 interface SheetData {
   name: string;
@@ -895,6 +896,8 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
     // Pro menus & chart drawer
     const [activeMenu, setActiveMenu] = useState<null | 'autosum' | 'export' | 'condfmt'>(null);
     const [showChart, setShowChart] = useState(false);
+    // Phones: action toolbar collapsed behind a toggle; the menu bar reaches everything.
+    const [mobileToolbarOpen, setMobileToolbarOpen] = useState(false);
     const [chartType, setChartType] = useState<'bar' | 'line' | 'area' | 'pie'>('bar');
     const chartBoxRef = useRef<HTMLDivElement>(null);
     const [exportingChartPng, setExportingChartPng] = useState(false);
@@ -2005,10 +2008,100 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
       );
     }
 
+    const autoFns = [
+      { fn: 'SOMA', label: 'SOMA' },
+      { fn: 'MÉDIA', label: 'MÉDIA' },
+      { fn: 'MEDIANA', label: 'MEDIANA' },
+      { fn: 'MÍN', label: 'MÍN' },
+      { fn: 'MÁX', label: 'MÁX' },
+      { fn: 'CONT.NÚM', label: 'CONT.NÚM' },
+    ];
+    const sheetMenus: MenuBarMenu[] = [
+      {
+        label: 'Arquivo',
+        items: [
+          { label: 'Baixar como Excel (.xlsx)', onSelect: () => void handleQuickExport('xlsx') },
+          { label: 'Baixar como CSV (ponto e vírgula)', onSelect: () => void handleQuickExport('csv-semi') },
+          { label: 'Baixar como CSV (vírgula)', onSelect: () => void handleQuickExport('csv-comma') },
+          { label: 'Baixar como JSON', onSelect: () => void handleQuickExport('json') },
+        ],
+      },
+      {
+        label: 'Editar',
+        items: [
+          { label: 'Desfazer', shortcut: 'Ctrl+Z', onSelect: handleUndo },
+          { label: 'Refazer', shortcut: 'Ctrl+Y', onSelect: handleRedo },
+          'separator',
+          { label: 'Excluir linha selecionada', onSelect: removeSelectedRow },
+          { label: 'Excluir coluna selecionada', onSelect: removeSelectedColumn },
+        ],
+      },
+      {
+        label: 'Ver',
+        items: [
+          { label: 'Congelar a primeira linha', checked: freezeFirstRow, onSelect: () => setFreezeFirstRow((v) => !v) },
+          { label: 'Gráfico', checked: showChart, onSelect: () => setShowChart((v) => !v) },
+        ],
+      },
+      {
+        label: 'Inserir',
+        items: [
+          { label: 'Linha abaixo', onSelect: addRow },
+          { label: 'Coluna à direita', onSelect: addColumn },
+          'separator',
+          { label: 'Nova aba', onSelect: addNewTab },
+          { label: 'Duplicar esta aba', onSelect: duplicateActiveTab },
+          'separator',
+          ...autoFns.map((f) => ({ label: `Função ${f.label}`, onSelect: () => insertAutoFormula(f.fn) })),
+        ],
+      },
+      {
+        label: 'Formatar',
+        items: [{ label: 'Formatação condicional…', onSelect: () => { setMobileToolbarOpen(true); setActiveMenu('condfmt'); } }],
+      },
+      {
+        label: 'Dados',
+        items: [
+          { label: 'Classificar coluna de A a Z', onSelect: () => sortByActiveColumn('asc') },
+          { label: 'Classificar coluna de Z a A', onSelect: () => sortByActiveColumn('desc') },
+          'separator',
+          {
+            label: 'Remover todos os filtros',
+            disabled: Object.keys(columnFilters).length === 0,
+            onSelect: () => {
+              setColumnFilters({});
+              setPageIndex(0);
+            },
+          },
+        ],
+      },
+      {
+        label: 'Ferramentas',
+        items: [{ label: 'Converter dados (CSV, JSON, Markdown, SQL)…', onSelect: () => setShowDataConverter(true) }],
+      },
+    ];
+
     return (
       <div className="flex flex-col h-full bg-white dark:bg-slate-900">
+        <div className="flex items-center gap-2 px-3 pt-1 bg-slate-50/70 dark:bg-slate-900/80 shrink-0">
+          <MenuBar
+            menus={sheetMenus}
+            ariaLabel="Menu da planilha"
+            trailing={
+              <button
+                type="button"
+                onClick={() => setMobileToolbarOpen((v) => !v)}
+                aria-expanded={mobileToolbarOpen}
+                aria-label={mobileToolbarOpen ? 'Ocultar barra de ferramentas' : 'Mostrar barra de ferramentas'}
+                className={`md:hidden ml-auto shrink-0 w-9 h-8 rounded-md text-[13px] font-semibold border ${mobileToolbarOpen ? 'bg-blue-100 text-blue-800 border-blue-200 dark:bg-blue-900/60 dark:text-blue-200 dark:border-blue-800' : 'text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'}`}
+              >
+                Σ
+              </button>
+            }
+          />
+        </div>
         {/* Sheet Action Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80 shrink-0">
+        <div className={`${mobileToolbarOpen ? 'flex' : 'hidden'} md:flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80 shrink-0`}>
           <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
