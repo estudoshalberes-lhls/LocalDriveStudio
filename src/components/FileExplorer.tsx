@@ -1996,7 +1996,13 @@ export const FileExplorer = memo(function FileExplorer({
             </button>
           </div>
           <p className="mt-3 pl-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-            {fsApiSupported ? (
+            {fsApiSupported && typeof navigator !== 'undefined' && /Electron\//.test(navigator.userAgent) ? (
+              <>
+                Pode ser qualquer pasta, inclusive um HD inteiro (como{' '}
+                <span className="font-mono text-slate-600 dark:text-slate-300">D:\</span>). Pastas do
+                sistema, como a do Windows, pedem confirmação antes.
+              </>
+            ) : fsApiSupported ? (
               <>
                 Chrome e Edge não liberam a raiz do disco nem as pastas Documentos,
                 Downloads e Área de Trabalho inteiras. Escolha uma subpasta, como{' '}

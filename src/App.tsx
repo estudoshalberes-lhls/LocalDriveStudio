@@ -13211,20 +13211,25 @@ export default function App() {
       )}
 
       {/* Floating Background Task Center */}
-      <TaskCenter
-        tasks={tasks}
-        onCancelTask={handleCancelTask}
-        onDismissTask={handleDismissTask}
-        onClearFinished={handleClearFinishedTasks}
-        onAutoArchiveFinished={handleClearFinishedTasks}
-        bottomOffsetClass={isMusicDockVisible ? 'bottom-40 lg:bottom-20' : 'bottom-24 lg:bottom-4'}
-      />
+      {/* Notices and the operations panel share one column, so they never overlap. */}
+      <div
+        className={`fixed right-4 z-[60] flex flex-col items-stretch gap-2 w-[360px] max-w-[calc(100vw-2rem)] pointer-events-none ${
+          isMusicDockVisible ? 'bottom-40 lg:bottom-24' : 'bottom-24 lg:bottom-12'
+        }`}
+      >
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} inline />
+        <TaskCenter
+          tasks={tasks}
+          onCancelTask={handleCancelTask}
+          onDismissTask={handleDismissTask}
+          onClearFinished={handleClearFinishedTasks}
+          onAutoArchiveFinished={handleClearFinishedTasks}
+          bottomOffsetClass="inline"
+        />
+      </div>
 
       {/* Offline PWA Status Indicator */}
       <OfflineIndicator />
-
-      {/* Toast Notifications */}
-      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

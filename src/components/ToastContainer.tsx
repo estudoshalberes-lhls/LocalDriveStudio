@@ -4,14 +4,16 @@ import type { ToastItem } from '../types/files';
 interface ToastContainerProps {
   toasts: ToastItem[];
   onDismiss: (id: string) => void;
+  /** Render in the flow of a parent stack instead of its own fixed corner. */
+  inline?: boolean;
 }
 
-export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
+export function ToastContainer({ toasts, onDismiss, inline = false }: ToastContainerProps) {
   if (toasts.length === 0) return null;
 
   return (
     <div
-      className="fixed bottom-24 lg:bottom-12 right-4 z-60 flex flex-col gap-2 w-[calc(100%-2rem)] max-w-sm pointer-events-none"
+      className={`${inline ? 'w-full' : 'fixed bottom-24 lg:bottom-12 right-4 z-60 w-[calc(100%-2rem)] max-w-sm'} flex flex-col gap-2 pointer-events-none`}
       aria-live="polite"
     >
       {toasts.map((toast) => {

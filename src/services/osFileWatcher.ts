@@ -3,6 +3,7 @@ import type {
   LocalEntry,
 } from '../types/files';
 import {
+  isIgnoredSystemEntry,
   listDirectoryEntries,
   resolveDirectoryByPath,
   TRASH_DIR_NAME,
@@ -69,13 +70,13 @@ export function diffDirectorySnapshots(
 ): OsDirectoryDiff {
   const prevMap = new Map<string, LocalEntry>();
   for (const e of prevEntries) {
-    if (e.name === TRASH_DIR_NAME) continue;
+    if (e.name === TRASH_DIR_NAME || isIgnoredSystemEntry(e.name)) continue;
     prevMap.set(e.path, e);
   }
 
   const nextMap = new Map<string, LocalEntry>();
   for (const e of nextEntries) {
-    if (e.name === TRASH_DIR_NAME) continue;
+    if (e.name === TRASH_DIR_NAME || isIgnoredSystemEntry(e.name)) continue;
     nextMap.set(e.path, e);
   }
 
@@ -254,7 +255,8 @@ export function startOsDirectoryWatcher(
           const rel = Array.isArray(rec.relativePathComponents)
             ? rec.relativePathComponents.filter(Boolean).join('/')
             : '';
-          if (rel && !rel.startsWith(TRASH_DIR_NAME)) {
+          const leaf = rel.split('/').pop() ?? '';
+          if (rel && !rel.startsWith(TRASH_DIR_NAME) && !isIgnoredSystemEntry(leaf)) {
             pendingRelPaths.add(rel);
           }
         }
