@@ -99,7 +99,8 @@ describe('SRT / VTT subtitles', () => {
     assert.equal(findActiveSubtitleCue(cues, 10), null);
     assert.equal(findActiveSubtitleCue([], 1), null);
     assert.equal(isSubtitleExtension('VTT'), true);
-    assert.equal(isSubtitleExtension('ass'), false);
+    assert.equal(isSubtitleExtension('ass'), true);
+    assert.equal(isSubtitleExtension('sub'), false);
   });
 });
 
