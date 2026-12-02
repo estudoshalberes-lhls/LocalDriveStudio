@@ -89,7 +89,7 @@ import {
   filterDocxMammothWarnings,
   sanitizeDocxHtml,
 } from '../../utils/fileHelpers';
-import type { BaseEditorProps, EditorHandle } from './types';
+import { isEventInActiveEditorPane, type BaseEditorProps, type EditorHandle } from './types';
 import { MenuBar, type MenuBarMenu } from './MenuBar';
 
 type PaperTheme = 'white' | 'sepia' | 'night';
@@ -1676,6 +1676,9 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
     // Ctrl+F shortcut to open in-document find & replace
     useEffect(() => {
       const onKeyDown = (e: KeyboardEvent) => {
+        if (!isEventInActiveEditorPane(canvasScrollRef.current ?? editorRef.current, e.target)) {
+          return;
+        }
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
           e.preventDefault();
           setShowFindBar(true);

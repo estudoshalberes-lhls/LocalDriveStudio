@@ -76,4 +76,24 @@ export interface MediaViewerProps extends BaseEditorProps {
   onOpenNowPlaying?: () => void;
 }
 
+/**
+ * Prevents inactive panes in side-by-side dual-document mode from hijacking
+ * global `window` keyboard/paste listeners (Ctrl+F, Ctrl+Z, Backspace, etc.).
+ */
+export function isEventInActiveEditorPane(
+  editorElement: HTMLElement | null,
+  eventTarget: EventTarget | null
+): boolean {
+  const ownPane = editorElement?.closest('[data-editor-pane]');
+  if (!ownPane) return true;
+  if (ownPane.getAttribute('data-pane-active') === 'false') return false;
+  const targetPane =
+    eventTarget instanceof HTMLElement
+      ? eventTarget.closest('[data-editor-pane]')
+      : null;
+  if (targetPane && targetPane !== ownPane) return false;
+  return true;
+}
+
+
 

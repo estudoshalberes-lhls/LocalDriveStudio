@@ -38,7 +38,7 @@ import {
 } from '../../utils/encoding';
 import { formatBytes, sanitizeHtmlContent } from '../../utils/fileHelpers';
 import type { TreeNodeData } from '../../utils/structuredTree';
-import type { BaseEditorProps, EditorHandle } from './types';
+import { isEventInActiveEditorPane, type BaseEditorProps, type EditorHandle } from './types';
 
 type MarkdownMode = 'edit' | 'split' | 'preview';
 
@@ -656,6 +656,7 @@ export const TextCodeEditor = forwardRef<EditorHandle, BaseEditorProps>(
     // Keyboard shortcuts Ctrl+F / Ctrl+H inside editor
     useEffect(() => {
       const handleKey = (e: KeyboardEvent) => {
+        if (!isEventInActiveEditorPane(textareaRef.current, e.target)) return;
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
           e.preventDefault();
           setFindOpen(true);
