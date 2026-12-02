@@ -69,7 +69,7 @@ export const CROP_RATIOS: { label: string; ratio: number | null }[] = [
   { label: 'A4', ratio: 210 / 297 },
 ];
 
-export const VIDEO_SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+export const VIDEO_SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3] as const;
 
 export const EDITABLE_IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'webp']);
 

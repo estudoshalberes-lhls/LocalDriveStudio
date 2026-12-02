@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   Map as MapIcon,
   Music2,
+  Clapperboard,
   PenTool,
   Replace,
   ScanSearch,
@@ -64,6 +65,9 @@ import { TaskCenter } from './components/TaskCenter';
 import { ToastContainer } from './components/ToastContainer';
 import { TopBar } from './components/TopBar';
 import { ContentSearchController } from './services/contentSearch';
+import { setVideoWatched } from './services/videoWatched';
+import { useWatchedVideos } from './hooks/useWatchedVideos';
+import { buildVideoItem, parseEpisodeInfo, seriesEpisodesFor } from './utils/videoLibrary';
 import {
   createStudyNoteMarkdownBlob,
   deleteStudyNoteFromDisk,
@@ -305,6 +309,7 @@ const LanTransferModal = lazyNamed(() => import('./components/LanTransferModal')
 const ToolsHubModal = lazyNamed(() => import('./components/ToolsHubModal'), 'ToolsHubModal');
 const MusicLibrary = lazyNamed(() => import('./components/MusicLibrary'), 'MusicLibrary');
 const NowPlayingView = lazyNamed(() => import('./components/NowPlayingView'), 'NowPlayingView');
+const VideoLibrary = lazyNamed(() => import('./components/VideoLibrary'), 'VideoLibrary');
 const VaultCryptoModal = lazyNamed(() => import('./components/VaultCryptoModal'), 'VaultCryptoModal');
 const FileCompareModal = lazy(() =>
   import('./components/FileCompareModal').then((m) => ({
@@ -1001,6 +1006,7 @@ export default function App() {
   const [toolsHubOpen, setToolsHubOpen] = useState(false);
   const [musicLibraryOpen, setMusicLibraryOpen] = useState(false);
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
+  const [videoLibraryOpen, setVideoLibraryOpen] = useState(false);
   const [lanTransfer, setLanTransfer] = useState<{
     mode: 'send' | 'receive';
     entries: LocalEntry[];
@@ -1174,6 +1180,18 @@ export default function App() {
   const buildMediaQueue = useCallback(
     (entry: LocalEntry, kind: 'audio' | 'video'): LocalEntry[] => {
       const matcher = kind === 'audio' ? isAudioExtension : isVideoExtension;
+      // Series episode: queue the whole series in season/episode order.
+      if (kind === 'video' && parseEpisodeInfo(entry.path)) {
+        const pool = (indexedEntriesRef.current.length > 0 ? indexedEntriesRef.current : displayedEntriesRef.current)
+          .filter((item) => item.kind === 'file' && isVideoExtension(item.extension));
+        const items = pool.map((e) => buildVideoItem(e, undefined, undefined));
+        if (!items.some((i) => i.path === entry.path)) items.push(buildVideoItem(entry, undefined, undefined));
+        const episodes = seriesEpisodesFor(items, entry.path);
+        if (episodes.length > 1) {
+          const byPath = new Map([...pool, entry].map((e) => [e.path, e]));
+          return episodes.map((ep) => byPath.get(ep.path)).filter((e): e is LocalEntry => Boolean(e));
+        }
+      }
       const visibleMatches = displayedEntriesRef.current.filter(
         (item) => item.kind === 'file' && matcher(item.extension)
       );
@@ -11118,6 +11136,19 @@ export default function App() {
     );
   }, [currentEntries, indexedEntries]);
 
+  const watchedVideos = useWatchedVideos(workspaceKey);
+  const videoProgressByPath = useMemo(() => {
+    const map = new Map<string, { ratio: number; watched: boolean }>();
+    for (const [path, rec] of Object.entries(mediaResumeMap ?? {})) {
+      if (!rec || !rec.duration || !isVideoExtension(path.split('.').pop() ?? '')) continue;
+      map.set(path, { ratio: Math.min(1, rec.position / rec.duration), watched: Boolean(watchedVideos[path]) });
+    }
+    for (const path of Object.keys(watchedVideos)) {
+      map.set(path, { ratio: 1, watched: true });
+    }
+    return map;
+  }, [mediaResumeMap, watchedVideos]);
+
   const allWorkspaceVideoEntries = useMemo(() => {
     const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
     return source
@@ -11310,6 +11341,7 @@ export default function App() {
         onOpenShortcutsModal={() => setShortcutsModalOpen(true)}
         onOpenToolsHub={() => setToolsHubOpen(true)}
         onOpenMusicLibrary={() => setMusicLibraryOpen(true)}
+        onOpenVideoLibrary={() => setVideoLibraryOpen(true)}
       />
 
       {/* Main Column */}
@@ -11714,6 +11746,7 @@ export default function App() {
                 onPlayAudioBackground={(entry, mode) =>
                   void handlePlayAudioBackgroundStable(entry, mode)
                 }
+                videoProgressByPath={videoProgressByPath}
                 onEnqueueAudio={(entries, position) => {
                   if (entries.length === 0) return;
                   if (!musicState.activeTrack) {
@@ -12093,6 +12126,25 @@ export default function App() {
         />
       )}
 
+      {videoLibraryOpen && (
+        <VideoLibrary
+          open
+          onClose={() => setVideoLibraryOpen(false)}
+          workspaceKey={workspaceKey}
+          entries={allWorkspaceVideoEntries}
+          resumeMap={mediaResumeMap ?? {}}
+          watched={watchedVideos}
+          onPlay={(entry) => {
+            setVideoLibraryOpen(false);
+            void handleOpenEntryRef.current?.(entry);
+          }}
+          onSetWatched={(path, value) => {
+            setVideoWatched(workspaceKey, path, value);
+            if (!value) handleSaveMediaResume({ path, remove: true });
+          }}
+        />
+      )}
+
       {nowPlayingOpen && musicState.activeTrack && (
         <NowPlayingView
           open
@@ -12131,6 +12183,7 @@ export default function App() {
               { id: 'audio-tags', category: 'Converter e editar', label: 'Editar tags de músicas', desc: 'Artista, álbum, ano e capa em vários MP3 de uma vez.', keywords: 'id3 mp3 tags', icon: <Music2 className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchBatchAudioTags() },
               { id: 'privacy', category: 'Privacidade e segurança', label: 'Remover metadados e localização', desc: 'Limpa dados de câmera, GPS e autor de fotos, PDFs e DOCX.', keywords: 'exif gps sanitizar privacidade', icon: <ShieldOff className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchPrivacySanitizer() },
               { id: 'integrity', category: 'Privacidade e segurança', label: 'Verificar integridade dos arquivos', desc: 'Gera ou confere códigos SHA-256 para detectar alterações.', keywords: 'sha-256 hash checksum', icon: <ShieldCheck className={ic} />, unavailableReason: needFolder, onRun: () => setIntegrityModalEntries(displayedEntries.filter((e) => e.kind === 'file')) },
+              { id: 'video-library', category: 'Estudar e criar', label: 'Biblioteca de vídeos', desc: 'Continuar assistindo, séries por temporada e filmes.', keywords: 'vídeo filme série episódio temporada assistir', icon: <Clapperboard className={ic} />, unavailableReason: needFolder, onRun: () => setVideoLibraryOpen(true) },
               { id: 'music-library', category: 'Estudar e criar', label: 'Biblioteca de músicas', desc: 'Artistas, álbuns, gêneros, busca e playlists automáticas.', keywords: 'música player artista álbum playlist m3u', icon: <Music2 className={ic} />, unavailableReason: needFolder, onRun: () => setMusicLibraryOpen(true) },
               { id: 'notes', category: 'Estudar e criar', label: 'Notas de estudo', desc: 'Notas em Markdown salvas numa pasta do seu disco.', keywords: 'keep notas', icon: <StickyNote className={ic} />, onRun: () => setActiveSection('notes') },
               { id: 'gallery', category: 'Estudar e criar', label: 'Ver fotos em galeria', desc: 'Tela cheia, dados EXIF e comparação antes/depois.', keywords: 'lightbox fotos', icon: <Images className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchPhotoGallery() },

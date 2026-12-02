@@ -562,6 +562,8 @@ export function transcodeVideoInBrowserWasm(
     strategy?: 'auto' | 'remux-first' | 'force-transcode';
     allowRemux?: boolean;
     onProgress?: (pct: number, stage: string) => void;
+    /** Which audio track to keep (0:a:N); defaults to the first one. */
+    audioStreamIndex?: number;
   }
 ): Promise<WasmTranscodeResult> {
   const job = ffmpegQueue.then(async (): Promise<WasmTranscodeResult> => {
@@ -676,7 +678,7 @@ export function transcodeVideoInBrowserWasm(
             '-map',
             '0:v:0?',
             '-map',
-            '0:a:0?',
+            `0:a:${options?.audioStreamIndex ?? 0}?`,
             '-c:v',
             'copy',
             '-c:a',
@@ -714,7 +716,7 @@ export function transcodeVideoInBrowserWasm(
             '-map',
             '0:v:0?',
             '-map',
-            '0:a:0?',
+            `0:a:${options?.audioStreamIndex ?? 0}?`,
             '-vf',
             'scale=trunc(iw/2)*2:trunc(ih/2)*2',
             '-c:v',
@@ -764,7 +766,7 @@ export function transcodeVideoInBrowserWasm(
             '-map',
             '0:v:0?',
             '-map',
-            '0:a:0?',
+            `0:a:${options?.audioStreamIndex ?? 0}?`,
             '-vsync',
             'cfr',
             '-r',
@@ -856,7 +858,7 @@ export function transcodeVideoInBrowserWasm(
             '-map',
             '0:v:0?',
             '-map',
-            '0:a:0?',
+            `0:a:${options?.audioStreamIndex ?? 0}?`,
             '-vf',
             'scale=trunc(iw/2)*2:trunc(ih/2)*2',
             '-c:v',
@@ -1190,3 +1192,199 @@ export async function trimVideoWithBrowserWasm(
   return job;
 }
 
+
+// ---------------------------------------------------------------------------
+// Embedded tracks: audio languages, subtitles and chapters inside MKV/MP4
+// ---------------------------------------------------------------------------
+
+export interface MediaStreamInfo {
+  /** Index among streams of the same kind (0:a:N / 0:s:N). */
+  index: number;
+  kind: 'video' | 'audio' | 'subtitle';
+  codec: string;
+  language: string | null;
+  title: string | null;
+  isDefault: boolean;
+  /** Short technical description ("aac, 48000 Hz, stereo"). */
+  detail: string;
+}
+
+export interface MediaChapter {
+  start: number;
+  end: number;
+  title: string;
+}
+
+export interface MediaProbeResult {
+  durationSec: number | null;
+  streams: MediaStreamInfo[];
+  chapters: MediaChapter[];
+  videoCodec: string | null;
+}
+
+/** Subtitle codecs that are pictures, not text (cannot become .vtt). */
+export const IMAGE_SUBTITLE_CODECS = new Set(['hdmv_pgs_subtitle', 'pgssub', 'dvd_subtitle', 'dvdsub', 'dvb_subtitle', 'xsub']);
+
+/** Parses the stream listing ffmpeg prints for `-i file`. Pure; unit tested. */
+export function parseFfmpegProbeLog(lines: string[]): MediaProbeResult {
+  const result: MediaProbeResult = { durationSec: null, streams: [], chapters: [], videoCodec: null };
+  const counters = { video: 0, audio: 0, subtitle: 0 };
+  let current: { kind: 'stream'; s: MediaStreamInfo } | { kind: 'chapter'; c: MediaChapter } | null = null;
+  for (const raw of lines) {
+    const line = raw.replace(/\r/g, '');
+    const dur = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(line);
+    if (dur && result.durationSec === null) {
+      result.durationSec = Number(dur[1]) * 3600 + Number(dur[2]) * 60 + Number(dur[3]);
+      continue;
+    }
+    const ch = /Chapter #\d+:\d+:\s*start\s*([\d.]+),\s*end\s*([\d.]+)/.exec(line);
+    if (ch) {
+      const c: MediaChapter = { start: Number(ch[1]), end: Number(ch[2]), title: '' };
+      result.chapters.push(c);
+      current = { kind: 'chapter', c };
+      continue;
+    }
+    const st = /Stream #\d+:\d+(?:\[[^\]]*\])?(?:\(([a-zA-Z-]+)\))?(?:\[[^\]]*\])?:\s*(Video|Audio|Subtitle):\s*([^\s,(]+)([^\n]*)$/.exec(line);
+    if (st) {
+      const kind = st[2].toLowerCase() as 'video' | 'audio' | 'subtitle';
+      const lang = st[1] && st[1] !== 'und' ? st[1] : null;
+      const rest = st[4];
+      const s: MediaStreamInfo = {
+        index: counters[kind]++,
+        kind,
+        codec: st[3].toLowerCase(),
+        language: lang,
+        title: null,
+        isDefault: /\(default\)/.test(rest),
+        detail: `${st[3]}${rest.replace(/\(default\)|\(forced\)|\(attached pic\)/g, '').replace(/\s+/g, ' ').replace(/\s*,\s*$/, '')}`.trim(),
+      };
+      if (kind === 'video' && /attached pic/.test(rest)) {
+        counters.video--;
+        current = null;
+        continue;
+      }
+      if (kind === 'video' && !result.videoCodec) result.videoCodec = s.codec;
+      result.streams.push(s);
+      current = { kind: 'stream', s };
+      continue;
+    }
+    const title = /^\s+title\s*:\s*(.+)$/.exec(line);
+    if (title && current) {
+      if (current.kind === 'chapter') current.c.title = title[1].trim();
+      else current.s.title = title[1].trim();
+      continue;
+    }
+    if (/^\s*(Input|Output) #|^\s*Stream mapping/.test(line)) current = null;
+  }
+  result.chapters = result.chapters.map((c, i) => ({ ...c, title: c.title || `Capítulo ${i + 1}` }));
+  return result;
+}
+
+/** Plain-language explanation for codecs browsers commonly cannot play. */
+export function describeUnsupportedCodec(codec: string | null | undefined): string | null {
+  switch ((codec ?? '').toLowerCase()) {
+    case 'hevc':
+    case 'h265':
+      return 'Este vídeo usa HEVC (H.265). O Chrome e o Edge só tocam HEVC quando o computador tem decodificação por hardware; no Firefox não funciona. Converter para MP4 (H.264) resolve.';
+    case 'av1':
+      return 'Este vídeo usa AV1. Navegadores e computadores mais antigos não decodificam AV1; atualize o navegador ou converta para MP4 (H.264).';
+    case 'mpeg4':
+    case 'msmpeg4v3':
+    case 'msmpeg4v2':
+      return 'Este vídeo usa MPEG-4 Parte 2 (DivX/Xvid), que nenhum navegador toca diretamente. É preciso converter (o LocalDrive faz isso sozinho, mas leva um tempo).';
+    case 'wmv1':
+    case 'wmv2':
+    case 'wmv3':
+    case 'vc1':
+      return 'Este vídeo usa Windows Media (WMV/VC-1), que navegadores não tocam. É preciso converter.';
+    case 'mpeg2video':
+      return 'Este vídeo usa MPEG-2 (DVD), que navegadores não tocam. É preciso converter.';
+    default:
+      return null;
+  }
+}
+
+async function withMountedInput<T>(
+  ffmpeg: FFmpeg,
+  file: File,
+  run: (inputPath: string) => Promise<T>
+): Promise<T> {
+  const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const dir = `/in_${id}`;
+  // WORKERFS reads the file in place, so large films are not copied into memory.
+  try {
+    const { FFFSType } = await import('@ffmpeg/ffmpeg');
+    await ffmpeg.createDir(dir);
+    const safeFile = new File([file], `input.${(file.name.split('.').pop() || 'bin').replace(/[^a-z0-9]/gi, '')}`, { type: file.type });
+    await ffmpeg.mount(FFFSType.WORKERFS, { files: [safeFile] }, dir);
+    try {
+      return await run(`${dir}/${safeFile.name}`);
+    } finally {
+      await ffmpeg.unmount(dir).catch(() => {});
+      await ffmpeg.deleteDir(dir).catch(() => {});
+    }
+  } catch (mountErr) {
+    if (file.size > 450 * 1024 * 1024) throw mountErr;
+    const { fetchFile } = await import('@ffmpeg/util');
+    const name = `in_${id}.${(file.name.split('.').pop() || 'bin').replace(/[^a-z0-9]/gi, '')}`;
+    await ffmpeg.writeFile(name, await fetchFile(file));
+    try {
+      return await run(name);
+    } finally {
+      await ffmpeg.deleteFile(name).catch(() => {});
+    }
+  }
+}
+
+/** Lists the audio, subtitle and chapter tracks inside a video file. */
+export function probeMediaStreams(
+  file: File,
+  onProgress?: (pct: number, stage: string) => void
+): Promise<MediaProbeResult> {
+  const job = ffmpegQueue.then(async () => {
+    const ffmpeg = await getBrowserFfmpeg(onProgress);
+    const logs: string[] = [];
+    const listener = ({ message }: { message: string }) => {
+      if (message) logs.push(message);
+    };
+    ffmpeg.on('log', listener);
+    try {
+      await withMountedInput(ffmpeg, file, async (input) => {
+        // Exits with an error ("no output file") but prints the stream list first.
+        await ffmpeg.exec(['-hide_banner', '-i', input]).catch(() => 1);
+      });
+    } finally {
+      ffmpeg.off('log', listener);
+    }
+    return parseFfmpegProbeLog(logs.flatMap((l) => l.split('\n')));
+  });
+  ffmpegQueue = job.catch(() => {});
+  return job;
+}
+
+/** Converts one embedded subtitle track to WebVTT text. */
+export function extractSubtitleStream(
+  file: File,
+  subtitleIndex: number,
+  codec: string,
+  onProgress?: (pct: number, stage: string) => void
+): Promise<string> {
+  if (IMAGE_SUBTITLE_CODECS.has(codec.toLowerCase())) {
+    return Promise.reject(
+      new Error('Esta legenda é feita de imagens (PGS/VobSub, comum em Blu-ray e DVD) e não pode ser convertida em texto no navegador.')
+    );
+  }
+  const job = ffmpegQueue.then(async () => {
+    const ffmpeg = await getBrowserFfmpeg(onProgress);
+    const out = `sub_${Date.now().toString(36)}.vtt`;
+    await withMountedInput(ffmpeg, file, async (input) => {
+      const code = await ffmpeg.exec(['-hide_banner', '-y', '-i', input, '-map', `0:s:${subtitleIndex}`, '-f', 'webvtt', out]);
+      if (code !== 0) throw new Error('O FFmpeg não conseguiu extrair esta legenda.');
+    });
+    const data = await ffmpeg.readFile(out, 'utf8');
+    await ffmpeg.deleteFile(out).catch(() => {});
+    return typeof data === 'string' ? data : new TextDecoder().decode(data);
+  });
+  ffmpegQueue = job.catch(() => {});
+  return job;
+}

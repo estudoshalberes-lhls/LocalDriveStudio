@@ -25,6 +25,7 @@ import {
   Crop,
   Disc3,
   Expand,
+  RectangleHorizontal,
   Eye,
   FastForward,
   Film,
@@ -177,6 +178,17 @@ import {
 } from './mediaViewerHelpers';
 import { VideoQueuePanel } from './VideoQueuePanel';
 import { useQueueTouchGestures } from '../../hooks/useQueueTouchGestures';
+import { useScreenWakeLock } from '../../hooks/useScreenWakeLock';
+import { useVideoTouchGestures } from '../../hooks/useVideoTouchGestures';
+import { loadSeriesPrefs, saveSeriesPrefs, setVideoWatched } from '../../services/videoWatched';
+import { formatEpisodeCode, parseEpisodeInfo, seriesKey } from '../../utils/videoLibrary';
+import { decodeSubtitleBytes, languageLabel, matchSubtitlesForVideo } from '../../utils/subtitles';
+import {
+  describeUnsupportedCodec,
+  extractSubtitleStream,
+  probeMediaStreams,
+  type MediaProbeResult,
+} from '../../services/videoPlayerEngine';
 import { findCueTrackIndex, parseCue, type CueTrack } from '../../utils/playlistFormats';
 import { MediaTrimPanel, VideoStoryboardStrip } from './MediaTrimPanel';
 import { OpusAudioReaderPanel } from './OpusAudioReaderPanel';
@@ -430,6 +442,33 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       }, 900);
     }, []);
 
+    // Series episode info, per-series preferences and the touch-zoom level.
+    const episodeInfo = useMemo(() => (isVideoExtension(entry.extension) ? parseEpisodeInfo(entry.path) : null), [entry.path, entry.extension]);
+    const episodeSeriesKey = episodeInfo ? seriesKey(episodeInfo.series) : null;
+    const [gestureZoom, setGestureZoom] = useState(1);
+    const pinchBaseZoomRef = useRef(1);
+    const lastVideoPointerTypeRef = useRef<string>('mouse');
+    const watchedMarkedRef = useRef<string | null>(null);
+    const [cinemaMode, setCinemaMode] = useState(false);
+    const [dismissedNextEpisodeFor, setDismissedNextEpisodeFor] = useState<string | null>(null);
+    const [introSkipSec, setIntroSkipSec] = useState(85);
+    useEffect(() => {
+      setGestureZoom(1);
+      if (!episodeSeriesKey) return;
+      const prefs = loadSeriesPrefs(episodeSeriesKey);
+      if (typeof prefs.introSkipSec === 'number') setIntroSkipSec(prefs.introSkipSec);
+      else setIntroSkipSec(85);
+      if (typeof prefs.playbackRate === 'number') setPlaybackRate(prefs.playbackRate);
+      if (typeof prefs.volume === 'number') setVolume(prefs.volume);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [entry.path]);
+    useEffect(() => {
+      if (!episodeSeriesKey) return;
+      const t = window.setTimeout(() => saveSeriesPrefs(episodeSeriesKey, { volume, playbackRate }), 600);
+      return () => window.clearTimeout(t);
+    }, [episodeSeriesKey, playbackRate, volume]);
+    useScreenWakeLock(isVideoExtension(entry.extension) && isPlaying);
+
     // Music Studio controls (EQ, Sleep Timer, Playlists, Spectrum, Smart Filters)
     const spectrumCanvasRef = useRef<HTMLCanvasElement>(null);
     const [showEqPanel, setShowEqPanel] = useState(false);
@@ -614,32 +653,46 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     const initialSeekAppliedRef = useRef(false);
     const hasPersistentMusic = Boolean(musicState && musicControls);
 
-    // Auto-load matching sibling subtitle (.srt / .vtt) for videos
+    // Subtitles next to the video: "Filme.srt", "Filme.pt-BR.srt", "Filme.en.ass".
+    const subtitleOptions = useMemo(
+      () => (isVideo ? matchSubtitlesForVideo(entry.name, subtitleSiblings) : []),
+      [entry.name, isVideo, subtitleSiblings]
+    );
+    const [secondaryCues, setSecondaryCues] = useState<SubtitleCue[]>([]);
+    const [secondaryLabel, setSecondaryLabel] = useState<string | null>(null);
+
+    const readSubtitleFile = useCallback(async (file: File) => {
+      const { text, encoding } = decodeSubtitleBytes(new Uint8Array(await file.arrayBuffer()));
+      const extName = file.name.split('.').pop() || 'srt';
+      return { cues: parseSubtitleText(text, extName), encoding };
+    }, []);
+
     useEffect(() => {
-      if (!isVideo) {
+      setSecondaryCues([]);
+      setSecondaryLabel(null);
+      if (!isVideo || subtitleOptions.length === 0) {
         setSubtitleCues([]);
         setSubtitleSourceLabel(null);
         return;
       }
+      // Language chosen before for this series wins ("" = subtitles off).
+      const wanted = episodeSeriesKey ? loadSeriesPrefs(episodeSeriesKey).subtitleLanguage : undefined;
+      if (wanted === '') {
+        setSubtitleCues([]);
+        setSubtitleSourceLabel(null);
+        return;
+      }
+      const pick =
+        (wanted ? subtitleOptions.find((o) => (o.language ?? '').toLowerCase() === wanted.toLowerCase()) : undefined) ??
+        subtitleOptions.find((o) => !o.flags.includes('forced')) ??
+        subtitleOptions[0];
       let cancelled = false;
-      const base = entry.name.replace(/\.[^.]+$/, '').toLowerCase();
-      const matching = subtitleSiblings.find((sub) => {
-        const subBase = sub.name.replace(/\.[^.]+$/, '').toLowerCase();
-        return subBase === base || subBase.startsWith(`${base}.`);
-      });
-
-      if (!matching) {
-        setSubtitleCues([]);
-        setSubtitleSourceLabel(null);
-        return;
-      }
-
-      void readEntryAsText(matching)
-        .then((raw) => {
+      void readEntryFile(pick.entry)
+        .then(readSubtitleFile)
+        .then(({ cues }) => {
           if (cancelled) return;
-          const cues = parseSubtitleText(raw, matching.extension);
           setSubtitleCues(cues);
-          setSubtitleSourceLabel(matching.name);
+          setSubtitleSourceLabel(pick.entry.name);
         })
         .catch(() => {
           if (!cancelled) {
@@ -647,11 +700,52 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
             setSubtitleSourceLabel(null);
           }
         });
-
       return () => {
         cancelled = true;
       };
-    }, [entry.name, isVideo, subtitleSiblings]);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [entry.name, isVideo, subtitleOptions]);
+
+    // Tracks inside the file (audio languages, subtitles, chapters) via FFmpeg.
+    const [embeddedProbe, setEmbeddedProbe] = useState<MediaProbeResult | null>(null);
+    const [probeState, setProbeState] = useState<'idle' | 'loading' | 'error'>('idle');
+    const [activeAudioStream, setActiveAudioStream] = useState(0);
+    const audioSwitchSeekRef = useRef<number | null>(null);
+    const probeForPathRef = useRef<string | null>(null);
+    const runProbe = useCallback(async () => {
+      if (!isVideo) return null;
+      const forPath = entry.path;
+      probeForPathRef.current = forPath;
+      setProbeState('loading');
+      try {
+        // Always read this entry's own file: the shared ref may still hold the previous video.
+        const file = await readEntryFile(entry);
+        const res = await probeMediaStreams(file);
+        if (probeForPathRef.current !== forPath) return null;
+        setEmbeddedProbe(res);
+        setProbeState('idle');
+        return res;
+      } catch {
+        if (probeForPathRef.current === forPath) setProbeState('error');
+        return null;
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [entry, isVideo]);
+    // When the video cannot play, find out the codec to explain why.
+    useEffect(() => {
+      if (universalError && !embeddedProbe && probeState === 'idle') void runProbe();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [universalError]);
+
+    useEffect(() => {
+      probeForPathRef.current = null;
+      setEmbeddedProbe(null);
+      setProbeState('idle');
+      setActiveAudioStream(0);
+      // MKV files usually carry several audio/subtitle tracks: read them right away.
+      if (isVideo && ext === 'mkv') void runProbe();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [entry.path]);
 
     // Auto-load matching sibling .lrc lyrics for active audio track
     const activeAudioEntry =
@@ -894,6 +988,15 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         ? subtitleAppearance.delaySec
         : subtitleOffsetSec;
 
+    const activeSecondaryCue = useMemo(
+      () =>
+        isVideo && secondaryCues.length > 0
+          ? findActiveSubtitleCue(secondaryCues, Math.max(0, currentTime - effectiveSubtitleOffsetSec))
+          : null,
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [currentTime, isVideo, secondaryCues]
+    );
+
     const activeSubtitleCue = useMemo(
       () =>
         isVideo
@@ -921,12 +1024,19 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       }
     }, [activeLrcIndex, lrcEditMode, showLyricsPanel, spotifyRightTab]);
 
-    const handleLoadSubtitleEntry = async (subEntry: LocalEntry) => {
+    const handleLoadSubtitleEntry = async (subEntry: LocalEntry, as: 'main' | 'secondary' = 'main') => {
       try {
-        const raw = await readEntryAsText(subEntry);
-        const cues = parseSubtitleText(raw, subEntry.extension);
-        setSubtitleCues(cues);
-        setSubtitleSourceLabel(subEntry.name);
+        const { cues, encoding } = await readSubtitleFile(await readEntryFile(subEntry));
+        if (as === 'secondary') {
+          setSecondaryCues(cues);
+          setSecondaryLabel(subEntry.name);
+        } else {
+          setSubtitleCues(cues);
+          setSubtitleSourceLabel(subEntry.name);
+          const opt = subtitleOptions.find((o) => o.entry.path === subEntry.path);
+          if (episodeSeriesKey) saveSeriesPrefs(episodeSeriesKey, { subtitleLanguage: opt?.language ?? null });
+        }
+        if (encoding === 'Windows-1252') flashVideoOsd('Acentos da legenda corrigidos');
         setShowSubtitleMenu(false);
       } catch (err) {
         onError(
@@ -939,9 +1049,8 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
 
     const handleUploadSubtitleFile = async (file: File) => {
       try {
-        const raw = await file.text();
-        const extName = file.name.split('.').pop() || 'srt';
-        const cues = parseSubtitleText(raw, extName);
+        const { cues, encoding } = await readSubtitleFile(file);
+        if (encoding === 'Windows-1252') flashVideoOsd('Acentos da legenda corrigidos');
         setSubtitleCues(cues);
         setSubtitleSourceLabel(file.name);
         setShowSubtitleMenu(false);
@@ -949,6 +1058,18 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         onError('Não foi possível interpretar o arquivo de legenda.');
       }
     };
+
+    /** Detach <video> elements from a blob URL before it is revoked (avoids "file not found" reads). */
+    const releaseVideoElements = useCallback((url: string | null) => {
+      if (!url) return;
+      for (const el of [previewVideoRef.current, videoRef.current]) {
+        if (el && el.src === url) {
+          el.pause();
+          el.removeAttribute('src');
+          el.load();
+        }
+      }
+    }, []);
 
     const activateUniversalDecoder = useCallback(
       async (
@@ -958,6 +1079,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           serverOnly?: boolean;
           wasmStrategy?: 'auto' | 'remux-first' | 'force-transcode';
           allowRemux?: boolean;
+          audioStreamIndex?: number;
         }
       ) => {
         if (!isVideo) return;
@@ -967,6 +1089,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           universalSessionIdRef.current = null;
         }
         if (wasmBlobUrlRef.current) {
+          releaseVideoElements(wasmBlobUrlRef.current);
           URL.revokeObjectURL(wasmBlobUrlRef.current);
           wasmBlobUrlRef.current = null;
         }
@@ -1000,7 +1123,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
             path: entry.path,
             size: entry.size,
             lastModified: entry.lastModified,
-            strategy: opts?.wasmStrategy ?? 'auto',
+            strategy: `${opts?.wasmStrategy ?? 'auto'}${opts?.audioStreamIndex ? `-a${opts.audioStreamIndex}` : ''}`,
           });
 
           // Tier 1.5: Instant local OPFS disk cache lookup for previously WASM-decoded videos
@@ -1021,7 +1144,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           }
 
           // Tier 2: Try fast native FFmpeg server route when available and not skipped
-          if (!opts?.skipServer) {
+          if (!opts?.skipServer && !opts?.audioStreamIndex) {
             try {
               setDecodeProgress({
                 pct: 14,
@@ -1062,6 +1185,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
             signal: controller.signal,
             strategy: opts?.wasmStrategy ?? 'auto',
             allowRemux: opts?.allowRemux,
+            audioStreamIndex: opts?.audioStreamIndex,
             onProgress: (pct, stage) => {
               if (!controller.signal.aborted) {
                 setDecodeProgress({ pct, stage });
@@ -1098,6 +1222,49 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       [entry, ext, isVideo]
     );
 
+    /** Plays another audio language from the file (remuxed locally with FFmpeg). */
+    const switchAudioTrack = useCallback(
+      (index: number) => {
+        if (index === activeAudioStream) return;
+        audioSwitchSeekRef.current = videoRef.current?.currentTime ?? currentTime;
+        setActiveAudioStream(index);
+        setShowSubtitleMenu(false);
+        void activateUniversalDecoder(undefined, {
+          skipServer: true,
+          wasmStrategy: 'remux-first',
+          allowRemux: true,
+          audioStreamIndex: index,
+        });
+        if (episodeSeriesKey) saveSeriesPrefs(episodeSeriesKey, { audioTrack: index });
+      },
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [activeAudioStream, activateUniversalDecoder, currentTime, episodeSeriesKey]
+    );
+
+    const loadEmbeddedSubtitle = useCallback(
+      async (index: number, codec: string, label: string, as: 'main' | 'secondary' = 'main') => {
+        try {
+          flashVideoOsd('Extraindo legenda do arquivo…');
+          const file = await readEntryFile(entry);
+          const vtt = await extractSubtitleStream(file, index, codec);
+          const cues = parseSubtitleText(vtt, 'vtt');
+          if (as === 'secondary') {
+            setSecondaryCues(cues);
+            setSecondaryLabel(label);
+          } else {
+            setSubtitleCues(cues);
+            setSubtitleSourceLabel(label);
+          }
+          setShowSubtitleMenu(false);
+          flashVideoOsd(`Legenda: ${label}`);
+        } catch (err) {
+          onError(err instanceof Error ? err.message : 'Não foi possível extrair a legenda.');
+        }
+      },
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [entry, flashVideoOsd, onError]
+    );
+
     const startVideoWithMode = useCallback(
       async (
         mode: VideoDecoderMode,
@@ -1115,6 +1282,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           universalSessionIdRef.current = null;
         }
         if (wasmBlobUrlRef.current) {
+          releaseVideoElements(wasmBlobUrlRef.current);
           URL.revokeObjectURL(wasmBlobUrlRef.current);
           wasmBlobUrlRef.current = null;
         }
@@ -1123,6 +1291,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           mpegtsBlobUrlRef.current = null;
         }
         if (nativeBlobUrlRef.current) {
+          releaseVideoElements(nativeBlobUrlRef.current);
           URL.revokeObjectURL(nativeBlobUrlRef.current);
           nativeBlobUrlRef.current = null;
         }
@@ -1365,6 +1534,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           universalSessionIdRef.current = null;
         }
         if (wasmBlobUrlRef.current) {
+          releaseVideoElements(wasmBlobUrlRef.current);
           URL.revokeObjectURL(wasmBlobUrlRef.current);
           wasmBlobUrlRef.current = null;
         }
@@ -1373,6 +1543,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           mpegtsBlobUrlRef.current = null;
         }
         if (nativeBlobUrlRef.current) {
+          releaseVideoElements(nativeBlobUrlRef.current);
           URL.revokeObjectURL(nativeBlobUrlRef.current);
           nativeBlobUrlRef.current = null;
         }
@@ -1449,6 +1620,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           universalSessionIdRef.current = null;
         }
         if (wasmBlobUrlRef.current) {
+          releaseVideoElements(wasmBlobUrlRef.current);
           URL.revokeObjectURL(wasmBlobUrlRef.current);
           wasmBlobUrlRef.current = null;
         }
@@ -1457,6 +1629,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           mpegtsBlobUrlRef.current = null;
         }
         if (nativeBlobUrlRef.current) {
+          releaseVideoElements(nativeBlobUrlRef.current);
           URL.revokeObjectURL(nativeBlobUrlRef.current);
           nativeBlobUrlRef.current = null;
         }
@@ -1488,6 +1661,15 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       const idx = currentVideoIndex < 0 ? 0 : currentVideoIndex;
       return videoQueue[(idx + 1) % videoQueue.length] ?? null;
     }, [currentVideoIndex, videoQueue]);
+
+    const nextEpisodeEntry = useMemo(() => {
+      if (!nextVideoEntry) return null;
+      const cur = parseEpisodeInfo(entry.path);
+      const nxt = parseEpisodeInfo(nextVideoEntry.path);
+      if (!cur || !nxt || seriesKey(cur.series) !== seriesKey(nxt.series)) return null;
+      if (nxt.season < cur.season || (nxt.season === cur.season && nxt.episode <= cur.episode)) return null;
+      return { entry: nextVideoEntry, code: formatEpisodeCode(nxt) };
+    }, [entry.path, nextVideoEntry]);
 
     const pickQueueTarget = useCallback(
       (direction: -1 | 1): LocalEntry | null => {
@@ -1949,6 +2131,57 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       []
     );
 
+    const videoGestures = useVideoTouchGestures({
+      onSeek: (delta) => {
+        seekVideoRelative(delta);
+        flashVideoOsd(delta < 0 ? `⏪ ${delta}s` : `⏩ +${delta}s`);
+      },
+      onTogglePlay: toggleVideoPlay,
+      onTap: revealVideoHud,
+      onVolumeDelta: (delta) => {
+        setMuted(false);
+        setVolume((vol) => {
+          const next = Math.max(0, Math.min(1, vol + delta));
+          flashVideoOsd(`🔊 Volume ${Math.round(next * 100)}%`);
+          return next;
+        });
+      },
+      onBrightnessDelta: (delta) => {
+        setVideoBrightness((b) => {
+          const next = Math.max(30, Math.min(160, Math.round(b + delta * 100)));
+          flashVideoOsd(`☀ Brilho ${next}%`);
+          return next;
+        });
+      },
+      onPinch: (factor, phase) => {
+        if (phase === 'start') {
+          pinchBaseZoomRef.current = gestureZoom;
+          return;
+        }
+        const next = Math.max(1, Math.min(3, pinchBaseZoomRef.current * factor));
+        setGestureZoom(phase === 'end' && next < 1.08 ? 1 : next);
+        if (phase === 'end') flashVideoOsd(next < 1.08 ? 'Zoom normal' : `Zoom ${next.toFixed(1)}×`);
+      },
+    });
+
+    const skipIntro = useCallback(() => {
+      const v = videoRef.current;
+      if (!v) return;
+      const target = Math.min(Number.isFinite(v.duration) ? v.duration - 1 : introSkipSec, Math.max(v.currentTime, introSkipSec));
+      v.currentTime = target;
+      setCurrentTime(target);
+      flashVideoOsd('⏭ Abertura pulada');
+    }, [flashVideoOsd, introSkipSec]);
+
+    const markIntroEndHere = useCallback(() => {
+      const v = videoRef.current;
+      if (!v || !episodeSeriesKey) return;
+      const sec = Math.round(v.currentTime);
+      setIntroSkipSec(sec);
+      saveSeriesPrefs(episodeSeriesKey, { introSkipSec: sec });
+      flashVideoOsd(`Abertura desta série: até ${formatMediaTime(sec)}`);
+    }, [episodeSeriesKey, flashVideoOsd]);
+
     const toggleFullscreen = useCallback(async () => {
       try {
         if (document.fullscreenElement) {
@@ -2330,6 +2563,15 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
               flashVideoOsd(`Legenda ${next >= 0 ? '+' : ''}${next.toFixed(1)}s`);
               return { ...prev, delaySec: next };
             });
+          } else if (k === 't') {
+            e.preventDefault();
+            setCinemaMode((c) => {
+              flashVideoOsd(c ? 'Modo cinema desligado' : 'Modo cinema');
+              return !c;
+            });
+          } else if (k === 'i' && episodeInfo) {
+            e.preventDefault();
+            skipIntro();
           } else if (k === 'b') {
             e.preventDefault();
             addVideoBookmark(currentTime);
@@ -3770,7 +4012,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
             <div className="text-xs text-slate-500 dark:text-slate-400">
               Carregando mídia local...
             </div>
-          ) : !sourceUrl && !(isAudio && hasPersistentMusic) ? (
+          ) : !sourceUrl && !(isAudio && hasPersistentMusic) && !isVideo ? (
             <p className="text-sm text-slate-500 dark:text-slate-400">
               Pré-visualização indisponível para este arquivo.
             </p>
@@ -3935,7 +4177,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
             </div>
           ) : isVideo ? (
             <div
-              className={`w-full my-auto ${
+              className={`w-full my-auto ${cinemaMode ? 'relative z-[45]' : ''} ${
                 hasSideVideoQueue
                   ? `${playerCustomSize ? 'max-w-[96vw]' : 'max-w-7xl'} flex flex-col lg:flex-row items-start gap-4`
                   : playerCustomSize
@@ -3943,6 +4185,13 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     : 'max-w-5xl'
               }`}
             >
+              {cinemaMode && (
+                <div
+                  aria-hidden="true"
+                  onClick={() => setCinemaMode(false)}
+                  className="fixed inset-0 -z-10 bg-black/92 transition-opacity"
+                />
+              )}
               <div className="flex-1 min-w-0 w-full space-y-2.5">
               {/* Resizable Pro Cinema Video Stage Wrapper */}
               <div
@@ -3966,11 +4215,28 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
               >
               <div
                 ref={videoStageRef}
+                {...videoGestures}
+                style={{ touchAction: isFullscreen ? 'none' : 'pan-y' }}
+                onDragOver={(e) => {
+                  if ([...e.dataTransfer.items].some((it) => it.kind === 'file')) {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'copy';
+                  }
+                }}
+                onDrop={(e) => {
+                  const file = [...e.dataTransfer.files].find((f) => /\.(srt|vtt|ass|ssa)$/i.test(f.name));
+                  if (!file) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void handleUploadSubtitleFile(file).then(() => flashVideoOsd(`Legenda: ${file.name}`));
+                }}
                 onMouseMove={revealVideoHud}
                 onMouseLeave={() => {
                   if (isPlaying && !showVideoTune) setHudVisible(false);
                 }}
                 className={`relative bg-black overflow-hidden select-none flex items-center justify-center ${
+                  isPlaying && !hudVisible ? 'cursor-none' : ''
+                } ${
                   isFullscreen
                     ? 'w-screen h-screen rounded-none'
                     : playerCustomSize
@@ -3989,7 +4255,8 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                           undefined)
                   }
                   playsInline
-                  onPointerDown={() => {
+                  onPointerDown={(e) => {
+                    lastVideoPointerTypeRef.current = e.pointerType;
                     longPressTriggeredRef.current = false;
                     if (holdSpeedTimerRef.current) {
                       clearTimeout(holdSpeedTimerRef.current);
@@ -4025,9 +4292,12 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       longPressTriggeredRef.current = false;
                       return;
                     }
+                    // On touch screens a tap shows the controls; double tap is handled by the gestures.
+                    if (lastVideoPointerTypeRef.current === 'touch') return;
                     toggleVideoPlay();
                   }}
                   onDoubleClick={(e) => {
+                    if (lastVideoPointerTypeRef.current === 'touch') return;
                     const rect = e.currentTarget.getBoundingClientRect();
                     const relX =
                       rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
@@ -4094,6 +4364,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   onEnded={() => {
                     setIsPlaying(false);
                     setHudVisible(true);
+                    if (workspaceKey) setVideoWatched(workspaceKey, entry.path, true);
                     if (onSaveMediaResume) {
                       onSaveMediaResume({ path: entry.path, remove: true });
                     }
@@ -4112,7 +4383,12 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     v.muted = muted;
                     v.playbackRate = playbackRate;
                     v.loop = loopMedia;
-                    if (!initialSeekAppliedRef.current) {
+                    if (audioSwitchSeekRef.current !== null) {
+                      v.currentTime = Math.min(audioSwitchSeekRef.current, Number.isFinite(v.duration) ? v.duration : audioSwitchSeekRef.current);
+                      setCurrentTime(v.currentTime);
+                      audioSwitchSeekRef.current = null;
+                      void v.play().catch(() => {});
+                    } else if (!initialSeekAppliedRef.current) {
                       if (
                         initialSeekTime !== null &&
                         Number.isFinite(initialSeekTime) &&
@@ -4161,6 +4437,10 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       v.duration > 30
                     ) {
                       const now = Date.now();
+                      if (t / v.duration >= 0.9 && workspaceKey && watchedMarkedRef.current !== entry.path) {
+                        watchedMarkedRef.current = entry.path;
+                        setVideoWatched(workspaceKey, entry.path, true);
+                      }
                       if (t / v.duration >= 0.95) {
                         if (lastResumeSavedAtRef.current !== -1) {
                           lastResumeSavedAtRef.current = -1;
@@ -4189,8 +4469,8 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   }}
                   style={{
                     transform:
-                      videoRotation !== 0
-                        ? `rotate(${videoRotation}deg) scale(${videoRotation === 90 || videoRotation === 270 ? 0.62 : 1})`
+                      videoRotation !== 0 || gestureZoom !== 1
+                        ? `rotate(${videoRotation}deg) scale(${(videoRotation === 90 || videoRotation === 270 ? 0.62 : 1) * gestureZoom})`
                         : undefined,
                     filter:
                       videoBrightness !== 100 || videoContrast !== 100
@@ -4456,6 +4736,19 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         </p>
                       )}
                       <p className="text-xs text-slate-300">{universalError}</p>
+                      {describeUnsupportedCodec(embeddedProbe?.videoCodec) && (
+                        <p className="text-xs text-amber-200 pt-1">{describeUnsupportedCodec(embeddedProbe?.videoCodec)}</p>
+                      )}
+                      {!embeddedProbe && probeState !== 'loading' && (
+                        <button
+                          type="button"
+                          onClick={() => void runProbe()}
+                          className="mt-1 text-xs font-medium text-blue-300 underline underline-offset-2"
+                        >
+                          Descobrir o formato deste vídeo
+                        </button>
+                      )}
+                      {probeState === 'loading' && <p className="text-xs text-slate-400">Analisando o arquivo…</p>}
                     </div>
                     <div className="flex flex-wrap items-center justify-center gap-2">
                       <button
@@ -4482,7 +4775,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                 <input
                   ref={subtitleInputRef}
                   type="file"
-                  accept=".srt,.vtt"
+                  accept=".srt,.vtt,.ass,.ssa"
                   className="hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
@@ -4525,6 +4818,64 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   </div>
                 )}
 
+                {/* Series: skip the opening, then offer the next episode near the end */}
+                {episodeInfo && currentTime > 3 && currentTime < Math.max(introSkipSec, 30) + 60 && currentTime < introSkipSec && (
+                  <div className="absolute right-3 bottom-24 z-30 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        skipIntro();
+                      }}
+                      className="h-10 px-4 rounded-lg bg-white/95 text-slate-900 text-sm font-semibold shadow-lg hover:bg-white"
+                      title="Atalho: I"
+                    >
+                      Pular abertura
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        markIntroEndHere();
+                      }}
+                      className="h-10 px-3 rounded-lg bg-black/70 text-white text-xs font-medium hover:bg-black/85"
+                      title="Usar o momento atual como fim da abertura desta série"
+                    >
+                      Abertura termina aqui
+                    </button>
+                  </div>
+                )}
+                {episodeInfo &&
+                  nextEpisodeEntry &&
+                  duration > 120 &&
+                  duration - currentTime <= 35 &&
+                  dismissedNextEpisodeFor !== entry.path && (
+                    <div className="absolute right-3 bottom-24 z-30 flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onNavigateMediaEntry?.(nextEpisodeEntry.entry, { autoPlay: true });
+                        }}
+                        className="inline-flex items-center gap-2 h-11 px-4 rounded-lg bg-white/95 text-slate-900 text-sm font-semibold shadow-lg hover:bg-white"
+                      >
+                        <SkipForward className="w-4 h-4" />
+                        <span>Próximo episódio · {nextEpisodeEntry.code}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDismissedNextEpisodeFor(entry.path);
+                        }}
+                        aria-label="Continuar assistindo os créditos"
+                        className="w-11 h-11 rounded-lg bg-black/70 text-white flex items-center justify-center hover:bg-black/85"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+
                 {/* 2x Speed Boost & MPV Gesture OSD Pill */}
                 {(temp2xBoost || videoOsdHud) && (
                   <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-black/85 border border-white/15 text-white text-xs font-bold shadow-xl backdrop-blur-md">
@@ -4536,6 +4887,15 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     ) : (
                       <span className="tabular-nums">{videoOsdHud}</span>
                     )}
+                  </div>
+                )}
+
+                {/* Second subtitle (e.g. original language, for studying) at the top */}
+                {activeSecondaryCue && (
+                  <div className="pointer-events-none absolute inset-x-4 top-4 z-10 flex justify-center">
+                    <div className="max-w-[85%] px-3 py-1 rounded-md bg-black/70 text-amber-200 text-xs sm:text-sm font-medium leading-snug text-center whitespace-pre-line">
+                      {activeSecondaryCue.text}
+                    </div>
                   </div>
                 )}
 
@@ -4584,63 +4944,195 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   </button>
                 )}
 
-                {/* Video Subtitles Popover */}
+                {/* Subtitles & audio popover */}
                 {showSubtitleMenu && (
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="absolute bottom-20 right-14 z-30 w-64 p-2.5 rounded-xl bg-slate-950/94 text-white border border-white/15 shadow-2xl space-y-1.5 text-xs backdrop-blur-md"
+                    role="dialog"
+                    aria-label="Legendas e áudio"
+                    className="absolute bottom-20 right-3 sm:right-14 z-30 w-[min(20rem,calc(100%-1.5rem))] max-h-[calc(100%-6rem)] overflow-y-auto p-2.5 rounded-xl bg-slate-950/95 text-white border border-white/15 shadow-2xl space-y-1.5 text-xs backdrop-blur-md"
                   >
                     <div className="flex items-center justify-between px-1 pb-1 border-b border-white/10">
-                      <span className="font-semibold">Legendas (.SRT / .VTT)</span>
+                      <span className="font-semibold text-[13px]">Legendas e áudio</span>
                       <button
                         type="button"
                         onClick={() => setShowSubtitleMenu(false)}
-                        className="text-slate-400 hover:text-white"
+                        aria-label="Fechar"
+                        className="w-7 h-7 -mr-1 rounded-md flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/10"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
+
+                    <p className="px-1 pt-1 text-[11px] font-semibold text-slate-300">Legenda</p>
                     <button
                       type="button"
                       onClick={() => {
                         setSubtitleCues([]);
                         setSubtitleSourceLabel(null);
+                        if (episodeSeriesKey) saveSeriesPrefs(episodeSeriesKey, { subtitleLanguage: '' });
                         setShowSubtitleMenu(false);
                       }}
                       className={`w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-left ${
-                        subtitleSourceLabel === null
-                          ? 'bg-blue-600 text-white'
-                          : 'text-slate-200 hover:bg-white/10'
+                        subtitleSourceLabel === null ? 'bg-blue-600 text-white' : 'text-slate-200 hover:bg-white/10'
                       }`}
                     >
-                      <span>Desativadas</span>
+                      <span>Desativada</span>
                       {subtitleSourceLabel === null && <Check className="w-3.5 h-3.5" />}
                     </button>
-                    {subtitleSiblings.map((sub) => (
-                      <button
-                        key={sub.path}
-                        type="button"
-                        onClick={() => void handleLoadSubtitleEntry(sub)}
-                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left ${
-                          subtitleSourceLabel === sub.name
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-200 hover:bg-white/10'
-                        }`}
-                      >
-                        <span className="truncate">{sub.name}</span>
-                        {subtitleSourceLabel === sub.name && (
-                          <Check className="w-3.5 h-3.5 shrink-0" />
-                        )}
-                      </button>
+                    {subtitleOptions.map((opt) => (
+                      <div key={opt.entry.path} className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleLoadSubtitleEntry(opt.entry)}
+                          title={opt.entry.name}
+                          className={`flex-1 min-w-0 flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left ${
+                            subtitleSourceLabel === opt.entry.name ? 'bg-blue-600 text-white' : 'text-slate-200 hover:bg-white/10'
+                          }`}
+                        >
+                          <span className="truncate">{opt.label}</span>
+                          {subtitleSourceLabel === opt.entry.name && <Check className="w-3.5 h-3.5 shrink-0" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleLoadSubtitleEntry(opt.entry, 'secondary')}
+                          aria-pressed={secondaryLabel === opt.entry.name}
+                          aria-label={`Mostrar ${opt.label} como segunda legenda, no alto`}
+                          title="Segunda legenda (no alto da tela)"
+                          className={`shrink-0 h-7 px-1.5 rounded-md text-[10px] font-semibold ${
+                            secondaryLabel === opt.entry.name ? 'bg-amber-400 text-slate-950' : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                          }`}
+                        >
+                          2ª
+                        </button>
+                      </div>
                     ))}
+                    {subtitleSiblings
+                      .filter((sub) => !subtitleOptions.some((o) => o.entry.path === sub.path))
+                      .map((sub) => (
+                        <button
+                          key={sub.path}
+                          type="button"
+                          onClick={() => void handleLoadSubtitleEntry(sub)}
+                          className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left ${
+                            subtitleSourceLabel === sub.name ? 'bg-blue-600 text-white' : 'text-slate-400 hover:bg-white/10'
+                          }`}
+                        >
+                          <span className="truncate">{sub.name}</span>
+                          {subtitleSourceLabel === sub.name && <Check className="w-3.5 h-3.5 shrink-0" />}
+                        </button>
+                      ))}
+                    {embeddedProbe?.streams
+                      .filter((st) => st.kind === 'subtitle')
+                      .map((st) => {
+                        const label = `${languageLabel(st.language) ?? st.title ?? `Faixa ${st.index + 1}`}${st.title && languageLabel(st.language) ? ` · ${st.title}` : ''} (no arquivo)`;
+                        return (
+                          <div key={`emb-s-${st.index}`} className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void loadEmbeddedSubtitle(st.index, st.codec, label)}
+                              className={`flex-1 min-w-0 flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left ${
+                                subtitleSourceLabel === label ? 'bg-blue-600 text-white' : 'text-slate-200 hover:bg-white/10'
+                              }`}
+                            >
+                              <span className="truncate">{label}</span>
+                              {subtitleSourceLabel === label && <Check className="w-3.5 h-3.5 shrink-0" />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void loadEmbeddedSubtitle(st.index, st.codec, label, 'secondary')}
+                              aria-label={`Mostrar ${label} como segunda legenda`}
+                              title="Segunda legenda (no alto da tela)"
+                              className={`shrink-0 h-7 px-1.5 rounded-md text-[10px] font-semibold ${
+                                secondaryLabel === label ? 'bg-amber-400 text-slate-950' : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                              }`}
+                            >
+                              2ª
+                            </button>
+                          </div>
+                        );
+                      })}
+                    {secondaryLabel && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSecondaryCues([]);
+                          setSecondaryLabel(null);
+                        }}
+                        className="w-full px-2 py-1.5 rounded-lg text-left text-amber-200 hover:bg-white/10"
+                      >
+                        Tirar a segunda legenda ({secondaryLabel})
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => subtitleInputRef.current?.click()}
-                      className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-blue-300 hover:bg-white/10 border-t border-white/10 mt-1 pt-2 text-left"
+                      className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-blue-300 hover:bg-white/10 text-left"
                     >
                       <Upload className="w-3.5 h-3.5" />
-                      <span>Carregar arquivo .srt / .vtt...</span>
+                      <span>Abrir legenda (.srt, .vtt, .ass)… ou arraste sobre o vídeo</span>
                     </button>
+
+                    {(embeddedProbe?.streams.filter((st) => st.kind === 'audio').length ?? 0) > 1 && (
+                      <>
+                        <p className="px-1 pt-2 border-t border-white/10 text-[11px] font-semibold text-slate-300">Áudio</p>
+                        {embeddedProbe!.streams
+                          .filter((st) => st.kind === 'audio')
+                          .map((st) => (
+                            <button
+                              key={`emb-a-${st.index}`}
+                              type="button"
+                              onClick={() => switchAudioTrack(st.index)}
+                              title={st.detail}
+                              className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left ${
+                                activeAudioStream === st.index ? 'bg-blue-600 text-white' : 'text-slate-200 hover:bg-white/10'
+                              }`}
+                            >
+                              <span className="truncate">
+                                {languageLabel(st.language) ?? `Faixa ${st.index + 1}`}
+                                {st.title ? ` · ${st.title}` : ''}
+                              </span>
+                              {activeAudioStream === st.index && <Check className="w-3.5 h-3.5 shrink-0" />}
+                            </button>
+                          ))}
+                      </>
+                    )}
+
+                    {(embeddedProbe?.chapters.length ?? 0) > 1 && (
+                      <>
+                        <p className="px-1 pt-2 border-t border-white/10 text-[11px] font-semibold text-slate-300">Capítulos</p>
+                        {embeddedProbe!.chapters.map((ch, i) => (
+                          <button
+                            key={`ch-l-${i}`}
+                            type="button"
+                            onClick={() => {
+                              if (videoRef.current) videoRef.current.currentTime = ch.start;
+                              setCurrentTime(ch.start);
+                            }}
+                            className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left text-slate-200 hover:bg-white/10"
+                          >
+                            <span className="truncate">{ch.title}</span>
+                            <span className="tabular-nums text-slate-400">{formatMediaTime(ch.start)}</span>
+                          </button>
+                        ))}
+                      </>
+                    )}
+
+                    {!embeddedProbe && (
+                      <button
+                        type="button"
+                        disabled={probeState === 'loading'}
+                        onClick={() => void runProbe()}
+                        className="w-full mt-1 px-2 py-1.5 rounded-lg border border-white/15 text-left text-slate-200 hover:bg-white/10 disabled:opacity-60"
+                      >
+                        {probeState === 'loading'
+                          ? 'Procurando faixas no arquivo…'
+                          : probeState === 'error'
+                            ? 'Não foi possível ler as faixas. Tentar de novo'
+                            : 'Procurar áudios, legendas e capítulos dentro do arquivo'}
+                      </button>
+                    )}
+
                     {subtitleCues.length > 0 && (
                       <div className="border-t border-white/10 mt-1.5 pt-2 px-1 space-y-1.5">
                         <div className="flex items-center justify-between text-[10px] text-slate-400">
@@ -4824,6 +5316,20 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                         style={{ width: `${progressPct}%` }}
                       />
                     </div>
+
+                    {/* Chapters stored inside the file */}
+                    {duration > 0 &&
+                      (embeddedProbe?.chapters ?? []).map((ch, i) =>
+                        i === 0 && ch.start < 0.5 ? null : (
+                          <span
+                            key={`ch-${i}`}
+                            aria-hidden="true"
+                            title={ch.title}
+                            style={{ left: `${Math.min(100, (ch.start / duration) * 100)}%` }}
+                            className="pointer-events-none absolute top-0 bottom-0 w-0.5 -translate-x-1/2 bg-black/70 z-[5]"
+                          />
+                        )
+                      )}
 
                     {/* Chapter / Bookmark Gold Pins on Timeline */}
                     {duration > 0 &&
@@ -5232,6 +5738,17 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                           </button>
                         )
                       )}
+
+                      <button
+                        type="button"
+                        onClick={() => setCinemaMode((c) => !c)}
+                        aria-pressed={cinemaMode}
+                        aria-label="Modo cinema"
+                        className={`hidden sm:inline-flex p-1.5 rounded-lg hover:bg-white/15 transition-colors shrink-0 ${cinemaMode ? 'text-amber-300' : 'text-slate-200'}`}
+                        title="Modo cinema: escurece o resto da tela (T)"
+                      >
+                        <RectangleHorizontal className="w-4 h-4" />
+                      </button>
 
                       <button
                         type="button"
