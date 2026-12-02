@@ -210,6 +210,21 @@ export async function resolveFileByPath(
   }
 }
 
+/**
+ * Files nobody should see in the list: system files, and temporary files that
+ * the browser engine (".crswap", written while saving) or office suites ("~$x",
+ * ".~lock.x#") create next to the document being edited.
+ */
+export function isIgnoredSystemEntry(name: string): boolean {
+  const lower = name.toLowerCase();
+  return (
+    IGNORED_SYSTEM_ENTRIES.has(lower) ||
+    lower.endsWith('.crswap') ||
+    lower.startsWith('~$') ||
+    lower.startsWith('.~lock.')
+  );
+}
+
 const IGNORED_SYSTEM_ENTRIES = new Set([
   '.ds_store',
   'thumbs.db',
@@ -371,7 +386,7 @@ export async function listDirectoryEntries(
       | ExtendedFileSystemFileHandle
       | ExtendedFileSystemDirectoryHandle;
     const lowerName = handle.name.toLowerCase();
-    if (IGNORED_SYSTEM_ENTRIES.has(lowerName)) {
+    if (isIgnoredSystemEntry(lowerName)) {
       continue;
     }
     handles.push(handle);
@@ -422,7 +437,7 @@ export async function indexDirectoryRecursive(
           | ExtendedFileSystemFileHandle
           | ExtendedFileSystemDirectoryHandle;
         const lowerName = handle.name.toLowerCase();
-        if (IGNORED_SYSTEM_ENTRIES.has(lowerName)) {
+        if (isIgnoredSystemEntry(lowerName)) {
           continue;
         }
         if (handle.kind === 'directory') {

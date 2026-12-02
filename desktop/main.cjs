@@ -109,6 +109,32 @@ async function clearCachesAfterUpdate() {
   }
 }
 
+/**
+ * Folders that really belong to the operating system or to other programs.
+ * Chromium also blocks drive roots (a whole external HD), the user's home and
+ * Documents/Desktop/Downloads; in this app those are a normal choice, so only
+ * the folders below ask for confirmation.
+ */
+function isSystemPath(target) {
+  const norm = (p) => path.resolve(p).replace(/[\\/]+$/, '');
+  const t = norm(target);
+  const same = process.platform === 'win32' ? (a, b) => a.toLowerCase() === b.toLowerCase() : (a, b) => a === b;
+  const inside = (base) => {
+    if (!base) return false;
+    const b = norm(base);
+    return same(t, b) || (process.platform === 'win32' ? t.toLowerCase() : t).startsWith((process.platform === 'win32' ? b.toLowerCase() : b) + path.sep);
+  };
+  const env = process.env;
+  const bases =
+    process.platform === 'win32'
+      ? [env.WINDIR || env.SystemRoot, env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432, env.ProgramData, env.APPDATA, env.LOCALAPPDATA]
+      : process.platform === 'darwin'
+        ? ['/System', '/Library', '/usr', '/bin', '/sbin', '/private', '/Applications', path.join(app.getPath('home'), 'Library')]
+        : ['/etc', '/usr', '/bin', '/sbin', '/lib', '/lib64', '/boot', '/dev', '/proc', '/sys', '/var', '/run', '/snap'];
+  bases.push(path.join(app.getPath('home'), '.ssh'), app.getPath('userData'));
+  return bases.some(inside);
+}
+
 function isAppUrl(url) {
   return Boolean(appUrl) && url.startsWith(appUrl.replace(/\/$/, ''));
 }
@@ -185,6 +211,34 @@ app.whenReady().then(async () => {
     callback(allow(details.requestingUrl || wc.getURL()));
   });
   session.defaultSession.setPermissionCheckHandler((_wc, _permission, origin) => allow(origin));
+
+  // Chromium refuses some folders by default (a whole drive such as D:\, the
+  // user folder, Documents, Desktop, Downloads) and, without this handler,
+  // Electron answers "deny" — the app then shows "Acesso direto restrito".
+  session.defaultSession.on('file-system-access-restricted', async (_event, details, callback) => {
+    if (!allow(details.origin)) {
+      callback('deny');
+      return;
+    }
+    if (!isSystemPath(details.path)) {
+      callback('allow');
+      return;
+    }
+    const owner = BrowserWindow.getFocusedWindow() || mainWindow;
+    const { response } = await dialog.showMessageBox(owner, {
+      type: 'warning',
+      title: APP_TITLE,
+      message: 'Esta pasta pertence ao sistema',
+      detail:
+        details.path +
+        '\n\nAlterar arquivos aqui pode danificar o sistema ou outros programas. Escolha uma pasta sua (por exemplo, um HD ou Documentos\\Projetos) ou abra mesmo assim por sua conta.',
+      buttons: ['Escolher outra pasta', 'Abrir mesmo assim', 'Cancelar'],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+    });
+    callback(response === 0 ? 'tryAgain' : response === 1 ? 'allow' : 'deny');
+  });
 
   try {
     await clearCachesAfterUpdate();
