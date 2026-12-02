@@ -47,6 +47,7 @@ import { lazyNamed } from '../utils/lazyComponent';
 import type { ShortcutMap } from '../utils/appShortcuts';
 import { BrandMark } from './BrandMark';
 import { FolderSwitcher } from './FolderSwitcher';
+import { FolderTree } from './FolderTree';
 
 const StorageUsageChart = lazyNamed(
   () => import('./StorageUsageChart'),
@@ -339,111 +340,6 @@ export const Sidebar = memo(function Sidebar({
         next.add(folderPath);
       }
       return next;
-    });
-  };
-
-  const renderHdFolderNodes = (
-    nodes: HdFolderTreeNode[],
-    depth: number
-  ): React.ReactNode => {
-    if (depth > 6) return null;
-    return nodes.map((node) => {
-      const hasChildren = node.children.length > 0;
-      const isExpanded = expandedFolderPaths.has(node.path);
-      const isCurrent =
-        activeSection === 'drive' && currentPath === node.path;
-      const isTabPinned = pinnedTabPaths?.has(node.path) ?? false;
-      const isLocked = lockedFolderPaths?.has(node.path) ?? false;
-      const isDropHover = dropTargetPath === node.path;
-
-      return (
-        <div key={node.path}>
-          <div
-            onDragOver={(e) => handleFolderDragOver(e, node.path)}
-            onDragLeave={() => handleFolderDragLeave(node.path)}
-            onDrop={(e) => handleFolderDrop(e, node.path)}
-            className={`group flex items-center gap-1 pr-1.5 py-1 rounded-md text-xs transition-colors ${
-              isDropHover
-                ? 'bg-blue-100 dark:bg-blue-900/70 text-blue-800 dark:text-blue-200 ring-1 ring-blue-500 font-medium'
-                : isCurrent
-                  ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 font-medium'
-                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
-            }`}
-            style={{ paddingLeft: `${8 + depth * 12}px` }}
-          >
-            {hasChildren ? (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleExpandFolder(node.path);
-                }}
-                className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 shrink-0"
-                aria-label={isExpanded ? 'Recolher subpastas' : 'Expandir subpastas'}
-              >
-                {isExpanded ? (
-                  <ChevronDown className="w-3 h-3" />
-                ) : (
-                  <ChevronRight className="w-3 h-3" />
-                )}
-              </button>
-            ) : (
-              <span className="w-4 shrink-0" />
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                onSelectTag(null);
-                onSelectPinnedFolder?.(node.path);
-                onCloseMobile();
-              }}
-              className="flex items-center gap-1.5 min-w-0 flex-1 text-left py-0.5"
-              title={`Abrir ${node.path}`}
-            >
-              {isCurrent || (hasChildren && isExpanded) ? (
-                <FolderOpen className="w-3.5 h-3.5 shrink-0 text-blue-700 dark:text-blue-400" />
-              ) : (
-                <Folder className="w-3.5 h-3.5 shrink-0 text-blue-700 dark:text-blue-400" />
-              )}
-              <span className="truncate flex-1">{node.name}</span>
-              {isLocked && (
-                <Lock className="w-3 h-3 shrink-0 text-amber-600 dark:text-amber-400" />
-              )}
-            </button>
-
-            {onPinFolderToTab && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onPinFolderToTab(node.path);
-                }}
-                className={`p-0.5 rounded transition-opacity shrink-0 ${
-                  isTabPinned
-                    ? 'opacity-100 text-amber-500 dark:text-amber-400 hover:text-amber-600'
-                    : 'opacity-0 group-hover:opacity-100 text-slate-400 hover:text-blue-600 dark:hover:text-blue-400'
-                }`}
-                title={
-                  isTabPinned
-                    ? 'Remover pasta fixada da barra de abas'
-                    : 'Fixar pasta na barra de abas'
-                }
-                aria-label={
-                  isTabPinned
-                    ? `Desafixar ${node.name} das abas`
-                    : `Fixar ${node.name} nas abas`
-                }
-              >
-                <Pin className="w-3 h-3" />
-              </button>
-            )}
-          </div>
-          {hasChildren && isExpanded && (
-            <div>{renderHdFolderNodes(node.children, depth + 1)}</div>
-          )}
-        </div>
-      );
     });
   };
 
@@ -1016,16 +912,28 @@ export const Sidebar = memo(function Sidebar({
                 </div>
 
                 {isDriveItem && rootName && openHdSubfolders && (
-                  <div className="mt-1 ml-3 pl-1.5 border-l border-slate-200/90 dark:border-slate-800 space-y-0.5 max-h-64 overflow-y-auto pr-0.5">
-                    {hdFolderTree.length > 0 ? (
-                      renderHdFolderNodes(hdFolderTree, 0)
-                    ) : (
-                      <p className="px-2 py-1 text-[11px] text-slate-400 dark:text-slate-500">
-                        {indexing
-                          ? 'Lendo subpastas do HD...'
-                          : 'Nenhuma subpasta neste HD'}
-                      </p>
-                    )}
+                  <div className="mt-1 ml-1">
+                    <FolderTree
+                      nodes={hdFolderTree}
+                      rootName={rootName}
+                      currentPath={activeSection === 'drive' ? currentPath.replace(/^\/+|\/+$/g, '') : null}
+                      expanded={expandedFolderPaths}
+                      onToggle={toggleExpandFolder}
+                      onSetExpanded={setExpandedFolderPaths}
+                      onOpen={(path) => {
+                        onSelectTag(null);
+                        onSelectPinnedFolder?.(path);
+                        onCloseMobile();
+                      }}
+                      loading={indexing}
+                      lockedPaths={lockedFolderPaths}
+                      pinnedPaths={pinnedTabPaths}
+                      onTogglePin={onPinFolderToTab}
+                      dropTargetPath={dropTargetPath}
+                      onDragOverFolder={handleFolderDragOver}
+                      onDragLeaveFolder={handleFolderDragLeave}
+                      onDropOnFolder={handleFolderDrop}
+                    />
                   </div>
                 )}
               </div>
