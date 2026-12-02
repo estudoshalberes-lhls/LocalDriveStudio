@@ -9,3 +9,7 @@ coverage/
 
 # Gerado pelo vite-plugin-pwa em modo dev
 dev-dist/
+
+# Desktop build output
+desktop-app/
+release/

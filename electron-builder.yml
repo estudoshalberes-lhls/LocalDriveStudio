@@ -1,0 +1,43 @@
+# LocalDrive Studio — desktop packaging (run `npm run desktop:win` or `npm run desktop:dist`).
+appId: com.localdrive.studio
+productName: LocalDrive Studio
+copyright: LocalDrive Studio
+directories:
+  app: desktop-app
+  output: release
+  buildResources: desktop
+# desktop-app/ already holds exactly what ships (see scripts/desktop-stage.mjs).
+npmRebuild: false
+nodeGypRebuild: false
+asar: true
+asarUnpack:
+  - node_modules/sharp/**
+  - node_modules/@img/**
+win:
+  icon: desktop/icon.png
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+  artifactName: LocalDrive-Studio-${version}-${arch}.${ext}
+portable:
+  artifactName: LocalDrive-Studio-${version}-portatil.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: LocalDrive Studio
+  installerLanguages: [pt_BR]
+  language: '1046'
+  artifactName: LocalDrive-Studio-Instalador-${version}.${ext}
+linux:
+  icon: desktop/icon.png
+  category: Utility
+  target: [AppImage]
+mac:
+  icon: desktop/icon.png
+  category: public.app-category.productivity
+  target: [dmg]

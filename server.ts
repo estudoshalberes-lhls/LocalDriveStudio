@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { PDFDocument } from 'pdf-lib';
-import sharp from 'sharp';
+import type SharpModule from 'sharp';
 import * as XLSX from 'xlsx';
 import { registerLanTransfer } from './server/lanTransfer.ts';
 
@@ -21,6 +21,26 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
+
+/**
+ * sharp is a native module. Load it on first use so a missing or broken
+ * binary only disables server-side image conversion instead of the app.
+ */
+let sharpLoader: Promise<typeof SharpModule | null> | null = null;
+function loadSharp(): Promise<typeof SharpModule | null> {
+  sharpLoader ??= import('sharp')
+    .then((m) => (m.default ?? m) as unknown as typeof SharpModule)
+    .catch((err) => {
+      console.warn('sharp indisponível; conversão de imagens no servidor desativada.', err?.message ?? err);
+      return null;
+    });
+  return sharpLoader;
+}
+async function requireSharp(): Promise<typeof SharpModule> {
+  const sharp = await loadSharp();
+  if (!sharp) throw new Error('Conversão de imagens indisponível neste computador.');
+  return sharp;
+}
 const MAX_BINARY_BYTES = 50 * 1024 * 1024; // 50 MB hard cap
 const UPLOAD_TMP_ROOT = path.join(os.tmpdir(), 'localdrive-uploads');
 const THUMB_CACHE_ROOT = path.join(os.tmpdir(), 'localdrive-thumbs');
@@ -370,7 +390,7 @@ async function detectCapabilities(): Promise<{
   const result = {
     caps: {
       nodeConverters: true,
-      sharp: true,
+      sharp: (await loadSharp()) !== null,
       libreoffice: Boolean(libreoffice),
       pandoc: Boolean(pandoc),
       ffmpeg: Boolean(ffmpeg),
@@ -755,6 +775,7 @@ async function performConversion(opts: ConvertOptions): Promise<ConvertOutput> {
   // 7. Native Image conversion & resizing via Sharp
   if (IMAGE_SOURCE_EXTS.has(sourceExt) && IMAGE_TARGET_EXTS.has(normalizedTarget)) {
     onProgress?.(55, `Processando imagem (${normalizedTarget.toUpperCase()})...`);
+    const sharp = await requireSharp();
     let pipeline = sharp(inputBuffer, { failOn: 'none' }).rotate();
     if (maxWidth || maxHeight) {
       pipeline = pipeline.resize({
@@ -1695,6 +1716,7 @@ async function createApp() {
           // Cache miss -> generate
         }
 
+        const sharp = await requireSharp();
         const thumb = await sharp(inputBuffer, { failOn: 'none' })
           .rotate()
           .resize({ width, height, fit: 'inside', withoutEnlargement: true })
@@ -2221,8 +2243,9 @@ async function createApp() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`LocalDrive Studio server listening on http://0.0.0.0:${PORT}`);
+  const HOST = process.env.LOCALDRIVE_HOST || '0.0.0.0';
+  app.listen(PORT, HOST, () => {
+    console.log(`LocalDrive Studio server listening on http://${HOST}:${PORT}`);
   });
 }
 
