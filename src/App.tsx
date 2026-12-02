@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
+  Columns2,
   Edit3,
   FileStack,
   FolderSync,
@@ -982,6 +983,8 @@ export default function App() {
 
   // Active editor & dialogs
   const [openEntry, setOpenEntry] = useState<LocalEntry | null>(null);
+  const [splitEditorEntry, setSplitEditorEntry] = useState<LocalEntry | null>(null);
+  const [openSplitPickerOnMount, setOpenSplitPickerOnMount] = useState(false);
   const [openEditorTabs, setOpenEditorTabs] = useState<LocalEntry[]>([]);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
@@ -2955,6 +2958,53 @@ export default function App() {
 
   handleOpenEntryRef.current = handleOpenEntry;
 
+  const handleOpenSideBySide = useCallback(
+    async (left: LocalEntry, right: LocalEntry) => {
+      if (left.kind !== 'file' || right.kind !== 'file') return;
+      setOpenHistoryOnMount(false);
+      setOpenSplitPickerOnMount(false);
+      setMediaLaunchOpts({});
+      setSplitEditorEntry(right);
+      setOpenEditorTabs((prev) => {
+        const next = [...prev];
+        for (const item of [left, right]) {
+          const idx = next.findIndex((t) => t.path === item.path);
+          if (idx >= 0) next[idx] = item;
+          else next.push(item);
+        }
+        return next.slice(-12);
+      });
+      await handleOpenEntry(left);
+    },
+    [handleOpenEntry]
+  );
+
+  const handleOpenEntrySideBySide = useCallback(
+    async (entry: LocalEntry) => {
+      if (entry.kind !== 'file') return;
+      const otherTab = openEditorTabs.find(
+        (t) => t.kind === 'file' && t.path !== entry.path
+      );
+      if (otherTab) {
+        await handleOpenSideBySide(otherTab, entry);
+        return;
+      }
+      setOpenHistoryOnMount(false);
+      setSplitEditorEntry(null);
+      setOpenSplitPickerOnMount(true);
+      await handleOpenEntry(entry);
+    },
+    [handleOpenEntry, handleOpenSideBySide, openEditorTabs]
+  );
+
+  const handleSwapSplitEntries = useCallback(() => {
+    if (!openEntry || !splitEditorEntry) return;
+    const prevLeft = openEntry;
+    const prevRight = splitEditorEntry;
+    setOpenEntry(prevRight);
+    setSplitEditorEntry(prevLeft);
+  }, [openEntry, splitEditorEntry]);
+
   // Toggle favorite
   const handleToggleFavorite = useCallback(
     (entry: LocalEntry) => {
@@ -4042,6 +4092,12 @@ export default function App() {
           ? { ...prev, size: meta.size, lastModified: meta.lastModified }
           : prev
       );
+      setSplitEditorEntry((prev) =>
+        prev && prev.path === entry.path
+          ? { ...prev, size: meta.size, lastModified: meta.lastModified }
+          : prev
+      );
+      setOpenEditorTabs((prev) => prev.map(patchEntry));
       void contentSearchRef.current?.reindexSingleEntry(patched);
       recordFileActivity(
         entry.path,
@@ -11492,6 +11548,9 @@ export default function App() {
                           if (openEntry?.path === tab.path) {
                             setOpenEntry(next[next.length - 1] ?? null);
                           }
+                          if (splitEditorEntry?.path === tab.path) {
+                            setSplitEditorEntry(null);
+                          }
                           return next;
                         });
                       }}
@@ -11507,18 +11566,37 @@ export default function App() {
             </div>
 
             {openEditorTabs.length > 1 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setOpenEditorTabs([]);
-                  setOpenEntry(null);
-                }}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors shrink-0"
-                title="Fechar todas as guias abertas"
-              >
-                <X className="w-3 h-3" />
-                <span className="hidden sm:inline">Fechar todas</span>
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const left = openEditorTabs[0];
+                    const right = openEditorTabs[1];
+                    if (left && right) {
+                      void handleOpenSideBySide(left, right);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50/80 dark:bg-blue-950/50 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors whitespace-nowrap"
+                  title="Abrir as duas primeiras guias lado a lado ao mesmo tempo"
+                >
+                  <Columns2 className="w-3 h-3" />
+                  <span className="hidden sm:inline">Abrir lado a lado</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenEditorTabs([]);
+                    setOpenEntry(null);
+                    setSplitEditorEntry(null);
+                    setOpenSplitPickerOnMount(false);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors shrink-0"
+                  title="Fechar todas as guias abertas"
+                >
+                  <X className="w-3 h-3" />
+                  <span className="hidden sm:inline">Fechar todas</span>
+                </button>
+              </div>
             )}
           </div>
         )}
@@ -11618,6 +11696,12 @@ export default function App() {
                 onBatchMoveCopy={handleOpenBatchMove}
                 onBatchRename={handleOpenBatchRename}
                 onCompareSelected={handleCompareSelectedStable}
+                onOpenSideBySide={(left, right) => {
+                  void handleOpenSideBySide(left, right);
+                }}
+                onOpenEntrySideBySide={(entry) => {
+                  void handleOpenEntrySideBySide(entry);
+                }}
                 onBatchFavorite={handleBatchFavoriteStable}
                 onBatchDelete={handleOpenBatchDelete}
                 onToggleDetails={handleToggleDetailsStable}
@@ -11953,6 +12037,9 @@ export default function App() {
                 setMediaLaunchOpts({});
                 setOpenEntry(nextActive);
               }
+              if (splitEditorEntry?.path === tabPath) {
+                setSplitEditorEntry(null);
+              }
               return next;
             });
           }}
@@ -11963,6 +12050,9 @@ export default function App() {
                 setOpenHistoryOnMount(false);
                 setMediaLaunchOpts({});
                 setOpenEntry(kept[0] ?? null);
+              }
+              if (splitEditorEntry && splitEditorEntry.path !== keepPath) {
+                setSplitEditorEntry(null);
               }
               return kept;
             });
@@ -11977,16 +12067,35 @@ export default function App() {
                 setMediaLaunchOpts({});
                 setOpenEntry(next[next.length - 1] ?? null);
               }
+              if (splitEditorEntry && !next.some((t) => t.path === splitEditorEntry.path)) {
+                setSplitEditorEntry(null);
+              }
               return next;
             });
           }}
           onCloseAllTabs={() => {
             setOpenEditorTabs([]);
             setOpenHistoryOnMount(false);
+            setOpenSplitPickerOnMount(false);
             setMediaLaunchOpts({});
             setOpenEntry(null);
+            setSplitEditorEntry(null);
           }}
           siblings={displayedEntries.filter((e) => e.kind === 'file')}
+          allWorkspaceFiles={indexedEntries.length > 0 ? indexedEntries : currentEntries}
+          secondaryEntry={splitEditorEntry}
+          initialOpenSplitPicker={openSplitPickerOnMount}
+          onChangeSecondaryEntry={(nextSecondary) => {
+            setOpenSplitPickerOnMount(false);
+            setSplitEditorEntry(nextSecondary);
+            if (nextSecondary) {
+              setOpenEditorTabs((prev) => {
+                if (prev.some((t) => t.path === nextSecondary.path)) return prev;
+                return [...prev, nextSecondary].slice(-12);
+              });
+            }
+          }}
+          onSwapSplitEntries={handleSwapSplitEntries}
           initialShowHistory={openHistoryOnMount}
           onNavigateEntry={(next, opts) => {
             setOpenHistoryOnMount(false);
@@ -11998,8 +12107,10 @@ export default function App() {
           onRequestDeleteEntry={handleDeleteEntryRequest}
           onClose={() => {
             setOpenHistoryOnMount(false);
+            setOpenSplitPickerOnMount(false);
             setMediaLaunchOpts({});
             setOpenEntry(null);
+            setSplitEditorEntry(null);
           }}
           onSaved={handleFileSaved}
           onSaveCompanionFile={(name, data, mime) =>

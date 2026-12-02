@@ -46,6 +46,8 @@ import {
   Minimize2,
   MousePointer2,
   PanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pen,
   PenTool,
   Printer,
@@ -94,7 +96,7 @@ import type {
   KeepDrawingToolKind,
   SavedSignature,
 } from '../../types/files';
-import type { BaseEditorProps, EditorHandle } from './types';
+import { isEventInActiveEditorPane, type BaseEditorProps, type EditorHandle } from './types';
 import { MenuBar, type MenuBarMenu } from './MenuBar';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -2088,8 +2090,17 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
     // Keyboard shortcuts: Ctrl+F search, Ctrl+Z/Y undo/redo, Left/Right/PgUp/PgDn in single mode, +/- zoom
     useEffect(() => {
       const onKeyDown = (e: KeyboardEvent) => {
-        const tag = (e.target as HTMLElement | null)?.tagName;
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        if (!isEventInActiveEditorPane(viewportScrollRef.current, e.target)) return;
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target?.isContentEditable
+        ) {
+          return;
+        }
 
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && readerMode === 'acrobat') {
           e.preventDefault();
@@ -5030,32 +5041,41 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
             {/* Main Acrobat Workspace */}
             <div className="flex-1 flex min-h-0 overflow-hidden relative">
               {/* Left Collapsible Sidebar: Thumbnails + Bookmarks Outline */}
-              {sidebarOpen && (
+              {sidebarOpen ? (
                 <aside className="w-44 sm:w-52 bg-slate-50 dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col shrink-0">
-                  <div className="flex border-b border-slate-200 dark:border-slate-800 text-xs font-medium shrink-0">
+                  <div className="flex items-stretch border-b border-slate-200 dark:border-slate-800 text-xs font-medium shrink-0">
                     <button
                       type="button"
                       onClick={() => setSidebarTab('thumbs')}
-                      className={`flex-1 flex items-center justify-center gap-1.5 py-2 border-b-2 transition-colors ${
+                      className={`flex-1 flex items-center justify-center gap-1 py-2 border-b-2 transition-colors whitespace-nowrap ${
                         sidebarTab === 'thumbs'
                           ? 'border-red-600 text-slate-900 dark:text-white'
                           : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                       }`}
                     >
-                      <Layers className="w-3.5 h-3.5" />
-                      <span>Págs ({pages.length})</span>
+                      <Layers className="w-3.5 h-3.5 shrink-0" />
+                      <span className="tabular-nums">Págs ({pages.length})</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setSidebarTab('outline')}
-                      className={`flex-1 flex items-center justify-center gap-1.5 py-2 border-b-2 transition-colors ${
+                      className={`flex-1 flex items-center justify-center gap-1 py-2 border-b-2 transition-colors whitespace-nowrap ${
                         sidebarTab === 'outline'
                           ? 'border-red-600 text-slate-900 dark:text-white'
                           : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                       }`}
                     >
-                      <ListTree className="w-3.5 h-3.5" />
+                      <ListTree className="w-3.5 h-3.5 shrink-0" />
                       <span>Índice</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSidebarOpen(false)}
+                      className="px-2 flex items-center justify-center text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-800 border-l border-slate-200/80 dark:border-slate-800 transition-colors shrink-0"
+                      title="Recolher aba lateral"
+                      aria-label="Recolher aba lateral"
+                    >
+                      <PanelLeftClose className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
@@ -5178,6 +5198,57 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                       )}
                     </div>
                   )}
+                </aside>
+              ) : (
+                <aside
+                  className="w-8 bg-slate-50 dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col items-center py-1.5 gap-1 shrink-0"
+                  aria-label="Aba lateral do PDF recolhida"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSidebarOpen(true)}
+                    className="p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                    title="Expandir aba lateral"
+                    aria-label="Expandir aba lateral"
+                  >
+                    <PanelLeftOpen className="w-3.5 h-3.5" />
+                  </button>
+                  <div className="w-4 h-px bg-slate-200 dark:bg-slate-800 my-0.5" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSidebarTab('thumbs');
+                      setSidebarOpen(true);
+                    }}
+                    className={`w-6 py-1.5 rounded-md flex flex-col items-center gap-0.5 transition-colors ${
+                      sidebarTab === 'thumbs'
+                        ? 'text-slate-800 dark:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                    }`}
+                    title={`Expandir miniaturas de páginas (${pages.length})`}
+                    aria-label="Expandir miniaturas de páginas"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span className="text-[9px] font-semibold leading-none tabular-nums">
+                      {pages.length}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSidebarTab('outline');
+                      setSidebarOpen(true);
+                    }}
+                    className={`p-1.5 rounded-md transition-colors ${
+                      sidebarTab === 'outline'
+                        ? 'text-slate-800 dark:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                    }`}
+                    title="Expandir índice do PDF"
+                    aria-label="Expandir índice do PDF"
+                  >
+                    <ListTree className="w-3.5 h-3.5" />
+                  </button>
                 </aside>
               )}
 

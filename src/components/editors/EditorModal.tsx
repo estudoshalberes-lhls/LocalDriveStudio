@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Columns2,
   Database,
   Download,
   FileCode2,
@@ -74,6 +75,10 @@ import type {
   PersistentMusicState,
 } from '../PersistentMediaPlayer';
 import type { EditorHandle } from './types';
+import {
+  SecondaryEditorPane,
+  type SecondaryEditorPaneHandle,
+} from './SecondaryEditorPane';
 import { humanizeFileReadError } from '../../utils/readErrors';
 
 const DocxEditor = lazy(() =>
@@ -177,6 +182,11 @@ interface EditorModalProps {
   onOpenMusicLibrary?: () => void;
   onOpenNowPlaying?: () => void;
   onMinimizeToExplorer?: () => void;
+  secondaryEntry?: LocalEntry | null;
+  initialOpenSplitPicker?: boolean;
+  onChangeSecondaryEntry?: (entry: LocalEntry | null) => void;
+  onSwapSplitEntries?: () => void;
+  allWorkspaceFiles?: LocalEntry[];
 }
 
 const EDITABLE_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
@@ -224,8 +234,14 @@ export function EditorModal({
   onOpenMusicLibrary,
   onOpenNowPlaying,
   onMinimizeToExplorer,
+  secondaryEntry = null,
+  initialOpenSplitPicker = false,
+  onChangeSecondaryEntry,
+  onSwapSplitEntries,
+  allWorkspaceFiles = [],
 }: EditorModalProps) {
   const editorRef = useRef<EditorHandle>(null);
+  const secondaryPaneRef = useRef<SecondaryEditorPaneHandle>(null);
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const lastKnownDiskModifiedRef = useRef<number>(entry.lastModified);
   const lastKnownDiskSizeRef = useRef<number>(entry.size);
@@ -345,9 +361,110 @@ export function EditorModal({
     };
   }, [isResizingKeep]);
 
+  // Side-by-side dual-document editing state (e.g. Word + PDF simultaneously)
+  const [splitPickerOpen, setSplitPickerOpen] = useState(
+    Boolean(initialOpenSplitPicker && !secondaryEntry)
+  );
+  const [splitLeftWidthPct, setSplitLeftWidthPct] = useState(50);
+  const [isResizingSplit, setIsResizingSplit] = useState(false);
+  const [activePane, setActivePane] = useState<'left' | 'right'>('left');
+  const [secondaryIsDirty, setSecondaryIsDirty] = useState(false);
+
+  const isSplitActive = Boolean(secondaryEntry) || splitPickerOpen;
+
+  useEffect(() => {
+    if (initialOpenSplitPicker && !secondaryEntry) {
+      setSplitPickerOpen(true);
+      setShowKeepNotes(false);
+      setShowHistory(false);
+      setActivePane('right');
+    }
+  }, [initialOpenSplitPicker, secondaryEntry]);
+
+  useEffect(() => {
+    if (secondaryEntry) {
+      setShowKeepNotes(false);
+      setShowHistory(false);
+      setSplitPickerOpen(false);
+    } else if (!splitPickerOpen) {
+      setActivePane('left');
+      setSecondaryIsDirty(false);
+    }
+  }, [secondaryEntry, splitPickerOpen]);
+
+  useEffect(() => {
+    if (!isResizingSplit) return;
+    const onMove = (e: MouseEvent) => {
+      const container = splitContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const leftPct = ((e.clientX - rect.left) / rect.width) * 100;
+      setSplitLeftWidthPct(Math.max(25, Math.min(75, leftPct)));
+    };
+    const onUp = () => setIsResizingSplit(false);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+  }, [isResizingSplit]);
+
+  const handleToggleSplitMode = useCallback(() => {
+    if (isSplitActive) {
+      if (secondaryEntry && secondaryIsDirty) {
+        setActivePane('right');
+        onNotify({
+          type: 'warning',
+          title: 'Alterações não salvas no painel direito',
+          description:
+            'Salve ou feche o painel direito pelo botão X dele para escolher se deseja salvar ou descartar.',
+        });
+        return;
+      }
+      setSplitPickerOpen(false);
+      onChangeSecondaryEntry?.(null);
+      setActivePane('left');
+      return;
+    }
+    setShowKeepNotes(false);
+    setShowHistory(false);
+    setSplitPickerOpen(true);
+    setActivePane('right');
+  }, [isSplitActive, onChangeSecondaryEntry, onNotify, secondaryEntry, secondaryIsDirty]);
+
+  const handleOpenInRightPane = useCallback(
+    (target: LocalEntry) => {
+      if (secondaryEntry && secondaryIsDirty && target.path !== secondaryEntry.path) {
+        setActivePane('right');
+        onNotify({
+          type: 'warning',
+          title: 'Alterações não salvas no painel direito',
+          description: `Salve ou descarte as edições em "${secondaryEntry.name}" antes de trocar o documento da direita.`,
+        });
+        return;
+      }
+      setShowKeepNotes(false);
+      setShowHistory(false);
+      setSplitPickerOpen(false);
+      onChangeSecondaryEntry?.(target);
+      setActivePane('right');
+    },
+    [onChangeSecondaryEntry, onNotify, secondaryEntry, secondaryIsDirty]
+  );
+
   const handleSendPdfSelectionToKeep = useCallback(
     (payload: { text: string; pageNumber: number }) => {
       setShowHistory(false);
+      setSplitPickerOpen(false);
+      if (!secondaryIsDirty) {
+        onChangeSecondaryEntry?.(null);
+      }
       setShowKeepNotes(true);
       setIncomingPdfQuote({
         id: Date.now(),
@@ -355,7 +472,7 @@ export function EditorModal({
         pageNumber: payload.pageNumber,
       });
     },
-    []
+    [onChangeSecondaryEntry, secondaryIsDirty]
   );
 
   // Reset per-file transient UI states when switching entries via carousel
@@ -829,12 +946,12 @@ export function EditorModal({
 
   const requestClose = useCallback(() => {
     pendingNavEntryRef.current = null;
-    if (isDirty) {
+    if (isDirty || secondaryIsDirty) {
       setShowUnsavedConfirm(true);
       return;
     }
     onClose();
-  }, [isDirty, onClose]);
+  }, [isDirty, onClose, secondaryIsDirty]);
 
   const requestNavigateSibling = useCallback(
     (direction: -1 | 1) => {
@@ -870,13 +987,15 @@ export function EditorModal({
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        if (isEditable) {
+        if (isSplitActive && secondaryEntry && activePane === 'right') {
+          void secondaryPaneRef.current?.save();
+        } else if (isEditable) {
           void handleSaveToDisk();
         }
-      } else if (e.altKey && e.key === 'ArrowLeft' && hasCarousel) {
+      } else if (e.altKey && e.key === 'ArrowLeft' && hasCarousel && !isSplitActive) {
         e.preventDefault();
         requestNavigateSibling(-1);
-      } else if (e.altKey && e.key === 'ArrowRight' && hasCarousel) {
+      } else if (e.altKey && e.key === 'ArrowRight' && hasCarousel && !isSplitActive) {
         e.preventDefault();
         requestNavigateSibling(1);
       } else if (e.key === 'Escape') {
@@ -898,12 +1017,15 @@ export function EditorModal({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    activePane,
     externalConflict,
     handleSaveToDisk,
     hasCarousel,
     isEditable,
+    isSplitActive,
     requestClose,
     requestNavigateSibling,
+    secondaryEntry,
     showConvertMenu,
     showHistory,
     showUnsavedConfirm,
@@ -981,6 +1103,7 @@ export function EditorModal({
 
             {openTabs.map((tab) => {
               const isActive = tab.path === entry.path;
+              const isRightPaneTab = secondaryEntry?.path === tab.path;
               const isTabAudio =
                 tab.editorKind === 'media' && isAudioExtension(tab.extension);
               const displayTabName =
@@ -995,10 +1118,12 @@ export function EditorModal({
                     e.stopPropagation();
                     setTabCtxMenu({ tab, x: e.clientX, y: e.clientY });
                   }}
-                  className={`group inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-lg border text-xs font-medium transition-colors shrink-0 max-w-[240px] ${
+                  className={`group inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-lg border text-xs font-medium transition-colors shrink-0 max-w-[260px] ${
                     isActive
                       ? 'bg-white dark:bg-slate-900 border-blue-500/60 dark:border-blue-500/60 text-blue-600 dark:text-blue-400 shadow-xs ring-1 ring-blue-500/20'
-                      : 'bg-slate-200/70 dark:bg-slate-900/50 border-slate-300/70 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
+                      : isRightPaneTab
+                        ? 'bg-white dark:bg-slate-900 border-emerald-500/60 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-400 shadow-xs'
+                        : 'bg-slate-200/70 dark:bg-slate-900/50 border-slate-300/70 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
                   }`}
                 >
                   <button
@@ -1013,21 +1138,44 @@ export function EditorModal({
                       className="w-3.5 h-3.5 shrink-0"
                     />
                     <span className="truncate">{displayTabName}</span>
-                    {isActive && isDirty && (
+                    {isRightPaneTab && !isActive && (
+                      <Columns2
+                        className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0"
+                        aria-label="Aberto no painel direito"
+                      />
+                    )}
+                    {((isActive && isDirty) || (isRightPaneTab && secondaryIsDirty)) && (
                       <span
                         className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"
                         title="Alterações não salvas"
                       />
                     )}
                   </button>
+                  {onChangeSecondaryEntry && !isRightPaneTab && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenInRightPane(tab);
+                      }}
+                      className="p-0.5 rounded opacity-60 group-hover:opacity-100 hover:bg-blue-100 dark:hover:bg-blue-900/50 text-slate-400 hover:text-blue-600 dark:hover:text-blue-300 transition-colors shrink-0"
+                      title="Abrir este arquivo lado a lado no painel direito"
+                      aria-label={`Abrir ${tab.name} lado a lado`}
+                    >
+                      <Columns2 className="w-3 h-3" />
+                    </button>
+                  )}
                   {onCloseTabEntry && (
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (isActive && isDirty) {
+                        if ((isActive && isDirty) || (isRightPaneTab && secondaryIsDirty)) {
                           requestClose();
                           return;
+                        }
+                        if (isRightPaneTab) {
+                          onChangeSecondaryEntry?.(null);
                         }
                         onCloseTabEntry(tab.path);
                       }}
@@ -1094,6 +1242,19 @@ export function EditorModal({
             <div className="px-3 py-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500 truncate border-b border-slate-100 dark:border-slate-800 mb-0.5">
               {targetTab.name}
             </div>
+            {onChangeSecondaryEntry && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTabCtxMenu(null);
+                  handleOpenInRightPane(targetTab);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/50 font-medium"
+              >
+                <Columns2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>Abrir lado a lado (direita)</span>
+              </button>
+            )}
             {onCloseTabEntry && (
               <button
                 type="button"
@@ -1370,6 +1531,26 @@ export function EditorModal({
             </button>
           )}
 
+          {onChangeSecondaryEntry && (
+            <button
+              type="button"
+              onClick={handleToggleSplitMode}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                isSplitActive
+                  ? 'border-blue-400 dark:border-blue-600 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+              }`}
+              title={
+                isSplitActive
+                  ? 'Fechar visualização lado a lado'
+                  : 'Abrir um segundo documento lado a lado (ex: Word + PDF ao mesmo tempo)'
+              }
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Lado a lado</span>
+            </button>
+          )}
+
           {isEditable && (
             <button
               type="button"
@@ -1589,16 +1770,74 @@ export function EditorModal({
         </div>
       )}
 
-      {/* Editor content area + optional Keep Notes / Version History drawer */}
-      <div ref={splitContainerRef} className="flex-1 flex min-h-0 overflow-hidden">
+      {/* Editor content area + optional Split Document / Keep Notes / Version History drawer */}
+      <div
+        ref={splitContainerRef}
+        className={`flex-1 flex min-h-0 overflow-hidden ${
+          isSplitActive ? 'flex-col md:flex-row' : 'flex-row'
+        }`}
+      >
         <div
+          data-editor-pane="left"
+          data-pane-active={!isSplitActive || activePane === 'left' ? 'true' : 'false'}
+          onPointerDownCapture={() => setActivePane('left')}
+          onFocusCapture={() => setActivePane('left')}
           onContextMenu={(e) => {
             if (e.shiftKey) return;
             e.preventDefault();
             setContentCtxMenu({ x: e.clientX, y: e.clientY });
           }}
-          className="flex-1 min-w-0 min-h-0 overflow-hidden"
+          style={
+            isSplitActive
+              ? { flexGrow: splitLeftWidthPct, flexShrink: 1, flexBasis: 0 }
+              : undefined
+          }
+          className={`${
+            isSplitActive ? 'flex flex-col' : 'flex-1'
+          } min-w-0 min-h-0 overflow-hidden`}
         >
+          {isSplitActive && (
+            <div
+              className={`flex items-center justify-between gap-2 px-3 h-10 border-b shrink-0 transition-colors ${
+                activePane === 'left'
+                  ? 'bg-blue-50/50 dark:bg-blue-950/25 border-blue-200/80 dark:border-blue-900/60'
+                  : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <FileTypeIcon
+                  category={entry.category}
+                  extension={entry.extension}
+                  className="w-3.5 h-3.5 shrink-0"
+                />
+                <span
+                  className={`text-xs font-semibold truncate ${
+                    activePane === 'left'
+                      ? 'text-blue-700 dark:text-blue-300'
+                      : 'text-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  {entry.name}
+                </span>
+                {isDirty && (
+                  <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400 whitespace-nowrap shrink-0">
+                    · Não salvo
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {activePane === 'left' && (
+                  <span className="hidden xl:inline text-[10px] font-medium text-blue-600/80 dark:text-blue-400/80 whitespace-nowrap">
+                    Painel ativo
+                  </span>
+                )}
+                <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                  Esquerda
+                </span>
+              </div>
+            </div>
+          )}
+          <div className={isSplitActive ? 'flex-1 min-w-0 min-h-0 overflow-hidden' : 'h-full w-full overflow-hidden'}>
           {editorError ? (
             <div className="flex flex-col items-center justify-center h-full p-8 text-center">
               <AlertTriangle className="w-10 h-10 text-red-500 mb-3" />
@@ -1786,7 +2025,87 @@ export function EditorModal({
               )}
             </Suspense>
           )}
+          </div>
         </div>
+
+        {/* Side-by-Side Secondary Document Pane (Word + PDF, Sheet + Doc, etc.) */}
+        {isSplitActive && onChangeSecondaryEntry && (
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Redimensionar documentos lado a lado"
+              onMouseDown={() => setIsResizingSplit(true)}
+              onDoubleClick={() => setSplitLeftWidthPct(50)}
+              className={`shrink-0 cursor-row-resize md:cursor-col-resize h-1.5 w-full md:h-auto md:w-1.5 transition-colors flex items-center justify-center group ${
+                isResizingSplit
+                  ? 'bg-blue-500/80'
+                  : 'bg-slate-200 dark:bg-slate-800 hover:bg-blue-400/70 dark:hover:bg-blue-500/60'
+              }`}
+              title="Arraste para redimensionar os dois documentos (duplo clique para 50/50)"
+            >
+              <div className="w-8 h-0.5 md:w-0.5 md:h-8 rounded-full bg-slate-400/70 group-hover:bg-white transition-colors" />
+            </div>
+            <div
+              style={{
+                flexGrow: 100 - splitLeftWidthPct,
+                flexShrink: 1,
+                flexBasis: 0,
+              }}
+              className="min-w-0 min-h-0 overflow-hidden flex"
+            >
+              <SecondaryEditorPane
+                ref={secondaryPaneRef}
+                entry={secondaryEntry}
+                primaryEntry={entry}
+                openTabs={openTabs ?? []}
+                siblings={siblings ?? []}
+                allWorkspaceFiles={allWorkspaceFiles}
+                workspaceKey={workspaceKey}
+                permissionMode={permissionMode}
+                isActivePane={activePane === 'right'}
+                onActivatePane={() => setActivePane('right')}
+                onSelectEntry={(nextSecondary) => {
+                  setSplitPickerOpen(false);
+                  onChangeSecondaryEntry(nextSecondary);
+                  setActivePane('right');
+                }}
+                onSwapPanes={() => {
+                  if (!secondaryEntry) return;
+                  if (isDirty) {
+                    onNotify({
+                      type: 'warning',
+                      title: 'Salve o painel esquerdo antes de trocar os lados',
+                      description: `Salve as edições em "${entry.name}" antes de inverter esquerda e direita.`,
+                    });
+                    return;
+                  }
+                  onSwapSplitEntries?.();
+                }}
+                onPromoteToFullScreen={(promoted) => {
+                  if (isDirty) {
+                    pendingNavEntryRef.current = promoted;
+                    setShowUnsavedConfirm(true);
+                    return;
+                  }
+                  setSplitPickerOpen(false);
+                  onChangeSecondaryEntry(null);
+                  onNavigateEntry?.(promoted);
+                }}
+                onClosePane={() => {
+                  setSplitPickerOpen(false);
+                  onChangeSecondaryEntry(null);
+                  setActivePane('left');
+                }}
+                onSaved={onSaved}
+                onSaveCompanionFile={onSaveCompanionFile}
+                onExtractZipFiles={onExtractZipFiles}
+                onDirtyChange={setSecondaryIsDirty}
+                onNotify={onNotify}
+              />
+            </div>
+          </>
+        )}
 
         {/* Resizable Google Keep Study Notes Side Panel (PDF split-screen) */}
         {entry.editorKind === 'pdf' &&
@@ -2021,7 +2340,11 @@ export function EditorModal({
             <p className="text-sm text-slate-600 dark:text-slate-400 mt-2">
               Você fez modificações em{' '}
               <strong className="font-medium text-slate-900 dark:text-slate-200">
-                {entry.name}
+                {isDirty && secondaryIsDirty && secondaryEntry
+                  ? `${entry.name} e ${secondaryEntry.name}`
+                  : secondaryIsDirty && secondaryEntry && !isDirty
+                    ? secondaryEntry.name
+                    : entry.name}
               </strong>{' '}
               que ainda não foram gravadas no HD local.
             </p>
@@ -2058,7 +2381,12 @@ export function EditorModal({
                   const next = pendingNavEntryRef.current;
                   pendingNavEntryRef.current = null;
                   setShowUnsavedConfirm(false);
-                  await handleSaveToDisk();
+                  if (isDirty) {
+                    await handleSaveToDisk();
+                  }
+                  if (secondaryIsDirty && secondaryEntry) {
+                    await secondaryPaneRef.current?.save();
+                  }
                   if (next && onNavigateEntry) {
                     onNavigateEntry(next);
                   } else {

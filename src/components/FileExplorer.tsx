@@ -182,6 +182,8 @@ export interface FileExplorerProps {
   onBatchMoveCopy: () => void;
   onBatchRename: () => void;
   onCompareSelected: () => void;
+  onOpenSideBySide?: (left: LocalEntry, right: LocalEntry) => void;
+  onOpenEntrySideBySide?: (entry: LocalEntry) => void;
   onBatchFavorite: () => void;
   onBatchDelete: () => void;
   onToggleDetails: () => void;
@@ -809,6 +811,8 @@ export const FileExplorer = memo(function FileExplorer({
   onBatchMoveCopy,
   onBatchRename,
   onCompareSelected,
+  onOpenSideBySide,
+  onOpenEntrySideBySide,
   onBatchFavorite,
   onBatchDelete,
   onToggleDetails,
@@ -4007,6 +4011,24 @@ export const FileExplorer = memo(function FileExplorer({
               );
             })()}
 
+            {onOpenSideBySide && (() => {
+              const selectedFiles = entries.filter(
+                (e) => e.kind === 'file' && selectedPaths.has(e.path)
+              );
+              if (selectedFiles.length !== 2) return null;
+              return (
+                <button
+                  type="button"
+                  onClick={() => onOpenSideBySide(selectedFiles[0], selectedFiles[1])}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 whitespace-nowrap"
+                  title="Abrir os 2 arquivos lado a lado para ler e editar ambos ao mesmo tempo"
+                >
+                  <Columns2 className="w-3.5 h-3.5" />
+                  <span>Abrir lado a lado</span>
+                </button>
+              );
+            })()}
+
             {canCompareSelected && (
               <button
                 type="button"
@@ -5106,6 +5128,20 @@ export const FileExplorer = memo(function FileExplorer({
               </span>
               <span className="text-[10px] text-slate-400">Enter</span>
             </button>
+
+            {entry.kind === 'file' && onOpenEntrySideBySide && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onOpenEntrySideBySide(entry);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/50 text-left"
+              >
+                <Columns2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>Abrir lado a lado</span>
+              </button>
+            )}
 
             {entry.kind === 'directory' && onAddTab && (
               <button

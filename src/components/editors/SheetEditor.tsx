@@ -64,7 +64,7 @@ import {
   ENCODING_LABELS,
   type SupportedTextEncoding,
 } from '../../utils/encoding';
-import type { BaseEditorProps, EditorHandle } from './types';
+import { isEventInActiveEditorPane, type BaseEditorProps, type EditorHandle } from './types';
 import { MenuBar, type MenuBarMenu } from './MenuBar';
 
 interface SheetData {
@@ -899,6 +899,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
     // Phones: action toolbar collapsed behind a toggle; the menu bar reaches everything.
     const [mobileToolbarOpen, setMobileToolbarOpen] = useState(false);
     const [chartType, setChartType] = useState<'bar' | 'line' | 'area' | 'pie'>('bar');
+    const sheetRootRef = useRef<HTMLDivElement>(null);
     const chartBoxRef = useRef<HTMLDivElement>(null);
     const [exportingChartPng, setExportingChartPng] = useState(false);
     const [showDataConverter, setShowDataConverter] = useState(false);
@@ -1177,11 +1178,12 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
     // Global keyboard shortcuts for Copy / Paste / Undo / Redo / Clear Range
     useEffect(() => {
       const onKeyDown = (e: KeyboardEvent) => {
+        if (!isEventInActiveEditorPane(sheetRootRef.current, e.target)) return;
         const target = e.target as HTMLElement | null;
         const isTypingInExternalInput =
           target &&
-          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') &&
-          !target.dataset.gridCell;
+          ((target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) &&
+            !target.dataset.gridCell);
 
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !editingCell && !isTypingInExternalInput) {
           e.preventDefault();
@@ -1227,11 +1229,12 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
       };
 
       const onPaste = (e: ClipboardEvent) => {
+        if (!isEventInActiveEditorPane(sheetRootRef.current, e.target)) return;
         if (editingCell) return;
         const target = e.target as HTMLElement | null;
         if (
           target &&
-          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') &&
+          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) &&
           !target.dataset.gridCell
         ) {
           return;
@@ -2082,7 +2085,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
     ];
 
     return (
-      <div className="flex flex-col h-full bg-white dark:bg-slate-900">
+      <div ref={sheetRootRef} className="flex flex-col h-full bg-white dark:bg-slate-900">
         <div className="flex items-center gap-2 px-3 pt-1 bg-slate-50/70 dark:bg-slate-900/80 shrink-0">
           <MenuBar
             menus={sheetMenus}
