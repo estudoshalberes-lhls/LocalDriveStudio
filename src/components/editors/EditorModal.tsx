@@ -174,6 +174,8 @@ interface EditorModalProps {
   allAudioEntries?: LocalEntry[];
   allVideoEntries?: LocalEntry[];
   onBrowseAudioDirectory?: (dirPath: string) => Promise<LocalEntry[]>;
+  onOpenMusicLibrary?: () => void;
+  onOpenNowPlaying?: () => void;
   onMinimizeToExplorer?: () => void;
 }
 
@@ -219,6 +221,8 @@ export function EditorModal({
   allAudioEntries = [],
   allVideoEntries = [],
   onBrowseAudioDirectory,
+  onOpenMusicLibrary,
+  onOpenNowPlaying,
   onMinimizeToExplorer,
 }: EditorModalProps) {
   const editorRef = useRef<EditorHandle>(null);
@@ -1709,6 +1713,11 @@ export function EditorModal({
                   allAudioEntries={allAudioEntries}
                   allVideoEntries={allVideoEntries}
                   onBrowseAudioDirectory={onBrowseAudioDirectory}
+                  cueSiblings={(siblings ?? []).filter(
+                    (s) => s.kind === 'file' && s.extension.toLowerCase() === 'cue'
+                  )}
+                  onOpenMusicLibrary={onOpenMusicLibrary}
+                  onOpenNowPlaying={onOpenNowPlaying}
                 />
               ) : entry.editorKind === 'zip' ? (
                 <ZipViewer

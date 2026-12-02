@@ -87,6 +87,8 @@ import {
   Upload,
   X,
   Smartphone,
+  ListEnd,
+  ListPlus,
 } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig, type Variants } from 'motion/react';
 import {
@@ -303,6 +305,8 @@ export interface FileExplorerProps {
   onExtractZipEntry?: (entry: LocalEntry) => void;
   onOpenEntryHistory?: (entry: LocalEntry) => void;
   onPlayAudioBackground?: (entry: LocalEntry, mode: 'dock' | 'pip') => void;
+  /** Adds audio files to the music queue (right after the current song or at the end). */
+  onEnqueueAudio?: (entries: LocalEntry[], position: 'next' | 'end') => void;
   onPlayVideoPip?: (entry: LocalEntry) => void;
   workspaceKey?: string;
   onOpenFolderOrganizer?: () => void;
@@ -902,6 +906,7 @@ export const FileExplorer = memo(function FileExplorer({
   onExtractZipEntry,
   onOpenEntryHistory,
   onPlayAudioBackground,
+  onEnqueueAudio,
   onPlayVideoPip,
   workspaceKey,
   onOpenFolderOrganizer,
@@ -5233,6 +5238,44 @@ export const FileExplorer = memo(function FileExplorer({
                   <PictureInPicture2 className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                   <span>Música em Picture-in-Picture</span>
                 </button>
+                {onEnqueueAudio &&
+                  (['next', 'end'] as const).map((position) => {
+                    const pick = () => {
+                      const selectedAudio = selectedPaths.has(entry.path)
+                        ? entries.filter(
+                            (e) =>
+                              selectedPaths.has(e.path) &&
+                              e.kind === 'file' &&
+                              isAudioExtension(e.extension)
+                          )
+                        : [];
+                      return selectedAudio.length > 1 ? selectedAudio : [entry];
+                    };
+                    const count = selectedPaths.has(entry.path)
+                      ? entries.filter(
+                          (e) => selectedPaths.has(e.path) && e.kind === 'file' && isAudioExtension(e.extension)
+                        ).length
+                      : 1;
+                    const suffix = count > 1 ? ` (${count})` : '';
+                    return (
+                      <button
+                        key={position}
+                        type="button"
+                        onClick={() => {
+                          setFloatingMenu(null);
+                          onEnqueueAudio(pick(), position);
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                      >
+                        {position === 'next' ? (
+                          <ListPlus className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                        ) : (
+                          <ListEnd className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                        )}
+                        <span>{position === 'next' ? `Tocar a seguir${suffix}` : `Adicionar ao fim da fila${suffix}`}</span>
+                      </button>
+                    );
+                  })}
               </>
             )}
 
