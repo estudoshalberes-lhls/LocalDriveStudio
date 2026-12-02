@@ -90,6 +90,7 @@ import {
   sanitizeDocxHtml,
 } from '../../utils/fileHelpers';
 import type { BaseEditorProps, EditorHandle } from './types';
+import { MenuBar, type MenuBarMenu } from './MenuBar';
 
 type PaperTheme = 'white' | 'sepia' | 'night';
 
@@ -251,7 +252,7 @@ const FONT_FAMILIES = [
 
 const LINE_HEIGHT_OPTIONS = [
   { label: 'Simples (1,0)', value: '1' },
-  { label: '1,15 (padrão Google Docs)', value: '1.15' },
+  { label: '1,15', value: '1.15' },
   { label: '1,5 (ABNT)', value: '1.5' },
   { label: 'Duplo (2,0)', value: '2' },
 ] as const;
@@ -259,7 +260,7 @@ const LINE_HEIGHT_OPTIONS = [
 const TEXT_COLORS = [
   { label: 'Preto', value: '#0f172a' },
   { label: 'Cinza escuro', value: '#475569' },
-  { label: 'Azul Google Docs', value: '#1a73e8' },
+  { label: 'Azul', value: '#1a73e8' },
   { label: 'Azul marinho', value: '#1e3a8a' },
   { label: 'Vermelho', value: '#dc2626' },
   { label: 'Verde', value: '#047857' },
@@ -1347,6 +1348,8 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const canvasScrollRef = useRef<HTMLDivElement>(null);
     const [paperTheme, setPaperTheme] = useState<PaperTheme>('white');
     const [typewriterMode, setTypewriterMode] = useState(false);
+    // Phones: the formatting toolbar is collapsed behind a toggle; the menu bar reaches everything.
+    const [mobileToolbarOpen, setMobileToolbarOpen] = useState(false);
     const [smartTypography, setSmartTypography] = useState(true);
     const [currentPageNum, setCurrentPageNum] = useState(1);
     const [totalPagesCount, setTotalPagesCount] = useState(1);
@@ -2684,17 +2687,137 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const toolBtn = (active = false) =>
       `p-1.5 rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
         active
-          ? 'bg-[#d3e3fd] text-[#041e49] dark:bg-blue-900/70 dark:text-blue-200'
+          ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/70 dark:text-blue-200'
           : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
       }`;
 
     const pageWidthPx = Math.round((816 * zoomPct) / 100);
 
+    // Menu bar with the familiar document-editor structure. Every item calls
+    // an existing editor action; edit-only items are disabled in reading mode.
+    const editing = docMode === 'edit';
+    const docMenus: MenuBarMenu[] = [
+      {
+        label: 'Arquivo',
+        items: [
+          { label: 'Baixar como PDF', onSelect: () => void handleExportPdf() },
+          { label: 'Baixar como página web (.html)', onSelect: () => void handleExportHtmlOrTxt('html') },
+          { label: 'Baixar como texto (.txt)', onSelect: () => void handleExportHtmlOrTxt('txt') },
+          'separator',
+          ...(Object.keys(MARGIN_PRESETS) as MarginPreset[]).map((key) => ({
+            label: `Margens: ${MARGIN_PRESETS[key].label}`,
+            checked: marginsPreset === key,
+            onSelect: () => setMarginsPreset(key),
+          })),
+          'separator',
+          { label: 'Imprimir', shortcut: 'Ctrl+P', onSelect: handlePrintDocument },
+        ],
+      },
+      {
+        label: 'Editar',
+        items: [
+          { label: 'Desfazer', shortcut: 'Ctrl+Z', disabled: !editing, onSelect: () => execCommand('undo') },
+          { label: 'Refazer', shortcut: 'Ctrl+Y', disabled: !editing, onSelect: () => execCommand('redo') },
+          'separator',
+          { label: 'Recortar', shortcut: 'Ctrl+X', disabled: !editing, onSelect: () => execCommand('cut') },
+          { label: 'Copiar', shortcut: 'Ctrl+C', onSelect: () => execCommand('copy') },
+          { label: 'Selecionar tudo', shortcut: 'Ctrl+A', onSelect: () => execCommand('selectAll') },
+          'separator',
+          { label: 'Localizar e substituir', shortcut: 'Ctrl+F', disabled: !editing, onSelect: () => setShowFindBar(true) },
+        ],
+      },
+      {
+        label: 'Ver',
+        items: [
+          { label: 'Modo de edição', checked: editing, onSelect: () => void handleSwitchDocMode('edit') },
+          { label: 'Leitura fiel ao original', checked: !editing, onSelect: () => void handleSwitchDocMode('read') },
+          'separator',
+          { label: 'Estrutura do documento', checked: showOutline, onSelect: () => setShowOutline((v) => !v) },
+          { label: 'Régua', checked: showRuler, onSelect: () => setShowRuler((v) => !v) },
+          { label: 'Modo foco', checked: focusMode, onSelect: () => setFocusMode((v) => !v) },
+          { label: 'Máquina de escrever (linha centralizada)', checked: typewriterMode, onSelect: () => setTypewriterMode((v) => !v) },
+          'separator',
+          { label: 'Folha automática', checked: paperTheme === 'white', onSelect: () => setPaperTheme('white') },
+          { label: 'Folha sépia', checked: paperTheme === 'sepia', onSelect: () => setPaperTheme('sepia') },
+          { label: 'Folha noturna', checked: paperTheme === 'night', onSelect: () => setPaperTheme('night') },
+          'separator',
+          ...ZOOM_LEVELS.map((z) => ({ label: `Zoom ${z}%`, checked: zoomPct === z, onSelect: () => setZoomPct(z) })),
+        ],
+      },
+      {
+        label: 'Inserir',
+        items: [
+          { label: 'Imagem…', disabled: !editing, onSelect: () => imageInputRef.current?.click() },
+          { label: 'Link…', shortcut: 'Ctrl+K', disabled: !editing, onSelect: openLinkPopover },
+          { label: 'Tabela 2 × 2', disabled: !editing, onSelect: () => handleInsertTable(2, 2) },
+          { label: 'Tabela 3 × 3', disabled: !editing, onSelect: () => handleInsertTable(3, 3) },
+          { label: 'Tabela 4 × 4', disabled: !editing, onSelect: () => handleInsertTable(4, 4) },
+          'separator',
+          { label: 'Lista de verificação', disabled: !editing, onSelect: insertChecklistParagraph },
+          { label: 'Data de hoje', disabled: !editing, onSelect: insertTodayDateText },
+          { label: 'Linha horizontal', disabled: !editing, onSelect: () => execCommand('insertHorizontalRule') },
+          { label: 'Quebra de página', shortcut: 'Ctrl+Enter', disabled: !editing, onSelect: insertPageBreak },
+          'separator',
+          { label: 'Cabeçalho e rodapé', checked: showHeaderFooter, disabled: !editing, onSelect: () => setShowHeaderFooter((v) => !v) },
+        ],
+      },
+      {
+        label: 'Formatar',
+        items: [
+          { label: 'Negrito', shortcut: 'Ctrl+B', disabled: !editing, onSelect: () => execCommand('bold') },
+          { label: 'Itálico', shortcut: 'Ctrl+I', disabled: !editing, onSelect: () => execCommand('italic') },
+          { label: 'Sublinhado', shortcut: 'Ctrl+U', disabled: !editing, onSelect: () => execCommand('underline') },
+          { label: 'Tachado', disabled: !editing, onSelect: () => execCommand('strikeThrough') },
+          { label: 'Maiúsculas / minúsculas', disabled: !editing, onSelect: cycleSelectedTextCase },
+          'separator',
+          { label: 'Texto normal', disabled: !editing, onSelect: () => applyBlockStyle('P') },
+          { label: 'Título 1', disabled: !editing, onSelect: () => applyBlockStyle('H1') },
+          { label: 'Título 2', disabled: !editing, onSelect: () => applyBlockStyle('H2') },
+          { label: 'Título 3', disabled: !editing, onSelect: () => applyBlockStyle('H3') },
+          { label: 'Citação', disabled: !editing, onSelect: () => applyBlockStyle('BLOCKQUOTE') },
+          'separator',
+          { label: 'Alinhar à esquerda', shortcut: 'Ctrl+Shift+L', disabled: !editing, onSelect: () => setAlignment('left') },
+          { label: 'Centralizar', shortcut: 'Ctrl+Shift+E', disabled: !editing, onSelect: () => setAlignment('center') },
+          { label: 'Alinhar à direita', shortcut: 'Ctrl+Shift+R', disabled: !editing, onSelect: () => setAlignment('right') },
+          { label: 'Justificar', shortcut: 'Ctrl+Shift+J', disabled: !editing, onSelect: () => setAlignment('justify') },
+          'separator',
+          ...LINE_HEIGHT_OPTIONS.map((opt) => ({ label: `Espaçamento ${opt.label}`, disabled: !editing, onSelect: () => applyLineHeight(opt.value) })),
+          { label: 'Recuo da primeira linha (1,25 cm)', disabled: !editing, onSelect: toggleFirstLineParagraphIndent },
+          'separator',
+          { label: 'Limpar formatação', shortcut: 'Ctrl+\\', disabled: !editing, onSelect: () => execCommand('removeFormat') },
+        ],
+      },
+      {
+        label: 'Ferramentas',
+        items: [
+          { label: 'Localizar e substituir', shortcut: 'Ctrl+F', disabled: !editing, onSelect: () => setShowFindBar(true) },
+          { label: 'Estrutura do documento', checked: showOutline, onSelect: () => setShowOutline((v) => !v) },
+        ],
+      },
+    ];
+
     return (
-      <div className="flex flex-col h-full bg-[#f9fbfd] dark:bg-slate-950">
+      <div className="flex flex-col h-full bg-slate-50 dark:bg-slate-950">
         {/* Google Docs Style Rounded Formatting Bar + Mode Switch */}
-        <div className="px-3 py-2 bg-[#f9fbfd] dark:bg-slate-950 border-b border-slate-200/90 dark:border-slate-800 shrink-0">
-          <div className="relative flex items-center flex-wrap gap-1 px-2.5 py-1 rounded-2xl bg-[#edf2fa] dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+        <div className="px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border-b border-slate-200/90 dark:border-slate-800 shrink-0">
+          <div className="flex items-center gap-2 pb-1">
+            <MenuBar
+              menus={docMenus}
+              ariaLabel="Menu do documento"
+              trailing={
+                <button
+                  type="button"
+                  onClick={() => setMobileToolbarOpen((v) => !v)}
+                  aria-expanded={mobileToolbarOpen}
+                  aria-label={mobileToolbarOpen ? 'Ocultar barra de formatação' : 'Mostrar barra de formatação'}
+                  className={`md:hidden ml-auto shrink-0 w-9 h-8 rounded-md text-[13px] font-semibold border ${mobileToolbarOpen ? 'bg-blue-100 text-blue-800 border-blue-200 dark:bg-blue-900/60 dark:text-blue-200 dark:border-blue-800' : 'text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'}`}
+                >
+                  Aa
+                </button>
+              }
+            />
+          </div>
+          <div className={`relative ${mobileToolbarOpen ? 'flex' : 'hidden'} md:flex items-center flex-wrap gap-1 px-2.5 py-1 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800`}>
             <div
               className="inline-flex items-center p-0.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 mr-1"
               role="group"
@@ -2710,7 +2833,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 }`}
               >
                 <Eye className="w-3.5 h-3.5" />
-                <span>Leitura fiel</span>
+                <span>Leitura</span>
               </button>
               <button
                 type="button"
@@ -2727,7 +2850,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 ) : (
                   <Pencil className="w-3.5 h-3.5" />
                 )}
-                <span>Editar documento</span>
+                <span>Editar</span>
               </button>
             </div>
 
@@ -3038,9 +3161,9 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   type="button"
                   onMouseDown={keepFocus}
                   onClick={toggleFirstLineParagraphIndent}
-                  className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  className={`hidden items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                     fmt.firstLineIndent
-                      ? 'bg-[#d3e3fd] text-[#041e49] dark:bg-blue-900/70 dark:text-blue-200'
+                      ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/70 dark:text-blue-200'
                       : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800'
                   }`}
                   title="Recuo de parágrafo na 1ª linha (1,25 cm) — também funciona com a tecla Tab"
@@ -3059,7 +3182,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                     }
                     className={`px-2 py-1 text-[11px] font-medium rounded-md tabular-nums transition-colors ${
                       activePopover === 'spacing'
-                        ? 'bg-[#d3e3fd] text-[#041e49] dark:bg-blue-900/70 dark:text-blue-200'
+                        ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/70 dark:text-blue-200'
                         : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800'
                     }`}
                     title="Espaçamento entre linhas"
@@ -3131,7 +3254,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 <div className="w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
 
                 {/* Insert Table Menu */}
-                <div className="relative">
+                <div className="relative hidden">
                   <button
                     type="button"
                     onMouseDown={saveCurrentSelection}
@@ -3281,21 +3404,21 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   <RemoveFormatting className="w-4 h-4" />
                 </button>
 
-                <div className="w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
+                <div className="hidden w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
 
                 {/* Quebra de página */}
                 <button
                   type="button"
                   onMouseDown={saveCurrentSelection}
                   onClick={insertPageBreak}
-                  className={toolBtn()}
+                  className={`hidden ${toolBtn()}`}
                   title="Inserir quebra de página (Ctrl+Enter)"
                 >
                   <SeparatorHorizontal className="w-4 h-4" />
                 </button>
 
                 {/* Margens */}
-                <div className="relative">
+                <div className="relative hidden">
                   <button
                     type="button"
                     onClick={() =>
@@ -3303,7 +3426,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                     }
                     className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-md transition-colors ${
                       activePopover === 'margins'
-                        ? 'bg-[#d3e3fd] text-[#041e49] dark:bg-blue-900/70 dark:text-blue-200'
+                        ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/70 dark:text-blue-200'
                         : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800'
                     }`}
                     title="Configurar margens da página"
@@ -3344,7 +3467,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 <button
                   type="button"
                   onClick={() => setShowHeaderFooter((v) => !v)}
-                  className={toolBtn(showHeaderFooter)}
+                  className={`hidden ${toolBtn(showHeaderFooter)}`}
                   title="Ativar cabeçalho e rodapé da página"
                 >
                   <PanelTop className="w-4 h-4" />
@@ -3352,13 +3475,13 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   </>
                 )}
 
-            <div className="ml-auto flex items-center gap-1">
+            <div className="hidden">
               <button
                 type="button"
                 onClick={() => setShowOutline((v) => !v)}
                 className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg transition-colors ${
                   showOutline
-                    ? 'bg-[#d3e3fd] text-[#041e49] dark:bg-blue-900/70 dark:text-blue-200'
+                    ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/70 dark:text-blue-200'
                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
                 }`}
                 title="Mostrar/ocultar estrutura de tópicos"
@@ -3372,7 +3495,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 onClick={() => setShowRuler((v) => !v)}
                 className={`hidden sm:inline-flex items-center px-2 py-1 text-[11px] font-medium rounded-lg transition-colors ${
                   showRuler
-                    ? 'bg-[#d3e3fd] text-[#041e49] dark:bg-blue-900/70 dark:text-blue-200'
+                    ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/70 dark:text-blue-200'
                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
                 }`}
                 title="Mostrar/ocultar régua horizontal"
@@ -3385,7 +3508,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 onClick={() => setShowFindBar((v) => !v)}
                 className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg transition-colors ${
                   showFindBar
-                    ? 'bg-[#d3e3fd] text-[#041e49] dark:bg-blue-900/70 dark:text-blue-200'
+                    ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/70 dark:text-blue-200'
                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
                 }`}
                 title="Localizar e substituir (Ctrl+F)"
@@ -3398,7 +3521,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 onClick={() => setFocusMode((v) => !v)}
                 className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-lg transition-colors ${
                   focusMode
-                    ? 'bg-[#d3e3fd] text-[#041e49] dark:bg-blue-900/70 dark:text-blue-200'
+                    ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/70 dark:text-blue-200'
                     : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
                 }`}
                 title="Alternar modo foco"
@@ -3650,7 +3773,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         {/* Main Workspace: Google Docs Left Document Outline + A4 Paper Sheet */}
         <div className="flex-1 flex min-h-0 overflow-hidden">
           {docMode === 'edit' && showOutline && !focusMode && !loading && (
-            <aside className="hidden lg:flex flex-col w-56 shrink-0 bg-[#f9fbfd] dark:bg-slate-950 border-r border-slate-200/80 dark:border-slate-800 overflow-y-auto p-3.5">
+            <aside className="hidden lg:flex flex-col w-56 shrink-0 bg-slate-50 dark:bg-slate-950 border-r border-slate-200/80 dark:border-slate-800 overflow-y-auto p-3.5">
               <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2 px-1">
                 Estrutura do documento
               </div>
@@ -3981,7 +4104,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         </div>
 
         {/* Compact Elite Status Bar */}
-        <div className="flex items-center justify-between px-4 py-1.5 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+        <div className="flex items-center justify-between gap-4 px-4 py-1.5 whitespace-nowrap overflow-x-auto no-scrollbar bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
           <div className="flex items-center gap-2.5">
             <span className="font-medium text-slate-700 dark:text-slate-200">
               Página {Math.min(currentPageNum, Math.max(totalPagesCount, pageBreaksCount + 1))} de {Math.max(totalPagesCount, pageBreaksCount + 1)}
