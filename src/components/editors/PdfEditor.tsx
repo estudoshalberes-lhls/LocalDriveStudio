@@ -65,6 +65,7 @@ import {
   X,
   ZoomIn,
   ZoomOut,
+  SlidersHorizontal,
 } from 'lucide-react';
 import {
   downloadBlobAsFile,
@@ -94,6 +95,7 @@ import type {
   SavedSignature,
 } from '../../types/files';
 import type { BaseEditorProps, EditorHandle } from './types';
+import { MenuBar, type MenuBarMenu } from './MenuBar';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -1636,8 +1638,11 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
   ) {
     const [loading, setLoading] = useState(true);
     const [readerMode, setReaderMode] = useState<ReaderMode>('acrobat');
+    // Phones: the PDF toolbar is collapsed behind a toggle; the menu bar reaches everything.
+    const [mobileToolbarOpen, setMobileToolbarOpen] = useState(false);
     const [layoutMode, setLayoutMode] = useState<LayoutMode>('continuous');
-    const [sidebarOpen, setSidebarOpen] = useState(true);
+    // The page-thumbnail panel would cover half a phone screen, so it starts closed there.
+    const [sidebarOpen, setSidebarOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 768);
     const [sidebarTab, setSidebarTab] = useState<SidebarTab>('thumbs');
 
     const [pages, setPages] = useState<LogicalPdfPage[]>([]);
@@ -3304,6 +3309,15 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
       }
     }, [computeFitWidthZoom]);
 
+    // Phones open the PDF fitted to the screen width instead of a fixed 115%.
+    const autoFitDoneRef = useRef(false);
+    useEffect(() => {
+      if (autoFitDoneRef.current || pages.length === 0) return;
+      if (typeof window === 'undefined' || window.innerWidth >= 768) return;
+      autoFitDoneRef.current = true;
+      requestAnimationFrame(() => fitToWidth());
+    }, [pages.length, fitToWidth]);
+
     const fitToPage = useCallback(() => {
       const nextZoom = computeFitPageZoom();
       if (nextZoom !== null) {
@@ -3791,10 +3805,104 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
       );
     }
 
+    const editorMode = readerMode === 'acrobat';
+    const pdfMenus: MenuBarMenu[] = [
+      {
+        label: 'Arquivo',
+        items: [
+          { label: 'Imprimir', shortcut: 'Ctrl+P', onSelect: () => void handlePrintPdf() },
+          'separator',
+          { label: 'Baixar página atual como imagem (.png)', disabled: !editorMode, onSelect: () => void handleExportActivePagePng() },
+          { label: 'Baixar todas as páginas como imagens (.zip)', disabled: !editorMode, onSelect: () => void handleExportAllPagesZip() },
+          { label: 'Baixar o texto (.txt)', disabled: !editorMode, onSelect: () => void handleExportAllText() },
+          'separator',
+          { label: 'Juntar com outro PDF…', disabled: !editorMode, onSelect: () => mergeInputRef.current?.click() },
+          { label: 'Reduzir tamanho do arquivo', disabled: !editorMode, onSelect: () => void handleOptimizePdf() },
+        ],
+      },
+      {
+        label: 'Editar',
+        items: [
+          { label: 'Desfazer', shortcut: 'Ctrl+Z', disabled: !editorMode, onSelect: handleUndo },
+          { label: 'Refazer', shortcut: 'Ctrl+Y', disabled: !editorMode, onSelect: handleRedo },
+          'separator',
+          { label: 'Localizar no PDF', shortcut: 'Ctrl+F', disabled: !editorMode, onSelect: () => { setMobileToolbarOpen(true); requestAnimationFrame(() => searchInputRef.current?.focus()); } },
+        ],
+      },
+      {
+        label: 'Ver',
+        items: [
+          { label: 'Editor', checked: editorMode, onSelect: () => void switchReaderMode('acrobat') },
+          { label: 'Leitor do navegador', checked: !editorMode, onSelect: () => void switchReaderMode('browser') },
+          'separator',
+          { label: 'Painel de páginas', checked: sidebarOpen, disabled: !editorMode, onSelect: () => setSidebarOpen((v) => !v) },
+          { label: 'Rolagem contínua', checked: layoutMode === 'continuous', disabled: !editorMode, onSelect: () => setLayoutMode('continuous') },
+          { label: 'Uma página por vez', checked: layoutMode === 'single', disabled: !editorMode, onSelect: () => setLayoutMode('single') },
+          { label: 'Duas páginas lado a lado', checked: layoutMode === 'two-page', disabled: !editorMode, onSelect: () => setLayoutMode('two-page') },
+          'separator',
+          { label: 'Ajustar à largura', disabled: !editorMode, onSelect: fitToWidth },
+          { label: 'Ajustar à página', disabled: !editorMode, onSelect: fitToPage },
+          { label: 'Tamanho real (100%)', disabled: !editorMode, onSelect: () => applyManualZoom(1) },
+          { label: 'Aumentar zoom', shortcut: 'Ctrl++', disabled: !editorMode, onSelect: () => applyManualZoom((z) => z + 0.1) },
+          { label: 'Diminuir zoom', shortcut: 'Ctrl+-', disabled: !editorMode, onSelect: () => applyManualZoom((z) => z - 0.1) },
+        ],
+      },
+      {
+        label: 'Inserir',
+        items: [
+          { label: 'Texto', disabled: !editorMode, checked: tool === 'text', onSelect: () => setTool('text') },
+          { label: 'Destaque (marca-texto)', disabled: !editorMode, checked: tool === 'highlight', onSelect: () => setTool('highlight') },
+          { label: 'Desenho à mão livre', disabled: !editorMode, checked: tool === 'draw', onSelect: () => setTool('draw') },
+          { label: 'Retângulo', disabled: !editorMode, checked: tool === 'rect', onSelect: () => setTool('rect') },
+          { label: 'Tarja (ocultar conteúdo)', disabled: !editorMode, checked: tool === 'redact', onSelect: () => setTool('redact') },
+          'separator',
+          { label: 'Assinatura…', disabled: !editorMode, onSelect: () => setShowSignModal(true) },
+          { label: 'Data de hoje', disabled: !editorMode, onSelect: applyDateStamp },
+        ],
+      },
+      {
+        label: 'Páginas',
+        items: [
+          { label: 'Girar para a direita', disabled: !editorMode, onSelect: () => rotateActivePage(90) },
+          { label: 'Girar para a esquerda', disabled: !editorMode, onSelect: () => rotateActivePage(-90) },
+          { label: 'Duplicar página atual', disabled: !editorMode, onSelect: duplicateActivePage },
+          { label: 'Excluir página atual', disabled: !editorMode, onSelect: () => deletePage(activePageIdx) },
+          'separator',
+          { label: 'Extrair páginas…', disabled: !editorMode, onSelect: () => void handleExtractPages() },
+          { label: 'Dividir em partes…', disabled: !editorMode, onSelect: () => void handleSplitEveryNPages() },
+        ],
+      },
+      {
+        label: 'Ferramentas',
+        items: [
+          { label: 'Reconhecer texto (OCR)…', disabled: !editorMode, onSelect: () => setShowOcrDrawer(true) },
+          { label: 'Selecionar texto', disabled: !editorMode, checked: tool === 'select', onSelect: () => setTool('select') },
+          { label: 'Mão (arrastar a página)', disabled: !editorMode, checked: tool === 'hand', onSelect: () => setTool('hand') },
+        ],
+      },
+    ];
+
     return (
       <div className="flex flex-col h-full bg-slate-200 dark:bg-slate-950">
-        {/* Adobe Acrobat-inspired Top Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0">
+        <div className="flex items-center gap-2 px-3 pt-1 bg-white dark:bg-slate-900 shrink-0">
+          <MenuBar
+            menus={pdfMenus}
+            ariaLabel="Menu do PDF"
+            trailing={
+              <button
+                type="button"
+                onClick={() => setMobileToolbarOpen((v) => !v)}
+                aria-expanded={mobileToolbarOpen}
+                aria-label={mobileToolbarOpen ? 'Ocultar barra de ferramentas' : 'Mostrar barra de ferramentas'}
+                className={`md:hidden ml-auto shrink-0 w-9 h-8 inline-flex items-center justify-center rounded-md border ${mobileToolbarOpen ? 'bg-blue-100 text-blue-800 border-blue-200 dark:bg-blue-900/60 dark:text-blue-200 dark:border-blue-800' : 'text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'}`}
+              >
+                <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
+              </button>
+            }
+          />
+        </div>
+        {/* PDF toolbar */}
+        <div className={`${mobileToolbarOpen ? 'flex' : 'hidden'} md:flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shrink-0`}>
           {/* Left: Mode Switcher (Acrobat vs Native Browser) + Sidebar Toggle */}
           <div className="flex flex-wrap items-center gap-1.5">
             <div
@@ -3812,10 +3920,10 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                     ? 'bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 shadow-xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
-                title="Modo Adobe Acrobat: rolagem contínua, seleção de texto, marca-texto, anotações e edição de páginas"
+                title="Editor de PDF: rolagem contínua, seleção de texto, marca-texto, anotações e edição de páginas"
               >
                 <BookOpen className="w-3.5 h-3.5" />
-                <span>Acrobat</span>
+                <span>Editor</span>
               </button>
               <button
                 type="button"
@@ -4394,7 +4502,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 onClick={() => void switchReaderMode('acrobat')}
                 className="text-blue-600 dark:text-blue-400 font-medium hover:underline"
               >
-                Voltar para Acrobat (anotar / editar)
+                Voltar para o editor (anotar / editar)
               </button>
             </div>
           )}
