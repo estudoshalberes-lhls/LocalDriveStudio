@@ -1122,7 +1122,7 @@ export function EditorModal({
                     isActive
                       ? 'bg-white dark:bg-slate-900 border-blue-500/60 dark:border-blue-500/60 text-blue-600 dark:text-blue-400 shadow-xs ring-1 ring-blue-500/20'
                       : isRightPaneTab
-                        ? 'bg-white dark:bg-slate-900 border-emerald-500/60 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-400 shadow-xs'
+                        ? 'bg-white dark:bg-slate-900 border-slate-400/70 dark:border-slate-500/70 text-slate-800 dark:text-slate-200 shadow-xs'
                         : 'bg-slate-200/70 dark:bg-slate-900/50 border-slate-300/70 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
                   }`}
                 >
@@ -1140,7 +1140,7 @@ export function EditorModal({
                     <span className="truncate">{displayTabName}</span>
                     {isRightPaneTab && !isActive && (
                       <Columns2
-                        className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0"
+                        className="w-3 h-3 text-slate-500 dark:text-slate-400 shrink-0"
                         aria-label="Aberto no painel direito"
                       />
                     )}
@@ -1827,11 +1827,11 @@ export function EditorModal({
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 {activePane === 'left' && (
-                  <span className="hidden xl:inline text-[10px] font-medium text-blue-600/80 dark:text-blue-400/80 whitespace-nowrap">
+                  <span className="hidden xl:inline text-[11px] font-medium text-blue-600/80 dark:text-blue-400/80 whitespace-nowrap">
                     Painel ativo
                   </span>
                 )}
-                <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500 uppercase tracking-wider">
                   Esquerda
                 </span>
               </div>

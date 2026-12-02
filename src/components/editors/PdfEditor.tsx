@@ -5229,7 +5229,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                     aria-label="Expandir miniaturas de páginas"
                   >
                     <Layers className="w-3.5 h-3.5" />
-                    <span className="text-[9px] font-semibold leading-none tabular-nums">
+                    <span className="text-[11px] font-semibold leading-none tabular-nums">
                       {pages.length}
                     </span>
                   </button>
