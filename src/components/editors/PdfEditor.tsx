@@ -5078,6 +5078,9 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 <div
                   ref={viewportScrollRef}
                   onScroll={handleViewportScroll}
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Páginas do PDF"
                   onPointerDown={(e) => {
                     if (tool !== 'hand' || !viewportScrollRef.current) return;
                     panDragRef.current = {
@@ -5230,7 +5233,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                         aria-label="Página atual"
                         className="w-10 text-center py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-100 tabular-nums focus:outline-none focus:ring-1 focus:ring-blue-400"
                       />
-                      <span className="text-slate-400 tabular-nums">
+                      <span className="text-white/70 tabular-nums">
                         / {pages.length}
                       </span>
                       <button
@@ -5350,7 +5353,7 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
                       </button>
                     </div>
 
-                    <span className="hidden lg:inline text-[11px] text-slate-400 border-l border-slate-700 pl-2 tabular-nums">
+                    <span className="hidden lg:inline text-[11px] text-white/70 border-l border-slate-700 pl-2 tabular-nums">
                       {describePaperSize(basePagePoints.width, basePagePoints.height)}
                     </span>
                   </div>

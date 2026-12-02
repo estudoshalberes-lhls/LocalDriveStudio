@@ -486,6 +486,26 @@
 
 
 
+  /* Touch screens: every control is at least 24×24 px (WCAG 2.5.8), without changing desktop layouts. */
+  @media (pointer: coarse) {
+    button,
+    select,
+    [role='button'],
+    [role='tab'],
+    [role='menuitem'],
+    [role='menuitemradio'],
+    [role='menuitemcheckbox'] {
+      min-height: 24px;
+      min-width: 24px;
+    }
+    input[type='checkbox'],
+    input[type='radio'] {
+      width: 20px;
+      height: 20px;
+      margin: 2px;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       transition-duration: 0.01ms !important;

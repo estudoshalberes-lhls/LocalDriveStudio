@@ -722,7 +722,7 @@ export const Sidebar = memo(function Sidebar({
   );
 
   const sidebarContent = (
-    <div className="flex flex-col h-full w-64 bg-slate-50/95 dark:bg-slate-950 border-r border-slate-200/90 dark:border-slate-800">
+    <div className="flex flex-col h-full w-64 bg-slate-50 dark:bg-slate-950 border-r border-slate-200/90 dark:border-slate-800">
       {/* Brand header */}
       <div className="flex items-center justify-between px-4 h-16 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">

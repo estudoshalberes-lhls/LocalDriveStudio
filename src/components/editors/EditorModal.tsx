@@ -76,6 +76,7 @@ import type {
   PersistentMusicState,
 } from '../PersistentMediaPlayer';
 import type { EditorHandle } from './types';
+import { humanizeFileReadError } from '../../utils/readErrors';
 
 const DocxEditor = lazy(() =>
   import('./DocxEditor').then((m) => ({ default: m.DocxEditor }))
@@ -1398,15 +1399,19 @@ export function EditorModal({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleDownloadCopy}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
-            title="Baixar cópia local"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Salvar cópia</span>
-          </button>
+          {/* In copy mode the primary button already downloads the edited file, so this one would duplicate it. */}
+          {(!isEditable || canWriteDirect) && (
+            <button
+              type="button"
+              onClick={handleDownloadCopy}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
+              title="Baixar uma cópia para a pasta de downloads"
+              aria-label="Baixar cópia"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Baixar cópia</span>
+            </button>
+          )}
 
           {isEditable && (
             <button
@@ -1414,7 +1419,7 @@ export function EditorModal({
               onClick={() => void handleSaveToDisk()}
               disabled={isSaving}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0"
-              title="Salvar alterações (Ctrl+S)"
+              title={canWriteDirect ? 'Salvar alterações no arquivo (Ctrl+S)' : 'Modo cópia: baixa o arquivo com as alterações (Ctrl+S)'}
             >
               {isSaving ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1431,8 +1436,8 @@ export function EditorModal({
                   : justSaved
                     ? 'Salvo'
                     : canWriteDirect
-                      ? 'Salvar no HD'
-                      : 'Exportar alterado'}
+                      ? 'Salvar'
+                      : 'Baixar com alterações'}
               </span>
             </button>
           )}
@@ -1609,7 +1614,7 @@ export function EditorModal({
                 Não foi possível abrir este arquivo
               </h3>
               <p className="text-sm text-slate-500 dark:text-slate-400 max-w-md mt-1">
-                {editorError}
+                {humanizeFileReadError(editorError)}
               </p>
               <button
                 type="button"

@@ -3510,7 +3510,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   )
                 }
                 className="px-2 py-1 rounded-lg text-xs font-medium inline-flex items-center gap-1 text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
-                title="Alternar tom da folha A4: branco A4 · Sépia leitura · Noturno"
+                title="Tom da folha: automático (segue o tema do app), sépia ou noturno"
               >
                 {paperTheme === 'night' ? (
                   <Moon className="w-3.5 h-3.5 text-indigo-500" />
@@ -3523,7 +3523,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 )}
                 <span className="hidden xl:inline">
                   {paperTheme === 'white'
-                    ? 'A4 Branco'
+                    ? 'Folha automática'
                     : paperTheme === 'sepia'
                       ? 'Sépia'
                       : 'Noturno'}
@@ -3680,6 +3680,9 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
           {/* Document A4 Paper Canvas */}
           <div
             ref={canvasScrollRef}
+            tabIndex={0}
+            role="region"
+            aria-label="Página do documento"
             className={`relative flex-1 overflow-y-auto px-4 sm:px-8 ${
               typewriterMode ? 'py-[32vh]' : 'py-6'
             }`}

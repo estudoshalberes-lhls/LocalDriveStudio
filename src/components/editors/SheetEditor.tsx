@@ -2942,6 +2942,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                           <input
                             type="text"
                             data-grid-cell="true"
+                            aria-label={`Célula ${getColumnLabel(cIdx)}${rIdx + 1}`}
                             value={displayVal}
                             onFocus={() => {
                               setSelectedCell({ row: rIdx, col: cIdx });
