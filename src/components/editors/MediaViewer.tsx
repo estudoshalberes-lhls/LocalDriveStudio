@@ -2295,6 +2295,35 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
             addVideoBookmark(currentTime);
             flashVideoOsd(`🔖 Capítulo em ${formatMediaTime(currentTime)}`);
           }
+        } else if (isAudio && musicControls && musicState) {
+          // Same conventions as common media players.
+          const k = e.key.toLowerCase();
+          const onButton = target?.tagName === 'BUTTON' || target?.getAttribute('role') === 'button';
+          if ((e.key === ' ' && !onButton) || k === 'k') {
+            e.preventDefault();
+            musicControls.togglePlay();
+          } else if (e.key === 'ArrowRight' || k === 'l') {
+            e.preventDefault();
+            musicControls.seekTo(Math.min(musicState.duration || 0, musicState.currentTime + 5));
+          } else if (e.key === 'ArrowLeft' || k === 'j') {
+            e.preventDefault();
+            musicControls.seekTo(Math.max(0, musicState.currentTime - 5));
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            musicControls.setVolume(Math.min(1, +(musicState.volume + 0.05).toFixed(2)));
+          } else if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            musicControls.setVolume(Math.max(0, +(musicState.volume - 0.05).toFixed(2)));
+          } else if (k === 'm') {
+            e.preventDefault();
+            musicControls.toggleMute();
+          } else if (e.shiftKey && k === 'n') {
+            e.preventDefault();
+            musicControls.playNext();
+          } else if (e.shiftKey && k === 'p') {
+            e.preventDefault();
+            musicControls.playPrev();
+          }
         } else if (isImage) {
           const k = e.key.toLowerCase();
           if (e.key === '+' || e.key === '=') {
@@ -2336,6 +2365,9 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     }, [
       addVideoBookmark,
       currentTime,
+      isAudio,
+      musicControls,
+      musicState,
       flashVideoOsd,
       handleStepVideoQueue,
       isImage,
@@ -6617,7 +6649,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                           !normalizedSearch &&
                           audioSmartFilter === 'all' && (
                             <div className="px-4 py-1.5 text-[10px] font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between shrink-0">
-                              <span>PRÓXIMAS NA FILA</span>
+                              <span>Próximas na fila</span>
                               <span>Arraste para reordenar</span>
                             </div>
                           )}
@@ -6647,8 +6679,6 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                               return (
                                 <div
                                   key={trackItem.path}
-                                  role="button"
-                                  tabIndex={0}
                                   draggable={canDrag}
                                   onDragStart={(e) => {
                                     if (!canDrag) return;
@@ -6728,16 +6758,6 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                       { autoPlay: true }
                                     )
                                   }
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter' || e.key === ' ') {
-                                      e.preventDefault();
-                                      musicControls.playTrack(
-                                        trackItem,
-                                        musicState.queue,
-                                        { autoPlay: true }
-                                      );
-                                    }
-                                  }}
                                   className={`group/row w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left cursor-pointer transition-colors ${
                                     isDragging ? 'opacity-40 bg-slate-200 dark:bg-white/10' : ''
                                   } ${
@@ -6778,23 +6798,33 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                                     )}
                                   </span>
 
-                                  <div className="min-w-0 flex-1">
-                                    <p
-                                      className={`text-[13px] truncate leading-snug ${
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      musicControls.playTrack(trackItem, musicState.queue, { autoPlay: true });
+                                    }}
+                                    aria-current={isActive ? 'true' : undefined}
+                                    aria-label={`Tocar ${trackItem.name}`}
+                                    className="min-w-0 flex-1 text-left rounded-sm"
+                                  >
+                                    <span
+                                      className={`block text-[13px] truncate leading-snug ${
                                         isActive
-                                          ? 'font-bold text-emerald-600 dark:text-[var(--ld-player-accent)]'
+                                          ? 'font-bold text-emerald-700 dark:text-[var(--ld-player-accent)]'
                                           : 'font-medium text-slate-800 dark:text-white'
                                       }`}
                                     >
                                       {trackItem.name}
-                                    </p>
-                                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                    </span>
+                                    <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
                                       {trackItem.parentPath || 'Pasta raiz'}
-                                    </p>
-                                  </div>
+                                    </span>
+                                  </button>
 
                                   <button
                                     type="button"
+                                    aria-label={likedPaths.has(trackItem.path) ? `Remover ${trackItem.name} das curtidas` : `Curtir ${trackItem.name}`}
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       toggleLikeTrack(trackItem.path);

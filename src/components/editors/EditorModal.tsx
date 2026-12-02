@@ -12,12 +12,10 @@ import {
   Database,
   Download,
   FileCode2,
-  FileSpreadsheet,
   FileText,
   FolderOpen,
   GitCompareArrows,
   History,
-  Image as ImageIcon,
   Loader2,
   Minimize2,
   PenTool,
@@ -909,22 +907,12 @@ export function EditorModal({
 
   const renderIcon = () => {
     switch (entry.editorKind) {
+      // Same type icons and colours as the explorer (audio, video and image differ).
       case 'docx':
-        return (
-          <FileText className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0" />
-        );
       case 'spreadsheet':
-        return (
-          <FileSpreadsheet className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-        );
       case 'pdf':
-        return (
-          <FileText className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0" />
-        );
       case 'media':
-        return (
-          <ImageIcon className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
-        );
+        return <FileTypeIcon category={entry.category} extension={entry.extension} className="w-5 h-5" />;
       case 'zip':
         return (
           <Archive className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />

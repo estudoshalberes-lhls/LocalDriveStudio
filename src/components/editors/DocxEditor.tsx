@@ -4104,7 +4104,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         </div>
 
         {/* Compact Elite Status Bar */}
-        <div className="flex items-center justify-between gap-4 px-4 py-1.5 whitespace-nowrap overflow-x-auto no-scrollbar bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+        <div className="flex items-center justify-between gap-4 px-4 py-1.5 whitespace-nowrap overflow-hidden bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
           <div className="flex items-center gap-2.5">
             <span className="font-medium text-slate-700 dark:text-slate-200">
               Página {Math.min(currentPageNum, Math.max(totalPagesCount, pageBreaksCount + 1))} de {Math.max(totalPagesCount, pageBreaksCount + 1)}
