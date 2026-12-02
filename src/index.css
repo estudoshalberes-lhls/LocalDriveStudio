@@ -102,8 +102,8 @@
     --color-emerald-300: #99d4bc;
     --color-emerald-400: #75bfa1;
     --color-emerald-500: #5aa889;
-    --color-emerald-600: #488f73;
-    --color-emerald-700: #39735c;
+    --color-emerald-600: #367a5f;
+    --color-emerald-700: #2c6650;
     --color-emerald-800: #2d5948;
     --color-emerald-900: #224538;
     --color-emerald-950: #173026;
@@ -485,6 +485,26 @@
   }
 
 
+
+  /* Touch screens: every control is at least 24×24 px (WCAG 2.5.8), without changing desktop layouts. */
+  @media (pointer: coarse) {
+    button,
+    select,
+    [role='button'],
+    [role='tab'],
+    [role='menuitem'],
+    [role='menuitemradio'],
+    [role='menuitemcheckbox'] {
+      min-height: 24px;
+      min-width: 24px;
+    }
+    input[type='checkbox'],
+    input[type='radio'] {
+      width: 20px;
+      height: 20px;
+      margin: 2px;
+    }
+  }
 
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {

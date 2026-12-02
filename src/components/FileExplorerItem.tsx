@@ -1621,6 +1621,17 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           compact={isCompact}
         />
       )}
+      {/* No thumbnail: fill the card's spare height with the type icon, scaled to fit (never clipped). */}
+      {(isEncrypted ||
+        !(isImgFile || isVidFile || isAudFile || isEpubFile || entry.extension.toLowerCase() === 'pdf')) && (
+        <div className="flex-1 min-h-0 my-2 flex items-center justify-center overflow-hidden" aria-hidden="true">
+          <FileTypeIcon
+            category={entry.category}
+            extension={entry.extension}
+            className="h-full max-h-12 w-auto aspect-square opacity-80"
+          />
+        </div>
+      )}
 
       <div className={`${isCompact ? 'mt-2' : 'mt-2.5'} min-w-0`}>
         <div className="flex items-center gap-1.5 min-w-0">

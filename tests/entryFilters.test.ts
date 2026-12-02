@@ -218,3 +218,17 @@ describe('searchRegex & dossier helpers', () => {
     assert.equal(isDossierCompatibleEntry(dir('pasta.pdf')), false);
   });
 });
+
+import { humanizeFileReadError } from '../src/utils/readErrors';
+
+describe('humanizeFileReadError', () => {
+  it('translates browser read errors and keeps other messages', () => {
+    assert.match(
+      humanizeFileReadError('Erro ao abrir planilha: The requested file could not be read, typically due to permission problems'),
+      /mudou, foi movido ou apagado/
+    );
+    assert.match(humanizeFileReadError(new DOMException('x', 'NotFoundError')), /não foi encontrado/);
+    assert.match(humanizeFileReadError('NotAllowedError: denied'), /permissão/);
+    assert.equal(humanizeFileReadError('Formato não suportado.'), 'Formato não suportado.');
+  });
+});

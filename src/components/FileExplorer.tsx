@@ -2172,7 +2172,7 @@ export const FileExplorer = memo(function FileExplorer({
           <div className="flex items-center justify-between gap-2 px-3 sm:px-5 pt-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 shrink-0 relative">
             <div
               className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
-              role="tablist"
+              role="group"
               aria-label="Abas de pastas"
               onDragOver={(e) => {
                 if (!onReorderTabs) return;
@@ -2251,8 +2251,6 @@ export const FileExplorer = memo(function FileExplorer({
                 return (
                   <div
                     key={tab.id}
-                    role="tab"
-                    aria-selected={isActive}
                     draggable={Boolean(onReorderTabs) && tabs.length > 1}
                     onClick={() => onSelectTab?.(tab.id)}
                     onContextMenu={(e) => {
@@ -2447,7 +2445,18 @@ export const FileExplorer = memo(function FileExplorer({
                         {tab.workspaceName}
                       </span>
                     )}
-                    <span className="truncate">{tab.title}</span>
+                    {/* The tab name is the keyboard-focusable control; pin/close stay siblings, not nested. */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectTab?.(tab.id);
+                      }}
+                      aria-current={isActive ? 'page' : undefined}
+                      className="truncate text-left rounded-sm"
+                    >
+                      {tab.title}
+                    </button>
                     {isTabDropHovered && (
                       <span className="px-1 py-0.5 rounded bg-blue-600 text-[9px] font-semibold text-white shrink-0">
                         {dropTabIsCopy ? 'Copiar' : 'Mover'}
@@ -2462,8 +2471,8 @@ export const FileExplorer = memo(function FileExplorer({
                         }}
                         className={`p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 transition-opacity ${
                           isPinned
-                            ? 'text-amber-600 dark:text-amber-400 opacity-75 group-hover:opacity-100'
-                            : 'text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 opacity-0 group-hover:opacity-100'
+                            ? 'text-slate-500 dark:text-slate-400 group-hover:opacity-100'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
                         }`}
                         title={
                           isPinned
@@ -2490,7 +2499,7 @@ export const FileExplorer = memo(function FileExplorer({
                           e.stopPropagation();
                           onCloseTab(tab.id);
                         }}
-                        className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 opacity-70 group-hover:opacity-100"
+                        className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                         title="Fechar aba"
                         aria-label={`Fechar aba ${tab.title}`}
                       >
@@ -5264,9 +5273,9 @@ export const FileExplorer = memo(function FileExplorer({
                     setFloatingMenu(null);
                     onOpenOcr(entry);
                   }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-cyan-700 dark:text-cyan-300 hover:bg-cyan-50 dark:hover:bg-cyan-950/50 text-left"
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
                 >
-                  <ScanText className="w-3.5 h-3.5" />
+                  <ScanText className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                   <span>Extrair texto (OCR)</span>
                 </button>
               )}
@@ -5284,7 +5293,7 @@ export const FileExplorer = memo(function FileExplorer({
                   <Eye className="w-3.5 h-3.5" />
                   <span>Visualização rápida</span>
                 </span>
-                <span className="text-[10px] opacity-75">Espaço</span>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400">Espaço</span>
               </button>
             )}
 
@@ -5527,7 +5536,7 @@ export const FileExplorer = memo(function FileExplorer({
                     }}
                     className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
                   >
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                    <ShieldCheck className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                     <span>Verificar SHA-256</span>
                   </button>
                 )}
@@ -5542,12 +5551,12 @@ export const FileExplorer = memo(function FileExplorer({
                 >
                   {ext === 'ldenc' ? (
                     <>
-                      <Unlock className="w-3.5 h-3.5 text-emerald-500" />
+                      <Unlock className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                       <span>Descriptografar (.ldenc)</span>
                     </>
                   ) : (
                     <>
-                      <Lock className="w-3.5 h-3.5 text-amber-500" />
+                      <Lock className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                       <span>Criptografar (AES-256)</span>
                     </>
                   )}
@@ -5902,7 +5911,7 @@ export const FileExplorer = memo(function FileExplorer({
                     ({clipboardInfo.count})
                   </span>
                 </span>
-                <span className="text-[11px] opacity-75">Ctrl+V</span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">Ctrl+V</span>
               </button>
             )}
 
