@@ -307,3 +307,107 @@ export function formatTotalDuration(tracks: LibraryTrack[]): string {
   const m = Math.round((total % 3600) / 60);
   return h > 0 ? `${h} h ${m} min` : `${m} min`;
 }
+
+export interface DailyMix {
+  id: string;
+  title: string;
+  subtitle: string;
+  accentHue: number;
+  cover: string | null;
+  tracks: LibraryTrack[];
+}
+
+/**
+ * Generates Spotify-style automatic "Daily Mixes" grouped by the richest genres
+ * (or top artists when tracks have no genre tags yet).
+ */
+export function buildDailyMixes(
+  tracks: LibraryTrack[],
+  stats: Record<string, PlayStat>,
+  maxMixes = 6
+): DailyMix[] {
+  if (tracks.length === 0) return [];
+  const score = (t: LibraryTrack) =>
+    (stats[t.path]?.count ?? 0) * 10 + (t.cover ? 1 : 0);
+
+  const byGenre = groupByGenre(tracks).filter(
+    (g) => g.name !== UNKNOWN_GENRE && g.tracks.length >= 2
+  );
+
+  const mixes: DailyMix[] = [];
+  const sortedGenres = [...byGenre].sort(
+    (a, b) => b.tracks.length - a.tracks.length
+  );
+
+  for (let i = 0; i < Math.min(maxMixes, sortedGenres.length); i++) {
+    const g = sortedGenres[i];
+    const ranked = [...g.tracks]
+      .sort((a, b) => score(b) - score(a) || collator.compare(a.title, b.title))
+      .slice(0, 40);
+    const topArtists = [...new Set(ranked.map((t) => t.artist).filter((a) => a !== UNKNOWN_ARTIST))].slice(0, 3);
+    mixes.push({
+      id: `mix:genre:${g.key}`,
+      title: `Mix de ${g.name}`,
+      subtitle:
+        topArtists.length > 0
+          ? `${topArtists.join(', ')} e mais`
+          : `${ranked.length} músicas de ${g.name}`,
+      accentHue: (140 + i * 52) % 360,
+      cover: g.cover,
+      tracks: ranked,
+    });
+  }
+
+  // Fallback to artist mixes if genres are missing
+  if (mixes.length < 3) {
+    const byArtist = groupByArtist(tracks)
+      .filter((a) => a.name !== UNKNOWN_ARTIST && a.tracks.length >= 2)
+      .sort((a, b) => b.tracks.length - a.tracks.length);
+
+    for (let i = 0; i < byArtist.length && mixes.length < maxMixes; i++) {
+      const a = byArtist[i];
+      const ranked = [...a.tracks]
+        .sort((x, y) => score(y) - score(x) || (x.trackNo || 9999) - (y.trackNo || 9999))
+        .slice(0, 35);
+      mixes.push({
+        id: `mix:artist:${a.key}`,
+        title: `This Is ${a.name}`,
+        subtitle: `Os destaques de ${a.name} na sua biblioteca`,
+        accentHue: (200 + i * 47) % 360,
+        cover: a.cover,
+        tracks: ranked,
+      });
+    }
+  }
+
+  return mixes;
+}
+
+/** Returns albums belonging to a specific artist (for Spotify-style Artist discography). */
+export function getArtistAlbums(
+  artistName: string,
+  allAlbums: LibraryGroup[]
+): LibraryGroup[] {
+  const target = foldText(artistName);
+  return allAlbums.filter((alb) =>
+    alb.tracks.some((t) => foldText(t.artist) === target)
+  );
+}
+
+/** Extracts a short audio format badge (e.g. "FLAC", "MP3", "OPUS"). */
+export function getAudioFormatBadge(fileName: string): {
+  label: string;
+  lossless: boolean;
+} {
+  const ext = fileName.split('.').pop()?.toUpperCase() ?? '';
+  if (!ext || ext === fileName.toUpperCase()) return { label: '', lossless: false };
+  const lossless = ext === 'FLAC' || ext === 'WAV' || ext === 'ALAC' || ext === 'AIFF';
+  return { label: ext, lossless };
+}
+
+/** Returns a Portuguese time-of-day greeting like Spotify's Home header. */
+export function getSpotifyGreeting(hour = new Date().getHours()): string {
+  if (hour >= 5 && hour < 12) return 'Bom dia';
+  if (hour >= 12 && hour < 18) return 'Boa tarde';
+  return 'Boa noite';
+}

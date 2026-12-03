@@ -565,3 +565,47 @@ export async function runVideoToolOnServer({
 
   return { blob, fileName: outName, mimeType };
 }
+
+/**
+ * Attempts to recover a recently extracted WinRAR / 7-Zip drag-and-drop temp file
+ * from the local server when Chromium passes a 0-byte shell stub during drag-and-drop.
+ * Silently returns null on remote/serverless hosts (e.g. Vercel) or if not found.
+ */
+export async function recoverExternalTempFile(
+  fileName: string
+): Promise<File | null> {
+  if (!fileName || /[\\/]/.test(fileName)) return null;
+
+  const base = getMediaApiBaseUrl();
+  const url = base
+    ? `${base}/api/local/recover-temp-drop`
+    : '/api/local/recover-temp-drop';
+
+  const controller = new AbortController();
+  const headerTimeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName }),
+      signal: controller.signal,
+    });
+    // Headers received — do not abort while streaming large video/archive files
+    clearTimeout(headerTimeout);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (blob.size === 0) return null;
+    const mtimeHeader = Number(res.headers.get('X-Recovered-Mtime') || 0);
+    return new File([blob], fileName, {
+      type:
+        blob.type && blob.type !== 'application/octet-stream' ? blob.type : '',
+      lastModified:
+        Number.isFinite(mtimeHeader) && mtimeHeader > 0
+          ? mtimeHeader
+          : Date.now(),
+    });
+  } catch {
+    clearTimeout(headerTimeout);
+    return null;
+  }
+}

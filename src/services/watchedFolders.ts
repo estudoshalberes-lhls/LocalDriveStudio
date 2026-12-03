@@ -22,6 +22,8 @@ export interface WatchedFolderRule {
   operation: OrganizeOperationMode;
   conflictMode: OrganizeConflictMode;
   customRules: CustomOrganizeRule[];
+  keepCompanionsTogether?: boolean;
+  removeEmptyFolders?: boolean;
   autoTagId?: string | null;
   createdAt: number;
   lastRunAt?: number;
@@ -91,6 +93,7 @@ export function buildWatchedRuleGroups(
     baseSubfolder: rule.baseSubfolder,
     activeFolderPath: normalizePath(rule.folderPath),
     ignoreAlreadyInTargetFolder: true,
+    keepCompanionsTogether: rule.keepCompanionsTogether ?? true,
     minAgeDays: 0,
   });
 }

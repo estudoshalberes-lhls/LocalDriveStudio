@@ -136,8 +136,13 @@ import {
 import {
   fetchServerCapabilities,
   optimizeFileOnServer,
+  recoverExternalTempFile,
   runServerConvertJob,
 } from './services/serverApi';
+import {
+  resolveExternalDropPayload,
+  type CapturedExternalDrop,
+} from './utils/externalDrop';
 import {
   DEFAULT_TAGS,
   deduplicateSavedWorkspaces,
@@ -238,6 +243,8 @@ import type {
   ViewMode,
   WorkspaceRecord,
   WorkspaceSessionState,
+  OrganizeHistoryMove,
+  OrganizeHistoryRecord,
 } from './types/files';
 import type { BatchMacroConfig } from './components/BatchMacroModal';
 import type {
@@ -255,6 +262,10 @@ import {
 } from './utils/entryFilters';
 import { AppSplashIntro } from './components/AppSplashIntro';
 import { FileShelfDrawer } from './components/FileShelfDrawer';
+import {
+  appendOrganizeHistory,
+  markOrganizeHistoryReverted,
+} from './services/organizeHistory';
 import {
   buildWatchedRuleGroups,
   findMatchingWatchedRules,
@@ -2312,9 +2323,10 @@ export default function App() {
 
   // Import external OS files dragged onto explorer
   const handleImportExternalFiles = useCallback(
-    async (files: File[]) => {
+    async (files: File[], targetDirPathOverride?: string) => {
       if (files.length === 0) return;
 
+      const destPath = targetDirPathOverride ?? currentPath;
       const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
       const totalItems = files.length;
       const taskTitle =
@@ -2334,9 +2346,9 @@ export default function App() {
         });
 
         try {
-          const targetDir = await resolveDirectoryByPath(rootHandle, currentPath);
+          const targetDir = await resolveDirectoryByPath(rootHandle, destPath);
           const { imported, failed, aborted } =
-            await importExternalFilesToDirectory(targetDir, currentPath, files, {
+            await importExternalFilesToDirectory(targetDir, destPath, files, {
               signal,
               onProgress: (info: FileTransferProgress) => {
                 const pct =
@@ -2373,7 +2385,7 @@ export default function App() {
               );
             }
             if (runWatchedRulesForFolderRef.current) {
-              void runWatchedRulesForFolderRef.current(currentPath, imported);
+              void runWatchedRulesForFolderRef.current(destPath, imported);
             }
           }
 
@@ -2394,18 +2406,19 @@ export default function App() {
           }
 
           if (imported.length > 0) {
+            const actualBytes = imported.reduce((sum, imp) => sum + imp.size, 0);
             updateTask(taskId, {
               status: 'done',
               progress: 100,
-              bytesTransferred: totalBytes,
-              totalBytes,
+              bytesTransferred: actualBytes,
+              totalBytes: actualBytes,
               completedItems: imported.length,
               totalItems,
               currentItemName: undefined,
               detail:
                 failed.length > 0
                   ? `${imported.length} gravado(s), ${failed.length} falha(s)`
-                  : `${imported.length} ${imported.length === 1 ? 'arquivo gravado' : 'arquivos gravados'} (${formatBytes(totalBytes)})`,
+                  : `${imported.length} ${imported.length === 1 ? 'arquivo gravado' : 'arquivos gravados'} (${formatBytes(actualBytes)})`,
             });
             addToast({
               type: failed.length > 0 ? 'warning' : 'success',
@@ -2416,7 +2429,7 @@ export default function App() {
               description:
                 failed.length > 0
                   ? `${failed.length} falha(s) durante a importação.`
-                  : `Gravados em "${currentPath || rootHandle.name}".`,
+                  : `Gravados em "${destPath || rootHandle.name}".`,
             });
           } else if (failed.length > 0) {
             updateTask(taskId, {
@@ -2447,7 +2460,7 @@ export default function App() {
         const startedAt = performance.now();
         let bytesTransferred = 0;
         const nextDirs = new Map(fallbackTree.directories);
-        const targetList = [...(nextDirs.get(currentPath) ?? [])];
+        const targetList = [...(nextDirs.get(destPath) ?? [])];
         const nextAll = [...fallbackTree.allEntries];
         const addedEntries: LocalEntry[] = [];
 
@@ -2472,11 +2485,11 @@ export default function App() {
             i === 0
           );
 
-          const path = currentPath ? `${currentPath}/${file.name}` : file.name;
+          const path = destPath ? `${destPath}/${file.name}` : file.name;
           const { category, editorKind } = classifyFile(file.name, 'file');
           const entry: LocalEntry = {
             path,
-            parentPath: currentPath,
+            parentPath: destPath,
             name: file.name,
             kind: 'file',
             extension: getExtension(file.name),
@@ -2497,14 +2510,14 @@ export default function App() {
         }
 
         if (addedEntries.length > 0) {
-          nextDirs.set(currentPath, targetList);
+          nextDirs.set(destPath, targetList);
           const updatedTree: FallbackTree = {
             rootName: fallbackTree.rootName,
             directories: nextDirs,
             allEntries: nextAll,
           };
           setFallbackTree(updatedTree);
-          setCurrentEntries(targetList);
+          setCurrentEntries(nextDirs.get(currentPath) ?? []);
           setIndexedEntries(nextAll);
           for (const entry of addedEntries) {
             void contentSearchRef.current?.reindexSingleEntry(entry);
@@ -2559,9 +2572,10 @@ export default function App() {
 
   // Import an external OS folder (preserving nested subfolders) into active directory
   const handleImportExternalFolder = useCallback(
-    async (files: File[]) => {
+    async (files: File[], targetDirPathOverride?: string) => {
       if (files.length === 0) return;
 
+      const destPath = targetDirPathOverride ?? currentPath;
       const validFiles = files.filter(
         (f) => f.name !== '.DS_Store' && f.name !== 'Thumbs.db'
       );
@@ -2591,9 +2605,9 @@ export default function App() {
         });
 
         try {
-          const targetDir = await resolveDirectoryByPath(rootHandle, currentPath);
+          const targetDir = await resolveDirectoryByPath(rootHandle, destPath);
           const { importedCount, folderName, failed, aborted } =
-            await importExternalFolderToDirectory(targetDir, currentPath, files, {
+            await importExternalFolderToDirectory(targetDir, destPath, files, {
               signal,
               onProgress: (info: FileTransferProgress) => {
                 const pct =
@@ -2654,7 +2668,7 @@ export default function App() {
               description:
                 failed.length > 0
                   ? `${importedCount} arquivo(s) gravado(s), ${failed.length} falha(s).`
-                  : `${importedCount} ${importedCount === 1 ? 'arquivo gravado' : 'arquivos gravados'} em "${currentPath || rootHandle.name}".`,
+                  : `${importedCount} ${importedCount === 1 ? 'arquivo gravado' : 'arquivos gravados'} em "${destPath || rootHandle.name}".`,
             });
           } else if (failed.length > 0) {
             updateTask(taskId, { status: 'error', detail: failed[0].error });
@@ -2705,7 +2719,7 @@ export default function App() {
 
         const registerFallbackFolderChain = (relDirPath: string) => {
           const parts = relDirPath.split('/').filter(Boolean);
-          let running = currentPath;
+          let running = destPath;
           for (const seg of parts) {
             const parent = running;
             running = running ? `${running}/${seg}` : seg;
@@ -2762,10 +2776,10 @@ export default function App() {
             registerFallbackFolderChain(subDirRel);
           }
           const parent = subDirRel
-            ? currentPath
-              ? `${currentPath}/${subDirRel}`
+            ? destPath
+              ? `${destPath}/${subDirRel}`
               : subDirRel
-            : currentPath;
+            : destPath;
           const fullPath = parent ? `${parent}/${fileName}` : fileName;
           const { category, editorKind } = classifyFile(fileName, 'file');
           const entry: LocalEntry = {
@@ -2843,6 +2857,46 @@ export default function App() {
       updateTask,
       updateTaskThrottled,
     ]
+  );
+
+  // Resolve and import external OS drag-and-drop payloads (supports WinRAR/7-Zip delayed
+  // extraction, local %TEMP% recovery, dragged folders, and prevents silent 0-byte ghost files)
+  const handleImportExternalDrop = useCallback(
+    async (payload: CapturedExternalDrop, targetDirPathOverride?: string) => {
+      if (payload.items.length === 0) return;
+
+      const resolved = await resolveExternalDropPayload(payload, {
+        recoverTempFile: recoverExternalTempFile,
+      });
+
+      if (resolved.files.length > 0) {
+        await handleImportExternalFiles(resolved.files, targetDirPathOverride);
+      }
+
+      if (resolved.folderFiles.length > 0) {
+        await handleImportExternalFolder(
+          resolved.folderFiles,
+          targetDirPathOverride
+        );
+      }
+
+      if (resolved.emptyArchiveDrops.length > 0) {
+        const preview = resolved.emptyArchiveDrops.slice(0, 3).join(', ');
+        const extra =
+          resolved.emptyArchiveDrops.length > 3
+            ? ` (+${resolved.emptyArchiveDrops.length - 3})`
+            : '';
+        addToast({
+          type: 'warning',
+          title:
+            resolved.emptyArchiveDrops.length === 1
+              ? 'Arquivo sem conteúdo bloqueado (WinRAR / compactador)'
+              : `${resolved.emptyArchiveDrops.length} arquivos sem conteúdo bloqueados`,
+          description: `O navegador recebeu "${preview}${extra}" com 0 bytes (limitação ao arrastar direto do WinRAR/7-Zip). Extraia o arquivo para uma pasta do computador antes de arrastar ou use "Carregar arquivos".`,
+        });
+      }
+    },
+    [addToast, handleImportExternalFiles, handleImportExternalFolder]
   );
 
   // Open folder or file
@@ -6033,6 +6087,91 @@ export default function App() {
     [batchImageEntries, createTask, handleSaveCompanionFile, updateTask]
   );
 
+  // Fast SHA-256 fingerprint comparison for smart duplicate conflict handling
+  const areFilesContentIdentical = useCallback(
+    async (fileA: File, fileB: File): Promise<boolean> => {
+      if (fileA.size !== fileB.size) return false;
+      if (fileA.size === 0) return true;
+      const hashFile = async (f: File): Promise<string> => {
+        const FULL_CAP = 16 * 1024 * 1024;
+        const SLICE = 64 * 1024;
+        let buf: ArrayBuffer;
+        if (f.size <= FULL_CAP) {
+          buf = await f.arrayBuffer();
+        } else {
+          const head = await f.slice(0, SLICE).arrayBuffer();
+          const midStart = Math.max(0, Math.floor(f.size / 2 - SLICE / 2));
+          const mid = await f.slice(midStart, midStart + SLICE).arrayBuffer();
+          const tail = await f.slice(f.size - SLICE, f.size).arrayBuffer();
+          const merged = new Uint8Array(
+            head.byteLength + mid.byteLength + tail.byteLength
+          );
+          merged.set(new Uint8Array(head), 0);
+          merged.set(new Uint8Array(mid), head.byteLength);
+          merged.set(new Uint8Array(tail), head.byteLength + mid.byteLength);
+          buf = merged.buffer;
+        }
+        const digest = await crypto.subtle.digest('SHA-256', buf);
+        return Array.from(new Uint8Array(digest))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+      };
+      try {
+        const [ha, hb] = await Promise.all([hashFile(fileA), hashFile(fileB)]);
+        return ha === hb;
+      } catch {
+        return false;
+      }
+    },
+    []
+  );
+
+  // Recursively remove empty directories left behind after moving files
+  const pruneEmptyDirectories = useCallback(
+    async (
+      root: ExtendedFileSystemDirectoryHandle,
+      touchedParents: Set<string>,
+      stopAtPath: string
+    ): Promise<number> => {
+      const normStop = stopAtPath.replace(/^\/+|\/+$/g, '');
+      const sorted = Array.from(touchedParents)
+        .map((p) => p.replace(/^\/+|\/+$/g, ''))
+        .filter((p) => p.length > 0 && p !== normStop)
+        .sort((a, b) => b.split('/').length - a.split('/').length);
+
+      let removed = 0;
+      const visited = new Set<string>();
+      for (const startPath of sorted) {
+        let cur = startPath;
+        while (cur && cur !== normStop) {
+          if (visited.has(cur)) break;
+          visited.add(cur);
+          try {
+            const dirHandle = await resolveDirectoryByPath(root, cur);
+            let isEmpty = true;
+            for await (const _entry of dirHandle.values()) {
+              void _entry;
+              isEmpty = false;
+              break;
+            }
+            if (!isEmpty) break;
+            const segs = cur.split('/');
+            const leaf = segs.pop()!;
+            const parentPath = segs.join('/');
+            const parentHandle = await resolveDirectoryByPath(root, parentPath);
+            await parentHandle.removeEntry(leaf);
+            removed += 1;
+            cur = parentPath;
+          } catch {
+            break;
+          }
+        }
+      }
+      return removed;
+    },
+    []
+  );
+
   // Automatic Folder Organizer ("Organizar arquivos")
   const handleOrganizeCurrentFolder = useCallback(
     async (
@@ -6062,20 +6201,27 @@ export default function App() {
 
       let doneCount = 0;
       let skippedCount = 0;
+      let duplicateQuarantinedCount = 0;
+      let emptyFoldersRemoved = 0;
       let processed = 0;
       let firstError: string | null = null;
       const movedRemaps: { oldPath: string; newPath: string; isDir: boolean }[] = [];
       const movedUndoItems: { entry: LocalEntry; originalParentPath: string }[] = [];
+      const historyMoves: OrganizeHistoryMove[] = [];
+      const touchedSourceParents = new Set<string>();
 
       try {
         const baseDirHandle = await resolveDirectoryByPath(rootHandle, currentPath);
         for (const group of groups) {
           if (signal.aborted) break;
-          const segments = group.folderName
-            .split('/')
-            .map((s) => s.trim())
-            .filter(Boolean);
-          if (segments.length === 0) continue;
+          const isFlattenRoot = group.folderName === '.';
+          const segments = isFlattenRoot
+            ? []
+            : group.folderName
+                .split('/')
+                .map((s) => s.trim())
+                .filter(Boolean);
+          if (!isFlattenRoot && segments.length === 0) continue;
 
           let targetDirHandle = baseDirHandle;
           for (const seg of segments) {
@@ -6083,9 +6229,11 @@ export default function App() {
               create: true,
             });
           }
-          const targetDirPath = currentPath
-            ? `${currentPath}/${segments.join('/')}`
-            : segments.join('/');
+          const targetDirPath = isFlattenRoot
+            ? currentPath
+            : currentPath
+              ? `${currentPath}/${segments.join('/')}`
+              : segments.join('/');
 
           for (const fileEntry of group.files) {
             if (signal.aborted) break;
@@ -6105,14 +6253,51 @@ export default function App() {
                 skippedCount += 1;
                 continue;
               }
-              if (options.conflictMode === 'skip') {
-                const exists = await entryExistsInDirectory(
-                  targetDirHandle,
-                  fileEntry.name
-                );
-                if (exists) {
-                  skippedCount += 1;
-                  continue;
+
+              let effectiveTargetDirPath = targetDirPath;
+              const exists = await entryExistsInDirectory(
+                targetDirHandle,
+                fileEntry.name
+              );
+
+              if (exists && options.conflictMode === 'skip') {
+                skippedCount += 1;
+                continue;
+              }
+
+              if (
+                exists &&
+                (options.conflictMode === 'skip-identical' ||
+                  options.conflictMode === 'quarantine-duplicate')
+              ) {
+                try {
+                  const existingHandle = await targetDirHandle.getFileHandle(
+                    fileEntry.name
+                  );
+                  const [srcFile, dstFile] = await Promise.all([
+                    readEntryFile(fileEntry),
+                    existingHandle.getFile(),
+                  ]);
+                  const identical = await areFilesContentIdentical(
+                    srcFile,
+                    dstFile
+                  );
+                  if (identical) {
+                    if (options.conflictMode === 'skip-identical') {
+                      skippedCount += 1;
+                      continue;
+                    }
+                    // Quarantine identical duplicate into _Duplicados
+                    await baseDirHandle.getDirectoryHandle('_Duplicados', {
+                      create: true,
+                    });
+                    effectiveTargetDirPath = currentPath
+                      ? `${currentPath}/_Duplicados`
+                      : '_Duplicados';
+                    duplicateQuarantinedCount += 1;
+                  }
+                } catch {
+                  // Fall through to keep-both if comparison fails
                 }
               }
 
@@ -6122,12 +6307,13 @@ export default function App() {
               const resultEntry = await moveOrCopyEntryToDirectory(
                 rootHandle,
                 fileEntry,
-                targetDirPath,
+                effectiveTargetDirPath,
                 options.operation,
                 { signal, conflictResolution }
               );
               doneCount += 1;
               if (!isCopy && resultEntry.path !== fileEntry.path) {
+                touchedSourceParents.add(fileEntry.parentPath);
                 movedRemaps.push({
                   oldPath: fileEntry.path,
                   newPath: resultEntry.path,
@@ -6136,6 +6322,13 @@ export default function App() {
                 movedUndoItems.push({
                   entry: resultEntry,
                   originalParentPath: fileEntry.parentPath,
+                });
+                historyMoves.push({
+                  fromPath: fileEntry.path,
+                  toPath: resultEntry.path,
+                  fileName: resultEntry.name,
+                  fromParentPath: fileEntry.parentPath,
+                  toParentPath: effectiveTargetDirPath,
                 });
               } else if (isCopy) {
                 recordFileActivity(
@@ -6156,6 +6349,19 @@ export default function App() {
               }
             }
           }
+        }
+
+        if (
+          !signal.aborted &&
+          !isCopy &&
+          options.removeEmptyFolders &&
+          touchedSourceParents.size > 0
+        ) {
+          emptyFoldersRemoved = await pruneEmptyDirectories(
+            rootHandle,
+            touchedSourceParents,
+            currentPath
+          );
         }
       } catch (err) {
         if (!(err instanceof DOMException && err.name === 'AbortError')) {
@@ -6206,6 +6412,21 @@ export default function App() {
         });
       }
 
+      if (workspaceKey && doneCount > 0) {
+        appendOrganizeHistory(workspaceKey, {
+          id: `orghist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          workspaceKey,
+          timestamp: Date.now(),
+          mode: options.mode,
+          operation: options.operation,
+          baseFolderPath: currentPath,
+          movedCount: doneCount,
+          skippedCount,
+          emptyFoldersRemoved,
+          moves: historyMoves,
+        });
+      }
+
       setSelectedPaths(new Set());
       await loadDirectoryContents(currentPath);
       setSplitRefreshSignal((n) => n + 1);
@@ -6229,6 +6450,10 @@ export default function App() {
           doneCount > 0
             ? `${doneCount}/${totalFiles} organizado(s)${
                 skippedCount > 0 ? ` · ${skippedCount} ignorado(s)` : ''
+              }${
+                emptyFoldersRemoved > 0
+                  ? ` · ${emptyFoldersRemoved} pasta(s) vazia(s) removida(s)`
+                  : ''
               }`
             : skippedCount > 0
               ? `${skippedCount} já existente(s) na pasta destino`
@@ -6236,6 +6461,14 @@ export default function App() {
       });
 
       if (doneCount > 0) {
+        const extras: string[] = [];
+        if (skippedCount > 0) extras.push(`${skippedCount} pulados`);
+        if (duplicateQuarantinedCount > 0) {
+          extras.push(`${duplicateQuarantinedCount} em _Duplicados`);
+        }
+        if (emptyFoldersRemoved > 0) {
+          extras.push(`${emptyFoldersRemoved} pasta(s) vazia(s) removida(s)`);
+        }
         addToast({
           type: firstError ? 'warning' : 'success',
           title: isCopy
@@ -6246,14 +6479,14 @@ export default function App() {
             : `${doneCount} ${
                 doneCount === 1 ? 'arquivo organizado' : 'arquivos organizados'
               } em ${groups.length} ${groups.length === 1 ? 'pasta' : 'pastas'}${
-                skippedCount > 0 ? ` (${skippedCount} pulados)` : ''
+                extras.length > 0 ? ` (${extras.join(' · ')})` : ''
               }.`,
         });
       } else if (skippedCount > 0 && !firstError) {
         addToast({
           type: 'info',
           title: 'Nenhum arquivo movido',
-          description: `${skippedCount} arquivo(s) já estavam no destino ou com o mesmo nome.`,
+          description: `${skippedCount} arquivo(s) já estavam no destino ou eram idênticos.`,
         });
       } else if (firstError) {
         addToast({
@@ -6265,10 +6498,12 @@ export default function App() {
     },
     [
       addToast,
+      areFilesContentIdentical,
       createTask,
       currentPath,
       loadDirectoryContents,
       permissionMode,
+      pruneEmptyDirectories,
       pushUndo,
       recordFileActivity,
       refreshRecursiveIndex,
@@ -6276,6 +6511,137 @@ export default function App() {
       rootHandle,
       updateTask,
       updateTaskThrottled,
+      workspaceKey,
+    ]
+  );
+
+  // Revert a previously persisted OrganizeHistoryRecord (works across reloads!)
+  const handleRevertOrganizeHistory = useCallback(
+    async (record: OrganizeHistoryRecord) => {
+      if (
+        !rootHandle ||
+        permissionMode !== 'granted' ||
+        record.moves.length === 0
+      ) {
+        return;
+      }
+      const { taskId, signal } = createTask(
+        `Revertendo organização (${record.moves.length} itens)`,
+        true
+      );
+      let restored = 0;
+      let missing = 0;
+      const touchedTargetParents = new Set<string>();
+      const remaps: { oldPath: string; newPath: string; isDir: boolean }[] = [];
+
+      try {
+        const reversed = [...record.moves].reverse();
+        for (let i = 0; i < reversed.length; i += 1) {
+          if (signal.aborted) break;
+          const m = reversed[i];
+          updateTaskThrottled(
+            taskId,
+            {
+              progress: Math.round(((i + 1) / reversed.length) * 100),
+              completedItems: restored,
+              totalItems: reversed.length,
+              currentItemName: m.fileName,
+            },
+            i === 0 || i === reversed.length - 1
+          );
+          try {
+            // Ensure original parent directory exists
+            const origSegs = m.fromParentPath
+              .replace(/^\/+|\/+$/g, '')
+              .split('/')
+              .filter(Boolean);
+            let dirCursor = rootHandle;
+            for (const seg of origSegs) {
+              dirCursor = await dirCursor.getDirectoryHandle(seg, {
+                create: true,
+              });
+            }
+
+            const entryToRestore = await resolveFileByPath(rootHandle, m.toPath);
+            if (!entryToRestore) {
+              missing += 1;
+              continue;
+            }
+            const movedBack = await moveOrCopyEntryToDirectory(
+              rootHandle,
+              entryToRestore,
+              m.fromParentPath,
+              'move',
+              { signal, conflictResolution: 'keep-both' }
+            );
+            restored += 1;
+            touchedTargetParents.add(m.toParentPath);
+            remaps.push({
+              oldPath: m.toPath,
+              newPath: movedBack.path,
+              isDir: false,
+            });
+          } catch {
+            missing += 1;
+          }
+        }
+
+        if (touchedTargetParents.size > 0) {
+          await pruneEmptyDirectories(
+            rootHandle,
+            touchedTargetParents,
+            record.baseFolderPath
+          );
+        }
+      } finally {
+        if (remaps.length > 0) {
+          remapActivityPaths(remaps);
+        }
+        if (workspaceKey && restored > 0) {
+          markOrganizeHistoryReverted(workspaceKey, record.id);
+        }
+        await loadDirectoryContents(currentPath);
+        setSplitRefreshSignal((n) => n + 1);
+        void refreshRecursiveIndex(rootHandle);
+      }
+
+      updateTask(taskId, {
+        status: restored > 0 ? 'done' : 'error',
+        progress: 100,
+        completedItems: restored,
+        totalItems: record.moves.length,
+        detail: `${restored} arquivo(s) restaurado(s)${
+          missing > 0 ? ` · ${missing} não encontrado(s)` : ''
+        }`,
+      });
+
+      addToast({
+        type: restored > 0 ? 'success' : 'warning',
+        title:
+          restored > 0
+            ? 'Organização revertida'
+            : 'Nenhum arquivo encontrado para reverter',
+        description:
+          restored > 0
+            ? `${restored} arquivo(s) voltaram para suas pastas originais${
+                missing > 0 ? ` (${missing} não encontrados)` : ''
+              }.`
+            : 'Os arquivos já podem ter sido movidos ou removidos manualmente.',
+      });
+    },
+    [
+      addToast,
+      createTask,
+      currentPath,
+      loadDirectoryContents,
+      permissionMode,
+      pruneEmptyDirectories,
+      refreshRecursiveIndex,
+      remapActivityPaths,
+      rootHandle,
+      updateTask,
+      updateTaskThrottled,
+      workspaceKey,
     ]
   );
 
@@ -11214,6 +11580,27 @@ export default function App() {
       );
   }, [currentEntries, indexedEntries]);
 
+  // Open isolated sidebar streaming apps without conflicting with the explorer's players
+  const openMusicLibraryExclusive = useCallback(() => {
+    if (musicState.isPlaying) {
+      musicControls.togglePlay();
+    }
+    setVideoPip(null);
+    setNowPlayingOpen(false);
+    setVideoLibraryOpen(false);
+    setMusicLibraryOpen(true);
+  }, [musicControls, musicState.isPlaying]);
+
+  const openVideoLibraryExclusive = useCallback(() => {
+    if (musicState.isPlaying) {
+      musicControls.togglePlay();
+    }
+    setVideoPip(null);
+    setNowPlayingOpen(false);
+    setMusicLibraryOpen(false);
+    setVideoLibraryOpen(true);
+  }, [musicControls, musicState.isPlaying]);
+
   const handleBrowseAudioDirectory = useCallback(
     async (dirPath: string): Promise<LocalEntry[]> => {
       const cleaned = dirPath
@@ -11396,8 +11783,8 @@ export default function App() {
         onOpenPrivacySanitizer={() => handleLaunchPrivacySanitizer()}
         onOpenShortcutsModal={() => setShortcutsModalOpen(true)}
         onOpenToolsHub={() => setToolsHubOpen(true)}
-        onOpenMusicLibrary={() => setMusicLibraryOpen(true)}
-        onOpenVideoLibrary={() => setVideoLibraryOpen(true)}
+        onOpenMusicLibrary={openMusicLibraryExclusive}
+        onOpenVideoLibrary={openVideoLibraryExclusive}
       />
 
       {/* Main Column */}
@@ -11721,6 +12108,7 @@ export default function App() {
                 onEncryptOrDecryptEntry={handleEncryptOrDecryptStable}
                 onMoveOrCopyEntries={handleMoveOrCopyEntries}
                 onImportExternalFiles={handleImportExternalFiles}
+                onImportExternalDrop={handleImportExternalDrop}
                 transferringPath={transferringPath}
                 onChangeViewMode={handleChangeViewModeStable}
                 onChangeDensity={handleChangeDensityStable}
@@ -11996,12 +12384,12 @@ export default function App() {
       </div>
       </div>
 
-      {/* Persistent Cross-Tab Bottom Music Dock */}
-      {!isEditorOpenOnAudio && (
+      {/* Persistent Cross-Tab Bottom Music Dock (only for explorer playback; hidden inside sidebar Music/Video modes) */}
+      {!isEditorOpenOnAudio && !musicLibraryOpen && !videoLibraryOpen && (
         <MusicDock
           musicState={musicState}
           musicControls={musicControls}
-          onOpenLibrary={() => setMusicLibraryOpen(true)}
+          onOpenLibrary={openMusicLibraryExclusive}
           onOpenNowPlaying={() => setNowPlayingOpen(true)}
           canMutate={permissionMode === 'granted'}
           onMoveTrack={(entry) => setSingleMoveEntry(entry)}
@@ -12162,7 +12550,7 @@ export default function App() {
           allAudioEntries={allWorkspaceAudioEntries}
           allVideoEntries={allWorkspaceVideoEntries}
           onBrowseAudioDirectory={handleBrowseAudioDirectory}
-          onOpenMusicLibrary={() => setMusicLibraryOpen(true)}
+          onOpenMusicLibrary={openMusicLibraryExclusive}
           onOpenNowPlaying={() => setNowPlayingOpen(true)}
           onMinimizeToExplorer={() => {
             setOpenHistoryOnMount(false);
@@ -12222,7 +12610,7 @@ export default function App() {
         />
       )}
 
-      {/* Tools hub: every tool, grouped by what it helps you do */}
+      {/* Isolated Spotify-style Music Library (own audio engine & full-screen Now Playing) */}
       {musicLibraryOpen && (
         <MusicLibrary
           open
@@ -12233,22 +12621,22 @@ export default function App() {
           musicState={musicState}
           musicControls={musicControls}
           onNotify={addToast}
-          onOpenNowPlaying={() => setNowPlayingOpen(true)}
         />
       )}
 
+      {/* Isolated Netflix-style Video Library (own dedicated StreamingVideoPlayer) */}
       {videoLibraryOpen && (
         <VideoLibrary
           open
           onClose={() => setVideoLibraryOpen(false)}
           workspaceKey={workspaceKey}
           entries={allWorkspaceVideoEntries}
+          allWorkspaceFiles={
+            indexedEntries.length > 0 ? indexedEntries : currentEntries
+          }
           resumeMap={mediaResumeMap ?? {}}
           watched={watchedVideos}
-          onPlay={(entry) => {
-            setVideoLibraryOpen(false);
-            void handleOpenEntryRef.current?.(entry);
-          }}
+          onSaveMediaResume={handleSaveMediaResume}
           onSetWatched={(path, value) => {
             setVideoWatched(workspaceKey, path, value);
             if (!value) handleSaveMediaResume({ path, remove: true });
@@ -12294,8 +12682,8 @@ export default function App() {
               { id: 'audio-tags', category: 'Converter e editar', label: 'Editar tags de músicas', desc: 'Artista, álbum, ano e capa em vários MP3 de uma vez.', keywords: 'id3 mp3 tags', icon: <Music2 className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchBatchAudioTags() },
               { id: 'privacy', category: 'Privacidade e segurança', label: 'Remover metadados e localização', desc: 'Limpa dados de câmera, GPS e autor de fotos, PDFs e DOCX.', keywords: 'exif gps sanitizar privacidade', icon: <ShieldOff className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchPrivacySanitizer() },
               { id: 'integrity', category: 'Privacidade e segurança', label: 'Verificar integridade dos arquivos', desc: 'Gera ou confere códigos SHA-256 para detectar alterações.', keywords: 'sha-256 hash checksum', icon: <ShieldCheck className={ic} />, unavailableReason: needFolder, onRun: () => setIntegrityModalEntries(displayedEntries.filter((e) => e.kind === 'file')) },
-              { id: 'video-library', category: 'Estudar e criar', label: 'Biblioteca de vídeos', desc: 'Continuar assistindo, séries por temporada e filmes.', keywords: 'vídeo filme série episódio temporada assistir', icon: <Clapperboard className={ic} />, unavailableReason: needFolder, onRun: () => setVideoLibraryOpen(true) },
-              { id: 'music-library', category: 'Estudar e criar', label: 'Biblioteca de músicas', desc: 'Artistas, álbuns, gêneros, busca e playlists automáticas.', keywords: 'música player artista álbum playlist m3u', icon: <Music2 className={ic} />, unavailableReason: needFolder, onRun: () => setMusicLibraryOpen(true) },
+              { id: 'video-library', category: 'Estudar e criar', label: 'Biblioteca de vídeos (Streaming)', desc: 'Séries, animes por temporada, filmes e continuar assistindo.', keywords: 'vídeo filme série anime episódio temporada assistir streaming netflix', icon: <Clapperboard className={ic} />, unavailableReason: needFolder, onRun: openVideoLibraryExclusive },
+              { id: 'music-library', category: 'Estudar e criar', label: 'Biblioteca de músicas (Spotify)', desc: 'Artistas, discografia, álbuns, gêneros, Daily Mixes e playlists.', keywords: 'música player artista álbum playlist m3u spotify streaming', icon: <Music2 className={ic} />, unavailableReason: needFolder, onRun: openMusicLibraryExclusive },
               { id: 'notes', category: 'Estudar e criar', label: 'Notas de estudo', desc: 'Notas em Markdown salvas numa pasta do seu disco.', keywords: 'keep notas', icon: <StickyNote className={ic} />, onRun: () => setActiveSection('notes') },
               { id: 'gallery', category: 'Estudar e criar', label: 'Ver fotos em galeria', desc: 'Tela cheia, dados EXIF e comparação antes/depois.', keywords: 'lightbox fotos', icon: <Images className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchPhotoGallery() },
               { id: 'whiteboard', category: 'Estudar e criar', label: 'Quadro branco', desc: 'Desenhe e salve como SVG.', keywords: 'whiteboard svg desenho', icon: <PenTool className={ic} />, onRun: () => setWhiteboardOpen(true) },
@@ -12490,6 +12878,7 @@ export default function App() {
             selectedEntries={selectedEntries}
             onClose={() => setFolderOrganizerOpen(false)}
             onOrganize={handleOrganizeCurrentFolder}
+            onRevertHistoryRecord={handleRevertOrganizeHistory}
             onWatchedRulesChanged={setWatchedRules}
           />
         </Suspense>

@@ -445,19 +445,52 @@ export type OrganizeRuleMode =
   | 'extension'
   | 'date'
   | 'size'
+  | 'media-video'
+  | 'media-music'
+  | 'photo-exif'
+  | 'flatten'
   | 'custom';
 
 export type OrganizeScope = 'current' | 'selected' | 'recursive';
 
-export type OrganizeConflictMode = 'keep-both' | 'skip' | 'replace';
+export type OrganizeConflictMode =
+  | 'keep-both'
+  | 'skip'
+  | 'replace'
+  | 'skip-identical'
+  | 'quarantine-duplicate';
 
 export type OrganizeOperationMode = 'move' | 'copy';
 
 export type ExtensionFolderFormat = 'upper' | 'dot' | 'descriptive';
 
+export type DateFolderTemplate =
+  | 'year-month'
+  | 'year'
+  | 'year-month-name'
+  | 'year-month-day';
+
+export type GroupByMode =
+  | 'none'
+  | 'type'
+  | 'date'
+  | 'size'
+  | 'extension'
+  | 'tag';
+
 export interface CustomOrganizeRule {
   id: string;
+  name?: string;
   extensions: string[];
+  /** Optional keyword list (separated by | or ,) or regex pattern matched against file name */
+  namePattern?: string;
+  /** When true, namePattern is evaluated as a case-insensitive RegExp */
+  isRegex?: boolean;
+  /** Optional minimum size filter in MB */
+  minSizeMb?: number;
+  /** Optional maximum size filter in MB */
+  maxSizeMb?: number;
+  /** Target subfolder; supports dynamic tokens ({ano}, {mes}, {mes_nome}, {tipo}, {ext}, {primeira_letra}, {origem}) */
   targetFolder: string;
 }
 
@@ -469,8 +502,33 @@ export interface FolderOrganizeRoutine {
   customRules?: CustomOrganizeRule[];
   baseSubfolder?: string;
   extensionFormat?: ExtensionFolderFormat;
+  dateTemplate?: DateFolderTemplate;
+  keepCompanionsTogether?: boolean;
+  removeEmptyFolders?: boolean;
   createdAt: number;
   lastRunAt?: number;
+}
+
+export interface OrganizeHistoryMove {
+  fromPath: string;
+  toPath: string;
+  fileName: string;
+  fromParentPath: string;
+  toParentPath: string;
+}
+
+export interface OrganizeHistoryRecord {
+  id: string;
+  workspaceKey: string;
+  timestamp: number;
+  mode: OrganizeRuleMode;
+  operation: OrganizeOperationMode;
+  baseFolderPath: string;
+  movedCount: number;
+  skippedCount: number;
+  emptyFoldersRemoved?: number;
+  revertedAt?: number;
+  moves: OrganizeHistoryMove[];
 }
 
 export interface CachedWorkspaceEntryMeta {

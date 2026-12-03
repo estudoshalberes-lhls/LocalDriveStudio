@@ -10,8 +10,12 @@ import {
   resolvePlaylistLocations,
 } from '../src/utils/playlistFormats';
 import {
+  buildDailyMixes,
   buildLibraryTrack,
   buildSmartPlaylists,
+  getArtistAlbums,
+  getAudioFormatBadge,
+  getSpotifyGreeting,
   groupByAlbum,
   groupByArtist,
   groupByGenre,
@@ -164,6 +168,24 @@ describe('Music library', () => {
     assert.deepEqual(lists.liked, ['B/Solto.mp3']);
     assert.deepEqual(lists.never.sort(), ['B/Solto.mp3', 'C/Coisa/Ação.mp3']);
     assert.equal(lists.new[0], 'C/Coisa/Ação.mp3');
+  });
+
+  it('builds Spotify-style Daily Mixes, artist discography, format badges and greetings', () => {
+    const mixes = buildDailyMixes(tracks, { 'A/Disco1/01 - Um.mp3': { count: 4, lastPlayedAt: 10 } });
+    assert.ok(mixes.length >= 1);
+    assert.equal(mixes[0].title, 'Mix de MPB');
+    assert.equal(mixes[0].tracks[0].title, 'Um');
+
+    const albums = groupByAlbum(tracks);
+    const anaAlbums = getArtistAlbums('Ana', albums);
+    assert.deepEqual(anaAlbums.map((a) => a.name), ['Disco 1']);
+
+    assert.deepEqual(getAudioFormatBadge('Faixa.flac'), { label: 'FLAC', lossless: true });
+    assert.deepEqual(getAudioFormatBadge('Faixa.mp3'), { label: 'MP3', lossless: false });
+
+    assert.equal(getSpotifyGreeting(9), 'Bom dia');
+    assert.equal(getSpotifyGreeting(15), 'Boa tarde');
+    assert.equal(getSpotifyGreeting(22), 'Boa noite');
   });
 });
 
