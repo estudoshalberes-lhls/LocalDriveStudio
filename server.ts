@@ -1245,6 +1245,7 @@ async function createApp() {
     compression({
       filter: (req, res) => {
         if (req.path.endsWith('/events')) return false;
+        if (req.path === '/api/local/recover-temp-drop') return false;
         const ct = String(res.getHeader('Content-Type') || '');
         if (ct.includes('text/event-stream')) return false;
         return compression.filter(req, res);
@@ -2198,6 +2199,204 @@ async function createApp() {
     }
   );
 
+
+  // Local-only recovery for WinRAR / 7-Zip / Windows ZIP drag-and-drop temp files
+  // when Chromium receives a 0-byte shell stub before/instead of hydrating the extracted file.
+  const ARCHIVE_TEMP_DIR_PATTERNS = [
+    /^Rar\$D[RI]/i,
+    /^7z[EO]/i,
+    /^Temp\d+_/i,
+    /^wz[0-9a-f]{4}/i,
+  ];
+  const TEMP_DROP_MAX_AGE_MS = 180_000;
+  const TEMP_DROP_MAX_BYTES = 1024 * 1024 * 1024; // 1 GB streamed
+
+  const isLoopbackAddress = (addr: string | undefined): boolean => {
+    if (!addr) return false;
+    return (
+      addr === '127.0.0.1' ||
+      addr === '::1' ||
+      addr === '::ffff:127.0.0.1' ||
+      addr === 'localhost'
+    );
+  };
+
+  const findRecentArchiveTempFile = async (
+    targetBaseName: string
+  ): Promise<{ fullPath: string; size: number; freshMs: number; originalMtimeMs: number } | null> => {
+    const tmpRoot = os.tmpdir();
+    const targetLower = targetBaseName.toLowerCase();
+    const now = Date.now();
+    let best: {
+      fullPath: string;
+      size: number;
+      freshMs: number;
+      originalMtimeMs: number;
+    } | null = null;
+
+    let topEntries;
+    try {
+      topEntries = await fs.readdir(tmpRoot, { withFileTypes: true });
+    } catch {
+      return null;
+    }
+
+    const candidateDirs: { dirPath: string; freshMs: number }[] = [];
+    for (const entry of topEntries) {
+      if (!entry.isDirectory()) continue;
+      if (!ARCHIVE_TEMP_DIR_PATTERNS.some((re) => re.test(entry.name))) continue;
+      const dirPath = path.join(tmpRoot, entry.name);
+      try {
+        const st = await fs.stat(dirPath);
+        const dirFreshMs = Math.max(
+          st.birthtimeMs || 0,
+          st.ctimeMs || 0,
+          st.mtimeMs || 0
+        );
+        if (now - dirFreshMs <= TEMP_DROP_MAX_AGE_MS) {
+          candidateDirs.push({ dirPath, freshMs: dirFreshMs });
+        }
+      } catch {
+        // ignore vanished temp dir
+      }
+    }
+
+    candidateDirs.sort((a, b) => b.freshMs - a.freshMs);
+
+    const scanDir = async (
+      dirPath: string,
+      dirFreshMs: number,
+      depth: number
+    ): Promise<void> => {
+      if (depth > 2) return;
+      let children;
+      try {
+        children = await fs.readdir(dirPath, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const child of children) {
+        const childPath = path.join(dirPath, child.name);
+        if (child.isFile() && child.name.toLowerCase() === targetLower) {
+          try {
+            const st = await fs.stat(childPath);
+            // NOTE: WinRAR / 7-Zip restore the archive's original historical mtime on extracted files,
+            // so we MUST judge recency by birthtimeMs / ctimeMs / parent temp folder age, NOT st.mtimeMs.
+            const fileFreshMs = Math.max(
+              st.birthtimeMs || 0,
+              st.ctimeMs || 0,
+              dirFreshMs
+            );
+            if (
+              st.size > 0 &&
+              st.size <= TEMP_DROP_MAX_BYTES &&
+              now - fileFreshMs <= TEMP_DROP_MAX_AGE_MS &&
+              (!best || fileFreshMs > best.freshMs)
+            ) {
+              best = {
+                fullPath: childPath,
+                size: st.size,
+                freshMs: fileFreshMs,
+                originalMtimeMs: st.mtimeMs || Date.now(),
+              };
+            }
+          } catch {
+            // ignore vanished file
+          }
+        } else if (child.isDirectory() && depth < 2) {
+          await scanDir(childPath, dirFreshMs, depth + 1);
+        }
+      }
+    };
+
+    for (const cand of candidateDirs.slice(0, 16)) {
+      await scanDir(cand.dirPath, cand.freshMs, 0);
+      if (best) break;
+    }
+
+    return best;
+  };
+
+  app.post('/api/local/recover-temp-drop', lightApiLimiter, async (req, res) => {
+    const remoteIp = req.ip || req.socket.remoteAddress;
+    if (!isLoopbackAddress(remoteIp)) {
+      res.status(403).json({ error: 'Recurso disponível apenas em localhost.' });
+      return;
+    }
+
+    const rawName =
+      typeof req.body?.fileName === 'string' ? req.body.fileName.trim() : '';
+    if (
+      !rawName ||
+      rawName.length > 260 ||
+      rawName === '.' ||
+      rawName === '..' ||
+      /[\\/\0]/.test(rawName) ||
+      path.basename(rawName) !== rawName
+    ) {
+      res.status(400).json({ error: 'Nome de arquivo inválido.' });
+      return;
+    }
+
+    const pollDelays = [0, 120, 200, 300, 450, 600, 800];
+    let match: {
+      fullPath: string;
+      size: number;
+      freshMs: number;
+      originalMtimeMs: number;
+    } | null = null;
+    for (const delay of pollDelays) {
+      if (delay > 0) {
+        await new Promise((r) => setTimeout(r, delay));
+      }
+      match = await findRecentArchiveTempFile(rawName);
+      if (match) break;
+    }
+
+    if (!match) {
+      res.status(404).json({ error: 'Arquivo temporário não encontrado.' });
+      return;
+    }
+
+    // Wait until file size stops growing so we don't stream a half-extracted large file (e.g. .mov/.mp4)
+    try {
+      let prevSize = match.size;
+      let latestStat = await fs.stat(match.fullPath);
+      for (let attempt = 0; attempt < 10; attempt++) {
+        await new Promise((r) => setTimeout(r, 150));
+        latestStat = await fs.stat(match.fullPath);
+        if (latestStat.size > 0 && latestStat.size === prevSize) {
+          break;
+        }
+        prevSize = latestStat.size;
+      }
+
+      if (latestStat.size <= 0 || latestStat.size > TEMP_DROP_MAX_BYTES) {
+        res.status(404).json({ error: 'Arquivo temporário indisponível.' });
+        return;
+      }
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Length', String(latestStat.size));
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Recovered-Size', String(latestStat.size));
+      res.setHeader(
+        'X-Recovered-Mtime',
+        String(Math.round(latestStat.mtimeMs || match.originalMtimeMs))
+      );
+
+      const stream = fsSync.createReadStream(match.fullPath);
+      stream.on('error', () => {
+        if (!res.headersSent) {
+          res.status(404).json({ error: 'Falha ao ler arquivo temporário.' });
+        } else {
+          res.destroy();
+        }
+      });
+      stream.pipe(res);
+    } catch {
+      res.status(404).json({ error: 'Arquivo temporário não está mais disponível.' });
+    }
+  });
 
   // Explicit JSON 404 handler for any unmatched /api/* route so it never falls through to HTML SPA
   // Send/receive files with a phone on the same Wi-Fi (QR code, no cloud)

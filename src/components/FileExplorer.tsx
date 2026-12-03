@@ -104,6 +104,7 @@ import type {
   FileAnnotationMeta,
   FileTag,
   FilterCategory,
+  GroupByMode,
   TagMatchMode,
   ListDensity,
   LocalEntry,
@@ -132,6 +133,10 @@ import {
   isOptimizableExtension,
 } from '../services/serverApi';
 import {
+  captureExternalDropPayload,
+  type CapturedExternalDrop,
+} from '../utils/externalDrop';
+import {
   classifyFile,
   formatBytes,
   formatDate,
@@ -144,6 +149,10 @@ import { FileTypeIcon } from './FileTypeIcon';
 import { ViewOptionsMenu } from './ViewOptionsMenu';
 import { CopyModeBadge } from './CopyModeBadge';
 import { isDossierCompatibleEntry } from '../utils/dossier';
+import {
+  analyzeFolderClutter,
+  groupEntriesVisually,
+} from '../services/folderOrganizer';
 
 export interface FileExplorerProps {
   rootName: string | null;
@@ -206,7 +215,14 @@ export interface FileExplorerProps {
     targetDirPath: string,
     operation: 'move' | 'copy'
   ) => Promise<void>;
-  onImportExternalFiles: (files: File[]) => Promise<void>;
+  onImportExternalFiles: (
+    files: File[],
+    targetDirPath?: string
+  ) => Promise<void>;
+  onImportExternalDrop?: (
+    payload: CapturedExternalDrop,
+    targetDirPath?: string
+  ) => Promise<void>;
   transferringPath: string | null;
   onChangeViewMode: (mode: ViewMode) => void;
   onChangeDensity: (density: ListDensity) => void;
@@ -832,6 +848,7 @@ export const FileExplorer = memo(function FileExplorer({
   onEncryptOrDecryptEntry,
   onMoveOrCopyEntries,
   onImportExternalFiles,
+  onImportExternalDrop,
   transferringPath,
   onChangeViewMode,
   onChangeDensity,
@@ -1016,6 +1033,60 @@ export const FileExplorer = memo(function FileExplorer({
   const [tagFilterQuery, setTagFilterQuery] = useState('');
   const [savingSmartFolder, setSavingSmartFolder] = useState(false);
   const [smartFolderName, setSmartFolderName] = useState('');
+
+  // Visual Group By & Clutter Suggestion state
+  const [groupBy, setGroupBy] = useState<GroupByMode>(() => {
+    try {
+      const saved = localStorage.getItem('localdrive_explorer_group_by_v1');
+      if (
+        saved === 'type' ||
+        saved === 'date' ||
+        saved === 'size' ||
+        saved === 'extension' ||
+        saved === 'tag'
+      ) {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return 'none';
+  });
+  const [collapsedVisualGroups, setCollapsedVisualGroups] = useState<
+    Set<string>
+  >(() => new Set());
+  const [dismissedClutterPaths, setDismissedClutterPaths] = useState<
+    Set<string>
+  >(() => new Set());
+
+  const handleChangeGroupBy = useCallback((next: GroupByMode) => {
+    setGroupBy(next);
+    setCollapsedVisualGroups(new Set());
+    try {
+      localStorage.setItem('localdrive_explorer_group_by_v1', next);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const toggleVisualGroupCollapsed = useCallback((key: string) => {
+    setCollapsedVisualGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const visualGroups = useMemo(
+    () =>
+      groupBy === 'none'
+        ? []
+        : groupEntriesVisually(entries, groupBy, tags, annotationsMap),
+    [annotationsMap, entries, groupBy, tags]
+  );
+
+  const folderClutter = useMemo(() => analyzeFolderClutter(entries), [entries]);
 
   const [draggedEntries, setDraggedEntries] = useState<LocalEntry[]>([]);
   const [dropTarget, setDropTarget] = useState<{
@@ -1612,6 +1683,18 @@ export const FileExplorer = memo(function FileExplorer({
     setIsCopyDrag(false);
   }, []);
 
+  // External OS file drag-and-drop check (used by both container and folder drop targets)
+  const isExternalFileDrag = useCallback(
+    (e: React.DragEvent) =>
+      draggedEntriesRef.current.length === 0 &&
+      !draggingTabIdRef.current &&
+      !e.dataTransfer.types.includes('application/x-localdrive-tab-id') &&
+      !e.dataTransfer.types.includes('application/x-localdrive-paths') &&
+      canImportDrop &&
+      Array.from(e.dataTransfer.types).includes('Files'),
+    [canImportDrop]
+  );
+
   const handleTargetDragOver = useCallback(
     (
       e: React.DragEvent<HTMLElement>,
@@ -1619,7 +1702,19 @@ export const FileExplorer = memo(function FileExplorer({
       targetLabel: string
     ) => {
       const dragged = draggedEntriesRef.current;
-      if (dragged.length === 0) return;
+      if (dragged.length === 0) {
+        if (!isExternalFileDrag(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = 'copy';
+        setIsCopyDrag(true);
+        setDropTarget((prev) =>
+          prev?.path === targetDirPath
+            ? prev
+            : { path: targetDirPath, label: targetLabel }
+        );
+        return;
+      }
       const copyMode = e.altKey || e.ctrlKey;
       if (!canDropEntriesOnTarget(dragged, targetDirPath, copyMode)) {
         return;
@@ -1634,7 +1729,7 @@ export const FileExplorer = memo(function FileExplorer({
           : { path: targetDirPath, label: targetLabel }
       );
     },
-    [canDropEntriesOnTarget]
+    [canDropEntriesOnTarget, isExternalFileDrag]
   );
 
   const handleTargetDragLeave = useCallback(
@@ -1649,7 +1744,27 @@ export const FileExplorer = memo(function FileExplorer({
   const handleTargetDrop = useCallback(
     (e: React.DragEvent<HTMLElement>, targetDirPath: string) => {
       const dragged = draggedEntriesRef.current;
-      if (dragged.length === 0) return;
+      if (dragged.length === 0) {
+        if (!isExternalFileDrag(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        externalDragDepthRef.current = 0;
+        setExternalDragOver(false);
+        setDropTarget(null);
+        setIsCopyDrag(false);
+        const payload = captureExternalDropPayload(e.dataTransfer);
+        if (payload.items.length > 0) {
+          if (onImportExternalDrop) {
+            void onImportExternalDrop(payload, targetDirPath);
+          } else {
+            const droppedFiles = Array.from(e.dataTransfer.files);
+            if (droppedFiles.length > 0) {
+              void onImportExternalFiles(droppedFiles, targetDirPath);
+            }
+          }
+        }
+        return;
+      }
       const copyMode = e.altKey || e.ctrlKey;
       if (!canDropEntriesOnTarget(dragged, targetDirPath, copyMode)) {
         handleDragEnd();
@@ -1662,7 +1777,14 @@ export const FileExplorer = memo(function FileExplorer({
       handleDragEnd();
       void onMoveOrCopyEntries(sources, targetDirPath, operation);
     },
-    [canDropEntriesOnTarget, handleDragEnd, onMoveOrCopyEntries]
+    [
+      canDropEntriesOnTarget,
+      handleDragEnd,
+      isExternalFileDrag,
+      onImportExternalDrop,
+      onImportExternalFiles,
+      onMoveOrCopyEntries,
+    ]
   );
 
   const handleItemClick = useCallback(
@@ -1777,17 +1899,7 @@ export const FileExplorer = memo(function FileExplorer({
     [activeSection, permissionMode]
   );
 
-  // External OS file drag-and-drop handlers
-  const isExternalFileDrag = useCallback(
-    (e: React.DragEvent) =>
-      draggedEntriesRef.current.length === 0 &&
-      !draggingTabIdRef.current &&
-      !e.dataTransfer.types.includes('application/x-localdrive-tab-id') &&
-      canImportDrop &&
-      Array.from(e.dataTransfer.types).includes('Files'),
-    [canImportDrop]
-  );
-
+  // External OS file drag-and-drop container handlers
   const handleContainerDragEnter = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
       if (!isExternalFileDrag(e)) return;
@@ -1828,12 +1940,26 @@ export const FileExplorer = memo(function FileExplorer({
       e.preventDefault();
       externalDragDepthRef.current = 0;
       setExternalDragOver(false);
-      const droppedFiles = Array.from(e.dataTransfer.files);
-      if (droppedFiles.length > 0) {
-        void onImportExternalFiles(droppedFiles);
+      setDropTarget(null);
+      setIsCopyDrag(false);
+      const payload = captureExternalDropPayload(e.dataTransfer);
+      if (payload.items.length > 0) {
+        if (onImportExternalDrop) {
+          void onImportExternalDrop(payload, currentPath);
+        } else {
+          const droppedFiles = Array.from(e.dataTransfer.files);
+          if (droppedFiles.length > 0) {
+            void onImportExternalFiles(droppedFiles, currentPath);
+          }
+        }
       }
     },
-    [isExternalFileDrag, onImportExternalFiles]
+    [
+      currentPath,
+      isExternalFileDrag,
+      onImportExternalDrop,
+      onImportExternalFiles,
+    ]
   );
 
   // Memoized react-window rowProps & sizing helpers
@@ -3659,8 +3785,10 @@ export const FileExplorer = memo(function FileExplorer({
             viewMode={viewMode}
             density={density}
             detailsOpen={detailsOpen}
+            groupBy={groupBy}
             onChangeViewMode={onChangeViewMode}
             onChangeDensity={onChangeDensity}
+            onChangeGroupBy={handleChangeGroupBy}
             onToggleDetails={onToggleDetails}
           />
 
@@ -3679,6 +3807,83 @@ export const FileExplorer = memo(function FileExplorer({
           )}
         </div>
       </div>
+
+      {/* Discreet 1-click Organize Suggestion or Active Visual Grouping Strip */}
+      {activeSection !== 'trash' &&
+        (groupBy !== 'none' ||
+          (canMutate &&
+            activeSection === 'drive' &&
+            Boolean(onOpenFolderOrganizer) &&
+            folderClutter.isCluttered &&
+            !dismissedClutterPaths.has(currentPath) &&
+            !searchQuery.trim())) && (
+          <div className="px-4 sm:px-6 py-1.5 bg-blue-50/50 dark:bg-blue-950/25 border-b border-blue-200/60 dark:border-blue-900/40 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              {canMutate &&
+                activeSection === 'drive' &&
+                onOpenFolderOrganizer &&
+                folderClutter.isCluttered &&
+                !dismissedClutterPaths.has(currentPath) &&
+                !searchQuery.trim() && (
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Sparkles className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span className="text-slate-700 dark:text-slate-200 truncate">
+                      <strong>{folderClutter.looseFileCount} arquivos soltos</strong>{' '}
+                      de {folderClutter.distinctTypeCount} tipos (
+                      {folderClutter.topTypes.join(', ')}) nesta pasta.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenFolderOrganizer}
+                      className="px-2.5 py-0.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium text-[11px] shrink-0 transition-colors"
+                    >
+                      Organizar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDismissedClutterPaths((prev) => {
+                          const next = new Set(prev);
+                          next.add(currentPath);
+                          return next;
+                        })
+                      }
+                      className="p-0.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                      title="Ocultar sugestão nesta pasta"
+                      aria-label="Ocultar sugestão"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+            </div>
+
+            {groupBy !== 'none' && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[11px] text-blue-700 dark:text-blue-300 font-medium">
+                  Agrupado por:{' '}
+                  {groupBy === 'type'
+                    ? 'Tipo'
+                    : groupBy === 'date'
+                      ? 'Data'
+                      : groupBy === 'size'
+                        ? 'Tamanho'
+                        : groupBy === 'extension'
+                          ? 'Extensão'
+                          : 'Etiqueta'}{' '}
+                  ({visualGroups.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleChangeGroupBy('none')}
+                  className="px-2 py-0.5 rounded-md border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60"
+                >
+                  Desagrupar
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
       {/* Collapsible Combinable Advanced Filters Bar */}
       {(filtersOpen || hasAdvancedFilters) &&
@@ -4673,7 +4878,121 @@ export const FileExplorer = memo(function FileExplorer({
             </div>
 
             <MotionConfig reducedMotion="user">
-              {useAnimatedDirectList ? (
+              {groupBy !== 'none' ? (
+                <div
+                  ref={animatedScrollRef}
+                  className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden"
+                  onScroll={() => {
+                    if (floatingMenu) setFloatingMenu(null);
+                  }}
+                >
+                  <div className="w-full pb-24">
+                    {visualGroups.map((group) => {
+                      const collapsed = collapsedVisualGroups.has(group.key);
+                      return (
+                        <div key={group.key} className="mb-1">
+                          <button
+                            type="button"
+                            onClick={() => toggleVisualGroupCollapsed(group.key)}
+                            className="w-full sticky top-0 z-10 flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-100/95 dark:bg-slate-900/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800/80 transition-colors"
+                          >
+                            <span className="inline-flex items-center gap-1.5 truncate">
+                              {collapsed ? (
+                                <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                              )}
+                              <span className="truncate">{group.label}</span>
+                            </span>
+                            <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                              {group.entries.length}{' '}
+                              {group.entries.length === 1 ? 'item' : 'itens'}
+                              {group.totalBytes > 0
+                                ? ` · ${formatBytes(group.totalBytes)}`
+                                : ''}
+                            </span>
+                          </button>
+                          {!collapsed && (
+                            <div>
+                              {group.entries.map((entry) => {
+                                const isDropTarget =
+                                  entry.kind === 'directory' &&
+                                  dropTarget?.path === entry.path;
+                                const contentHit =
+                                  searchMode === 'content'
+                                    ? contentHitMap.get(entry.path)
+                                    : undefined;
+                                const rowHeightClass = contentHit
+                                  ? density === 'compact'
+                                    ? 'h-[60px]'
+                                    : 'h-[68px]'
+                                  : isGlobalQuery && entry.parentPath
+                                    ? density === 'compact'
+                                      ? 'h-[48px]'
+                                      : 'h-[58px]'
+                                    : density === 'compact'
+                                      ? 'h-[40px]'
+                                      : 'h-[50px]';
+                                return (
+                                  <div
+                                    key={entry.path}
+                                    className={`w-full ${rowHeightClass}`}
+                                  >
+                                    <FileExplorerItem
+                                      videoProgress={videoProgressByPath?.get(entry.path)}
+                                      entry={entry}
+                                      workspaceKey={workspaceKey}
+                                      variant="list"
+                                      density={density}
+                                      isFavorite={favorites.has(entry.path)}
+                                      isSelected={selectedPaths.has(entry.path)}
+                                      isFocused={focusedEntryPath === entry.path}
+                                      isDragging={draggedPathSet.has(entry.path)}
+                                      isTransferring={transferringPath === entry.path}
+                                      isDropTarget={isDropTarget}
+                                      isCopyDrag={isCopyDrag}
+                                      canMutate={canMutate}
+                                      isGlobalQuery={isGlobalQuery}
+                                      isMenuOpen={
+                                        floatingMenu?.kind === 'item' &&
+                                        floatingMenu.entry.path === entry.path
+                                      }
+                                      folderLockState={
+                                        entry.kind === 'directory' &&
+                                        lockedFolderPaths?.has(entry.path)
+                                          ? unlockedFolderPaths?.has(entry.path)
+                                            ? 'unlocked'
+                                            : 'locked'
+                                          : null
+                                      }
+                                      entryMeta={annotationsMap[entry.path]}
+                                      tagById={tagById}
+                                      contentHit={contentHit}
+                                      searchQuery={searchQuery}
+                                      onItemClick={handleItemClick}
+                                      onContextMenu={handleItemContextMenu}
+                                      onOpenEntry={onOpenEntry}
+                                      onToggleSelect={onToggleSelectEntry}
+                                      onFocusEntry={onFocusEntry}
+                                      onToggleFavorite={onToggleFavorite}
+                                      onOpenMenu={handleOpenMenu}
+                                      onDragStart={handleDragStart}
+                                      onDragEnd={handleDragEnd}
+                                      onTargetDragOver={handleTargetDragOver}
+                                      onTargetDragLeave={handleTargetDragLeave}
+                                      onTargetDrop={handleTargetDrop}
+                                    />
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : useAnimatedDirectList ? (
                 <div
                   ref={animatedScrollRef}
                   className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden"
@@ -4858,7 +5177,175 @@ export const FileExplorer = memo(function FileExplorer({
             </div>
 
           <MotionConfig reducedMotion="user">
-            {useAnimatedDirectList ? (
+            {groupBy !== 'none' ? (
+              <div
+                ref={animatedScrollRef}
+                className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden"
+                onScroll={() => {
+                  if (floatingMenu) setFloatingMenu(null);
+                }}
+              >
+                <div className="space-y-4 pb-24 pt-1">
+                  {visualGroups.map((group) => {
+                    const collapsed = collapsedVisualGroups.has(group.key);
+                    const groupFolders = group.entries.filter(
+                      (e) => e.kind === 'directory'
+                    );
+                    const groupFiles = group.entries.filter(
+                      (e) => e.kind === 'file'
+                    );
+                    return (
+                      <div key={group.key} className="space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleVisualGroupCollapsed(group.key)}
+                          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-100/80 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800/80 transition-colors"
+                        >
+                          <span className="inline-flex items-center gap-1.5 truncate">
+                            {collapsed ? (
+                              <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            )}
+                            <span className="truncate">{group.label}</span>
+                          </span>
+                          <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                            {group.entries.length}{' '}
+                            {group.entries.length === 1 ? 'item' : 'itens'}
+                            {group.totalBytes > 0
+                              ? ` · ${formatBytes(group.totalBytes)}`
+                              : ''}
+                          </span>
+                        </button>
+                        {!collapsed && (
+                          <div className="space-y-2.5">
+                            {groupFolders.length > 0 && (
+                              <div
+                                className={`grid ${GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4'} ${density === 'compact' ? 'gap-2.5' : 'gap-3'}`}
+                              >
+                                {groupFolders.map((folder) => (
+                                  <div
+                                    key={folder.path}
+                                    className={
+                                      density === 'compact'
+                                        ? 'h-[50px]'
+                                        : 'h-[58px]'
+                                    }
+                                  >
+                                    <FileExplorerItem
+                                      entry={folder}
+                                      workspaceKey={workspaceKey}
+                                      variant="grid-folder"
+                                      density={density}
+                                      isFavorite={false}
+                                      isSelected={selectedPaths.has(folder.path)}
+                                      isFocused={
+                                        detailsOpen &&
+                                        focusedEntryPath === folder.path
+                                      }
+                                      isDragging={draggedPathSet.has(folder.path)}
+                                      isTransferring={
+                                        transferringPath === folder.path
+                                      }
+                                      isDropTarget={
+                                        dropTarget?.path === folder.path
+                                      }
+                                      isCopyDrag={isCopyDrag}
+                                      canMutate={canMutate}
+                                      isGlobalQuery={isGlobalQuery}
+                                      isMenuOpen={
+                                        floatingMenu?.kind === 'item' &&
+                                        floatingMenu.entry.path === folder.path
+                                      }
+                                      folderLockState={
+                                        lockedFolderPaths?.has(folder.path)
+                                          ? unlockedFolderPaths?.has(folder.path)
+                                            ? 'unlocked'
+                                            : 'locked'
+                                          : null
+                                      }
+                                      entryMeta={annotationsMap[folder.path]}
+                                      tagById={tagById}
+                                      searchQuery={searchQuery}
+                                      onItemClick={handleItemClick}
+                                      onContextMenu={handleItemContextMenu}
+                                      onOpenEntry={onOpenEntry}
+                                      onToggleSelect={onToggleSelectEntry}
+                                      onFocusEntry={onFocusEntry}
+                                      onToggleFavorite={onToggleFavorite}
+                                      onOpenMenu={handleOpenMenu}
+                                      onDragStart={handleDragStart}
+                                      onDragEnd={handleDragEnd}
+                                      onTargetDragOver={handleTargetDragOver}
+                                      onTargetDragLeave={handleTargetDragLeave}
+                                      onTargetDrop={handleTargetDrop}
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {groupFiles.length > 0 && (
+                              <div
+                                className={`grid ${GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4'} ${density === 'compact' ? 'gap-2.5' : 'gap-3'}`}
+                              >
+                                {groupFiles.map((file) => {
+                                  const contentHit =
+                                    searchMode === 'content'
+                                      ? contentHitMap.get(file.path)
+                                      : undefined;
+                                  return (
+                                    <div key={file.path} className="h-full">
+                                      <FileExplorerItem
+                                        videoProgress={videoProgressByPath?.get(file.path)}
+                                        entry={file}
+                                        workspaceKey={workspaceKey}
+                                        variant="grid-file"
+                                        density={density}
+                                        isFavorite={favorites.has(file.path)}
+                                        isSelected={selectedPaths.has(file.path)}
+                                        isFocused={focusedEntryPath === file.path}
+                                        isDragging={draggedPathSet.has(file.path)}
+                                        isTransferring={
+                                          transferringPath === file.path
+                                        }
+                                        isDropTarget={false}
+                                        isCopyDrag={isCopyDrag}
+                                        canMutate={canMutate}
+                                        isGlobalQuery={isGlobalQuery}
+                                        isMenuOpen={
+                                          floatingMenu?.kind === 'item' &&
+                                          floatingMenu.entry.path === file.path
+                                        }
+                                        entryMeta={annotationsMap[file.path]}
+                                        tagById={tagById}
+                                        contentHit={contentHit}
+                                        searchQuery={searchQuery}
+                                        onItemClick={handleItemClick}
+                                        onContextMenu={handleItemContextMenu}
+                                        onOpenEntry={onOpenEntry}
+                                        onToggleSelect={onToggleSelectEntry}
+                                        onFocusEntry={onFocusEntry}
+                                        onToggleFavorite={onToggleFavorite}
+                                        onOpenMenu={handleOpenMenu}
+                                        onDragStart={handleDragStart}
+                                        onDragEnd={handleDragEnd}
+                                        onTargetDragOver={handleTargetDragOver}
+                                        onTargetDragLeave={handleTargetDragLeave}
+                                        onTargetDrop={handleTargetDrop}
+                                      />
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : useAnimatedDirectList ? (
               <div
                 ref={animatedScrollRef}
                 className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden"

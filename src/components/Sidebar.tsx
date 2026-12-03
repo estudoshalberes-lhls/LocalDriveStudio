@@ -1165,8 +1165,8 @@ export const Sidebar = memo(function Sidebar({
           </div>
         )}
 
-        {/* Saved Smart Folders (Pastas Inteligentes) */}
-        {rootName && smartFolders.length > 0 && onSelectSmartFolder && (
+        {/* Smart Folders (Built-in quick views + user saved Pastas Inteligentes) */}
+        {rootName && onSelectSmartFolder && (
           <div>
             <button
               type="button"
@@ -1175,7 +1175,9 @@ export const Sidebar = memo(function Sidebar({
             >
               <span className="flex items-center gap-1.5">
                 <Bookmark className="w-3 h-3" />
-                <span>Pastas inteligentes ({smartFolders.length})</span>
+                <span>
+                  Pastas inteligentes ({smartFolders.length + 4})
+                </span>
               </span>
               {openSmartFolders ? (
                 <ChevronDown className="w-3.5 h-3.5" />
@@ -1185,6 +1187,87 @@ export const Sidebar = memo(function Sidebar({
             </button>
             {openSmartFolders && (
               <div className="space-y-0.5">
+                {(
+                  [
+                    {
+                      id: '__builtin_pdfs_week__',
+                      name: 'PDFs desta semana',
+                      query: '',
+                      category: 'pdf',
+                      filters: {
+                        sizeRange: 'any',
+                        dateRange: 'week',
+                        extension: '',
+                        tagIds: [],
+                        tagMatchMode: 'all',
+                      },
+                      createdAt: 0,
+                    },
+                    {
+                      id: '__builtin_huge__',
+                      name: 'Arquivos > 100 MB',
+                      query: '',
+                      category: 'all',
+                      filters: {
+                        sizeRange: 'huge',
+                        dateRange: 'any',
+                        extension: '',
+                        tagIds: [],
+                        tagMatchMode: 'all',
+                      },
+                      createdAt: 0,
+                    },
+                    {
+                      id: '__builtin_today__',
+                      name: 'Editados hoje',
+                      query: '',
+                      category: 'all',
+                      filters: {
+                        sizeRange: 'any',
+                        dateRange: 'today',
+                        extension: '',
+                        tagIds: [],
+                        tagMatchMode: 'all',
+                      },
+                      createdAt: 0,
+                    },
+                    {
+                      id: '__builtin_media_month__',
+                      name: 'Mídia do mês',
+                      query: '',
+                      category: 'media',
+                      filters: {
+                        sizeRange: 'any',
+                        dateRange: 'month',
+                        extension: '',
+                        tagIds: [],
+                        tagMatchMode: 'all',
+                      },
+                      createdAt: 0,
+                    },
+                  ] as SmartFolder[]
+                ).map((presetSf) => {
+                  const active = activeSmartFolderId === presetSf.id;
+                  return (
+                    <button
+                      key={presetSf.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectSmartFolder(presetSf);
+                        onCloseMobile();
+                      }}
+                      className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs text-left transition-colors ${
+                        active
+                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium'
+                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                      }`}
+                      title={`Aplicar filtro rápido "${presetSf.name}"`}
+                    >
+                      <Bookmark className="w-3.5 h-3.5 shrink-0 text-blue-500/80 dark:text-blue-400/80" />
+                      <span className="truncate">{presetSf.name}</span>
+                    </button>
+                  );
+                })}
                 {smartFolders.map((sf) => {
                   const active = activeSmartFolderId === sf.id;
                   return (

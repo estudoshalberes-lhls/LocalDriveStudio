@@ -1,34 +1,56 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   BookmarkPlus,
   Calendar,
+  Camera,
   Check,
   ChevronDown,
   ChevronRight,
+  Clapperboard,
   FileCode2,
   Folder,
+  FolderMinus,
   FolderTree,
   HardDrive,
+  History,
   Layers,
   Loader2,
+  Music2,
   Pencil,
   Play,
   Plus,
   Radio,
+  RotateCcw,
   Search,
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react';
 import {
   buildOrganizeGroups,
   DEFAULT_CUSTOM_RULES,
   MODE_LABELS,
+  ORGANIZE_PRESETS,
+  parseExifDateMs,
+  PATH_TOKENS_HELP,
   sanitizeFolderSubpath,
+  testCustomRuleMatch,
   type OrganizeExecutionOptions,
   type OrganizeFolderPlanGroup,
+  type OrganizeMusicTagHint,
+  type OrganizePreset,
 } from '../services/folderOrganizer';
+import { getCachedLibraryTags } from '../services/audioLibraryTags';
+import { readEntryFile } from '../services/fileSystem';
+import {
+  clearOrganizeHistory,
+  deleteOrganizeHistoryRecord,
+  loadOrganizeHistory,
+} from '../services/organizeHistory';
 import {
   loadFolderRoutines,
   saveFolderRoutines,
@@ -40,14 +62,17 @@ import {
 } from '../services/watchedFolders';
 import type {
   CustomOrganizeRule,
+  DateFolderTemplate,
   ExtensionFolderFormat,
   FolderOrganizeRoutine,
   LocalEntry,
   OrganizeConflictMode,
+  OrganizeHistoryRecord,
   OrganizeOperationMode,
   OrganizeRuleMode,
   OrganizeScope,
 } from '../types/files';
+import { parseJpegExif } from '../utils/exifTools';
 import { formatBytes, formatDate } from '../utils/fileHelpers';
 
 export type {
@@ -68,8 +93,13 @@ interface FolderOrganizerModalProps {
     groups: OrganizeFolderPlanGroup[],
     options: OrganizeExecutionOptions
   ) => Promise<void>;
+  onRevertHistoryRecord?: (record: OrganizeHistoryRecord) => Promise<void>;
   onWatchedRulesChanged?: (rules: WatchedFolderRule[]) => void;
 }
+
+type ModalTab = 'organize' | 'history' | 'watched';
+
+const EXIF_SLICE_BYTES = 131_072; // 128 KB covers JPEG APP1 EXIF headers
 
 export function FolderOrganizerModal({
   workspaceKey,
@@ -80,6 +110,7 @@ export function FolderOrganizerModal({
   selectedEntries = [],
   onClose,
   onOrganize,
+  onRevertHistoryRecord,
   onWatchedRulesChanged,
 }: FolderOrganizerModalProps) {
   const selectedDirectFiles = useMemo(
@@ -87,28 +118,63 @@ export function FolderOrganizerModal({
     [selectedEntries]
   );
 
+  const [activeTab, setActiveTab] = useState<ModalTab>('organize');
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
+
   const [scope, setScope] = useState<OrganizeScope>(() =>
     selectedDirectFiles.length > 0 ? 'selected' : 'current'
   );
   const [mode, setMode] = useState<OrganizeRuleMode>('type');
   const [extensionFormat, setExtensionFormat] =
     useState<ExtensionFolderFormat>('upper');
+  const [dateTemplate, setDateTemplate] =
+    useState<DateFolderTemplate>('year-month');
   const [minAgeDays, setMinAgeDays] = useState<number>(0);
   const [baseSubfolder, setBaseSubfolder] = useState('');
   const [operation, setOperation] = useState<OrganizeOperationMode>('move');
   const [conflictMode, setConflictMode] =
-    useState<OrganizeConflictMode>('keep-both');
+    useState<OrganizeConflictMode>('skip-identical');
   const [ignoreAlreadyOrganized, setIgnoreAlreadyOrganized] = useState(true);
+  const [keepCompanionsTogether, setKeepCompanionsTogether] = useState(true);
+  const [removeEmptyFolders, setRemoveEmptyFolders] = useState(false);
   const [searchFilter, setSearchFilter] = useState('');
 
+  // Custom smart rules state
   const [customRules, setCustomRules] = useState<CustomOrganizeRule[]>(
     DEFAULT_CUSTOM_RULES
   );
+  const [newRuleName, setNewRuleName] = useState('');
   const [newRuleExts, setNewRuleExts] = useState('');
+  const [newRulePattern, setNewRulePattern] = useState('');
+  const [newRuleIsRegex, setNewRuleIsRegex] = useState(false);
+  const [newRuleMinMb, setNewRuleMinMb] = useState('');
+  const [newRuleMaxMb, setNewRuleMaxMb] = useState('');
   const [newRuleFolder, setNewRuleFolder] = useState('');
+  const [ruleTesterInput, setRuleTesterInput] = useState('');
+
+  // Metadata caches for photo-exif and media-music
+  const [exifDatesMap, setExifDatesMap] = useState<Record<string, number>>({});
+  const [exifScanStatus, setExifScanStatus] = useState<{
+    scanning: boolean;
+    scanned: number;
+    total: number;
+    found: number;
+  }>({ scanning: false, scanned: 0, total: 0, found: 0 });
+  const [musicTagsMap, setMusicTagsMap] = useState<
+    Record<string, OrganizeMusicTagHint>
+  >({});
+
+  // Watched rules & History
   const [watchedRules, setWatchedRules] = useState<WatchedFolderRule[]>(() =>
     workspaceKey ? loadWatchedFolderRules(workspaceKey) : []
   );
+  const [historyRecords, setHistoryRecords] = useState<OrganizeHistoryRecord[]>(
+    () => (workspaceKey ? loadOrganizeHistory(workspaceKey) : [])
+  );
+  const [expandedHistoryIds, setExpandedHistoryIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [revertingId, setRevertingId] = useState<string | null>(null);
 
   const persistWatchedRules = (next: WatchedFolderRule[]) => {
     setWatchedRules(next);
@@ -131,6 +197,8 @@ export function FolderOrganizerModal({
       operation,
       conflictMode,
       customRules: [...customRules],
+      keepCompanionsTogether,
+      removeEmptyFolders,
       createdAt: Date.now(),
     };
     persistWatchedRules([rule, ...watchedRules]);
@@ -156,6 +224,7 @@ export function FolderOrganizerModal({
   useEffect(() => {
     if (!workspaceKey) return;
     let cancelled = false;
+    setHistoryRecords(loadOrganizeHistory(workspaceKey));
     void loadFolderRoutines(workspaceKey).then((list) => {
       if (!cancelled) setRoutines(list);
     });
@@ -192,6 +261,87 @@ export function FolderOrganizerModal({
     return directFiles;
   }, [directFiles, recursiveFiles, scope, selectedDirectFiles]);
 
+  // Background EXIF scan when mode === 'photo-exif'
+  useEffect(() => {
+    if (mode !== 'photo-exif') return;
+    const jpegs = sourceFiles.filter((f) => {
+      const ext = f.extension.toLowerCase().replace(/^\./, '');
+      return ext === 'jpg' || ext === 'jpeg';
+    });
+    if (jpegs.length === 0) {
+      setExifScanStatus({ scanning: false, scanned: 0, total: 0, found: 0 });
+      return;
+    }
+    let cancelled = false;
+    setExifScanStatus({
+      scanning: true,
+      scanned: 0,
+      total: jpegs.length,
+      found: 0,
+    });
+
+    void (async () => {
+      const nextMap: Record<string, number> = {};
+      let found = 0;
+      let scanned = 0;
+      for (const fileEntry of jpegs) {
+        if (cancelled) return;
+        try {
+          const file = await readEntryFile(fileEntry);
+          const slice = await file.slice(0, EXIF_SLICE_BYTES).arrayBuffer();
+          const exif = parseJpegExif(slice);
+          const ts = parseExifDateMs(exif.dateTime);
+          if (ts) {
+            nextMap[fileEntry.path] = ts;
+            found += 1;
+          }
+        } catch {
+          // ignore unreadable files; fallback to lastModified
+        }
+        scanned += 1;
+        if (scanned % 8 === 0 || scanned === jpegs.length) {
+          if (!cancelled) {
+            setExifDatesMap((prev) => ({ ...prev, ...nextMap }));
+            setExifScanStatus({
+              scanning: scanned < jpegs.length,
+              scanned,
+              total: jpegs.length,
+              found,
+            });
+          }
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, sourceFiles]);
+
+  // Background cached ID3 tags load when mode === 'media-music'
+  useEffect(() => {
+    if (mode !== 'media-music' || !workspaceKey || sourceFiles.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    void getCachedLibraryTags(workspaceKey, sourceFiles).then((tagMap) => {
+      if (cancelled || tagMap.size === 0) return;
+      const next: Record<string, OrganizeMusicTagHint> = {};
+      tagMap.forEach((tags, path) => {
+        next[path] = {
+          artist: tags.artist,
+          album: tags.album,
+          genre: tags.genre,
+          year: tags.year,
+        };
+      });
+      setMusicTagsMap(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, sourceFiles, workspaceKey]);
+
   const plannedGroups = useMemo<OrganizeFolderPlanGroup[]>(
     () =>
       buildOrganizeGroups({
@@ -200,21 +350,29 @@ export function FolderOrganizerModal({
         minAgeDays,
         customRules,
         extensionFormat,
+        dateTemplate,
         baseSubfolder,
         customFolderNames,
         ignoreAlreadyInTargetFolder: ignoreAlreadyOrganized,
         activeFolderPath: currentFolderPath,
         searchFilter,
+        keepCompanionsTogether,
+        exifDatesMap: mode === 'photo-exif' ? exifDatesMap : undefined,
+        musicTagsMap: mode === 'media-music' ? musicTagsMap : undefined,
       }),
     [
       baseSubfolder,
       currentFolderPath,
       customFolderNames,
       customRules,
+      dateTemplate,
+      exifDatesMap,
       extensionFormat,
       ignoreAlreadyOrganized,
+      keepCompanionsTogether,
       minAgeDays,
       mode,
+      musicTagsMap,
       searchFilter,
       sourceFiles,
     ]
@@ -238,6 +396,36 @@ export function FolderOrganizerModal({
     () => activeGroups.reduce((sum, g) => sum + g.files.length, 0),
     [activeGroups]
   );
+
+  const ruleTestResult = useMemo(
+    () => testCustomRuleMatch(ruleTesterInput, customRules),
+    [customRules, ruleTesterInput]
+  );
+
+  const applyPreset = (preset: OrganizePreset) => {
+    setActivePresetId(preset.id);
+    setMode(preset.mode);
+    if (preset.scope) {
+      if (preset.scope === 'recursive' && recursiveFiles.length > 0) {
+        setScope('recursive');
+      } else {
+        setScope('current');
+      }
+    }
+    setMinAgeDays(preset.minAgeDays ?? 0);
+    setBaseSubfolder(preset.baseSubfolder ?? '');
+    if (preset.dateTemplate) setDateTemplate(preset.dateTemplate);
+    if (preset.customRules) setCustomRules(preset.customRules);
+    if (typeof preset.keepCompanionsTogether === 'boolean') {
+      setKeepCompanionsTogether(preset.keepCompanionsTogether);
+    }
+    if (typeof preset.removeEmptyFolders === 'boolean') {
+      setRemoveEmptyFolders(preset.removeEmptyFolders);
+    }
+    if (preset.conflictMode) setConflictMode(preset.conflictMode);
+    setCustomFolderNames({});
+    setExcludedFilePaths(new Set());
+  };
 
   const toggleGroupSelection = (group: OrganizeFolderPlanGroup) => {
     const groupPaths = group.files.map((f) => f.path);
@@ -303,18 +491,54 @@ export function FolderOrganizerModal({
       .split(/[,;\s]+/)
       .map((s) => s.trim().toLowerCase().replace(/^\./, ''))
       .filter(Boolean);
-    const targetFolder = sanitizeFolderSubpath(newRuleFolder);
-    if (exts.length === 0 || !targetFolder) return;
+    const targetFolder = newRuleFolder.trim();
+    const minSizeMb = newRuleMinMb.trim() ? Number(newRuleMinMb) : undefined;
+    const maxSizeMb = newRuleMaxMb.trim() ? Number(newRuleMaxMb) : undefined;
+    const pattern = newRulePattern.trim() || undefined;
+    const hasCondition =
+      exts.length > 0 ||
+      Boolean(pattern) ||
+      (typeof minSizeMb === 'number' && minSizeMb > 0) ||
+      (typeof maxSizeMb === 'number' && maxSizeMb > 0);
+    if (!hasCondition || !targetFolder) return;
+
     setCustomRules((prev) => [
-      ...prev,
       {
         id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: newRuleName.trim() || undefined,
         extensions: Array.from(new Set(exts)),
+        namePattern: pattern,
+        isRegex: newRuleIsRegex && Boolean(pattern),
+        minSizeMb:
+          typeof minSizeMb === 'number' && Number.isFinite(minSizeMb) && minSizeMb > 0
+            ? minSizeMb
+            : undefined,
+        maxSizeMb:
+          typeof maxSizeMb === 'number' && Number.isFinite(maxSizeMb) && maxSizeMb > 0
+            ? maxSizeMb
+            : undefined,
         targetFolder,
       },
+      ...prev,
     ]);
+    setNewRuleName('');
     setNewRuleExts('');
+    setNewRulePattern('');
+    setNewRuleIsRegex(false);
+    setNewRuleMinMb('');
+    setNewRuleMaxMb('');
     setNewRuleFolder('');
+  };
+
+  const moveCustomRule = (idx: number, dir: -1 | 1) => {
+    setCustomRules((prev) => {
+      const target = idx + dir;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(target, 0, item);
+      return copy;
+    });
   };
 
   const handleSaveRoutine = () => {
@@ -330,6 +554,10 @@ export function FolderOrganizerModal({
       customRules: mode === 'custom' ? customRules : undefined,
       baseSubfolder: sanitizeFolderSubpath(baseSubfolder) || undefined,
       extensionFormat: mode === 'extension' ? extensionFormat : undefined,
+      dateTemplate:
+        mode === 'date' || mode === 'photo-exif' ? dateTemplate : undefined,
+      keepCompanionsTogether,
+      removeEmptyFolders,
       createdAt: Date.now(),
     };
     const next = [created, ...routines];
@@ -353,9 +581,14 @@ export function FolderOrganizerModal({
       minAgeDays: routine.minAgeDays,
       customRules: routine.customRules ?? customRules,
       extensionFormat: routine.extensionFormat ?? extensionFormat,
+      dateTemplate: routine.dateTemplate ?? dateTemplate,
       baseSubfolder: routine.baseSubfolder ?? baseSubfolder,
       ignoreAlreadyInTargetFolder: ignoreAlreadyOrganized,
+      keepCompanionsTogether:
+        routine.keepCompanionsTogether ?? keepCompanionsTogether,
       activeFolderPath: currentFolderPath,
+      exifDatesMap: routine.mode === 'photo-exif' ? exifDatesMap : undefined,
+      musicTagsMap: routine.mode === 'media-music' ? musicTagsMap : undefined,
     });
     if (groups.length === 0) return;
     setRunning(true);
@@ -365,6 +598,9 @@ export function FolderOrganizerModal({
         operation,
         conflictMode,
         baseSubfolder: routine.baseSubfolder ?? baseSubfolder,
+        removeEmptyFolders: routine.removeEmptyFolders ?? removeEmptyFolders,
+        keepCompanionsTogether:
+          routine.keepCompanionsTogether ?? keepCompanionsTogether,
       });
       if (workspaceKey) {
         const updated = routines.map((r) =>
@@ -388,6 +624,8 @@ export function FolderOrganizerModal({
         operation,
         conflictMode,
         baseSubfolder: sanitizeFolderSubpath(baseSubfolder) || undefined,
+        removeEmptyFolders: operation === 'move' ? removeEmptyFolders : false,
+        keepCompanionsTogether,
       });
       onClose();
     } finally {
@@ -395,556 +633,1214 @@ export function FolderOrganizerModal({
     }
   };
 
+  const handleRevertRecord = async (record: OrganizeHistoryRecord) => {
+    if (!onRevertHistoryRecord || revertingId || record.revertedAt) return;
+    setRevertingId(record.id);
+    try {
+      await onRevertHistoryRecord(record);
+      if (workspaceKey) {
+        setHistoryRecords(loadOrganizeHistory(workspaceKey));
+      }
+    } finally {
+      setRevertingId(null);
+    }
+  };
+
+  const modeCards: Array<{
+    id: OrganizeRuleMode;
+    label: string;
+    desc: string;
+    icon: ReactNode;
+  }> = [
+    {
+      id: 'type',
+      label: 'Tipo de arquivo',
+      desc: 'Imagens, Vídeos, PDFs...',
+      icon: <Sparkles className="w-3.5 h-3.5" />,
+    },
+    {
+      id: 'extension',
+      label: 'Por extensão',
+      desc: '1 pasta por extensão',
+      icon: <FileCode2 className="w-3.5 h-3.5" />,
+    },
+    {
+      id: 'date',
+      label: 'Ano / mês',
+      desc: 'Cronológico flexível',
+      icon: <Calendar className="w-3.5 h-3.5" />,
+    },
+    {
+      id: 'size',
+      label: 'Tamanho',
+      desc: 'Pequenos, Médios, Grandes',
+      icon: <HardDrive className="w-3.5 h-3.5" />,
+    },
+    {
+      id: 'custom',
+      label: 'Regras inteligentes',
+      desc: 'Nome, Regex, MB, tokens',
+      icon: <SlidersHorizontal className="w-3.5 h-3.5" />,
+    },
+    {
+      id: 'media-video',
+      label: 'Vídeos (Séries/Animes)',
+      desc: 'Séries, Animes e Filmes',
+      icon: <Clapperboard className="w-3.5 h-3.5" />,
+    },
+    {
+      id: 'media-music',
+      label: 'Músicas (Artista)',
+      desc: 'Artista / Álbum',
+      icon: <Music2 className="w-3.5 h-3.5" />,
+    },
+    {
+      id: 'photo-exif',
+      label: 'Fotos (Data EXIF)',
+      desc: 'Data real da câmera',
+      icon: <Camera className="w-3.5 h-3.5" />,
+    },
+    {
+      id: 'flatten',
+      label: 'Achatar subpastas',
+      desc: 'Traz tudo para cá',
+      icon: <FolderMinus className="w-3.5 h-3.5" />,
+    },
+  ];
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Organizar arquivos automaticamente"
-      onClick={running ? undefined : onClose}
+      onClick={running || revertingId ? undefined : onClose}
     >
       <div
-        className="w-full max-w-3xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+        className="w-full max-w-4xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
+        {/* Header + Tabs */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
               <FolderTree className="w-4 h-4" />
             </div>
             <div className="min-w-0">
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Organizar arquivos por pasta
+                Organizar arquivos
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
                 Destino: /{currentFolderLabel} · {sourceFiles.length}{' '}
-                {sourceFiles.length === 1 ? 'arquivo disponível' : 'arquivos disponíveis'}
+                {sourceFiles.length === 1
+                  ? 'arquivo disponível'
+                  : 'arquivos disponíveis'}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            disabled={running}
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 disabled:opacity-40"
-            aria-label="Fechar"
-          >
-            <X className="w-4 h-4" />
-          </button>
+
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setActiveTab('organize')}
+                className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                  activeTab === 'organize'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                Organizar
+              </button>
+              {workspaceKey && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('history')}
+                    className={`px-2.5 py-1 rounded-md font-medium inline-flex items-center gap-1 transition-colors ${
+                      activeTab === 'history'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <History className="w-3 h-3" />
+                    <span>Histórico</span>
+                    {historyRecords.length > 0 && (
+                      <span className="px-1.5 rounded-full bg-slate-200 dark:bg-slate-700 text-[10px] tabular-nums">
+                        {historyRecords.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('watched')}
+                    className={`px-2.5 py-1 rounded-md font-medium inline-flex items-center gap-1 transition-colors ${
+                      activeTab === 'watched'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <Radio className="w-3 h-3 text-emerald-500" />
+                    <span>Vigias</span>
+                    {watchedRules.length > 0 && (
+                      <span className="px-1.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[10px] tabular-nums">
+                        {watchedRules.filter((r) => r.enabled).length}
+                      </span>
+                    )}
+                  </button>
+                </>
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={running || Boolean(revertingId)}
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 disabled:opacity-40"
+              aria-label="Fechar"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
-        <div className="p-5 space-y-4 overflow-y-auto flex-1">
-          {/* Step 1: What to organize (Scope) */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3.5 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                1. O que você deseja organizar
-              </span>
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={ignoreAlreadyOrganized}
-                  disabled={running}
-                  onChange={(e) => setIgnoreAlreadyOrganized(e.target.checked)}
-                  className="w-3.5 h-3.5 rounded accent-blue-600"
-                />
-                <span>Ignorar arquivos já na pasta certa</span>
-              </label>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <button
-                type="button"
-                disabled={running}
-                onClick={() => {
-                  setScope('current');
-                  setExcludedFilePaths(new Set());
-                }}
-                className={`px-3 py-2 rounded-lg border text-left transition-colors ${
-                  scope === 'current'
-                    ? 'border-blue-500 bg-blue-50/80 dark:bg-blue-950/50 text-blue-900 dark:text-blue-100'
-                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
-                }`}
-              >
-                <div className="text-xs font-semibold">Pasta atual</div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  {directFiles.length} {directFiles.length === 1 ? 'arquivo solto' : 'arquivos soltos'}
-                </div>
-              </button>
-
-              <button
-                type="button"
-                disabled={running || selectedDirectFiles.length === 0}
-                onClick={() => {
-                  setScope('selected');
-                  setExcludedFilePaths(new Set());
-                }}
-                className={`px-3 py-2 rounded-lg border text-left transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
-                  scope === 'selected'
-                    ? 'border-blue-500 bg-blue-50/80 dark:bg-blue-950/50 text-blue-900 dark:text-blue-100'
-                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
-                }`}
-              >
-                <div className="text-xs font-semibold">Selecionados no painel</div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  {selectedDirectFiles.length > 0
-                    ? `${selectedDirectFiles.length} selecionado(s)`
-                    : 'Nenhum selecionado'}
-                </div>
-              </button>
-
-              <button
-                type="button"
-                disabled={running || recursiveFiles.length === 0}
-                onClick={() => {
-                  setScope('recursive');
-                  setExcludedFilePaths(new Set());
-                }}
-                className={`px-3 py-2 rounded-lg border text-left transition-colors disabled:opacity-45 ${
-                  scope === 'recursive'
-                    ? 'border-blue-500 bg-blue-50/80 dark:bg-blue-950/50 text-blue-900 dark:text-blue-100'
-                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
-                }`}
-              >
-                <div className="text-xs font-semibold">Pasta + subpastas</div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  {recursiveFiles.length} {recursiveFiles.length === 1 ? 'arquivo total' : 'arquivos totais'}
-                </div>
-              </button>
-            </div>
-          </div>
-
-          {/* Step 2: How to organize */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                2. Como organizar (cria uma pasta por grupo e move diretamente)
-              </span>
-              <div className="flex flex-wrap items-center gap-2">
-                {mode === 'extension' && (
-                  <select
-                    value={extensionFormat}
+        {activeTab === 'organize' ? (
+          <div className="p-5 space-y-4 overflow-y-auto flex-1">
+            {/* One-Click Curated Presets */}
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                <Wand2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span>Modelos prontos em 1 clique</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {ORGANIZE_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
                     disabled={running}
-                    onChange={(e) => {
-                      setExtensionFormat(e.target.value as ExtensionFolderFormat);
-                      setCustomFolderNames({});
-                    }}
-                    aria-label="Formato do nome da pasta de extensão"
-                    className="h-7 px-2 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                    onClick={() => applyPreset(preset)}
+                    title={preset.description}
+                    className={`px-2.5 py-1 rounded-full border text-xs font-medium transition-colors ${
+                      activePresetId === preset.id
+                        ? 'border-blue-500 bg-blue-600 text-white'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:border-blue-400 hover:text-blue-700 dark:hover:text-blue-300'
+                    }`}
                   >
-                    <option value="upper">Nome: PDF, JPG...</option>
-                    <option value="dot">Nome: .pdf, .jpg...</option>
-                    <option value="descriptive">Nome: arquivos PDF...</option>
-                  </select>
-                )}
-                <select
-                  value={minAgeDays}
-                  disabled={running}
-                  onChange={(e) => setMinAgeDays(Number(e.target.value))}
-                  aria-label="Idade mínima dos arquivos"
-                  className="h-7 px-2 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200"
-                >
-                  <option value={0}>Idade: qualquer data</option>
-                  <option value={7}>Mais antigos que 7 dias</option>
-                  <option value={30}>Mais antigos que 30 dias</option>
-                  <option value={90}>Mais antigos que 90 dias</option>
-                </select>
+                    {preset.label}
+                  </button>
+                ))}
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-              {[
-                {
-                  id: 'type' as const,
-                  label: 'Tipo de arquivo',
-                  desc: 'Imagens, Vídeos, Áudios, PDFs...',
-                  icon: <Sparkles className="w-3.5 h-3.5" />,
-                },
-                {
-                  id: 'extension' as const,
-                  label: 'Por extensão',
-                  desc: '1 pasta por extensão (.pdf...)',
-                  icon: <FileCode2 className="w-3.5 h-3.5" />,
-                },
-                {
-                  id: 'date' as const,
-                  label: 'Ano / mês',
-                  desc: '2026/2026-11...',
-                  icon: <Calendar className="w-3.5 h-3.5" />,
-                },
-                {
-                  id: 'size' as const,
-                  label: 'Tamanho',
-                  desc: 'Pequenos, Médios, Grandes',
-                  icon: <HardDrive className="w-3.5 h-3.5" />,
-                },
-                {
-                  id: 'custom' as const,
-                  label: 'Regras',
-                  desc: 'Extensão → Pasta',
-                  icon: <SlidersHorizontal className="w-3.5 h-3.5" />,
-                },
-              ].map((opt) => (
+            {/* Step 1: Scope & Smart Safeguards */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  1. O que você deseja organizar
+                </span>
+                <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={ignoreAlreadyOrganized}
+                      disabled={running}
+                      onChange={(e) =>
+                        setIgnoreAlreadyOrganized(e.target.checked)
+                      }
+                      className="w-3.5 h-3.5 rounded accent-blue-600"
+                    />
+                    <span>Ignorar já na pasta certa</span>
+                  </label>
+                  <label
+                    className="inline-flex items-center gap-1.5 cursor-pointer"
+                    title="Leva legendas (.srt/.ass/.vtt) junto com vídeos, letras (.lrc) junto com músicas e .xmp junto com fotos RAW"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={keepCompanionsTogether}
+                      disabled={running}
+                      onChange={(e) =>
+                        setKeepCompanionsTogether(e.target.checked)
+                      }
+                      className="w-3.5 h-3.5 rounded accent-blue-600"
+                    />
+                    <span>Manter legendas/letras juntas</span>
+                  </label>
+                  {operation === 'move' && (
+                    <label
+                      className="inline-flex items-center gap-1.5 cursor-pointer"
+                      title="Remove subpastas que ficarem vazias após mover os arquivos"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={removeEmptyFolders}
+                        disabled={running}
+                        onChange={(e) =>
+                          setRemoveEmptyFolders(e.target.checked)
+                        }
+                        className="w-3.5 h-3.5 rounded accent-blue-600"
+                      />
+                      <span>Limpar pastas vazias</span>
+                    </label>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <button
-                  key={opt.id}
                   type="button"
                   disabled={running}
                   onClick={() => {
-                    setMode(opt.id);
-                    setCustomFolderNames({});
+                    setScope('current');
                     setExcludedFilePaths(new Set());
                   }}
-                  className={`p-2.5 rounded-xl border text-left transition-colors ${
-                    mode === opt.id
+                  className={`px-3 py-2 rounded-lg border text-left transition-colors ${
+                    scope === 'current'
                       ? 'border-blue-500 bg-blue-50/80 dark:bg-blue-950/50 text-blue-900 dark:text-blue-100'
-                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
                   }`}
                 >
-                  <div className="flex items-center gap-1.5 text-xs font-semibold">
-                    {opt.icon}
-                    <span className="truncate">{opt.label}</span>
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                    {opt.desc}
+                  <div className="text-xs font-semibold">Pasta atual</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    {directFiles.length}{' '}
+                    {directFiles.length === 1
+                      ? 'arquivo solto'
+                      : 'arquivos soltos'}
                   </div>
                 </button>
-              ))}
+
+                <button
+                  type="button"
+                  disabled={running || selectedDirectFiles.length === 0}
+                  onClick={() => {
+                    setScope('selected');
+                    setExcludedFilePaths(new Set());
+                  }}
+                  className={`px-3 py-2 rounded-lg border text-left transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                    scope === 'selected'
+                      ? 'border-blue-500 bg-blue-50/80 dark:bg-blue-950/50 text-blue-900 dark:text-blue-100'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">
+                    Selecionados no painel
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    {selectedDirectFiles.length > 0
+                      ? `${selectedDirectFiles.length} selecionado(s)`
+                      : 'Nenhum selecionado'}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={running || recursiveFiles.length === 0}
+                  onClick={() => {
+                    setScope('recursive');
+                    setExcludedFilePaths(new Set());
+                  }}
+                  className={`px-3 py-2 rounded-lg border text-left transition-colors disabled:opacity-45 ${
+                    scope === 'recursive'
+                      ? 'border-blue-500 bg-blue-50/80 dark:bg-blue-950/50 text-blue-900 dark:text-blue-100'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                  }`}
+                >
+                  <div className="text-xs font-semibold">
+                    Pasta + subpastas
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    {recursiveFiles.length}{' '}
+                    {recursiveFiles.length === 1
+                      ? 'arquivo total'
+                      : 'arquivos totais'}
+                  </div>
+                </button>
+              </div>
             </div>
 
-            {/* Destination & behavior bar */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
-              <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
-                <span className="font-medium">Pasta raiz de destino (opcional)</span>
-                <input
-                  type="text"
-                  value={baseSubfolder}
-                  disabled={running}
-                  onChange={(e) => setBaseSubfolder(e.target.value)}
-                  placeholder="Vazio = criar aqui (ou ex.: organizados)"
-                  className="h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
-              </label>
-
-              <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
-                <span className="font-medium">Ação nos arquivos</span>
-                <select
-                  value={operation}
-                  disabled={running}
-                  onChange={(e) =>
-                    setOperation(e.target.value as OrganizeOperationMode)
-                  }
-                  className="h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
-                >
-                  <option value="move">Mover diretamente para as pastas</option>
-                  <option value="copy">Copiar (manter originais)</option>
-                </select>
-              </label>
-
-              <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
-                <span className="font-medium">Se já existir arquivo igual</span>
-                <select
-                  value={conflictMode}
-                  disabled={running}
-                  onChange={(e) =>
-                    setConflictMode(e.target.value as OrganizeConflictMode)
-                  }
-                  className="h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
-                >
-                  <option value="keep-both">Renomear automático (cópia)</option>
-                  <option value="skip">Pular arquivo existente</option>
-                  <option value="replace">Substituir destino</option>
-                </select>
-              </label>
-            </div>
-          </div>
-
-          {/* Custom Rules Editor */}
-          {mode === 'custom' && (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-3 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  Regras personalizadas (extensão → subpasta)
+            {/* Step 2: How to organize */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  2. Como organizar
                 </span>
-                <span className="text-[11px] text-slate-400">
-                  Separe extensões por vírgula
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {mode === 'photo-exif' && exifScanStatus.total > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 tabular-nums">
+                      {exifScanStatus.scanning && (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      )}
+                      EXIF: {exifScanStatus.found}/{exifScanStatus.total} fotos
+                    </span>
+                  )}
+                  {mode === 'extension' && (
+                    <select
+                      value={extensionFormat}
+                      disabled={running}
+                      onChange={(e) => {
+                        setExtensionFormat(
+                          e.target.value as ExtensionFolderFormat
+                        );
+                        setCustomFolderNames({});
+                      }}
+                      aria-label="Formato do nome da pasta de extensão"
+                      className="h-7 px-2 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                    >
+                      <option value="upper">Nome: PDF, JPG...</option>
+                      <option value="dot">Nome: .pdf, .jpg...</option>
+                      <option value="descriptive">Nome: Arquivos PDF...</option>
+                    </select>
+                  )}
+                  {(mode === 'date' || mode === 'photo-exif') && (
+                    <select
+                      value={dateTemplate}
+                      disabled={running}
+                      onChange={(e) => {
+                        setDateTemplate(e.target.value as DateFolderTemplate);
+                        setCustomFolderNames({});
+                      }}
+                      aria-label="Formato das pastas de data"
+                      className="h-7 px-2 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                    >
+                      <option value="year-month">2026 / 2026-11</option>
+                      <option value="year-month-name">
+                        2026 / 11 - Novembro
+                      </option>
+                      <option value="year">Somente Ano (2026)</option>
+                      <option value="year-month-day">
+                        Ano / Mês / Dia
+                      </option>
+                    </select>
+                  )}
+                  <select
+                    value={minAgeDays}
+                    disabled={running}
+                    onChange={(e) => setMinAgeDays(Number(e.target.value))}
+                    aria-label="Idade mínima dos arquivos"
+                    className="h-7 px-2 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                  >
+                    <option value={0}>Idade: qualquer data</option>
+                    <option value={7}>Mais antigos que 7 dias</option>
+                    <option value={30}>Mais antigos que 30 dias</option>
+                    <option value={90}>Mais antigos que 90 dias</option>
+                  </select>
+                </div>
               </div>
 
-              <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                {customRules.map((rule) => (
-                  <div
-                    key={rule.id}
-                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs"
-                  >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                      <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 truncate">
-                        {rule.extensions.map((e) => `.${e}`).join(', ')}
-                      </span>
-                      <span className="text-slate-400 shrink-0">→</span>
-                      <span className="font-medium text-blue-700 dark:text-blue-300 truncate">
-                        /{rule.targetFolder}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={running}
-                      onClick={() =>
-                        setCustomRules((prev) =>
-                          prev.filter((r) => r.id !== rule.id)
-                        )
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                {modeCards.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={running}
+                    onClick={() => {
+                      setActivePresetId(null);
+                      setMode(opt.id);
+                      if (opt.id === 'flatten' && recursiveFiles.length > 0) {
+                        setScope('recursive');
+                        setRemoveEmptyFolders(true);
                       }
-                      className="p-1 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400 shrink-0"
-                      title="Remover regra"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                      setCustomFolderNames({});
+                      setExcludedFilePaths(new Set());
+                    }}
+                    className={`p-2.5 rounded-xl border text-left transition-colors ${
+                      mode === opt.id
+                        ? 'border-blue-500 bg-blue-50/80 dark:bg-blue-950/50 text-blue-900 dark:text-blue-100'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-semibold">
+                      {opt.icon}
+                      <span className="truncate">{opt.label}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                      {opt.desc}
+                    </div>
+                  </button>
                 ))}
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                <input
-                  type="text"
-                  value={newRuleExts}
-                  onChange={(e) => setNewRuleExts(e.target.value)}
-                  placeholder="Ex.: zip, rar, 7z"
-                  disabled={running}
-                  className="h-8 flex-1 min-w-[130px] px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
-                <input
-                  type="text"
-                  value={newRuleFolder}
-                  onChange={(e) => setNewRuleFolder(e.target.value)}
-                  placeholder="Pasta destino (ex.: compactados)"
-                  disabled={running}
-                  className="h-8 flex-1 min-w-[160px] px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
-                <button
-                  type="button"
-                  disabled={running || !newRuleExts.trim() || !newRuleFolder.trim()}
-                  onClick={handleAddCustomRule}
-                  className="h-8 px-2.5 inline-flex items-center gap-1 text-xs font-medium rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 disabled:opacity-40 shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Adicionar</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Step 3: Interactive Preview (Groups & Individual Files + Inline Folder Rename) */}
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                  3. Prévia das pastas e seleção fina
-                </span>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  ({activeGroups.length}{' '}
-                  {activeGroups.length === 1 ? 'pasta' : 'pastas'} ·{' '}
-                  {totalFilesToProcess} de {totalMatchingFiles}{' '}
-                  {totalFilesToProcess === 1 ? 'arquivo' : 'arquivos'})
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <div className="relative">
-                  <Search className="w-3 h-3 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+              {/* Destination & behavior bar */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
+                <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                  <span className="font-medium">
+                    Pasta raiz de destino (aceita {'{ano}'}, {'{mes}'})
+                  </span>
                   <input
                     type="text"
-                    value={searchFilter}
-                    onChange={(e) => setSearchFilter(e.target.value)}
-                    placeholder="Filtrar arquivos..."
+                    value={baseSubfolder}
                     disabled={running}
-                    className="h-7 w-36 pl-6 pr-2 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    onChange={(e) => setBaseSubfolder(e.target.value)}
+                    placeholder="Vazio = criar aqui (ou ex.: Organizados/{ano})"
+                    className="h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
                   />
-                </div>
-                <button
-                  type="button"
-                  disabled={running || plannedGroups.length === 0}
-                  onClick={handleSelectAllMatching}
-                  className="h-7 px-2 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
-                >
-                  Todos
-                </button>
-                <button
-                  type="button"
-                  disabled={running || totalFilesToProcess === 0}
-                  onClick={handleClearAllMatching}
-                  className="h-7 px-2 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
-                >
-                  Limpar
-                </button>
+                </label>
+
+                <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                  <span className="font-medium">Ação nos arquivos</span>
+                  <select
+                    value={operation}
+                    disabled={running}
+                    onChange={(e) =>
+                      setOperation(e.target.value as OrganizeOperationMode)
+                    }
+                    className="h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+                  >
+                    <option value="move">
+                      Mover diretamente para as pastas
+                    </option>
+                    <option value="copy">Copiar (manter originais)</option>
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1 text-[11px] text-slate-600 dark:text-slate-300">
+                  <span className="font-medium">
+                    Se já existir arquivo igual
+                  </span>
+                  <select
+                    value={conflictMode}
+                    disabled={running}
+                    onChange={(e) =>
+                      setConflictMode(e.target.value as OrganizeConflictMode)
+                    }
+                    className="h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+                  >
+                    <option value="skip-identical">
+                      Se for idêntico (hash), pular
+                    </option>
+                    <option value="quarantine-duplicate">
+                      Se idêntico, mover para _Duplicados
+                    </option>
+                    <option value="keep-both">
+                      Renomear automático (cópia)
+                    </option>
+                    <option value="skip">Pular qualquer nome igual</option>
+                    <option value="replace">Substituir destino</option>
+                  </select>
+                </label>
               </div>
             </div>
 
-            {plannedGroups.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                Não há arquivos correspondentes para organizar com os critérios atuais.
+            {/* Smart Compound Rules Editor */}
+            {mode === 'custom' && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Regras inteligentes (avaliadas de cima para baixo)
+                    </span>
+                    <p className="text-[11px] text-slate-400">
+                      Combine extensão, palavras-chave/Regex no nome, tamanho e
+                      tokens dinâmicos no destino.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={ruleTesterInput}
+                      onChange={(e) => setRuleTesterInput(e.target.value)}
+                      placeholder="Testar regra (ex.: boleto_luz.pdf)"
+                      className="h-7 w-52 px-2.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    />
+                  </div>
+                </div>
+
+                {ruleTesterInput.trim() && (
+                  <div className="px-2.5 py-1.5 rounded-lg text-xs border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/40 text-blue-900 dark:text-blue-200">
+                    {ruleTestResult ? (
+                      <>
+                        Combina com{' '}
+                        <strong>
+                          {ruleTestResult.matchedRule.name || 'Regra'}
+                        </strong>{' '}
+                        → destino:{' '}
+                        <code className="font-mono font-semibold">
+                          /{ruleTestResult.resolvedFolder}
+                        </code>
+                      </>
+                    ) : (
+                      <span className="text-slate-600 dark:text-slate-400">
+                        Nenhuma regra corresponde a "{ruleTesterInput}".
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                  {customRules.map((rule, idx) => (
+                    <div
+                      key={rule.id}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+                        <span className="text-[10px] font-mono text-slate-400 w-5 shrink-0">
+                          #{idx + 1}
+                        </span>
+                        {rule.name && (
+                          <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                            {rule.name}
+                          </span>
+                        )}
+                        {rule.extensions.length > 0 && (
+                          <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                            {rule.extensions.map((e) => `.${e}`).join(', ')}
+                          </span>
+                        )}
+                        {rule.namePattern && (
+                          <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 truncate max-w-[180px]">
+                            {rule.isRegex ? `/${rule.namePattern}/i` : `"${rule.namePattern}"`}
+                          </span>
+                        )}
+                        {(rule.minSizeMb || rule.maxSizeMb) && (
+                          <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300">
+                            {rule.minSizeMb ? `≥${rule.minSizeMb}MB` : ''}
+                            {rule.minSizeMb && rule.maxSizeMb ? ' ' : ''}
+                            {rule.maxSizeMb ? `≤${rule.maxSizeMb}MB` : ''}
+                          </span>
+                        )}
+                        <span className="text-slate-400 shrink-0">→</span>
+                        <span className="font-medium text-blue-700 dark:text-blue-300 truncate">
+                          /{rule.targetFolder}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={running || idx === 0}
+                          onClick={() => moveCustomRule(idx, -1)}
+                          className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 disabled:opacity-30"
+                          title="Aumentar prioridade"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={running || idx === customRules.length - 1}
+                          onClick={() => moveCustomRule(idx, 1)}
+                          className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 disabled:opacity-30"
+                          title="Diminuir prioridade"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={running}
+                          onClick={() =>
+                            setCustomRules((prev) =>
+                              prev.filter((r) => r.id !== rule.id)
+                            )
+                          }
+                          className="p-1 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                          title="Remover regra"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* New Smart Rule Form */}
+                <div className="space-y-2 pt-1 border-t border-slate-200/70 dark:border-slate-800">
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-1.5">
+                    <input
+                      type="text"
+                      value={newRuleName}
+                      onChange={(e) => setNewRuleName(e.target.value)}
+                      placeholder="Nome (ex.: Contratos)"
+                      disabled={running}
+                      className="h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    />
+                    <input
+                      type="text"
+                      value={newRuleExts}
+                      onChange={(e) => setNewRuleExts(e.target.value)}
+                      placeholder="Extensões (ex.: pdf, docx)"
+                      disabled={running}
+                      className="h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    />
+                    <div className="flex items-center gap-1 sm:col-span-2">
+                      <input
+                        type="text"
+                        value={newRulePattern}
+                        onChange={(e) => setNewRulePattern(e.target.value)}
+                        placeholder="Nome contém (ex.: boleto|fatura|nf)"
+                        disabled={running}
+                        className="h-8 flex-1 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                      />
+                      <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 shrink-0 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={newRuleIsRegex}
+                          onChange={(e) => setNewRuleIsRegex(e.target.checked)}
+                          className="w-3.5 h-3.5 rounded accent-blue-600"
+                        />
+                        <span>Regex</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.5"
+                      value={newRuleMinMb}
+                      onChange={(e) => setNewRuleMinMb(e.target.value)}
+                      placeholder="Mín MB"
+                      disabled={running}
+                      className="h-8 w-20 px-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.5"
+                      value={newRuleMaxMb}
+                      onChange={(e) => setNewRuleMaxMb(e.target.value)}
+                      placeholder="Máx MB"
+                      disabled={running}
+                      className="h-8 w-20 px-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    />
+                    <input
+                      type="text"
+                      value={newRuleFolder}
+                      onChange={(e) => setNewRuleFolder(e.target.value)}
+                      placeholder="Pasta destino (ex.: Financeiro/{ano}/{mes})"
+                      disabled={running}
+                      className="h-8 flex-1 min-w-[180px] px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      disabled={
+                        running ||
+                        !newRuleFolder.trim() ||
+                        (!newRuleExts.trim() &&
+                          !newRulePattern.trim() &&
+                          !newRuleMinMb.trim() &&
+                          !newRuleMaxMb.trim())
+                      }
+                      onClick={handleAddCustomRule}
+                      className="h-8 px-3 inline-flex items-center gap-1 text-xs font-medium rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 disabled:opacity-40 shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Adicionar</span>
+                    </button>
+                  </div>
+
+                  {/* Clickable dynamic tokens */}
+                  <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                    <span className="text-slate-400 mr-1">Tokens:</span>
+                    {PATH_TOKENS_HELP.map((t) => (
+                      <button
+                        key={t.token}
+                        type="button"
+                        onClick={() =>
+                          setNewRuleFolder((prev) =>
+                            prev ? `${prev}/${t.token}` : t.token
+                          )
+                        }
+                        title={t.label}
+                        className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-blue-100 dark:hover:bg-blue-950 font-mono text-[10px]"
+                      >
+                        {t.token}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Step 3: Interactive Preview */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    3. Prévia das pastas e seleção fina
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    ({activeGroups.length}{' '}
+                    {activeGroups.length === 1 ? 'pasta' : 'pastas'} ·{' '}
+                    {totalFilesToProcess} de {totalMatchingFiles}{' '}
+                    {totalFilesToProcess === 1 ? 'arquivo' : 'arquivos'})
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <div className="relative">
+                    <Search className="w-3 h-3 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchFilter}
+                      onChange={(e) => setSearchFilter(e.target.value)}
+                      placeholder="Filtrar arquivos..."
+                      disabled={running}
+                      className="h-7 w-36 pl-6 pr-2 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={running || plannedGroups.length === 0}
+                    onClick={handleSelectAllMatching}
+                    className="h-7 px-2 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    Todos
+                  </button>
+                  <button
+                    type="button"
+                    disabled={running || totalFilesToProcess === 0}
+                    onClick={handleClearAllMatching}
+                    className="h-7 px-2 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    Limpar
+                  </button>
+                </div>
+              </div>
+
+              {plannedGroups.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                  Não há arquivos correspondentes para organizar com os
+                  critérios atuais.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 max-h-64 overflow-y-auto">
+                  {plannedGroups.map((group) => {
+                    const selectedInGroup = group.files.filter(
+                      (f) => !excludedFilePaths.has(f.path)
+                    );
+                    const allChecked =
+                      group.files.length > 0 &&
+                      selectedInGroup.length === group.files.length;
+                    const someChecked =
+                      selectedInGroup.length > 0 && !allChecked;
+                    const isExpanded = expandedGroups.has(group.groupKey);
+                    const isEditing = editingGroupKey === group.groupKey;
+                    const totalBytes = selectedInGroup.reduce(
+                      (sum, f) => sum + f.size,
+                      0
+                    );
+                    const displayFolder =
+                      group.folderName === '.'
+                        ? `/${currentFolderLabel} (pasta atual)`
+                        : `/${group.folderName}`;
+
+                    return (
+                      <div key={group.groupKey} className="bg-transparent">
+                        <div className="flex items-center justify-between gap-2 px-3 py-2.5 hover:bg-white dark:hover:bg-slate-900/70 transition-colors">
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() => toggleExpandGroup(group.groupKey)}
+                              className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 shrink-0"
+                              aria-label={`Expandir pasta ${group.folderName}`}
+                            >
+                              {isExpanded ? (
+                                <ChevronDown className="w-4 h-4" />
+                              ) : (
+                                <ChevronRight className="w-4 h-4" />
+                              )}
+                            </button>
+
+                            <input
+                              type="checkbox"
+                              checked={allChecked}
+                              ref={(el) => {
+                                if (el) el.indeterminate = someChecked;
+                              }}
+                              disabled={running}
+                              onChange={() => toggleGroupSelection(group)}
+                              className="w-4 h-4 rounded accent-blue-600 shrink-0 cursor-pointer"
+                              aria-label={`Selecionar todos em ${group.folderName}`}
+                            />
+
+                            <Folder className="w-4 h-4 text-blue-500 shrink-0" />
+
+                            <div className="min-w-0 flex-1">
+                              {isEditing ? (
+                                <form
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    commitFolderRename(group.groupKey);
+                                  }}
+                                  className="flex items-center gap-1"
+                                >
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    value={editingFolderDraft}
+                                    onChange={(e) =>
+                                      setEditingFolderDraft(e.target.value)
+                                    }
+                                    onBlur={() =>
+                                      commitFolderRename(group.groupKey)
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Escape') {
+                                        setEditingGroupKey(null);
+                                      }
+                                    }}
+                                    className="h-6 px-2 text-xs rounded border border-blue-400 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none"
+                                  />
+                                </form>
+                              ) : (
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                    {displayFolder}
+                                  </span>
+                                  {group.folderName !== '.' && (
+                                    <button
+                                      type="button"
+                                      disabled={running}
+                                      onClick={() => {
+                                        setEditingGroupKey(group.groupKey);
+                                        setEditingFolderDraft(
+                                          customFolderNames[group.groupKey] ??
+                                            group.groupKey
+                                        );
+                                      }}
+                                      className="p-0.5 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 shrink-0"
+                                      title="Personalizar nome desta pasta de destino"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                {group.files
+                                  .slice(0, 3)
+                                  .map((f) => f.name)
+                                  .join(', ')}
+                                {group.files.length > 3
+                                  ? ` e +${group.files.length - 3}`
+                                  : ''}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="text-right shrink-0 tabular-nums">
+                            <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                              {selectedInGroup.length}/{group.files.length}{' '}
+                              {group.files.length === 1 ? 'item' : 'itens'}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-400">
+                              {formatBytes(totalBytes)}
+                            </div>
+                          </div>
+                        </div>
+
+                        {isExpanded && (
+                          <div className="pl-11 pr-3 pb-2 space-y-1 bg-white/50 dark:bg-slate-900/40">
+                            {group.files.map((file) => {
+                              const checked = !excludedFilePaths.has(file.path);
+                              return (
+                                <label
+                                  key={file.path}
+                                  className="flex items-center justify-between gap-2 px-2 py-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800/70 cursor-pointer text-xs"
+                                >
+                                  <span className="flex items-center gap-2 min-w-0">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      disabled={running}
+                                      onChange={() =>
+                                        toggleSingleFile(file.path)
+                                      }
+                                      className="w-3.5 h-3.5 rounded accent-blue-600 shrink-0"
+                                    />
+                                    <span className="truncate text-slate-700 dark:text-slate-200">
+                                      {file.name}
+                                    </span>
+                                    {file.parentPath !==
+                                      sanitizeFolderSubpath(
+                                        currentFolderPath
+                                      ) && (
+                                      <span className="text-[11px] font-mono text-slate-400 truncate">
+                                        ({file.parentPath || 'Raiz'})
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="text-[11px] text-slate-400 shrink-0 tabular-nums">
+                                    {formatBytes(file.size)}
+                                  </span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Saved Routines */}
+            {workspaceKey && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">
+                    <Layers className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <span>Rotinas salvas</span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={routineName}
+                      onChange={(e) => setRoutineName(e.target.value)}
+                      placeholder="Nome da rotina..."
+                      disabled={running}
+                      className="h-7 w-36 px-2.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={running}
+                      onClick={handleSaveRoutine}
+                      className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium rounded-md border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                    >
+                      <BookmarkPlus className="w-3.5 h-3.5" />
+                      <span>Salvar modelo</span>
+                    </button>
+                  </div>
+                </div>
+
+                {routines.length > 0 && (
+                  <div className="space-y-1.5 max-h-28 overflow-y-auto">
+                    {routines.map((rt) => {
+                      const matchCount = buildOrganizeGroups({
+                        entries: sourceFiles,
+                        mode: rt.mode,
+                        minAgeDays: rt.minAgeDays,
+                        customRules: rt.customRules ?? customRules,
+                        extensionFormat: rt.extensionFormat ?? extensionFormat,
+                        dateTemplate: rt.dateTemplate ?? dateTemplate,
+                        baseSubfolder: rt.baseSubfolder ?? baseSubfolder,
+                        ignoreAlreadyInTargetFolder: ignoreAlreadyOrganized,
+                        keepCompanionsTogether:
+                          rt.keepCompanionsTogether ?? keepCompanionsTogether,
+                        activeFolderPath: currentFolderPath,
+                      }).reduce((s, g) => s + g.files.length, 0);
+                      return (
+                        <div
+                          key={rt.id}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                              {rt.name}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                              {MODE_LABELS[rt.mode] ?? rt.mode}
+                              {rt.baseSubfolder ? ` · /${rt.baseSubfolder}` : ''}
+                              {rt.minAgeDays > 0 ? ` · > ${rt.minAgeDays}d` : ''}
+                              {rt.lastRunAt
+                                ? ` · Executado em ${formatDate(rt.lastRunAt)}`
+                                : ''}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={running}
+                              onClick={() => {
+                                setMode(rt.mode);
+                                setMinAgeDays(rt.minAgeDays);
+                                setBaseSubfolder(rt.baseSubfolder ?? '');
+                                if (rt.extensionFormat) {
+                                  setExtensionFormat(rt.extensionFormat);
+                                }
+                                if (rt.dateTemplate) {
+                                  setDateTemplate(rt.dateTemplate);
+                                }
+                                if (rt.customRules && rt.customRules.length > 0) {
+                                  setCustomRules(rt.customRules);
+                                }
+                                if (
+                                  typeof rt.keepCompanionsTogether === 'boolean'
+                                ) {
+                                  setKeepCompanionsTogether(
+                                    rt.keepCompanionsTogether
+                                  );
+                                }
+                                if (typeof rt.removeEmptyFolders === 'boolean') {
+                                  setRemoveEmptyFolders(rt.removeEmptyFolders);
+                                }
+                                setExcludedFilePaths(new Set());
+                              }}
+                              className="h-6 px-2 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                            >
+                              Carregar
+                            </button>
+                            <button
+                              type="button"
+                              disabled={running || matchCount === 0}
+                              onClick={() => void handleRunRoutine(rt)}
+                              className="h-6 px-2 inline-flex items-center gap-1 text-[11px] font-medium rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white tabular-nums"
+                            >
+                              <Play className="w-2.5 h-2.5" />
+                              <span>Executar ({matchCount})</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={running}
+                              onClick={() => handleDeleteRoutine(rt.id)}
+                              className="p-1 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                              title="Remover rotina salva"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : activeTab === 'history' ? (
+          /* Persistent Organize History & One-Click Revert */
+          <div className="p-5 space-y-3 overflow-y-auto flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  Histórico de organizações neste HD
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Reverta qualquer organização anterior mesmo após recarregar o
+                  aplicativo.
+                </p>
+              </div>
+              {historyRecords.length > 0 && workspaceKey && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearOrganizeHistory(workspaceKey);
+                    setHistoryRecords([]);
+                  }}
+                  className="h-7 px-2.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  Limpar histórico
+                </button>
+              )}
+            </div>
+
+            {historyRecords.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 py-12 text-center text-xs text-slate-500 dark:text-slate-400">
+                Nenhuma organização registrada ainda neste workspace.
               </div>
             ) : (
-              <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 max-h-64 overflow-y-auto">
-                {plannedGroups.map((group) => {
-                  const selectedInGroup = group.files.filter(
-                    (f) => !excludedFilePaths.has(f.path)
-                  );
-                  const allChecked =
-                    group.files.length > 0 &&
-                    selectedInGroup.length === group.files.length;
-                  const someChecked =
-                    selectedInGroup.length > 0 && !allChecked;
-                  const isExpanded = expandedGroups.has(group.groupKey);
-                  const isEditing = editingGroupKey === group.groupKey;
-                  const totalBytes = selectedInGroup.reduce(
-                    (sum, f) => sum + f.size,
-                    0
-                  );
-
+              <div className="space-y-2">
+                {historyRecords.map((rec) => {
+                  const expanded = expandedHistoryIds.has(rec.id);
+                  const canRevert =
+                    rec.operation === 'move' &&
+                    rec.moves.length > 0 &&
+                    !rec.revertedAt &&
+                    Boolean(onRevertHistoryRecord);
                   return (
-                    <div key={group.groupKey} className="bg-transparent">
-                      <div className="flex items-center justify-between gap-2 px-3 py-2.5 hover:bg-white dark:hover:bg-slate-900/70 transition-colors">
+                    <div
+                      key={rec.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 overflow-hidden"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                         <div className="flex items-center gap-2 min-w-0 flex-1">
                           <button
                             type="button"
-                            onClick={() => toggleExpandGroup(group.groupKey)}
-                            className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 shrink-0"
-                            title={
-                              isExpanded
-                                ? 'Recolher lista de arquivos'
-                                : 'Expandir para marcar arquivos individualmente'
+                            onClick={() =>
+                              setExpandedHistoryIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(rec.id)) next.delete(rec.id);
+                                else next.add(rec.id);
+                                return next;
+                              })
                             }
-                            aria-label={`Expandir pasta ${group.folderName}`}
+                            className="p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                           >
-                            {isExpanded ? (
+                            {expanded ? (
                               <ChevronDown className="w-4 h-4" />
                             ) : (
                               <ChevronRight className="w-4 h-4" />
                             )}
                           </button>
-
-                          <input
-                            type="checkbox"
-                            checked={allChecked}
-                            ref={(el) => {
-                              if (el) el.indeterminate = someChecked;
-                            }}
-                            disabled={running}
-                            onChange={() => toggleGroupSelection(group)}
-                            className="w-4 h-4 rounded accent-blue-600 shrink-0 cursor-pointer"
-                            aria-label={`Selecionar todos em ${group.folderName}`}
-                          />
-
-                          <Folder className="w-4 h-4 text-blue-500 shrink-0" />
-
-                          <div className="min-w-0 flex-1">
-                            {isEditing ? (
-                              <form
-                                onSubmit={(e) => {
-                                  e.preventDefault();
-                                  commitFolderRename(group.groupKey);
-                                }}
-                                className="flex items-center gap-1"
-                              >
-                                <input
-                                  type="text"
-                                  autoFocus
-                                  value={editingFolderDraft}
-                                  onChange={(e) =>
-                                    setEditingFolderDraft(e.target.value)
-                                  }
-                                  onBlur={() =>
-                                    commitFolderRename(group.groupKey)
-                                  }
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Escape') {
-                                      setEditingGroupKey(null);
-                                    }
-                                  }}
-                                  className="h-6 px-2 text-xs rounded border border-blue-400 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none"
-                                />
-                              </form>
-                            ) : (
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                                  /{group.folderName}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                              <span>{MODE_LABELS[rec.mode] ?? rec.mode}</span>
+                              {rec.revertedAt && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 text-[10px]">
+                                  Revertida
                                 </span>
-                                <button
-                                  type="button"
-                                  disabled={running}
-                                  onClick={() => {
-                                    setEditingGroupKey(group.groupKey);
-                                    setEditingFolderDraft(
-                                      customFolderNames[group.groupKey] ??
-                                        group.groupKey
-                                    );
-                                  }}
-                                  className="p-0.5 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 shrink-0"
-                                  title="Personalizar nome desta pasta de destino"
-                                  aria-label={`Renomear pasta ${group.folderName}`}
-                                >
-                                  <Pencil className="w-3 h-3" />
-                                </button>
-                              </div>
-                            )}
-
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                              {group.files
-                                .slice(0, 3)
-                                .map((f) => f.name)
-                                .join(', ')}
-                              {group.files.length > 3
-                                ? ` e +${group.files.length - 3}`
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {formatDate(rec.timestamp)} · {rec.movedCount}{' '}
+                              {rec.operation === 'copy'
+                                ? 'copiado(s)'
+                                : 'movido(s)'}
+                              {rec.skippedCount > 0
+                                ? ` · ${rec.skippedCount} pulado(s)`
+                                : ''}
+                              {rec.emptyFoldersRemoved
+                                ? ` · ${rec.emptyFoldersRemoved} pasta(s) vazia(s) removida(s)`
                                 : ''}
                             </div>
                           </div>
                         </div>
 
-                        <div className="text-right shrink-0 tabular-nums">
-                          <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
-                            {selectedInGroup.length}/{group.files.length}{' '}
-                            {group.files.length === 1 ? 'item' : 'itens'}
-                          </div>
-                          <div className="text-[11px] font-mono text-slate-400">
-                            {formatBytes(totalBytes)}
-                          </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {canRevert && (
+                            <button
+                              type="button"
+                              disabled={Boolean(revertingId)}
+                              onClick={() => void handleRevertRecord(rec)}
+                              className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60 disabled:opacity-50"
+                            >
+                              {revertingId === rec.id ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <RotateCcw className="w-3 h-3" />
+                              )}
+                              <span>Reverter</span>
+                            </button>
+                          )}
+                          {workspaceKey && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setHistoryRecords(
+                                  deleteOrganizeHistoryRecord(
+                                    workspaceKey,
+                                    rec.id
+                                  )
+                                )
+                              }
+                              className="p-1.5 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                              title="Apagar registro"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
 
-                      {isExpanded && (
-                        <div className="pl-11 pr-3 pb-2 space-y-1 bg-white/50 dark:bg-slate-900/40">
-                          {group.files.map((file) => {
-                            const checked = !excludedFilePaths.has(file.path);
-                            return (
-                              <label
-                                key={file.path}
-                                className="flex items-center justify-between gap-2 px-2 py-1 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800/70 cursor-pointer text-xs"
-                              >
-                                <span className="flex items-center gap-2 min-w-0">
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    disabled={running}
-                                    onChange={() => toggleSingleFile(file.path)}
-                                    className="w-3.5 h-3.5 rounded accent-blue-600 shrink-0"
-                                  />
-                                  <span className="truncate text-slate-700 dark:text-slate-200">
-                                    {file.name}
-                                  </span>
-                                  {file.parentPath !==
-                                    sanitizeFolderSubpath(currentFolderPath) && (
-                                    <span className="text-[11px] font-mono text-slate-400 truncate">
-                                      ({file.parentPath || 'Raiz'})
-                                    </span>
-                                  )}
-                                </span>
-                                <span className="text-[11px] text-slate-400 shrink-0 tabular-nums">
-                                  {formatBytes(file.size)}
-                                </span>
-                              </label>
-                            );
-                          })}
+                      {expanded && rec.moves.length > 0 && (
+                        <div className="px-4 pb-3 pt-1 border-t border-slate-200/70 dark:border-slate-800 space-y-1 max-h-44 overflow-y-auto bg-white/60 dark:bg-slate-900/40 text-[11px] font-mono">
+                          {rec.moves.map((m, i) => (
+                            <div
+                              key={`${m.fromPath}-${i}`}
+                              className="flex items-center gap-2 text-slate-600 dark:text-slate-300"
+                            >
+                              <span className="truncate flex-1 text-slate-400">
+                                /{m.fromPath}
+                              </span>
+                              <span className="shrink-0 text-blue-500">→</span>
+                              <span className="truncate flex-1 text-slate-800 dark:text-slate-100">
+                                /{m.toPath}
+                              </span>
+                            </div>
+                          ))}
                         </div>
                       )}
                     </div>
@@ -953,240 +1849,136 @@ export function FolderOrganizerModal({
               </div>
             )}
           </div>
-
-          {/* Saved Routines (Collapsible-like compact section) */}
-          {workspaceKey && (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                  <span>Rotinas salvas</span>
+        ) : (
+          /* Watched Folders Tab */
+          <div className="p-5 space-y-3 overflow-y-auto flex-1">
+            <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-3.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5">
+                  <Radio className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Pasta vigiada (Auto-Regras em tempo real)</span>
                 </span>
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={routineName}
-                    onChange={(e) => setRoutineName(e.target.value)}
-                    placeholder="Nome da rotina..."
-                    disabled={running}
-                    className="h-7 w-36 px-2.5 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                  />
-                  <button
-                    type="button"
-                    disabled={running}
-                    onClick={handleSaveRoutine}
-                    className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium rounded-md border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                  >
-                    <BookmarkPlus className="w-3.5 h-3.5" />
-                    <span>Salvar modelo</span>
-                  </button>
-                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Cria uma vigia usando a configuração atual ({MODE_LABELS[mode]}
+                  ) sempre que novos arquivos entrarem em "{currentFolderLabel}".
+                </p>
               </div>
-
-              {routines.length > 0 && (
-                <div className="space-y-1.5 max-h-28 overflow-y-auto">
-                  {routines.map((rt) => {
-                    const matchCount = buildOrganizeGroups({
-                      entries: sourceFiles,
-                      mode: rt.mode,
-                      minAgeDays: rt.minAgeDays,
-                      customRules: rt.customRules ?? customRules,
-                      extensionFormat: rt.extensionFormat ?? extensionFormat,
-                      baseSubfolder: rt.baseSubfolder ?? baseSubfolder,
-                      ignoreAlreadyInTargetFolder: ignoreAlreadyOrganized,
-                      activeFolderPath: currentFolderPath,
-                    }).reduce((s, g) => s + g.files.length, 0);
-                    return (
-                      <div
-                        key={rt.id}
-                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                            {rt.name}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                            {MODE_LABELS[rt.mode] ?? rt.mode}
-                            {rt.baseSubfolder ? ` · /${rt.baseSubfolder}` : ''}
-                            {rt.minAgeDays > 0
-                              ? ` · > ${rt.minAgeDays}d`
-                              : ''}
-                            {rt.lastRunAt
-                              ? ` · Executado em ${formatDate(rt.lastRunAt)}`
-                              : ''}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            disabled={running}
-                            onClick={() => {
-                              setMode(rt.mode);
-                              setMinAgeDays(rt.minAgeDays);
-                              setBaseSubfolder(rt.baseSubfolder ?? '');
-                              if (rt.extensionFormat) {
-                                setExtensionFormat(rt.extensionFormat);
-                              }
-                              if (rt.customRules && rt.customRules.length > 0) {
-                                setCustomRules(rt.customRules);
-                              }
-                              setExcludedFilePaths(new Set());
-                            }}
-                            className="h-6 px-2 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                          >
-                            Carregar
-                          </button>
-                          <button
-                            type="button"
-                            disabled={running || matchCount === 0}
-                            onClick={() => void handleRunRoutine(rt)}
-                            className="h-6 px-2 inline-flex items-center gap-1 text-[11px] font-medium rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white tabular-nums"
-                          >
-                            <Play className="w-2.5 h-2.5" />
-                            <span>Executar ({matchCount})</span>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={running}
-                            onClick={() => handleDeleteRoutine(rt.id)}
-                            className="p-1 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
-                            title="Remover rotina salva"
-                            aria-label={`Remover rotina ${rt.name}`}
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+              <button
+                type="button"
+                disabled={running}
+                onClick={handleCreateWatchedRule}
+                className="h-8 px-3 inline-flex items-center gap-1 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Ativar vigia nesta pasta</span>
+              </button>
             </div>
-          )}
 
-          {/* Watched Folder Auto-Rules (Pasta Vigiada) */}
-          {workspaceKey && (
-            <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-3 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5">
-                    <Radio className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>Pasta vigiada (Auto-Regras em tempo real)</span>
-                  </span>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    Sempre que novos arquivos entrarem em "{currentFolderLabel}",
-                    o monitor aplica esta regra automaticamente.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={running}
-                  onClick={handleCreateWatchedRule}
-                  className="h-7 px-2.5 inline-flex items-center gap-1 text-xs font-medium rounded-md bg-emerald-600 hover:bg-emerald-700 text-white whitespace-nowrap shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Ativar vigia nesta pasta</span>
-                </button>
+            {watchedRules.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                Nenhuma pasta vigiada configurada ainda.
               </div>
-
-              {watchedRules.length > 0 && (
-                <div className="space-y-1.5 max-h-32 overflow-y-auto">
-                  {watchedRules.map((rule) => (
-                    <div
-                      key={rule.id}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
-                          {rule.name}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                          Pasta: /{rule.folderPath || 'Raiz'} ·{' '}
-                          {MODE_LABELS[rule.mode] ?? rule.mode}
-                          {rule.baseSubfolder ? ` · /${rule.baseSubfolder}` : ''}
-                          {rule.lastRunAt
-                            ? ` · Última ação: ${formatDate(rule.lastRunAt)}`
-                            : ''}
-                        </div>
+            ) : (
+              <div className="space-y-2">
+                {watchedRules.map((rule) => (
+                  <div
+                    key={rule.id}
+                    className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {rule.name}
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            persistWatchedRules(
-                              watchedRules.map((r) =>
-                                r.id === rule.id
-                                  ? { ...r, enabled: !r.enabled }
-                                  : r
-                              )
-                            )
-                          }
-                          className={`h-6 px-2 text-[11px] font-medium rounded border transition-colors ${
-                            rule.enabled
-                              ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                              : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
-                          }`}
-                        >
-                          {rule.enabled ? 'Ativa' : 'Pausada'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            persistWatchedRules(
-                              watchedRules.filter((r) => r.id !== rule.id)
-                            )
-                          }
-                          className="p-1 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
-                          title="Remover regra de vigia"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                        Pasta: /{rule.folderPath || 'Raiz'} ·{' '}
+                        {MODE_LABELS[rule.mode] ?? rule.mode}
+                        {rule.baseSubfolder ? ` · /${rule.baseSubfolder}` : ''}
+                        {rule.lastRunAt
+                          ? ` · Última ação: ${formatDate(rule.lastRunAt)}`
+                          : ''}
                       </div>
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          persistWatchedRules(
+                            watchedRules.map((r) =>
+                              r.id === rule.id
+                                ? { ...r, enabled: !r.enabled }
+                                : r
+                            )
+                          )
+                        }
+                        className={`h-7 px-2.5 text-xs font-medium rounded-md border transition-colors ${
+                          rule.enabled
+                            ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {rule.enabled ? 'Ativa' : 'Pausada'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          persistWatchedRules(
+                            watchedRules.filter((r) => r.id !== rule.id)
+                          )
+                        }
+                        className="p-1.5 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                        title="Remover regra de vigia"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Footer */}
         <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <span className="text-[11px] text-slate-500 dark:text-slate-400">
-            {operation === 'move'
-              ? 'Cria as subpastas automaticamente e suporta Desfazer (Ctrl+Z).'
-              : 'Os arquivos originais serão mantidos intactos.'}
+            {activeTab !== 'organize'
+              ? 'Todas as alterações ficam registradas no histórico local deste HD.'
+              : operation === 'move'
+                ? 'Cria as subpastas automaticamente, registra no Histórico e suporta Desfazer (Ctrl+Z).'
+                : 'Os arquivos originais serão mantidos intactos.'}
           </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={running}
+              disabled={running || Boolean(revertingId)}
               onClick={onClose}
               className="px-3.5 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50"
             >
-              Cancelar
+              Fechar
             </button>
-            <button
-              type="button"
-              disabled={running || totalFilesToProcess === 0}
-              onClick={() => void handleConfirm()}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white whitespace-nowrap"
-            >
-              {running ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Check className="w-3.5 h-3.5" />
-              )}
-              <span>
-                {running
-                  ? 'Organizando...'
-                  : `${operation === 'copy' ? 'Copiar' : 'Organizar'} ${totalFilesToProcess} ${
-                      totalFilesToProcess === 1 ? 'arquivo' : 'arquivos'
-                    } em ${activeGroups.length} ${
-                      activeGroups.length === 1 ? 'pasta' : 'pastas'
-                    }`}
-              </span>
-            </button>
+            {activeTab === 'organize' && (
+              <button
+                type="button"
+                disabled={running || totalFilesToProcess === 0}
+                onClick={() => void handleConfirm()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white whitespace-nowrap"
+              >
+                {running ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {running
+                    ? 'Organizando...'
+                    : `${operation === 'copy' ? 'Copiar' : 'Organizar'} ${totalFilesToProcess} ${
+                        totalFilesToProcess === 1 ? 'arquivo' : 'arquivos'
+                      } em ${activeGroups.length} ${
+                        activeGroups.length === 1 ? 'pasta' : 'pastas'
+                      }`}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </div>

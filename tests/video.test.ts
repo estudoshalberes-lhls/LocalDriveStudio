@@ -2,12 +2,18 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildContinueWatching,
+  buildVideoCatalog,
   buildVideoItem,
+  classifyVideoKind,
   cleanVideoTitle,
+  extractVideoBadges,
   findNextEpisode,
+  formatEpisodeCode,
+  formatSeasonLabel,
   groupSeries,
   parseEpisodeInfo,
   searchVideos,
+  seasonFromFolder,
 } from '../src/utils/videoLibrary';
 import {
   decodeSubtitleBytes,
@@ -73,6 +79,75 @@ describe('Library, continue watching and next episode', () => {
   it('searches ignoring accents', () => {
     assert.deepEqual(searchVideos(items, 'show s02').map((i) => i.path), ['S/Show.S02E01.mkv']);
     assert.deepEqual(searchVideos(items, 'filme').map((i) => i.path), ['F/Filme.2020.mkv']);
+  });
+});
+
+describe('Streaming catalog: anime, series, movies & multi-season separation', () => {
+  const f = (path: string, lastModified = 10) => ({
+    path,
+    name: path.split('/').pop()!,
+    lastModified,
+    size: 1000,
+  });
+
+  it('recognizes extended season folders and specials/OVAs', () => {
+    assert.equal(seasonFromFolder('2ª Temporada'), 2);
+    assert.equal(seasonFromFolder('Temporada 3 (2024)'), 3);
+    assert.equal(seasonFromFolder('2nd Season'), 2);
+    assert.equal(seasonFromFolder('Part 2'), 2);
+    assert.equal(seasonFromFolder('T04'), 4);
+    assert.equal(seasonFromFolder('Especiais'), 0);
+    assert.equal(seasonFromFolder('OVAs'), 0);
+    assert.equal(formatSeasonLabel(0), 'Especiais / OVAs');
+    assert.equal(formatSeasonLabel(2), 'Temporada 2');
+  });
+
+  it('merges inline seasons of the same anime/series into one show with separated seasons', () => {
+    const raw = [
+      buildVideoItem(f('[SubsPlease] Jujutsu Kaisen - 01 (1080p) [1A2B3C4D].mkv', 10), undefined, undefined),
+      buildVideoItem(f('[SubsPlease] Jujutsu Kaisen S2 - 03 (1080p) [5E6F7A8B].mkv', 20), undefined, undefined),
+      buildVideoItem(f('Animes/Jujutsu Kaisen/Especiais/OVA 01.mkv', 25), undefined, undefined),
+      buildVideoItem(f('Séries/Stranger Things/1ª Temporada/Stranger.Things.T01E01.1080p.Dual.Audio.mkv', 30), undefined, undefined),
+      buildVideoItem(f('Séries/Stranger Things/2ª Temporada/02 - Trick or Treat.mkv', 35), undefined, undefined),
+      buildVideoItem(f('Filmes/Interestelar.2014.2160p.4K.Dublado.mkv', 40), undefined, undefined),
+      buildVideoItem(f('Animes/Your Name (2016) 1080p Legendado.mkv', 45), undefined, undefined),
+    ];
+
+    const catalog = buildVideoCatalog(raw);
+
+    assert.equal(catalog.animes.length, 1);
+    assert.equal(catalog.animes[0].name, 'Jujutsu Kaisen');
+    assert.equal(catalog.animes[0].kind, 'anime');
+    assert.deepEqual(
+      catalog.animes[0].seasons.map((s) => s.season),
+      [1, 2, 0]
+    );
+    assert.equal(formatEpisodeCode(catalog.animes[0].seasons[2].episodes[0].episode!), 'ESP E01');
+
+    assert.equal(catalog.series.length, 1);
+    assert.equal(catalog.series[0].name, 'Stranger Things');
+    assert.equal(catalog.series[0].kind, 'series');
+    assert.deepEqual(
+      catalog.series[0].seasons.map((s) => s.season),
+      [1, 2]
+    );
+    assert.equal(catalog.series[0].audio, 'Dual Áudio');
+
+    assert.equal(catalog.movies.length, 1);
+    assert.equal(catalog.movies[0].title, 'Interestelar');
+    assert.equal(catalog.movies[0].quality, '4K');
+    assert.equal(catalog.movies[0].audio, 'Dublado');
+
+    assert.equal(catalog.animeMovies.length, 1);
+    assert.equal(catalog.animeMovies[0].title, 'Your Name');
+    assert.equal(catalog.animeMovies[0].kind, 'anime');
+
+    assert.equal(classifyVideoKind('Attack on Titan Season 2 - 04.mkv', parseEpisodeInfo('Attack on Titan Season 2 - 04.mkv')), 'anime');
+    assert.deepEqual(extractVideoBadges('Movie.2024.1080p.Dual.Audio.mkv'), {
+      quality: '1080p',
+      audio: 'Dual Áudio',
+    });
+    assert.equal(searchVideos(raw, 's02').length, 2);
   });
 });
 

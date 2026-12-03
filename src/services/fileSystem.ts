@@ -66,10 +66,6 @@ async function streamBlobToWritable(
     throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
   }
 
-  if (source.size === 0) {
-    return;
-  }
-
   if (typeof source.stream === 'function') {
     const reader = source.stream().getReader();
     try {
@@ -104,6 +100,15 @@ async function streamBlobToWritable(
       }
     } finally {
       reader.releaseLock();
+    }
+    return;
+  }
+
+  if (source.size === 0) {
+    const buffer = await source.arrayBuffer();
+    if (buffer.byteLength > 0) {
+      await writable.write(buffer);
+      onBytesDelta?.(buffer.byteLength);
     }
     return;
   }
