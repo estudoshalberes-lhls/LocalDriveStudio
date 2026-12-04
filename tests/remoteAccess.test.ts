@@ -162,6 +162,28 @@ describe('remote access server', () => {
     const ro = await fetch(`${base}/api/remote/mkdir?share=s1&path=&name=Nova`, { method: 'POST', headers: { cookie, 'X-LocalDrive-Remote': '1' } });
     assert.equal(ro.status, 403);
 
+    // Organizer: hidden until the desktop shares it; writes need the base mtime.
+    const orgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ld-remote-org-'));
+    fs.writeFileSync(path.join(orgDir, 'organizador.json'), JSON.stringify({ version: 2, boards: [], cards: [] }));
+    assert.equal((await get('/api/remote/organizer')).status, 404);
+    ctl.setOrganizerDir(orgDir);
+    assert.equal((await (await get('/api/remote/session')).json()).organizer, true);
+    const org = await (await get('/api/remote/organizer')).json();
+    assert.match(org.text, /"boards"/);
+    const putOrg = (text: string, baseMtime: number, headers: Record<string, string> = { 'X-LocalDrive-Remote': '1' }) =>
+      fetch(`${base}/api/remote/organizer`, { method: 'PUT', headers: { cookie, 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ text, baseMtime }) });
+    assert.equal((await putOrg('{"boards":[]}', org.mtime, {})).status, 400, 'needs the write header');
+    assert.equal((await putOrg('não é json', org.mtime)).status, 400);
+    const ok = await putOrg(JSON.stringify({ version: 2, boards: [], cards: [{ id: 'x' }] }), org.mtime);
+    assert.equal(ok.status, 200);
+    const stale = await putOrg('{"boards":[]}', org.mtime);
+    assert.equal(stale.status, 409);
+    assert.match((await stale.json()).text, /"x"/);
+    const enc = await putOrg(JSON.stringify({ format: 'localdrive-organizador-protegido', v: 1, data: 'abc' }), (await ok.json()).mtime);
+    assert.equal(enc.status, 200, 'accepts a password-protected file as is');
+    ctl.setOrganizerDir('');
+    assert.equal((await get('/api/remote/organizer')).status, 404);
+
     // Revoked device loses access; turning off closes everything.
     const dev = ctl.status().devices[0];
     ctl.revokeDevice(dev.id);

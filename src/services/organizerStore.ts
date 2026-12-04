@@ -7,6 +7,7 @@
  */
 import type { ExtendedFileSystemDirectoryHandle } from '../types/files';
 import { ORGANIZER_FILE, parseOrganizerData, toIcs, toIsoDate, type OrgData } from '../utils/organizer';
+import { decryptEnvelope, encryptText, isEnvelope, OrganizerLockedError, type OrgLock } from '../utils/organizerCrypto';
 
 const DB_NAME = 'ld-organizer';
 const STORE = 'handles';
@@ -86,6 +87,27 @@ export interface OrganizerReadResult {
   lastModified: number;
   created: boolean;
   restoredFromBackup: string | null;
+  /** Set when the file is password-protected (keep it to save again). */
+  lock: OrgLock | null;
+}
+
+/** Turns the file text into data; asks for the password when it is protected. */
+async function decode(text: string, secret?: OrgLock | string | null): Promise<{ data: OrgData; lock: OrgLock | null }> {
+  const raw = JSON.parse(text);
+  if (!isEnvelope(raw)) return { data: parseOrganizerData(raw), lock: null };
+  if (!secret) throw new OrganizerLockedError();
+  const { text: plain, lock } = await decryptEnvelope(raw, secret);
+  return { data: parseOrganizerData(JSON.parse(plain)), lock };
+}
+
+/** True when organizador.json is password-protected. */
+export async function organizerIsLocked(dir: ExtendedFileSystemDirectoryHandle): Promise<boolean> {
+  try {
+    const main = await readText(dir, ORGANIZER_FILE);
+    return Boolean(main) && isEnvelope(JSON.parse(main!.text));
+  } catch {
+    return false;
+  }
 }
 
 async function readText(dir: ExtendedFileSystemDirectoryHandle, name: string): Promise<{ text: string; lastModified: number } | null> {
@@ -107,16 +129,18 @@ async function writeText(dir: ExtendedFileSystemDirectoryHandle, name: string, t
 }
 
 /** Reads the organizer; creates it the first time; falls back to the newest backup if the file is damaged. */
-export async function readOrganizer(dir: ExtendedFileSystemDirectoryHandle): Promise<OrganizerReadResult> {
+export async function readOrganizer(dir: ExtendedFileSystemDirectoryHandle, secret?: OrgLock | string | null): Promise<OrganizerReadResult> {
   const main = await readText(dir, ORGANIZER_FILE);
   if (!main) {
     const data = parseOrganizerData(null);
     const lastModified = await writeOrganizer(dir, data);
-    return { data, lastModified, created: true, restoredFromBackup: null };
+    return { data, lastModified, created: true, restoredFromBackup: null, lock: null };
   }
   try {
-    return { data: parseOrganizerData(JSON.parse(main.text)), lastModified: main.lastModified, created: false, restoredFromBackup: null };
-  } catch {
+    const { data, lock } = await decode(main.text, secret);
+    return { data, lastModified: main.lastModified, created: false, restoredFromBackup: null, lock };
+  } catch (err) {
+    if (err instanceof Error && (err.name === 'OrganizerLockedError' || err.name === 'WrongPasswordError')) throw err;
     // Damaged file (edited by hand, disk error): use the newest backup, keep the damaged copy.
     const backups = await listBackups(dir);
     for (const name of backups) {
@@ -124,10 +148,10 @@ export async function readOrganizer(dir: ExtendedFileSystemDirectoryHandle): Pro
         const bdir = await dir.getDirectoryHandle(BACKUP_DIR);
         const b = await readText(bdir, name);
         if (!b) continue;
-        const data = parseOrganizerData(JSON.parse(b.text));
+        const { data, lock } = await decode(b.text, secret);
         await writeText(dir, `organizador.danificado-${Date.now()}.json`, main.text);
-        const lastModified = await writeOrganizer(dir, data);
-        return { data, lastModified, created: false, restoredFromBackup: name };
+        const lastModified = await writeOrganizer(dir, data, lock);
+        return { data, lastModified, created: false, restoredFromBackup: name, lock };
       } catch {
         // try an older one
       }
@@ -150,16 +174,21 @@ async function listBackups(dir: ExtendedFileSystemDirectoryHandle): Promise<stri
 }
 
 /** Saves everything; once a day also keeps a dated backup. Returns the new modification time. */
-export async function writeOrganizer(dir: ExtendedFileSystemDirectoryHandle, data: OrgData): Promise<number> {
-  const json = JSON.stringify(data, null, 2);
+export async function writeOrganizer(dir: ExtendedFileSystemDirectoryHandle, data: OrgData, lock: OrgLock | null = null): Promise<number> {
+  const plain = JSON.stringify(data, null, 2);
+  const json = lock ? await encryptText(lock, plain) : plain;
   const lastModified = await writeText(dir, ORGANIZER_FILE, json);
-  await writeText(dir, 'calendario.ics', toIcs(data)).catch(() => 0);
+  // A protected organizer keeps no readable calendar next to it.
+  if (lock) await dir.removeEntry('calendario.ics').catch(() => {});
+  else await writeText(dir, 'calendario.ics', toIcs(data)).catch(() => 0);
   try {
     const bdir = await dir.getDirectoryHandle(BACKUP_DIR, { create: true });
     const today = `organizador-${toIsoDate(new Date())}.json`;
     await writeText(bdir, today, json);
     const all = await listBackups(dir);
     for (const old of all.slice(KEEP_BACKUPS)) await bdir.removeEntry(old).catch(() => {});
+    // Turning the password on (or off) rewrites the older copies too, so none stays readable.
+    await reencodeBackups(bdir, all.filter((n) => n !== today).slice(0, KEEP_BACKUPS), lock);
   } catch {
     // backups are best effort
   }
@@ -172,5 +201,69 @@ export async function organizerLastModified(dir: ExtendedFileSystemDirectoryHand
     return (await (await dir.getFileHandle(ORGANIZER_FILE)).getFile()).lastModified;
   } catch {
     return 0;
+  }
+}
+
+// ---------------------------------------------------------------- attachments
+const safeName = (n: string) => n.replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_').replace(/[. ]+$/, '').slice(0, 180) || 'arquivo';
+
+/** Copies a file into anexos/<card>/ and returns its path inside the organizer folder. */
+export async function saveAttachment(dir: ExtendedFileSystemDirectoryHandle, cardId: string, file: File): Promise<string> {
+  const anexos = await dir.getDirectoryHandle('anexos', { create: true });
+  const cardDir = await anexos.getDirectoryHandle(safeName(cardId), { create: true });
+  let name = safeName(file.name);
+  const dot = name.lastIndexOf('.');
+  const base = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : '';
+  for (let i = 2; ; i += 1) {
+    try {
+      await cardDir.getFileHandle(name);
+      name = `${base} (${i})${ext}`;
+    } catch {
+      break;
+    }
+  }
+  const fh = await cardDir.getFileHandle(name, { create: true });
+  const w = await fh.createWritable();
+  await w.write(file);
+  await w.close();
+  return `anexos/${safeName(cardId)}/${name}`;
+}
+
+async function resolvePath(dir: ExtendedFileSystemDirectoryHandle, path: string) {
+  const parts = path.split('/').filter(Boolean);
+  if (parts.some((p) => p === '..')) throw new Error('Caminho inválido.');
+  let cur = dir;
+  for (const p of parts.slice(0, -1)) cur = await cur.getDirectoryHandle(p);
+  return { parent: cur, name: parts[parts.length - 1] };
+}
+
+export async function readAttachment(dir: ExtendedFileSystemDirectoryHandle, path: string): Promise<File> {
+  const { parent, name } = await resolvePath(dir, path);
+  return await (await parent.getFileHandle(name)).getFile();
+}
+
+export async function deleteAttachment(dir: ExtendedFileSystemDirectoryHandle, path: string): Promise<void> {
+  try {
+    const { parent, name } = await resolvePath(dir, path);
+    await parent.removeEntry(name);
+  } catch {
+    // already gone
+  }
+}
+
+/** Re-saves old backups in the current form (protected or not) when it changed. */
+async function reencodeBackups(bdir: FileSystemDirectoryHandle, names: string[], lock: OrgLock | null) {
+  for (const name of names) {
+    try {
+      const fh = await bdir.getFileHandle(name);
+      const text = await (await fh.getFile()).text();
+      const protectedNow = isEnvelope(JSON.parse(text));
+      if (protectedNow === Boolean(lock)) continue;
+      if (lock) await writeText(bdir as unknown as ExtendedFileSystemDirectoryHandle, name, await encryptText(lock, text));
+      else await bdir.removeEntry(name); // can't decrypt without the old key; drop protected leftovers
+    } catch {
+      // skip
+    }
   }
 }

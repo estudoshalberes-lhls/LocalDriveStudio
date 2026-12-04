@@ -250,6 +250,13 @@ export function RemoteAccessModal({ onClose, connectedRoot }: Props) {
                       Código de uso único, vale por mais {minutesLeft} min. Se o Windows perguntar, permita o LocalDrive Studio em redes privadas.
                     </p>
                     <p className="mt-2 text-xs font-mono text-slate-500 dark:text-slate-400 break-all">{link}</p>
+                    {st.secure && st.addresses[0] && (
+                      <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
+                        Conexão segura: depois de conectar, o celular mostra como instalar o certificado deste computador e abrir{' '}
+                        <span className="font-mono break-all">https://{st.addresses[0]}:{st.secure.port}/remoto</span>. Impressão digital do certificado (para conferir no celular):{' '}
+                        <span className="font-mono break-all">{st.secure.fingerprint.slice(0, 23)}…</span>
+                      </p>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -302,6 +309,21 @@ export function RemoteAccessModal({ onClose, connectedRoot }: Props) {
             />
             Ligar automaticamente quando o LocalDrive Studio abrir
           </label>
+          {st?.organizer && api.setOrganizerOnPhone && (
+            <label className="flex items-start gap-2 text-sm text-slate-700 dark:text-slate-200">
+              <input
+                type="checkbox"
+                checked={st.organizer.onPhone}
+                disabled={busy}
+                onChange={(e) => void run(() => api.setOrganizerOnPhone!(e.target.checked))}
+                className="accent-blue-600 mt-0.5"
+              />
+              <span>
+                Mostrar o Organizador no celular (agenda, cartões e plantões)
+                <span className="block text-xs text-slate-500 dark:text-slate-400">Se tiver senha, ela é pedida no celular, que precisa usar o endereço https.</span>
+              </span>
+            </label>
+          )}
           {desk && ds && (
             <fieldset className="space-y-2">
               <legend className="text-sm font-semibold text-slate-900 dark:text-slate-100">Manter disponível para o celular</legend>

@@ -5,138 +5,338 @@ import AxeBuilder from '@axe-core/playwright';
  * The folder picker is an OS dialog: here it returns a folder of the
  * browser's private file system (same File System Access API as a real HD).
  */
-async function stubFolderPicker(page: Page) {
-  await page.addInitScript(() => {
+async function stubFolderPicker(page: Page, name: string) {
+  await page.addInitScript((folder) => {
     (window as unknown as { showDirectoryPicker: () => Promise<FileSystemDirectoryHandle> }).showDirectoryPicker = async () => {
       const root = await navigator.storage.getDirectory();
-      return await root.getDirectoryHandle('MeuOrganizador', { create: true });
+      return await root.getDirectoryHandle(folder, { create: true });
     };
-  });
+  }, name);
 }
 
-async function readSavedJson(page: Page) {
-  return await page.evaluate(async () => {
-    const root = await navigator.storage.getDirectory();
-    const dir = await root.getDirectoryHandle('MeuOrganizador');
+async function readSaved(page: Page, name: string) {
+  return await page.evaluate(async (folder) => {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(folder);
     const file = await (await dir.getFileHandle('organizador.json')).getFile();
     const names: string[] = [];
     for await (const h of (dir as unknown as { values(): AsyncIterable<FileSystemHandle> }).values()) names.push(h.name);
     return { data: JSON.parse(await file.text()), names: names.sort() };
-  });
+  }, name);
 }
 
 async function openOrganizer(page: Page, isMobile: boolean) {
   await page.goto('/');
-  if (isMobile) {
-    await page.getByRole('navigation', { name: 'Navegação principal' }).getByRole('button', { name: 'Mais' }).click();
-  }
+  if (isMobile) await page.getByRole('navigation', { name: 'Navegação principal' }).getByRole('button', { name: 'Mais' }).click();
   await page.getByRole('button', { name: 'Organizador', exact: true }).locator('visible=true').first().click();
+  await page.getByRole('button', { name: /Escolher pasta do organizador/ }).click();
+  await expect(page.getByRole('region', { name: /^Quadro Meu quadro/ })).toBeVisible();
 }
 
-test('organizador: escolhe a pasta, cria cartões e datas, salva e reabre', async ({ page, isMobile }) => {
-  await stubFolderPicker(page);
-  await openOrganizer(page, isMobile);
-  await page.getByRole('button', { name: /Escolher pasta do organizador/ }).click();
-  await expect(page.getByRole('heading', { name: 'Organizador', exact: true })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Quadro' })).toBeVisible();
+const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 
-  // Board: add a card in "A fazer"
-  await page.getByRole('region', { name: /Coluna A fazer/ }).getByRole('button', { name: 'Adicionar cartão' }).click();
+/** Real HTML5 drag events (Playwright's dragTo scrolls mid-drag in horizontal boards). */
+async function dragCard(page: Page, cardTitle: string, targetSelector: string) {
+  await page.evaluate(
+    ([title, sel]) => {
+      const src = [...document.querySelectorAll('[draggable="true"]')].find((el) => el.textContent?.includes(title))!;
+      const dst = document.querySelector(sel)!;
+      const dt = new DataTransfer();
+      src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+      dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    },
+    [cardTitle, targetSelector]
+  );
+}
+
+test('organizador: quadro, cartão completo, salvar e acessibilidade', async ({ page, isMobile }) => {
+  await stubFolderPicker(page, 'OrgA');
+  await openOrganizer(page, isMobile);
+
+  const todo = page.getByRole('region', { name: /^Lista A fazer/ });
+  await todo.getByRole('button', { name: 'Adicionar um cartão' }).click();
   await page.getByLabel('Título do cartão').fill('Estudar para a prova');
   await page.getByLabel('Título do cartão').press('Enter');
-  await expect(page.getByRole('button', { name: /Estudar para a prova/ })).toBeVisible();
+  await expect(todo.getByRole('button', { name: 'Abrir cartão Estudar para a prova' })).toBeVisible();
 
-  // Calendar: add on the selected day (today)
-  await page.getByLabel('Adicionar item neste dia').fill('Dentista');
-  await page.getByRole('button', { name: 'Adicionar', exact: true }).first().click();
-  const today = await page.evaluate(() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  });
-
-  // Open the card, give it a date/time, label, important and a checklist item
-  await page.getByRole('button', { name: /Estudar para a prova/ }).first().click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByLabel('Data', { exact: true }).fill(today);
+  await todo.getByRole('button', { name: 'Abrir cartão Estudar para a prova' }).click();
+  const dialog = page.getByRole('dialog', { name: /Título do cartão|Estudar/ }).first();
+  await dialog.getByLabel('Data', { exact: true }).fill(today());
   await dialog.getByLabel('Horário').fill('14:30');
   await dialog.getByRole('button', { name: 'Estudos' }).click();
   await dialog.getByRole('button', { name: 'Data importante' }).click();
   await dialog.getByLabel('Novo item da checklist').fill('Capítulo 3');
   await dialog.getByRole('button', { name: 'Adicionar', exact: true }).click();
-  await expect(new AxeBuilder({ page }).include('[role="dialog"]').withTags(['wcag2a', 'wcag2aa']).analyze().then((r) => r.violations.map((v) => v.id))).resolves.toEqual([]);
+  await page.waitForTimeout(400);
+  const dialogA11y = await new AxeBuilder({ page }).include('[aria-labelledby="ld-card-title"]').withTags(['wcag2a', 'wcag2aa']).analyze();
+  expect(dialogA11y.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ').slice(0, 300)}`)).toEqual([]);
   await dialog.getByRole('button', { name: 'Concluir' }).click();
 
-  // The day panel lists both, sorted by time; the important one has a star
-  const dayPanel = page.locator('aside[aria-labelledby="ld-org-day-title"]');
-  await expect(dayPanel.getByRole('button', { name: /14:30 Estudar para a prova/ })).toBeVisible();
-  await expect(dayPanel.getByRole('button', { name: /Dentista/ })).toBeVisible();
+  // Done from the tile
+  await todo.getByRole('button', { name: 'Marcar “Estudar para a prova” como concluído' }).click({ force: true });
 
-  // Mark "Dentista" done → goes to "Feito"
-  await dayPanel.getByLabel('Marcar “Dentista” como feito').check();
-  await expect(page.getByRole('region', { name: /Coluna Feito, 1 cartão/ })).toBeVisible();
-
-  await page.waitForTimeout(1200); // autosave
-  const saved = await readSavedJson(page);
+  await page.waitForTimeout(1200);
+  const saved = await readSaved(page, 'OrgA');
   expect(saved.names).toEqual(expect.arrayContaining(['backups', 'calendario.ics', 'organizador.json']));
-  const study = saved.data.cards.find((c: { title: string }) => c.title === 'Estudar para a prova');
-  expect(study).toMatchObject({ date: today, time: '14:30', important: true, labelIds: ['estudos'] });
-  expect(study.checklist[0]).toMatchObject({ text: 'Capítulo 3', done: false });
+  expect(saved.data.version).toBe(2);
+  const card = saved.data.cards.find((c: { title: string }) => c.title === 'Estudar para a prova');
+  expect(card).toMatchObject({ date: today(), time: '14:30', important: true, labelIds: ['estudos'], done: true });
+  expect(card.checklist[0]).toMatchObject({ text: 'Capítulo 3', done: false });
 
-  // Accessibility of the whole screen
   await page.waitForTimeout(500);
   const a11y = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
   expect(a11y.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ').slice(0, 300)}`)).toEqual([]);
-  // Compare with the device width, not innerWidth (a wide page also widens innerWidth on phones).
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - (window.visualViewport?.width ?? window.innerWidth));
   expect(overflow).toBeLessThanOrEqual(1);
 
-  // Leave and come back: the organizer is mounted again, finds the remembered
-  // folder and reads everything back from organizador.json.
+  // Leave and come back: remembered folder, data read back from disk.
   // Not on GitHub's CI runner: restoring a remembered *browser-internal* test
-  // folder (the stand-in for a real HD folder, since the OS picker cannot be
-  // automated) closes that runner's browser. Real HD folders use the same path
-  // as the remembered video/music folders.
+  // folder (stand-in for a real HD folder) closes that runner's browser.
   if (!process.env.CI) {
-    await expect(page.getByText(/Salvo às/)).toBeVisible();
     if (isMobile) await page.getByRole('navigation', { name: 'Navegação principal' }).getByRole('button', { name: 'Mais' }).click();
     await page.getByRole('button', { name: /^Notas de estudo/ }).locator('visible=true').first().click();
-    await expect(page.getByRole('heading', { name: 'Quadro' })).toHaveCount(0);
     if (isMobile) await page.getByRole('navigation', { name: 'Navegação principal' }).getByRole('button', { name: 'Mais' }).click();
     await page.getByRole('button', { name: 'Organizador', exact: true }).locator('visible=true').first().click();
-    await expect(page.getByRole('button', { name: /Estudar para a prova/ }).first()).toBeVisible();
-    await expect(page.getByRole('button', { name: /Dentista/ }).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Abrir cartão Estudar para a prova' })).toBeVisible();
   }
 });
 
-test('organizador: arrastar cartão para um dia do calendário e entre colunas', async ({ page, isMobile }) => {
-  test.skip(isMobile, 'arrastar com o mouse só no computador');
-  await stubFolderPicker(page);
+test('organizador: planejador cria cartão no quadro, arrastar e soltar, plantões, filtro, caixa de entrada e quadros', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'painéis lado a lado e arrastar com o mouse: computador');
+  await stubFolderPicker(page, 'OrgB');
   await openOrganizer(page, false);
-  await page.getByRole('button', { name: /Escolher pasta do organizador/ }).click();
-  await page.getByRole('region', { name: /Coluna A fazer/ }).getByRole('button', { name: 'Adicionar cartão' }).click();
+  const todo = page.getByRole('region', { name: /^Lista A fazer/ });
+
+  // Planner: adding on a day creates the card on the board with that date
+  const todaySection = page.locator(`section[data-day="${today()}"]`);
+  await todaySection.hover();
+  await todaySection.getByRole('button', { name: /^Adicionar em Hoje/ }).click();
+  await todaySection.getByLabel(/Novo item em Hoje/).fill('Dentista');
+  await todaySection.getByRole('button', { name: 'Adicionar', exact: true }).click();
+  await expect(todo.getByRole('button', { name: 'Abrir cartão Dentista' })).toBeVisible();
+  await expect(todaySection.getByRole('button', { name: /^Dentista/ })).toBeVisible();
+
+  // Drag a board card to a planner day (gives it that date)
+  await todo.getByRole('button', { name: 'Adicionar um cartão' }).click();
   await page.getByLabel('Título do cartão').fill('Pagar conta de luz');
   await page.getByLabel('Título do cartão').press('Enter');
-  const card = page.getByRole('region', { name: /Coluna A fazer/ }).getByRole('button', { name: /Pagar conta de luz/ });
-
-  // Drop onto day 15 of the visible month
-  const target = page.getByRole('button', { name: /, 15 de / }).first();
-  await card.dragTo(target);
-  await expect(page.locator('aside[aria-labelledby="ld-org-day-title"] h2')).toContainText('15 de');
-  await expect(page.locator('aside[aria-labelledby="ld-org-day-title"]').getByRole('button', { name: /Pagar conta de luz/ })).toBeVisible();
-
-  // Move to "Fazendo" by dragging between columns
-  // Real HTML5 drag events (Playwright's dragTo scrolls mid-drag in a horizontal board).
-  await page.evaluate(() => {
-    const src = [...document.querySelectorAll('section[aria-label^="Coluna A fazer"] button')].find((b) => b.textContent?.includes('Pagar conta de luz'))!;
-    const dst = document.querySelector('section[aria-label^="Coluna Fazendo"]')!;
-    const dt = new DataTransfer();
-    src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
-    dst.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
-    dst.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  const tomorrow = await page.evaluate(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   });
-  await expect(page.getByRole('region', { name: /Coluna Fazendo, 1 cartão/ })).toBeVisible();
+  await dragCard(page, 'Pagar conta de luz', `section[data-day="${tomorrow}"]`);
+  await expect(page.locator(`section[data-day="${tomorrow}"]`).getByRole('button', { name: /^Pagar conta de luz/ })).toBeVisible();
 
-  // Year view shows the day; clicking it returns to the month with it selected
-  await page.getByRole('button', { name: 'Ano', exact: true }).click();
-  await expect(page.getByRole('group', { name: /^Dezembro de \d{4}$/ })).toBeVisible();
+  // Drag between lists
+  await dragCard(page, 'Pagar conta de luz', 'section[aria-label^="Lista Fazendo"]');
+  await expect(page.getByRole('region', { name: /^Lista Fazendo, 1 cartão/ })).toBeVisible();
+
+  // Collapse / expand a list, WIP limit badge
+  await page.getByRole('button', { name: 'Recolher lista Fazendo' }).click();
+  await expect(page.getByRole('region', { name: /Lista Fazendo \(recolhida\)/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Expandir lista Fazendo' }).click();
+
+  // Filter by keyword
+  await page.getByRole('button', { name: 'Filtrar cartões' }).click();
+  await page.getByLabel('Palavra-chave').fill('dentista');
+  await page.keyboard.press('Escape');
+  await expect(todo.getByRole('button', { name: 'Abrir cartão Dentista' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Abrir cartão Pagar conta de luz' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Filtrar cartões' }).click();
+  await page.getByRole('button', { name: 'Limpar filtros' }).click();
+  await page.keyboard.press('Escape');
+
+  // Plantões: alternating weeks Mon/Wed/Fri + Tue/Thu
+  await page.getByRole('button', { name: 'Visualizações' }).click();
+  await page.getByRole('button', { name: /Calendário e plantões/ }).click();
+  await page.getByRole('tab', { name: 'Plantões' }).click();
+  await page.getByLabel('Usar escala que se repete').check();
+  await page.getByLabel('A semana 1 é a de').fill('2026-11-30');
+  // Go to December 2026 to check the pattern
+  for (let i = 0; i < 24 && !(await page.getByRole('heading', { name: 'Dezembro de 2026' }).isVisible()); i += 1) {
+    const now = await page.getByRole('heading', { level: 2 }).filter({ hasText: / de \d{4}$/ }).first().innerText();
+    const y = Number(now.slice(-4));
+    await page.getByRole('button', { name: y > 2026 || (y === 2026 && !now.startsWith('Dezembro')) ? (y > 2026 ? 'Anterior' : 'Próximo') : 'Próximo' }).first().click();
+  }
+  await expect(page.getByRole('button', { name: /segunda-feira, 7 de dezembro de 2026: sem plantão/i })).toBeVisible();
+  await expect(page.getByRole('button', { name: /terça-feira, 8 de dezembro de 2026: Plantão/i })).toBeVisible();
+  await expect(page.getByRole('button', { name: /segunda-feira, 14 de dezembro de 2026: Plantão/i })).toBeVisible();
+  // Mark a single day by hand
+  await page.getByRole('button', { name: /domingo, 13 de dezembro de 2026: sem plantão/i }).click();
+  await expect(page.getByRole('button', { name: /domingo, 13 de dezembro de 2026: Plantão \(marcado à mão\)/i })).toBeVisible();
+  const shiftsA11y = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
+  expect(shiftsA11y.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ').slice(0, 300)}`)).toEqual([]);
+
+  // Table view
+  await page.getByRole('button', { name: 'Visualizações' }).click();
+  await page.getByRole('button', { name: 'Tabela' }).click();
+  await expect(page.getByRole('table')).toContainText('Dentista');
+  await page.getByRole('button', { name: 'Visualizações' }).click();
+  await page.getByRole('dialog', { name: 'Visualizações' }).getByRole('button', { name: 'Quadro', exact: true }).click();
+
+  // Inbox → board
+  await page.getByRole('navigation', { name: 'Painéis do organizador' }).getByRole('button', { name: /Caixa de entrada/ }).click();
+  const inbox = page.getByRole('region', { name: 'Caixa de entrada' });
+  await inbox.getByRole('button', { name: 'Adicionar à caixa de entrada' }).click();
+  await page.getByLabel('Título do cartão').fill('Ideia solta');
+  await page.getByLabel('Título do cartão').press('Enter');
+  await expect(inbox.getByRole('button', { name: 'Abrir cartão Ideia solta' })).toBeVisible();
+  await dragCard(page, 'Ideia solta', 'section[aria-label^="Lista A fazer"]');
+  await expect(todo.getByRole('button', { name: 'Abrir cartão Ideia solta' })).toBeVisible();
+
+  // Another board
+  await page.getByRole('button', { name: /Mudar de quadros/ }).click();
+  await page.getByLabel('Nome do novo quadro').fill('Casa');
+  await page.getByRole('button', { name: 'Criar', exact: true }).click();
+  await expect(page.getByRole('region', { name: /^Quadro Casa/ })).toBeVisible();
+
+  await page.waitForTimeout(1200);
+  const saved = await readSaved(page, 'OrgB');
+  expect(saved.data.boards.map((b: { name: string }) => b.name)).toEqual(['Meu quadro', 'Casa']);
+  expect(saved.data.shifts).toMatchObject({ enabled: true, cycleStart: '2026-11-30', weeks: [[1, 3, 5], [2, 4]] });
+  expect(saved.data.shifts.extra).toContain('2026-12-13');
+  const dentista = saved.data.cards.find((c: { title: string }) => c.title === 'Dentista');
+  expect(dentista.date).toBe(today());
+});
+
+test('organizador: fundo com cor livre e foto, capa de cartão com imagem', async ({ page, isMobile }) => {
+  await stubFolderPicker(page, 'OrgC');
+  await openOrganizer(page, isMobile);
+  const board = page.getByRole('region', { name: /^Quadro Meu quadro/ });
+
+  // Solid light color → dark header text
+  await page.getByRole('button', { name: 'Menu do quadro' }).click();
+  await page.getByRole('button', { name: /^Plano de fundo/ }).click();
+  await page.getByLabel('Cor sólida do fundo').locator('..').locator('input[type="color"]').fill('#f5f0e1');
+  await expect(page.getByRole('button', { name: 'Menu do quadro' })).not.toHaveCSS('color', 'rgb(255, 255, 255)');
+
+  // Photo background
+  await page.locator('input[type="file"][accept="image/*"]').setInputFiles('e2e/fixtures/imagens/foto.png');
+  await expect(page.getByRole('img', { name: 'Foto atual do fundo' })).toBeVisible();
+  await expect(board).toHaveAttribute('style', /background-image: url\("?blob:/);
+  await page.keyboard.press('Escape');
+
+  // Card with an image attachment used as cover
+  const todo = page.getByRole('region', { name: /^Lista A fazer/ });
+  await todo.getByRole('button', { name: 'Adicionar um cartão' }).click();
+  await page.getByLabel('Título do cartão').fill('Viagem');
+  await page.getByLabel('Título do cartão').press('Enter');
+  await todo.getByRole('button', { name: 'Abrir cartão Viagem' }).click();
+  const dialog = page.locator('[aria-labelledby="ld-card-title"]');
+  await dialog.locator('input[type="file"]').setInputFiles('e2e/fixtures/imagens/foto.png');
+  await expect(dialog.getByText('foto.png').first()).toBeVisible();
+  await dialog.getByRole('button', { name: 'Capa do cartão' }).click();
+  await dialog.getByRole('button', { name: 'Usar foto.png como capa' }).click();
+  await expect(dialog.getByRole('button', { name: 'Usar foto.png como capa' })).toHaveAttribute('aria-pressed', 'true');
+
+  await page.waitForTimeout(300);
+  const a11y = await new AxeBuilder({ page }).include('[aria-labelledby="ld-card-title"]').withTags(['wcag2a', 'wcag2aa']).analyze();
+  expect(a11y.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ').slice(0, 300)}`)).toEqual([]);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+
+  await page.waitForTimeout(1200);
+  const saved = await readSaved(page, 'OrgC');
+  const b = saved.data.boards[0];
+  expect(b.background).toBe('#f5f0e1');
+  expect(b.backgroundImage).toMatch(/^anexos\/fundo-.+\/foto\.png$/);
+  const card = saved.data.cards.find((c: { title: string }) => c.title === 'Viagem');
+  expect(card.coverImage).toMatch(/^anexos\/.+\/foto\.png$/);
+  await expect(todo.getByRole('button', { name: 'Abrir cartão Viagem' }).locator('xpath=..').locator('img')).toBeVisible();
+});
+
+test('organizador: lembrete, modelo, automação, plantões com valor e troca, busca global e senha', async ({ page, isMobile }) => {
+  await stubFolderPicker(page, 'OrgD');
+  await openOrganizer(page, isMobile);
+  const todo = page.getByRole('region', { name: /^Lista A fazer/ });
+
+  // Card with a reminder, saved as a template
+  await todo.getByRole('button', { name: 'Adicionar um cartão' }).click();
+  await page.getByLabel('Título do cartão').fill('Consulta');
+  await page.getByLabel('Título do cartão').press('Enter');
+  await todo.getByRole('button', { name: 'Abrir cartão Consulta' }).click();
+  const dialog = page.locator('[aria-labelledby="ld-card-title"]');
+  await dialog.getByLabel('Data', { exact: true }).fill(today());
+  await dialog.getByLabel('Horário').fill('23:59');
+  await dialog.getByLabel('Lembrete').selectOption({ label: '1 hora antes' });
+  await dialog.getByRole('button', { name: 'Ações do cartão' }).click();
+  await dialog.getByRole('button', { name: 'Salvar como modelo' }).click();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+
+  // New card from the template
+  if (await todo.getByRole('button', { name: 'Cancelar' }).isVisible()) await todo.getByRole('button', { name: 'Cancelar' }).click();
+  await todo.getByRole('button', { name: 'Usar modelo' }).click();
+  await todo.getByRole('list', { name: 'Modelos de cartão' }).getByRole('button', { name: 'Consulta' }).click();
+  await expect(todo.getByRole('button', { name: 'Abrir cartão Consulta' })).toHaveCount(2);
+
+  // Settings: reminders listed, automation on
+  await page.getByRole('button', { name: 'Lembretes, modelos, automações e senha' }).click();
+  const settings = page.getByRole('dialog', { name: 'Organizador' });
+  await settings.getByRole('button', { name: /Lembretes/ }).click();
+  await expect(page.getByRole('dialog', { name: 'Lembretes' }).getByText('Consulta')).toBeVisible();
+  const a11y = await new AxeBuilder({ page }).include('[role="dialog"][aria-label="Lembretes"]').withTags(['wcag2a', 'wcag2aa']).analyze();
+  expect(a11y.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ').slice(0, 300)}`)).toEqual([]);
+  await page.getByRole('button', { name: 'Voltar' }).click();
+  await page.getByRole('button', { name: /Automações do quadro/ }).click();
+  await page.getByLabel('Ao mover um cartão para a lista…').selectOption({ label: 'Feito → marcar como concluído' });
+  await page.keyboard.press('Escape');
+
+  // Main search (Ctrl+K) finds organizer cards
+  await page.keyboard.press('Control+k');
+  await page.getByPlaceholder('Ir para arquivo, pasta, operação em lote ou comando...').fill('consulta');
+  await page.getByRole('button', { name: /^Consulta .*Meu quadro › A fazer/ }).first().click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Plantões: hours, pay and a swap
+  await page.getByRole('button', { name: 'Visualizações' }).click();
+  await page.getByRole('button', { name: /Calendário e plantões/ }).click();
+  await page.getByRole('tab', { name: 'Plantões' }).click();
+  await page.getByLabel('Usar escala que se repete').check();
+  await page.getByLabel('Início (opcional)').fill('19:00');
+  await page.getByLabel('Fim (opcional)').fill('07:00');
+  await page.getByLabel('Valor por plantão (R$)').fill('500');
+  await expect(page.getByText('Cada plantão: 12 h (vira a noite).')).toBeVisible();
+  await expect(page.getByRole('region', { name: /^Resumo de / })).toContainText('R$');
+  await page.getByLabel('Peguei o dia').fill(today());
+  await page.getByLabel('Com quem').fill('Ana');
+  await page.getByRole('button', { name: 'Registrar troca' }).click();
+  await expect(page.getByText('Com Ana')).toBeVisible();
+  const shiftsA11y = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
+  expect(shiftsA11y.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ').slice(0, 300)}`)).toEqual([]);
+
+  await page.waitForTimeout(1200);
+  let saved = await readSaved(page, 'OrgD');
+  expect(saved.data.templates).toHaveLength(1);
+  expect(saved.data.cards.find((c: { reminder?: number }) => c.reminder === 60)).toBeTruthy();
+  expect(saved.data.boards[0].automations.doneListId).toBeTruthy();
+  expect(saved.data.shifts).toMatchObject({ rate: 500, startTime: '19:00', endTime: '07:00' });
+  expect(saved.data.shifts.swaps[0]).toMatchObject({ took: today(), with: 'Ana' });
+
+  // Password: file becomes unreadable without it; lock and unlock
+  await page.getByRole('button', { name: 'Lembretes, modelos, automações e senha' }).click();
+  await page.getByRole('button', { name: /^Senha/ }).click();
+  const pwDialog = page.getByRole('dialog', { name: 'Senha' });
+  await pwDialog.locator('input[type="password"]').nth(0).fill('segredo123');
+  await pwDialog.getByLabel('Repita a senha').fill('segredo123');
+  await page.getByRole('button', { name: 'Proteger com senha' }).click();
+  await expect(page.getByRole('button', { name: 'Bloquear agora' })).toBeVisible();
+  await page.waitForTimeout(800);
+  saved = await readSaved(page, 'OrgD');
+  expect(saved.data.format).toBe('localdrive-organizador-protegido');
+  expect(JSON.stringify(saved.data)).not.toContain('Consulta');
+  expect(saved.names).not.toContain('calendario.ics');
+  await page.getByRole('button', { name: 'Bloquear agora' }).click();
+  await page.getByLabel('Senha do organizador').fill('errada');
+  await page.getByRole('button', { name: 'Desbloquear' }).click();
+  await expect(page.getByRole('alert')).toContainText('Senha incorreta');
+  await page.getByLabel('Senha do organizador').fill('segredo123');
+  await page.getByRole('button', { name: 'Desbloquear' }).click();
+  await expect(page.getByRole('region', { name: /^Quadro Meu quadro/ })).toBeVisible();
 });

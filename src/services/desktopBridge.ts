@@ -29,6 +29,8 @@ export interface DesktopSettingsApi {
   settings(): Promise<DesktopSettings>;
   setCloseToTray(on: boolean): Promise<DesktopSettings>;
   setOpenAtLogin(on: boolean): Promise<DesktopSettings>;
+  /** Shows the window (also from the tray). Missing in older versions. */
+  focus?(): Promise<void>;
 }
 
 export function getDesktopSettingsApi(): DesktopSettingsApi | null {
@@ -70,10 +72,17 @@ export interface RemoteStatus {
   shares: Array<{ id: string; name: string; absPath: string; writable: boolean; missing?: boolean }>;
   devices: Array<{ id: string; name: string; pairedAt: number; lastSeen: number }>;
   pairing: { url: string; urls: string[]; path: string; expiresAt: number } | null;
+  /** HTTPS port for phones that installed this computer's certificate. */
+  secure?: { port: number; fingerprint: string } | null;
+  /** Organizador reachable from the phone. */
+  organizer?: { path: string; onPhone: boolean };
 }
 
 export interface RemoteApi {
   status(): Promise<RemoteStatus>;
+  /** Folder of the Organizador, for the phone (older versions lack it). */
+  setOrganizer?(absPath: string): Promise<RemoteStatus>;
+  setOrganizerOnPhone?(on: boolean): Promise<RemoteStatus>;
   setEnabled(on: boolean): Promise<RemoteStatus>;
   addFolder(writable: boolean): Promise<RemoteStatus>;
   addConnected(name: string, samples: string[], writable: boolean): Promise<RemoteStatus>;
@@ -191,4 +200,16 @@ export async function pushSharedProgress(
   const rootAbs = await getFolderAbsolutePath(rootHandle, false);
   if (!rootAbs) return;
   await bridge.progress.put(joinAbsolute(rootAbs, relPath), rec);
+}
+
+/** Installed app: lets the phone open the Organizador (finds the folder's real path once). */
+export async function shareOrganizerWithPhone(folder: ExtendedFileSystemDirectoryHandle): Promise<void> {
+  const desk = api();
+  if (!desk?.remote?.setOrganizer) return;
+  try {
+    const abs = await desk.resolveFolder(folder.name, ['organizador.json'], false);
+    if (abs) await desk.remote.setOrganizer(abs);
+  } catch {
+    // the phone just won't see the organizer
+  }
 }

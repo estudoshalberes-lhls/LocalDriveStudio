@@ -37,7 +37,21 @@ const q = (params: Record<string, string>) => new URLSearchParams(params).toStri
 const WRITE_HEADERS = { 'X-LocalDrive-Remote': '1' };
 
 export const remoteApi = {
-  session: () => call<{ computer: string; shares: RemoteShareInfo[] }>('/api/remote/session'),
+  session: () => call<{ computer: string; shares: RemoteShareInfo[]; organizer?: boolean; secure?: { port: number; active: boolean } | null }>('/api/remote/session'),
+  organizer: () => call<{ text: string; mtime: number }>('/api/remote/organizer'),
+  /** Saves; a 409 answer carries the newer file ({ text, mtime }) to merge with. */
+  async saveOrganizer(text: string, baseMtime: number): Promise<{ ok: true; mtime: number } | { conflict: true; text: string; mtime: number }> {
+    const res = await fetch('/api/remote/organizer', {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { ...WRITE_HEADERS, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, baseMtime }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 409) return { conflict: true, text: String(body.text ?? ''), mtime: Number(body.mtime) || 0 };
+    if (!res.ok) throw new RemoteError(body.error || `Erro ${res.status}`, res.status);
+    return { ok: true, mtime: Number(body.mtime) || 0 };
+  },
   list: (share: string, path: string) =>
     call<{ entries: RemoteListEntry[] }>(`/api/remote/list?${q({ share, path })}`),
   mediaIndex: (share: string) =>

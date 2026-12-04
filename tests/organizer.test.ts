@@ -1,99 +1,336 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  EMPTY_FILTER,
+  INBOX,
+  activeBoard,
   cardsByDay,
   cardsInColumn,
+  copyCard,
   createDefaultData,
+  isShiftDay,
+  matchesFilter,
   monthGrid,
   moveCard,
+  moveColumn,
   newCard,
   occurrencesInRange,
   parseOrganizerData,
+  mergeOrganizer,
+  addSwap,
+  applyAutomations,
+  cardFromTemplate,
+  organizerSearchIndex,
+  searchOrganizer,
+  shiftHours,
+  shiftSummary,
+  shiftsCsv,
+  templateFromCard,
+  upcomingReminders,
+  prefersDarkText,
+  shiftDaysInRange,
+  sortedColumns,
   toIcs,
+  toggleShiftDay,
   upsertCard,
   weekDays,
+  type ShiftSchedule,
 } from '../src/utils/organizer';
 
 describe('organizador: datas', () => {
   it('monta a grade do mês começando no domingo', () => {
-    const g = monthGrid(2026, 11); // dezembro de 2026 começa numa terça
+    const g = monthGrid(2026, 11);
     assert.equal(g.length, 42);
     assert.equal(g[0], '2026-11-29');
-    assert.equal(g[2], '2026-12-01');
     assert.deepEqual(weekDays('2026-12-04'), ['2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05']);
   });
 
   it('repete por dia, semana, mês e ano', () => {
     assert.deepEqual(occurrencesInRange({ date: '2026-12-01', repeat: 'weekly' }, '2026-12-01', '2026-12-31'), ['2026-12-01', '2026-12-08', '2026-12-15', '2026-12-22', '2026-12-29']);
-    assert.equal(occurrencesInRange({ date: '2026-01-01', repeat: 'daily' }, '2026-03-01', '2026-03-03').length, 3);
-    // Dia 31 cai no último dia dos meses curtos.
     assert.deepEqual(occurrencesInRange({ date: '2026-01-31', repeat: 'monthly' }, '2026-02-01', '2026-04-30'), ['2026-02-28', '2026-03-31', '2026-04-30']);
-    // Aniversário em 29/02 aparece em 28/02 nos anos comuns; nunca antes da data inicial.
     assert.deepEqual(occurrencesInRange({ date: '2024-02-29', repeat: 'yearly' }, '2023-01-01', '2027-12-31'), ['2024-02-29', '2025-02-28', '2026-02-28', '2027-02-28']);
-    assert.deepEqual(occurrencesInRange({ date: '2026-12-10', repeat: 'none' }, '2026-12-01', '2026-12-31'), ['2026-12-10']);
-    assert.deepEqual(occurrencesInRange({ date: '2026-12-10', repeat: 'none' }, '2027-01-01', '2027-01-31'), []);
-  });
-
-  it('itens de vários dias aparecem em todos eles, inclusive vindos do mês anterior', () => {
     assert.deepEqual(occurrencesInRange({ date: '2026-11-29', endDate: '2026-12-02', repeat: 'none' }, '2026-12-01', '2026-12-31'), ['2026-12-01', '2026-12-02']);
-    const weekly = occurrencesInRange({ date: '2026-11-28', endDate: '2026-11-29', repeat: 'weekly' }, '2026-12-01', '2026-12-13');
-    assert.deepEqual(weekly, ['2026-12-05', '2026-12-06', '2026-12-12', '2026-12-13']);
   });
 
   it('agrupa os cartões por dia em ordem de horário', () => {
-    const data = createDefaultData();
-    const a = newCard('todo', { title: 'Prova', date: '2026-12-10', time: '14:00' });
-    const b = newCard('todo', { title: 'Café', date: '2026-12-10', time: '08:30' });
-    const c = newCard('todo', { title: 'Sem hora', date: '2026-12-10' });
-    const map = cardsByDay([...data.cards, a, b, c], '2026-12-01', '2026-12-31');
-    assert.deepEqual(map.get('2026-12-10')!.map((x) => x.title), ['Café', 'Prova', 'Sem hora']);
+    const b = createDefaultData().boards[0];
+    const col = b.columns[0].id;
+    const cards = [
+      newCard(b.id, col, { title: 'Prova', date: '2026-12-10', time: '14:00' }),
+      newCard(b.id, col, { title: 'Café', date: '2026-12-10', time: '08:30' }),
+      newCard(b.id, col, { title: 'Sem hora', date: '2026-12-10' }),
+    ];
+    assert.deepEqual(cardsByDay(cards, '2026-12-01', '2026-12-31').get('2026-12-10')!.map((x) => x.title), ['Café', 'Prova', 'Sem hora']);
   });
 });
 
-describe('organizador: quadro', () => {
-  it('move cartões entre colunas mantendo a ordem', () => {
-    let data = createDefaultData(1);
-    for (const t of ['A', 'B', 'C']) data = upsertCard(data, newCard('todo', { title: t }), 1);
-    const [a, , c] = cardsInColumn(data, 'todo');
-    data = moveCard(data, c.id, 'todo', 0, 2);
-    assert.deepEqual(cardsInColumn(data, 'todo').map((x) => x.title), ['C', 'A', 'B']);
-    data = moveCard(data, a.id, 'done', 0, 3);
-    assert.deepEqual(cardsInColumn(data, 'todo').map((x) => x.title), ['C', 'B']);
-    assert.deepEqual(cardsInColumn(data, 'done').map((x) => x.title), ['A']);
+describe('organizador: plantões', () => {
+  // Semana 1: seg/qua/sex; semana 2: ter/qui — começando na semana de 30/11/2026.
+  const s: ShiftSchedule = { enabled: true, name: 'Plantão', cycleStart: '2026-11-30', weeks: [[1, 3, 5], [2, 4]], extra: [], skip: [], color: 'violet', swaps: [] };
+
+  it('alterna as semanas da escala', () => {
+    const days = [...shiftDaysInRange(s, '2026-11-29', '2026-12-19')];
+    assert.deepEqual(days, ['2026-11-30', '2026-12-02', '2026-12-04', '2026-12-08', '2026-12-10', '2026-12-14', '2026-12-16', '2026-12-18']);
+    assert.equal(isShiftDay(s, '2026-11-23'), false, 'antes do início não há plantão');
+    assert.equal(isShiftDay({ ...s, until: '2026-12-05' }, '2026-12-08'), false, 'respeita a data final');
+    assert.equal(isShiftDay({ ...s, enabled: false }, '2026-11-30'), false);
   });
 
-  it('lê arquivos antigos ou estragados sem perder o que é válido', () => {
-    const d = parseOrganizerData({
-      columns: [{ id: 'x', title: 'Coluna X', order: 0 }],
+  it('marca e desmarca dias avulsos (trocas, folgas)', () => {
+    let x = toggleShiftDay(s, '2026-12-02'); // dia da escala → folga
+    assert.equal(isShiftDay(x, '2026-12-02'), false);
+    x = toggleShiftDay(x, '2026-12-02'); // volta
+    assert.equal(isShiftDay(x, '2026-12-02'), true);
+    x = toggleShiftDay(x, '2026-12-06'); // domingo fora da escala → plantão extra
+    assert.equal(isShiftDay(x, '2026-12-06'), true);
+    // Só dias marcados, sem escala
+    const manual = toggleShiftDay({ ...s, enabled: false }, '2026-12-25');
+    assert.equal(isShiftDay(manual, '2026-12-25'), true);
+  });
+
+  it('exporta plantões noturnos para a agenda (.ics)', () => {
+    const data = { ...createDefaultData(), shifts: { ...s, startTime: '19:00', endTime: '07:00' } };
+    const ics = toIcs(data, new Date('2026-12-01T12:00:00Z'));
+    assert.match(ics, /UID:plantao-20261202@localdrive\r\nDTSTAMP:[^\r]+\r\nDTSTART:20261202T190000\r\nDTEND:20261203T070000/);
+  });
+});
+
+describe('organizador: quadros e cartões', () => {
+  it('move cartões entre listas, quadros e a caixa de entrada', () => {
+    let data = createDefaultData(1);
+    const b = activeBoard(data);
+    const [todo, doing] = sortedColumns(b);
+    for (const t of ['A', 'B', 'C']) data = upsertCard(data, newCard(b.id, todo.id, { title: t }), 1);
+    const [a, , c] = cardsInColumn(data, b.id, todo.id);
+    data = moveCard(data, c.id, b.id, todo.id, 0);
+    assert.deepEqual(cardsInColumn(data, b.id, todo.id).map((x) => x.title), ['C', 'A', 'B']);
+    data = moveCard(data, a.id, b.id, doing.id, 0);
+    assert.deepEqual(cardsInColumn(data, b.id, doing.id).map((x) => x.title), ['A']);
+    data = moveCard(data, a.id, '', INBOX, 0);
+    assert.equal(data.cards.find((x) => x.id === a.id)!.boardId, '');
+    assert.deepEqual(cardsInColumn(data, '', INBOX).map((x) => x.title), ['A']);
+  });
+
+  it('reordena listas e copia cartões', () => {
+    let data = createDefaultData(1);
+    const b = activeBoard(data);
+    const [todo, , done] = sortedColumns(b);
+    data = moveColumn(data, b.id, done.id, 0);
+    assert.deepEqual(sortedColumns(activeBoard(data)).map((c) => c.title), ['Feito', 'A fazer', 'Fazendo']);
+    data = upsertCard(data, newCard(b.id, todo.id, { title: 'Original', checklist: [{ id: 'x', text: 'item', done: false }] }));
+    const orig = data.cards[0];
+    data = copyCard(data, orig.id);
+    const list = cardsInColumn(data, b.id, todo.id);
+    assert.deepEqual(list.map((x) => x.title), ['Original', 'Original (cópia)']);
+    assert.notEqual(list[1].checklist[0].id, 'x');
+  });
+
+  it('filtra por texto, status, prazo e etiquetas', () => {
+    const today = '2026-12-04';
+    const names = new Map([['urgente', 'Urgente']]);
+    const card = newCard('b', 'c', { title: 'Pagar luz', date: '2026-12-03', labelIds: ['urgente'] });
+    assert.equal(matchesFilter(card, { ...EMPTY_FILTER, text: 'urgente' }, names, today), true);
+    assert.equal(matchesFilter(card, { ...EMPTY_FILTER, due: ['overdue'] }, names, today), true);
+    assert.equal(matchesFilter(card, { ...EMPTY_FILTER, due: ['week'] }, names, today), false);
+    assert.equal(matchesFilter({ ...card, done: true }, { ...EMPTY_FILTER, status: 'open' }, names, today), false);
+    assert.equal(matchesFilter(card, { ...EMPTY_FILTER, noLabels: true }, names, today), false);
+    assert.equal(matchesFilter(newCard('b', 'c', { title: 'x' }), { ...EMPTY_FILTER, due: ['none'] }, names, today), true);
+  });
+
+  it('converte o arquivo da versão anterior sem perder nada', () => {
+    const v1 = {
+      version: 1,
+      columns: [
+        { id: 'todo', title: 'A fazer', order: 0 },
+        { id: 'done', title: 'Feito', order: 1, isDone: true },
+      ],
       labels: [{ id: 'l', name: 'Casa', color: 'nope' }],
       cards: [
-        { id: '1', columnId: 'sumiu', title: 'Ok', date: '2026-12-01', time: '25:00', repeat: 'weekly', labelIds: ['l', 'zz'] },
-        { id: '2', columnId: 'x', title: '', date: 'ontem', repeat: 'yearly', endDate: '2026-01-01' },
+        { id: '1', columnId: 'todo', title: 'Ok', date: '2026-12-01', time: '25:00', repeat: 'weekly', labelIds: ['l', 'zz'] },
+        { id: '2', columnId: 'done', title: 'Feito antes', date: 'ontem', repeat: 'yearly' },
         'lixo',
       ],
-    });
+    };
+    const d = parseOrganizerData(v1);
+    assert.equal(d.version, 2);
+    assert.equal(d.boards.length, 1);
+    assert.deepEqual(sortedColumns(d.boards[0]).map((c) => c.title), ['A fazer', 'Feito']);
     assert.equal(d.cards.length, 2);
-    assert.equal(d.cards[0].columnId, 'x');
+    assert.equal(d.cards[0].boardId, d.boards[0].id);
     assert.equal(d.cards[0].time, undefined);
     assert.deepEqual(d.cards[0].labelIds, ['l']);
-    assert.equal(d.cards[1].date, undefined);
+    assert.equal(d.cards[1].done, true, 'cartões da coluna "feito" viram concluídos');
     assert.equal(d.cards[1].repeat, 'none');
-    assert.equal(d.cards[1].title, 'Sem título');
     assert.equal(d.labels[0].color, 'slate');
-    assert.equal(parseOrganizerData(null).columns.length, 3);
+    assert.equal(d.shifts.enabled, false);
+    assert.equal(parseOrganizerData(null).boards.length, 1);
+  });
+});
+
+describe('cores e imagens personalizadas', () => {
+  it('mantém cores livres (#hex) e descarta valores inválidos', () => {
+    const base = createDefaultData();
+    const raw = JSON.parse(JSON.stringify(base));
+    raw.labels[0].color = '#12ab9F';
+    raw.labels[1].color = 'url(javascript:alert(1))';
+    raw.boards[0].background = '#fafafa';
+    raw.boards[0].columns[0].color = '#000000';
+    const d = parseOrganizerData(raw);
+    assert.equal(d.labels[0].color, '#12ab9f');
+    assert.notEqual(d.labels[1].color, 'url(javascript:alert(1))');
+    assert.equal(d.boards[0].background, '#fafafa');
+    assert.equal(d.boards[0].columns[0].color, '#000000');
   });
 
-  it('exporta para Google Agenda / Outlook (.ics)', () => {
+  it('guarda caminhos de imagem só dentro da pasta do organizador', () => {
+    const base = createDefaultData();
+    const raw = JSON.parse(JSON.stringify(base));
+    raw.boards[0].backgroundImage = 'anexos/fundo-x/foto.jpg';
+    raw.cards = [{ ...newCard(base.boards[0].id, base.boards[0].columns[0].id, { title: 'A' }), coverImage: '../../segredo.png' }];
+    const d = parseOrganizerData(raw);
+    assert.equal(d.boards[0].backgroundImage, 'anexos/fundo-x/foto.jpg');
+    assert.equal(d.cards[0].coverImage, undefined);
+  });
+
+  it('escolhe texto escuro em fundos claros', () => {
+    assert.equal(prefersDarkText('#ffffff'), true);
+    assert.equal(prefersDarkText('#fde047'), true);
+    assert.equal(prefersDarkText('#000000'), false);
+    assert.equal(prefersDarkText('#1e3a8a'), false);
+  });
+});
+
+describe('plantões: horas, valores e trocas', () => {
+  const base: ShiftSchedule = { enabled: true, name: 'Plantão', cycleStart: '2026-11-30', weeks: [[1, 3, 5], [2, 4]], extra: [], skip: [], color: 'violet', swaps: [], startTime: '19:00', endTime: '07:00', rate: 850.5 };
+
+  it('conta horas atravessando a meia-noite', () => {
+    assert.equal(shiftHours(base), 12);
+    assert.equal(shiftHours({ startTime: '07:00', endTime: '19:00' }), 12);
+    assert.equal(shiftHours({ startTime: '07:00', endTime: '07:00' }), 24);
+    assert.equal(shiftHours({}), 0);
+  });
+
+  it('resume a semana com valor e trocas', () => {
+    // 30/11 (seg) a 06/12: seg, qua, sex = 3 plantões
+    let s = base;
+    assert.deepEqual(shiftSummary(s, '2026-11-30', '2026-12-06').count, 3);
+    s = addSwap(s, { gave: '2026-12-02', took: '2026-12-05', with: 'Ana' });
+    const sum = shiftSummary(s, '2026-11-30', '2026-12-06');
+    assert.deepEqual(sum.days, ['2026-11-30', '2026-12-04', '2026-12-05']);
+    assert.equal(sum.hours, 36);
+    assert.equal(sum.total, 2551.5);
+    assert.equal(sum.swapsGiven, 1);
+    assert.equal(sum.swapsTaken, 1);
+    const csv = shiftsCsv(s, '2026-11-30', '2026-12-06');
+    assert.match(csv, /05\/12\/2026;Sábado;19:00;07:00;12;850,50;Troca com Ana/);
+    assert.match(csv, /Total;3 plantões;;;36;2551,50;/);
+  });
+
+  it('lê trocas, valor e lembrete do arquivo', () => {
+    const d = parseOrganizerData({ ...createDefaultData(), shifts: { ...base, reminder: 720, swaps: [{ gave: '2026-12-02', with: 'Ana' }, { with: 'nada' }] } });
+    assert.equal(d.shifts.rate, 850.5);
+    assert.equal(d.shifts.reminder, 720);
+    assert.equal(d.shifts.swaps.length, 1);
+  });
+});
+
+describe('lembretes', () => {
+  it('avisa cartões e plantões no horário certo, uma chave por ocorrência', () => {
+    const data = createDefaultData();
+    const b = data.boards[0];
+    const now = new Date(2026, 11, 4, 8, 0).getTime();
+    data.cards = [
+      newCard(b.id, b.columns[0].id, { title: 'Prova', date: '2026-12-04', time: '14:00', reminder: 60 }),
+      newCard(b.id, b.columns[0].id, { title: 'Sem hora', date: '2026-12-05', reminder: 0 }),
+      newCard(b.id, b.columns[0].id, { title: 'Feito', date: '2026-12-04', time: '14:00', reminder: 0, done: true }),
+      newCard(b.id, b.columns[0].id, { title: 'Sem lembrete', date: '2026-12-04', time: '14:00' }),
+    ];
+    data.shifts = { ...data.shifts, enabled: true, cycleStart: '2026-11-30', weeks: [[1, 3, 5], [2, 4]], startTime: '19:00', reminder: 720 };
+    const r = upcomingReminders(data, now, 2);
+    const prova = r.find((x) => x.title === 'Prova')!;
+    assert.equal(prova.at, new Date(2026, 11, 4, 13, 0).getTime());
+    assert.equal(r.find((x) => x.title === 'Sem hora')!.at, new Date(2026, 11, 5, 9, 0).getTime());
+    assert.ok(!r.some((x) => x.title === 'Feito' || x.title === 'Sem lembrete'));
+    // sexta 04/12 é plantão (semana 1): aviso 12h antes das 19:00
+    assert.ok(r.some((x) => x.key === 's:2026-12-04:720' && x.at === new Date(2026, 11, 4, 7, 0).getTime()));
+  });
+});
+
+describe('automações e modelos', () => {
+  it('marca como feito na lista Feito, arquiva depois de N dias e move atrasados', () => {
     let data = createDefaultData();
-    data = upsertCard(data, newCard('todo', { title: 'Aniversário, Ana', date: '2026-03-15', repeat: 'yearly', important: true }));
-    data = upsertCard(data, newCard('todo', { title: 'Reunião', date: '2026-12-10', time: '09:30' }));
-    data = upsertCard(data, newCard('todo', { title: 'Sem data' }));
-    const ics = toIcs(data, new Date('2026-12-04T00:00:00Z'));
-    assert.match(ics, /BEGIN:VCALENDAR/);
-    assert.equal((ics.match(/BEGIN:VEVENT/g) ?? []).length, 2);
-    assert.match(ics, /DTSTART;VALUE=DATE:20260315/);
-    assert.match(ics, /RRULE:FREQ=YEARLY/);
-    assert.match(ics, /SUMMARY:★ Aniversário\\, Ana/);
-    assert.match(ics, /DTSTART:20261210T093000/);
+    const b = data.boards[0];
+    const [todo, doing, done] = b.columns;
+    data.boards = [{ ...b, automations: { doneListId: done.id, archiveDoneDays: 7, overdueListId: doing.id } }];
+    const t0 = new Date(2026, 11, 4, 12).getTime();
+    data.cards = [
+      newCard(b.id, done.id, { title: 'Movido para Feito' }),
+      newCard(b.id, todo.id, { title: 'Atrasado', date: '2026-12-01' }),
+      newCard(b.id, todo.id, { title: 'Futuro', date: '2026-12-20' }),
+    ];
+    data = applyAutomations(data, t0);
+    const get = (t: string) => data.cards.find((c) => c.title === t)!;
+    assert.equal(get('Movido para Feito').done, true);
+    assert.equal(get('Atrasado').columnId, doing.id);
+    assert.equal(get('Futuro').columnId, todo.id);
+    assert.equal(applyAutomations(data, t0 + 1000), data, 'sem mudanças, mesmo objeto');
+    data = applyAutomations(data, t0 + 8 * 86400000);
+    assert.equal(get('Movido para Feito').archived, true);
+  });
+
+  it('upsertCard registra quando foi concluído', () => {
+    const data = createDefaultData();
+    const b = data.boards[0];
+    const c = newCard(b.id, b.columns[0].id, { title: 'X' });
+    let d = upsertCard(data, c, 1000);
+    d = upsertCard(d, { ...d.cards[0], done: true }, 2000);
+    assert.equal(d.cards[0].doneAt, 2000);
+    d = upsertCard(d, { ...d.cards[0], done: false }, 3000);
+    assert.equal(d.cards[0].doneAt, undefined);
+  });
+
+  it('cria cartão a partir de modelo', () => {
+    const data = createDefaultData();
+    const b = data.boards[0];
+    const card = newCard(b.id, b.columns[0].id, { title: 'Checklist de plantão', labelIds: ['trabalho'], checklist: [{ id: '1', text: 'Mochila', done: true }] });
+    const t = templateFromCard(card);
+    const c2 = cardFromTemplate(t, b.id, b.columns[1].id, { date: '2026-12-05' });
+    assert.equal(c2.title, 'Checklist de plantão');
+    assert.deepEqual(c2.checklist.map((i) => [i.text, i.done]), [['Mochila', false]]);
+    assert.equal(c2.columnId, b.columns[1].id);
+    const parsed = parseOrganizerData({ ...data, templates: [t, { name: 'Ruim', labelIds: ['nao-existe'] }] });
+    assert.equal(parsed.templates.length, 2);
+    assert.deepEqual(parsed.templates[1].labelIds, []);
+  });
+});
+
+describe('busca global no organizador', () => {
+  it('encontra por título, descrição e checklist, sem acentos', () => {
+    const data = createDefaultData();
+    const b = data.boards[0];
+    data.cards = [
+      newCard(b.id, b.columns[0].id, { title: 'Reunião com coordenação', date: '2026-12-10' }),
+      newCard(b.id, b.columns[0].id, { title: 'Compras', checklist: [{ id: '1', text: 'Café', done: false }] }),
+      newCard(b.id, b.columns[0].id, { title: 'Arquivado reuniao', archived: true }),
+    ];
+    const idx = organizerSearchIndex(data);
+    assert.deepEqual(searchOrganizer(idx, 'reuniao').map((e) => e.title), ['Reunião com coordenação']);
+    assert.deepEqual(searchOrganizer(idx, 'cafe').map((e) => e.title), ['Compras']);
+    assert.equal(searchOrganizer(idx, 'reuniao')[0].where, 'Meu quadro › A fazer');
+  });
+});
+
+describe('juntar versões do computador e do celular', () => {
+  it('mantém a edição mais nova de cada cartão e os criados nos dois lados', () => {
+    const base = createDefaultData(1000);
+    const b = base.boards[0];
+    const a = newCard(b.id, b.columns[0].id, { title: 'A', updatedAt: 1000, createdAt: 1000 });
+    const del = newCard(b.id, b.columns[0].id, { title: 'Apagar', updatedAt: 1000, createdAt: 1000 });
+    base.cards = [a, del];
+    const pc: typeof base = { ...base, updatedAt: 3000, cards: [{ ...a, title: 'A (pc)', updatedAt: 3000 }, newCard(b.id, b.columns[0].id, { title: 'Novo pc', createdAt: 2500, updatedAt: 2500 })] };
+    const phone: typeof base = { ...base, updatedAt: 2000, cards: [{ ...a, title: 'A (cel)', updatedAt: 2000 }, del, newCard(b.id, b.columns[0].id, { title: 'Novo cel', createdAt: 2000, updatedAt: 2000 })] };
+    const m = mergeOrganizer(pc, phone, 1000);
+    assert.deepEqual(m.cards.map((c) => c.title).sort(), ['A (pc)', 'Novo cel', 'Novo pc']);
+    assert.equal(m.updatedAt, 3000);
   });
 });

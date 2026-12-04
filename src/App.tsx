@@ -1,4 +1,5 @@
-import { getUpdateApi, isDesktopApp, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
+import { getDesktopSettingsApi, getUpdateApi, isDesktopApp, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
+import { requestOpenCard, useOrganizerReminders } from './services/organizerBackground';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
@@ -1113,6 +1114,23 @@ export default function App() {
 
   // Toasts
   const { toasts, addToast, dismissToast } = useToasts();
+
+  // Organizer reminders (also while another screen is open or the app is in the tray).
+  const openOrganizerCard = useCallback((cardId?: string) => {
+    setActiveSection('organizer');
+    if (cardId) requestOpenCard(cardId);
+  }, []);
+  useOrganizerReminders({
+    onOpen: openOrganizerCard,
+    onInApp: (r) =>
+      addToast({
+        type: 'info',
+        title: `Lembrete: ${r.title}`,
+        description: r.body,
+        ...(r.cardId ? { action: { label: 'Abrir', onClick: () => openOrganizerCard(r.cardId) } } : {}),
+      }),
+    focusWindow: () => void getDesktopSettingsApi()?.focus?.(),
+  });
 
   // Installed app: tell once when a new version is found by the automatic check.
   useEffect(() => {
@@ -13155,6 +13173,10 @@ export default function App() {
       {/* Command Palette Modal (Ctrl+K) */}
       {commandPaletteOpen && (
         <CommandPaletteModal
+          onOpenOrganizerCard={(id) => {
+            setCommandPaletteOpen(false);
+            openOrganizerCard(id);
+          }}
           entries={indexedEntries.length > 0 ? indexedEntries : currentEntries}
           workspaces={workspaces}
           activeWorkspaceId={activeWorkspaceId}

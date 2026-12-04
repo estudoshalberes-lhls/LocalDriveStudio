@@ -17,6 +17,8 @@ const { pathToFileURL } = require('node:url');
 // settings, notes and playlists stored by the browser engine are kept.
 const PREFERRED_PORT = 47821;
 const APP_TITLE = 'LocalDrive Studio';
+// Windows shows notifications (organizer reminders) only for a known app id (same as the installer).
+if (process.platform === 'win32') app.setAppUserModelId('com.localdrive.studio');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -258,9 +260,11 @@ function loadRemoteConfig() {
       shares: Array.isArray(c.shares)
         ? c.shares.filter((x) => x && typeof x.absPath === 'string' && typeof x.id === 'string')
         : [],
+      organizerDir: typeof c.organizerDir === 'string' ? c.organizerDir : '',
+      organizerOnPhone: c.organizerOnPhone !== false,
     };
   } catch {
-    return { autoStart: false, shares: [] };
+    return { autoStart: false, shares: [], organizerDir: '', organizerOnPhone: true };
   }
 }
 let remoteConfig = null;
@@ -279,11 +283,15 @@ function remoteStatus() {
     ...st,
     shares: remoteConfig.shares.map((s) => ({ ...s, missing: !fs.existsSync(s.absPath) })),
     autoStart: remoteConfig.autoStart,
+    organizer: remoteConfig.organizerDir ? { path: remoteConfig.organizerDir, onPhone: remoteConfig.organizerOnPhone } : undefined,
   };
 }
 function pushSharesToServer() {
   const ctl = remoteCtl();
-  if (ctl) ctl.setShares(remoteConfig.shares.filter((s) => fs.existsSync(s.absPath)));
+  if (!ctl) return;
+  ctl.setShares(remoteConfig.shares.filter((s) => fs.existsSync(s.absPath)));
+  const dir = remoteConfig.organizerDir;
+  ctl.setOrganizerDir?.(remoteConfig.organizerOnPhone && dir && fs.existsSync(path.join(dir, 'organizador.json')) ? dir : '');
 }
 function addRemoteShare(absPath, writable) {
   const resolved = path.resolve(absPath);
@@ -305,6 +313,23 @@ function addRemoteShare(absPath, writable) {
 
 const remoteHandlers = {
   'ld:remote:status': () => remoteStatus(),
+  // The renderer found the organizer folder's real path (it only knows a browser handle).
+  'ld:remote:set-organizer': (_win, absPath) => {
+    const resolved = typeof absPath === 'string' && path.isAbsolute(absPath) ? path.resolve(absPath) : '';
+    if (!resolved || isSystemPath(resolved) || !fs.existsSync(path.join(resolved, 'organizador.json'))) return remoteStatus();
+    if (remoteConfig.organizerDir !== resolved) {
+      remoteConfig.organizerDir = resolved;
+      saveRemoteConfig();
+    }
+    pushSharesToServer();
+    return remoteStatus();
+  },
+  'ld:remote:set-organizer-on-phone': (_win, on) => {
+    remoteConfig.organizerOnPhone = Boolean(on);
+    saveRemoteConfig();
+    pushSharesToServer();
+    return remoteStatus();
+  },
   'ld:remote:set-enabled': (_win, on) => {
     const ctl = remoteCtl();
     if (!ctl) throw new Error('Servidor interno indisponível.');
@@ -630,6 +655,10 @@ const settingsHandlers = {
     refreshTray();
     return desktopSettings();
   },
+  // A reminder was clicked while the window was hidden in the tray.
+  'ld:desktop:focus': () => {
+    showMainWindow();
+  },
 };
 for (const [channel, fn] of Object.entries(settingsHandlers)) {
   ipcMain.handle(channel, async (event, ...args) => {
@@ -757,6 +786,7 @@ app.whenReady().then(async () => {
     appUrl = await startServer();
     remoteConfig = loadRemoteConfig();
     remoteCtl()?.setProgressFile(path.join(app.getPath('userData'), 'media-progress.json'));
+    pushSharesToServer();
     if (remoteConfig.autoStart && remoteConfig.shares.length && remoteCtl()) {
       remoteCtl().enable({ shares: remoteConfig.shares.filter((s) => fs.existsSync(s.absPath)), stateFile: remoteDevicesFile() });
     }

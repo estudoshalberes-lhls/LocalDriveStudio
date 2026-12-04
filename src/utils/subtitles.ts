@@ -263,3 +263,43 @@ export function matchSubtitlesForVideo<T extends { name: string }>(
     o.language && /^(pt|por|pob|ptbr|pt-br)/i.test(o.language) ? 0 : o.language === null ? 1 : 2;
   return out.sort((a, b) => rank(a) - rank(b) || (a.flags.includes('forced') ? 1 : 0) - (b.flags.includes('forced') ? 1 : 0));
 }
+
+// ---------------------------------------------------------------- online search helpers
+/**
+ * OpenSubtitles "moviehash": file size plus the 64-bit sums of the first and
+ * last 64 KB (little-endian words), as 16 hex digits.
+ */
+export function openSubtitlesHash(size: number, head: ArrayBuffer, tail: ArrayBuffer): string {
+  let sum = BigInt(size);
+  const mask = (1n << 64n) - 1n;
+  for (const buf of [head, tail]) {
+    const v = new DataView(buf);
+    for (let i = 0; i + 8 <= v.byteLength; i += 8) sum = (sum + v.getBigUint64(i, true)) & mask;
+  }
+  return sum.toString(16).padStart(16, '0');
+}
+
+export async function fileOpenSubtitlesHash(file: Blob): Promise<string | null> {
+  const CHUNK = 65536;
+  if (file.size < CHUNK * 2) return null;
+  const [head, tail] = await Promise.all([file.slice(0, CHUNK).arrayBuffer(), file.slice(file.size - CHUNK).arrayBuffer()]);
+  return openSubtitlesHash(file.size, head, tail);
+}
+
+/** "Boruto.S01E05.1080p.WEB-DL.mkv" → { query: "Boruto", season: 1, episode: 5 }. */
+export function subtitleQueryFromName(name: string): { query: string; season?: number; episode?: number; year?: number } {
+  const base = name.replace(/\.[^.]+$/, '');
+  const ep = /[ ._-]S(\d{1,2})[ ._-]?E(\d{1,3})/i.exec(base) ?? /[ ._-](\d{1,2})x(\d{2,3})(?:\D|$)/i.exec(base);
+  const yearM = /[ ._(\[-]((?:19|20)\d{2})(?:[ ._)\]-]|$)/.exec(base);
+  let cut = base.length;
+  if (ep) cut = Math.min(cut, ep.index);
+  if (yearM) cut = Math.min(cut, yearM.index);
+  const tag = /[ ._-](1080p|720p|2160p|480p|4k|web[-.]?dl|webrip|bluray|brrip|hdtv|x264|x265|hevc|dublado|legendado)\b/i.exec(base);
+  if (tag) cut = Math.min(cut, tag.index);
+  const query = base.slice(0, cut).replace(/[._]+/g, ' ').replace(/[\s\-–(\[]+$/, '').replace(/\s+/g, ' ').trim() || base;
+  return {
+    query,
+    ...(ep ? { season: Number(ep[1]), episode: Number(ep[2]) } : {}),
+    ...(yearM && !ep ? { year: Number(yearM[1]) } : {}),
+  };
+}
