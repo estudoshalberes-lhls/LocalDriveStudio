@@ -15,6 +15,7 @@ import { PDFDocument } from 'pdf-lib';
 import type SharpModule from 'sharp';
 import * as XLSX from 'xlsx';
 import { registerLanTransfer } from './server/lanTransfer.ts';
+import { registerRemoteAccess } from './server/remoteAccess.ts';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -2401,6 +2402,14 @@ async function createApp() {
   // Explicit JSON 404 handler for any unmatched /api/* route so it never falls through to HTML SPA
   // Send/receive files with a phone on the same Wi-Fi (QR code, no cloud)
   registerLanTransfer(app);
+
+  // Phone access to shared folders (turned on only by the desktop app)
+  const desktopHooks = (globalThis as { __localDriveHooks?: { trashItem?: (p: string) => Promise<void> } }).__localDriveHooks;
+  (globalThis as { __localDriveRemote?: unknown }).__localDriveRemote = registerRemoteAccess(app, {
+    getFfmpeg: async () => (await detectCapabilities()).bins.ffmpeg,
+    trashItem: desktopHooks?.trashItem,
+    port: () => Number(PORT),
+  });
 
   app.all('/api/*', (req, res) => {
     res.status(404).json({

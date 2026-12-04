@@ -1,6 +1,11 @@
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
+import { lazy, Suspense } from 'react';
 import App from './App.tsx';
+
+// Phone opened from "Acesso pelo celular": a light app of its own.
+const RemoteApp = lazy(() => import('./remote/RemoteApp').then((m) => ({ default: m.RemoteApp })));
+const isRemote = window.location.pathname === '/remoto' || window.location.pathname.startsWith('/remoto/');
 // Self-hosted fonts: no request to Google Fonts, and they work offline.
 import '@fontsource-variable/dm-sans/opsz.css';
 import '@fontsource-variable/dm-sans/opsz-italic.css';
@@ -17,4 +22,12 @@ if (import.meta.env.PROD) {
   });
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  isRemote ? (
+    <Suspense fallback={null}>
+      <RemoteApp />
+    </Suspense>
+  ) : (
+    <App />
+  )
+);

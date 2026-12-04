@@ -65,6 +65,8 @@ async function startServer() {
   process.env.NODE_ENV = 'production';
   process.env.PORT = String(port);
   process.env.LOCALDRIVE_DESKTOP = '1';
+  // Lets the server move items to the Recycle Bin (phone access "Excluir").
+  globalThis.__localDriveHooks = { trashItem: (p) => shell.trashItem(p) };
   await import(pathToFileURL(path.join(__dirname, 'server.mjs')).href);
   const url = `http://localhost:${port}/`;
   await waitForServer(url);
@@ -212,8 +214,16 @@ function folderMatches(dir, name, samples) {
   }
 }
 
-ipcMain.handle('ld:resolve-folder', async (event, name, samples, allowPrompt) => {
+function fromApp(event) {
   if (!event.senderFrame || !isAppUrl(event.senderFrame.url)) throw new Error('Origem não permitida.');
+}
+
+ipcMain.handle('ld:resolve-folder', async (event, name, samples, allowPrompt) => {
+  fromApp(event);
+  return resolveFolderPath(BrowserWindow.fromWebContents(event.sender), name, samples, allowPrompt);
+});
+
+async function resolveFolderPath(win, name, samples, allowPrompt) {
   const safeSamples = (Array.isArray(samples) ? samples : [])
     .filter((s) => typeof s === 'string' && s && !s.includes('/') && !s.includes('\\') && s !== '..')
     .slice(0, 8);
@@ -221,7 +231,6 @@ ipcMain.handle('ld:resolve-folder', async (event, name, samples, allowPrompt) =>
   if (hit) return hit;
   if (!allowPrompt) return '';
   // Not seen yet (e.g. connected before this version): ask the user once.
-  const win = BrowserWindow.fromWebContents(event.sender);
   const { canceled, filePaths } = await dialog.showOpenDialog(win, {
     title: `Onde está a pasta "${name}" no computador?`,
     buttonLabel: 'Usar esta pasta',
@@ -233,9 +242,127 @@ ipcMain.handle('ld:resolve-folder', async (event, name, samples, allowPrompt) =>
   }
   rememberFolder(filePaths[0]);
   return filePaths[0];
-});
+}
+
+// ---- "Acesso pelo celular" ---------------------------------------------------
+// Config (folders shared with the phone, auto start) lives here, in the main
+// process; the server only receives the final list. Nothing is reachable from
+// HTTP to change it.
+const remoteConfigFile = () => path.join(app.getPath('userData'), 'remote-config.json');
+const remoteDevicesFile = () => path.join(app.getPath('userData'), 'remote-devices.json');
+function loadRemoteConfig() {
+  try {
+    const c = JSON.parse(fs.readFileSync(remoteConfigFile(), 'utf8'));
+    return {
+      autoStart: Boolean(c.autoStart),
+      shares: Array.isArray(c.shares)
+        ? c.shares.filter((x) => x && typeof x.absPath === 'string' && typeof x.id === 'string')
+        : [],
+    };
+  } catch {
+    return { autoStart: false, shares: [] };
+  }
+}
+let remoteConfig = null;
+function saveRemoteConfig() {
+  try {
+    fs.writeFileSync(remoteConfigFile(), JSON.stringify(remoteConfig));
+  } catch {
+    // not critical
+  }
+}
+const remoteCtl = () => globalThis.__localDriveRemote;
+function remoteStatus() {
+  const ctl = remoteCtl();
+  const st = ctl ? ctl.status() : { enabled: false, shares: [], devices: [], addresses: [], pairing: null, port: 0 };
+  return {
+    ...st,
+    shares: remoteConfig.shares.map((s) => ({ ...s, missing: !fs.existsSync(s.absPath) })),
+    autoStart: remoteConfig.autoStart,
+  };
+}
+function pushSharesToServer() {
+  const ctl = remoteCtl();
+  if (ctl) ctl.setShares(remoteConfig.shares.filter((s) => fs.existsSync(s.absPath)));
+}
+function addRemoteShare(absPath, writable) {
+  const resolved = path.resolve(absPath);
+  if (isSystemPath(resolved)) throw new Error('Pastas do sistema não podem ser liberadas para o celular.');
+  const existing = remoteConfig.shares.find((s) => s.absPath.toLowerCase() === resolved.toLowerCase());
+  if (existing) {
+    existing.writable = Boolean(writable);
+  } else {
+    remoteConfig.shares.push({
+      id: require('node:crypto').randomBytes(6).toString('hex'),
+      name: path.basename(resolved) || resolved,
+      absPath: resolved,
+      writable: Boolean(writable),
+    });
+  }
+  saveRemoteConfig();
+  pushSharesToServer();
+}
+
+const remoteHandlers = {
+  'ld:remote:status': () => remoteStatus(),
+  'ld:remote:set-enabled': (_win, on) => {
+    const ctl = remoteCtl();
+    if (!ctl) throw new Error('Servidor interno indisponível.');
+    if (on) ctl.enable({ shares: remoteConfig.shares.filter((s) => fs.existsSync(s.absPath)), stateFile: remoteDevicesFile() });
+    else ctl.disable();
+    return remoteStatus();
+  },
+  'ld:remote:add-folder': async (win, writable) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      title: 'Escolha a pasta que o celular poderá acessar',
+      buttonLabel: 'Liberar esta pasta',
+      properties: ['openDirectory'],
+    });
+    if (!canceled && filePaths[0]) addRemoteShare(filePaths[0], writable);
+    return remoteStatus();
+  },
+  'ld:remote:add-connected': async (win, name, samples, writable) => {
+    const dir = await resolveFolderPath(win, String(name), Array.isArray(samples) ? samples : [], true);
+    if (dir) addRemoteShare(dir, writable);
+    return remoteStatus();
+  },
+  'ld:remote:update-share': (_win, id, writable) => {
+    const share = remoteConfig.shares.find((s) => s.id === id);
+    if (share) share.writable = Boolean(writable);
+    saveRemoteConfig();
+    pushSharesToServer();
+    return remoteStatus();
+  },
+  'ld:remote:remove-share': (_win, id) => {
+    remoteConfig.shares = remoteConfig.shares.filter((s) => s.id !== id);
+    saveRemoteConfig();
+    pushSharesToServer();
+    return remoteStatus();
+  },
+  'ld:remote:new-code': () => {
+    remoteCtl()?.newPairingCode();
+    return remoteStatus();
+  },
+  'ld:remote:revoke': (_win, id) => {
+    remoteCtl()?.revokeDevice(String(id));
+    return remoteStatus();
+  },
+  'ld:remote:set-autostart': (_win, on) => {
+    remoteConfig.autoStart = Boolean(on);
+    saveRemoteConfig();
+    return remoteStatus();
+  },
+};
+for (const [channel, fn] of Object.entries(remoteHandlers)) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    fromApp(event);
+    if (!remoteConfig) remoteConfig = loadRemoteConfig();
+    return fn(BrowserWindow.fromWebContents(event.sender), ...args);
+  });
+}
 
 ipcMain.handle('ld:show-in-folder', (event, target) => {
+  fromApp(event);
   shell.showItemInFolder(checkLocalPath(event, target));
   return { ok: true };
 });
@@ -349,6 +476,10 @@ app.whenReady().then(async () => {
   try {
     await clearCachesAfterUpdate();
     appUrl = await startServer();
+    remoteConfig = loadRemoteConfig();
+    if (remoteConfig.autoStart && remoteConfig.shares.length && remoteCtl()) {
+      remoteCtl().enable({ shares: remoteConfig.shares.filter((s) => fs.existsSync(s.absPath)), stateFile: remoteDevicesFile() });
+    }
   } catch (err) {
     dialog.showErrorBox(APP_TITLE, 'Não foi possível iniciar o LocalDrive Studio.\n\n' + (err && err.message ? err.message : String(err)));
     app.quit();

@@ -10,6 +10,34 @@ interface DesktopApi {
   openPath(absPath: string): Promise<{ ok: boolean; cancelled?: boolean; error?: string }>;
   showInFolder(absPath: string): Promise<{ ok: boolean }>;
   resolveFolder(name: string, sampleNames: string[], allowPrompt: boolean): Promise<string>;
+  remote?: RemoteApi;
+}
+
+export interface RemoteStatus {
+  enabled: boolean;
+  autoStart: boolean;
+  port: number;
+  addresses: string[];
+  shares: Array<{ id: string; name: string; absPath: string; writable: boolean; missing?: boolean }>;
+  devices: Array<{ id: string; name: string; pairedAt: number; lastSeen: number }>;
+  pairing: { url: string; urls: string[]; path: string; expiresAt: number } | null;
+}
+
+export interface RemoteApi {
+  status(): Promise<RemoteStatus>;
+  setEnabled(on: boolean): Promise<RemoteStatus>;
+  addFolder(writable: boolean): Promise<RemoteStatus>;
+  addConnected(name: string, samples: string[], writable: boolean): Promise<RemoteStatus>;
+  updateShare(id: string, writable: boolean): Promise<RemoteStatus>;
+  removeShare(id: string): Promise<RemoteStatus>;
+  newCode(): Promise<RemoteStatus>;
+  revoke(id: string): Promise<RemoteStatus>;
+  setAutoStart(on: boolean): Promise<RemoteStatus>;
+}
+
+/** "Acesso pelo celular" controls (installed app only). */
+export function getRemoteApi(): RemoteApi | null {
+  return api()?.remote ?? null;
 }
 
 function api(): DesktopApi | null {

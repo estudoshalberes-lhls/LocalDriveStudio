@@ -1,0 +1,564 @@
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import fsSync from 'node:fs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import type { Express as ExpressApp, NextFunction, Request, Response } from 'express';
+import { isLocalNetworkPeer, listLanAddresses } from './lanUtils.ts';
+
+/**
+ * "Acesso pelo celular": a phone on the same Wi-Fi browses, streams and edits
+ * the folders the user shared from the installed app.
+ *
+ * - Off by default; only the desktop app turns it on (through
+ *   globalThis.__localDriveRemote, never through HTTP).
+ * - A phone pairs once by opening a one-time QR link (valid 5 min); it gets a
+ *   random device key in an HttpOnly cookie. Keys are stored only as hashes.
+ * - Every request must come from the local network, carry a known device key
+ *   and stay inside one shared folder (symlinks resolved).
+ * - Writes need the folder to be shared as "editar", a custom header (blocks
+ *   cross-site forms) and go to a temporary file renamed into place at the end.
+ */
+
+export interface RemoteShare {
+  id: string;
+  name: string;
+  absPath: string;
+  writable: boolean;
+}
+
+interface Device {
+  id: string;
+  keyHash: string;
+  name: string;
+  pairedAt: number;
+  lastSeen: number;
+}
+
+export interface RemoteStatus {
+  enabled: boolean;
+  port: number;
+  addresses: string[];
+  shares: RemoteShare[];
+  devices: Array<Omit<Device, 'keyHash'>>;
+  pairing: { url: string; urls: string[]; path: string; expiresAt: number } | null;
+}
+
+export interface RemoteController {
+  enable(opts: { shares: RemoteShare[]; stateFile?: string }): RemoteStatus;
+  disable(): RemoteStatus;
+  setShares(shares: RemoteShare[]): RemoteStatus;
+  newPairingCode(): RemoteStatus;
+  revokeDevice(id: string): RemoteStatus;
+  status(): RemoteStatus;
+}
+
+export interface RemoteAccessOptions {
+  getFfmpeg?: () => Promise<string | null>;
+  /** Moves a file to the OS recycle bin (provided by the desktop app). */
+  trashItem?: (absPath: string) => Promise<void>;
+  isAllowedPeer?: (address: string | undefined) => boolean;
+  port?: () => number;
+}
+
+const COOKIE = 'ld_remote';
+const PAIR_TTL = 5 * 60 * 1000;
+const MAX_UPLOAD = 8 * 1024 * 1024 * 1024;
+const VIDEO_INDEX_LIMIT = 20000;
+
+const hash = (s: string) => crypto.createHash('sha256').update(s).digest('hex');
+
+function readCookie(req: Request, name: string): string {
+  const raw = req.headers.cookie || '';
+  for (const part of raw.split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === name) return decodeURIComponent(v.join('='));
+  }
+  return '';
+}
+
+function deviceName(ua: string): string {
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua)) return 'iPad';
+  const m = /Android[^;)]*;\s*([^;)]+?)(?:\sBuild|\))/i.exec(ua);
+  if (m && m[1] && !/^(K|wv)$/i.test(m[1].trim())) return m[1].trim();
+  if (/Android/i.test(ua)) return 'Celular Android';
+  return 'Navegador';
+}
+
+/** Name safe for one path segment on Windows and elsewhere. */
+export function safeSegment(name: string): string {
+  const cleaned = String(name)
+    .normalize('NFC')
+    .replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_')
+    .replace(/[. ]+$/, '')
+    .trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..') return '';
+  if (/^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(cleaned)) return `_${cleaned}`;
+  return cleaned.slice(0, 240);
+}
+
+/**
+ * Resolves a relative path inside a share. Returns null when it would leave
+ * the share (.., absolute paths, drive letters, symlinks pointing outside).
+ */
+export async function resolveInside(shareRoot: string, rel: string, mustExist = true): Promise<string | null> {
+  const parts = String(rel || '')
+    .split(/[\\/]+/)
+    .filter(Boolean);
+  if (parts.some((p) => p === '..' || p === '.' || /^[a-zA-Z]:$/.test(p) || p.includes('\0'))) return null;
+  const root = await fs.realpath(shareRoot).catch(() => null);
+  if (!root) return null;
+  const target = path.resolve(root, ...parts);
+  const within = (p: string) => {
+    const r = path.relative(root, p);
+    return r === '' || (!r.startsWith('..') && !path.isAbsolute(r));
+  };
+  if (!within(target)) return null;
+  const real = await fs.realpath(target).catch(() => null);
+  if (real) return within(real) ? real : null;
+  if (mustExist) return null;
+  // New file: its parent must exist and be inside.
+  const parentReal = await fs.realpath(path.dirname(target)).catch(() => null);
+  if (!parentReal || !within(parentReal)) return null;
+  return path.join(parentReal, path.basename(target));
+}
+
+async function uniquePath(dir: string, name: string): Promise<string> {
+  const ext = path.extname(name);
+  const base = name.slice(0, name.length - ext.length);
+  let candidate = path.join(dir, name);
+  for (let i = 2; fsSync.existsSync(candidate); i += 1) candidate = path.join(dir, `${base} (${i})${ext}`);
+  return candidate;
+}
+
+const VIDEO_EXT = new Set(['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'wmv', 'flv', 'mpg', 'mpeg', 'ts', 'm2ts', '3gp', 'ogv']);
+const AUDIO_EXT = new Set(['mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'oga', 'opus', 'wma', 'alac', 'aiff', 'aif']);
+const SUB_EXT = new Set(['srt', 'vtt', 'ass', 'ssa']);
+const extOf = (n: string) => (n.includes('.') ? n.split('.').pop()!.toLowerCase() : '');
+
+export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptions = {}): RemoteController {
+  const isAllowedPeer = options.isAllowedPeer ?? isLocalNetworkPeer;
+  let enabled = false;
+  let shares: RemoteShare[] = [];
+  let devices: Device[] = [];
+  let stateFile = '';
+  let pairing: { codeHash: string; code: string; expiresAt: number } | null = null;
+  let port = 0;
+
+  const save = () => {
+    if (!stateFile) return;
+    try {
+      fsSync.writeFileSync(stateFile, JSON.stringify({ devices }));
+    } catch {
+      // not critical
+    }
+  };
+  const load = () => {
+    if (!stateFile) return;
+    try {
+      const data = JSON.parse(fsSync.readFileSync(stateFile, 'utf8'));
+      devices = Array.isArray(data.devices)
+        ? data.devices.filter((d: Device) => d && typeof d.keyHash === 'string' && typeof d.id === 'string')
+        : [];
+    } catch {
+      devices = [];
+    }
+  };
+
+  const addresses = () => listLanAddresses(os.networkInterfaces()).map((a) => a.address);
+  const currentPort = () => options.port?.() || port;
+
+  const status = (): RemoteStatus => {
+    const addrs = addresses();
+    const p = currentPort();
+    const live = pairing && pairing.expiresAt > Date.now() ? pairing : null;
+    const urls = live ? addrs.map((a) => `http://${a}:${p}/remoto/parear/${live.code}`) : [];
+    return {
+      enabled,
+      port: p,
+      addresses: addrs,
+      shares: shares.map((s) => ({ ...s })),
+      devices: devices.map(({ keyHash: _k, ...d }) => d),
+      pairing: live ? { url: urls[0] ?? '', urls, path: `/remoto/parear/${live.code}`, expiresAt: live.expiresAt } : null,
+    };
+  };
+
+  const newPairing = () => {
+    const code = crypto.randomBytes(16).toString('hex');
+    pairing = { code, codeHash: hash(code), expiresAt: Date.now() + PAIR_TTL };
+  };
+
+  const controller: RemoteController = {
+    enable(opts) {
+      stateFile = opts.stateFile || stateFile;
+      load();
+      shares = opts.shares;
+      enabled = true;
+      newPairing();
+      return status();
+    },
+    disable() {
+      enabled = false;
+      pairing = null;
+      return status();
+    },
+    setShares(next) {
+      shares = next;
+      return status();
+    },
+    newPairingCode() {
+      newPairing();
+      return status();
+    },
+    revokeDevice(id) {
+      devices = devices.filter((d) => d.id !== id);
+      save();
+      return status();
+    },
+    status,
+  };
+
+  // ---------------------------------------------------------------- guards
+  const peerOnly = (req: Request, res: Response, next: NextFunction) => {
+    if (!enabled) {
+      res.status(503).json({ error: 'O acesso pelo celular está desligado no computador.' });
+      return;
+    }
+    if (!isAllowedPeer(req.socket.remoteAddress)) {
+      res.status(403).json({ error: 'Acesso permitido apenas pela rede local.' });
+      return;
+    }
+    next();
+  };
+
+  const deviceOnly = (req: Request, res: Response, next: NextFunction) => {
+    const key = readCookie(req, COOKIE);
+    const dev = key ? devices.find((d) => d.keyHash === hash(key)) : undefined;
+    if (!dev) {
+      res.status(401).json({ error: 'Este aparelho não está pareado. Leia o QR code no computador.' });
+      return;
+    }
+    if (Date.now() - dev.lastSeen > 60_000) {
+      dev.lastSeen = Date.now();
+      save();
+    }
+    next();
+  };
+
+  const writeGuard = (req: Request, res: Response, next: NextFunction) => {
+    if (req.get('X-LocalDrive-Remote') !== '1') {
+      res.status(400).json({ error: 'Requisição inválida.' });
+      return;
+    }
+    next();
+  };
+
+  const shareFor = (req: Request, res: Response, write = false): RemoteShare | null => {
+    const id = String(req.query.share || '');
+    const share = shares.find((s) => s.id === id);
+    if (!share) {
+      res.status(404).json({ error: 'Pasta não compartilhada.' });
+      return null;
+    }
+    if (write && !share.writable) {
+      res.status(403).json({ error: 'Esta pasta foi liberada só para assistir e ler.' });
+      return null;
+    }
+    return share;
+  };
+
+  const relOf = (req: Request) => String(req.query.path || '');
+
+  // ---------------------------------------------------------------- pairing
+  app.get('/remoto/parear/:code', peerOnly, (req, res) => {
+    const code = String(req.params.code || '');
+    const live = pairing && pairing.expiresAt > Date.now() ? pairing : null;
+    if (!live || !/^[a-f0-9]{32}$/.test(code) || hash(code) !== live.codeHash) {
+      res.status(410).type('html').send(
+        '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Código expirado</title><body style="font-family:system-ui;padding:24px;background:#111318;color:#e6e8ee"><h1 style="font-size:20px">Este código expirou</h1><p>No computador, abra “Acesso pelo celular” e leia o QR code novo.</p></body>'
+      );
+      return;
+    }
+    pairing = null; // one phone per code
+    const key = crypto.randomBytes(32).toString('hex');
+    const now = Date.now();
+    devices.push({
+      id: crypto.randomBytes(6).toString('hex'),
+      keyHash: hash(key),
+      name: deviceName(String(req.headers['user-agent'] || '')),
+      pairedAt: now,
+      lastSeen: now,
+    });
+    devices = devices.slice(-20);
+    save();
+    res.setHeader(
+      'Set-Cookie',
+      `${COOKIE}=${key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${60 * 60 * 24 * 365}`
+    );
+    res.redirect(302, '/remoto');
+  });
+
+  // ---------------------------------------------------------------- reading
+  app.get('/api/remote/session', peerOnly, deviceOnly, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      computer: os.hostname(),
+      shares: shares.map((s) => ({ id: s.id, name: s.name, writable: s.writable })),
+    });
+  });
+
+  app.get('/api/remote/list', peerOnly, deviceOnly, async (req, res) => {
+    const share = shareFor(req, res);
+    if (!share) return;
+    const dir = await resolveInside(share.absPath, relOf(req));
+    if (!dir) {
+      res.status(404).json({ error: 'Pasta não encontrada.' });
+      return;
+    }
+    try {
+      const names = await fs.readdir(dir, { withFileTypes: true });
+      const entries = [];
+      for (const d of names) {
+        if (d.name.startsWith('.') || /^(desktop\.ini|thumbs\.db|\$recycle\.bin|system volume information)$/i.test(d.name)) continue;
+        if (d.name.startsWith('~$') || d.name.endsWith('.crswap')) continue;
+        const st = await fs.stat(path.join(dir, d.name)).catch(() => null);
+        if (!st) continue;
+        entries.push({
+          name: d.name,
+          kind: st.isDirectory() ? 'directory' : 'file',
+          size: st.isDirectory() ? 0 : st.size,
+          lastModified: Math.round(st.mtimeMs),
+        });
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ entries });
+    } catch {
+      res.status(500).json({ error: 'Não foi possível ler a pasta.' });
+    }
+  });
+
+  /** All videos, audio and subtitle files of a share (for Vídeos / Músicas). */
+  app.get('/api/remote/media-index', peerOnly, deviceOnly, async (req, res) => {
+    const share = shareFor(req, res);
+    if (!share) return;
+    const root = await resolveInside(share.absPath, '');
+    if (!root) {
+      res.status(404).json({ error: 'Pasta não encontrada.' });
+      return;
+    }
+    const out: Array<{ path: string; size: number; lastModified: number }> = [];
+    const queue: string[] = [''];
+    while (queue.length && out.length < VIDEO_INDEX_LIMIT) {
+      const rel = queue.shift()!;
+      const items = await fs.readdir(path.join(root, rel), { withFileTypes: true }).catch(() => []);
+      for (const d of items) {
+        if (d.name.startsWith('.') || d.name.startsWith('$')) continue;
+        const childRel = rel ? `${rel}/${d.name}` : d.name;
+        if (d.isDirectory()) queue.push(childRel);
+        else if (d.isFile()) {
+          const e = extOf(d.name);
+          if (!VIDEO_EXT.has(e) && !AUDIO_EXT.has(e) && !SUB_EXT.has(e)) continue;
+          const st = await fs.stat(path.join(root, childRel)).catch(() => null);
+          if (st) out.push({ path: childRel, size: st.size, lastModified: Math.round(st.mtimeMs) });
+        }
+      }
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ files: out, truncated: out.length >= VIDEO_INDEX_LIMIT });
+  });
+
+  /** The file itself, with Range support (seeking in videos without downloading everything). */
+  app.get('/api/remote/file', peerOnly, deviceOnly, async (req, res) => {
+    const share = shareFor(req, res);
+    if (!share) return;
+    const file = await resolveInside(share.absPath, relOf(req));
+    const st = file ? await fs.stat(file).catch(() => null) : null;
+    if (!file || !st || !st.isFile()) {
+      res.status(404).json({ error: 'Arquivo não encontrado.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.query.download === '1') {
+      res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(file))}`);
+    }
+    res.sendFile(file, { dotfiles: 'allow', acceptRanges: true, lastModified: true }, (err) => {
+      if (err && !res.headersSent) res.status(500).end();
+    });
+  });
+
+  /**
+   * Videos the phone cannot play (MKV with HEVC, AVI, WMV…): converted on the
+   * fly to fragmented MP4 by ffmpeg. `t` starts at a given second (seeking).
+   */
+  app.get('/api/remote/stream', peerOnly, deviceOnly, async (req, res) => {
+    const share = shareFor(req, res);
+    if (!share) return;
+    const file = await resolveInside(share.absPath, relOf(req));
+    const ffmpeg = await options.getFfmpeg?.();
+    if (!file) {
+      res.status(404).json({ error: 'Arquivo não encontrado.' });
+      return;
+    }
+    if (!ffmpeg) {
+      res.status(501).json({ error: 'Conversão indisponível: o ffmpeg não está instalado neste computador.' });
+      return;
+    }
+    const start = Math.max(0, Number(req.query.t) || 0);
+    const args = [
+      '-hide_banner', '-loglevel', 'error',
+      ...(start > 0 ? ['-ss', String(start)] : []),
+      '-i', file,
+      '-map', '0:v:0?', '-map', '0:a:0?',
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p',
+      '-vf', "scale='min(1920,iw)':-2",
+      '-c:a', 'aac', '-b:a', '160k', '-ac', '2',
+      '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+      '-f', 'mp4', 'pipe:1',
+    ];
+    const proc = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Cache-Control', 'no-store');
+    proc.stdout.pipe(res);
+    const stop = () => {
+      if (proc.exitCode === null) proc.kill('SIGKILL');
+    };
+    req.on('close', stop);
+    res.on('close', stop);
+    proc.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.end();
+    });
+  });
+
+  // ---------------------------------------------------------------- writing
+  /**
+   * Saves a file. mode=replace overwrites (safely), mode=new picks a free name
+   * ("Foto (2).jpg") — used for uploads from the phone.
+   */
+  app.put('/api/remote/file', peerOnly, deviceOnly, writeGuard, async (req, res) => {
+    const share = shareFor(req, res, true);
+    if (!share) return;
+    const rel = relOf(req);
+    const parts = rel.split('/').filter(Boolean);
+    const name = safeSegment(parts.pop() || '');
+    if (!name) {
+      res.status(400).json({ error: 'Nome de arquivo inválido.' });
+      return;
+    }
+    const dir = await resolveInside(share.absPath, parts.join('/'));
+    if (!dir) {
+      res.status(404).json({ error: 'Pasta de destino não encontrada.' });
+      return;
+    }
+    const mode = req.query.mode === 'new' ? 'new' : 'replace';
+    const finalPath = mode === 'new' ? await uniquePath(dir, name) : path.join(dir, name);
+    if (mode === 'replace') {
+      const checked = await resolveInside(share.absPath, [...parts, name].join('/'), false);
+      if (!checked) {
+        res.status(400).json({ error: 'Caminho inválido.' });
+        return;
+      }
+    }
+    const declared = Number(req.get('content-length') || 0);
+    if (declared > MAX_UPLOAD) {
+      res.status(413).json({ error: 'Arquivo grande demais.' });
+      return;
+    }
+    const temp = path.join(dir, `.ld-remote-${crypto.randomBytes(6).toString('hex')}.part`);
+    let written = 0;
+    let failed = false;
+    const out = fsSync.createWriteStream(temp, { flags: 'wx' });
+    const fail = async (status: number, msg: string) => {
+      if (failed) return;
+      failed = true;
+      out.destroy();
+      await fs.rm(temp, { force: true }).catch(() => {});
+      if (!res.headersSent) res.status(status).json({ error: msg });
+    };
+    req.on('data', (chunk: Buffer) => {
+      written += chunk.length;
+      if (written > MAX_UPLOAD) void fail(413, 'Arquivo grande demais.');
+    });
+    req.on('aborted', () => void fail(499, 'Envio interrompido.'));
+    out.on('error', () => void fail(500, 'Não foi possível gravar no computador.'));
+    req.pipe(out);
+    out.on('finish', async () => {
+      if (failed) return;
+      try {
+        // The new content is complete on disk: only now replace the old file.
+        await fs.rename(temp, finalPath);
+        const st = await fs.stat(finalPath);
+        res.json({ ok: true, name: path.basename(finalPath), size: st.size, lastModified: Math.round(st.mtimeMs) });
+      } catch {
+        await fail(500, 'O arquivo está aberto em outro programa no computador. Feche-o e tente de novo.');
+      }
+    });
+  });
+
+  app.post('/api/remote/mkdir', peerOnly, deviceOnly, writeGuard, async (req, res) => {
+    const share = shareFor(req, res, true);
+    if (!share) return;
+    const name = safeSegment(String(req.query.name || ''));
+    const dir = await resolveInside(share.absPath, relOf(req));
+    if (!name || !dir) {
+      res.status(400).json({ error: 'Nome inválido.' });
+      return;
+    }
+    const target = path.join(dir, name);
+    if (fsSync.existsSync(target)) {
+      res.status(409).json({ error: 'Já existe um item com esse nome.' });
+      return;
+    }
+    await fs.mkdir(target);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/remote/rename', peerOnly, deviceOnly, writeGuard, async (req, res) => {
+    const share = shareFor(req, res, true);
+    if (!share) return;
+    const rel = relOf(req);
+    const name = safeSegment(String(req.query.name || ''));
+    const src = await resolveInside(share.absPath, rel);
+    const root = await resolveInside(share.absPath, '');
+    if (!name || !src || src === root) {
+      res.status(400).json({ error: 'Nome inválido.' });
+      return;
+    }
+    const target = path.join(path.dirname(src), name);
+    if (fsSync.existsSync(target) && target.toLowerCase() !== src.toLowerCase()) {
+      res.status(409).json({ error: 'Já existe um item com esse nome.' });
+      return;
+    }
+    try {
+      await fs.rename(src, target);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Não foi possível renomear (o item pode estar aberto em outro programa).' });
+    }
+  });
+
+  app.post('/api/remote/delete', peerOnly, deviceOnly, writeGuard, async (req, res) => {
+    const share = shareFor(req, res, true);
+    if (!share) return;
+    const target = await resolveInside(share.absPath, relOf(req));
+    const root = await resolveInside(share.absPath, '');
+    if (!target || target === root) {
+      res.status(400).json({ error: 'Item inválido.' });
+      return;
+    }
+    if (!options.trashItem) {
+      res.status(501).json({ error: 'Excluir pelo celular só funciona no aplicativo instalado.' });
+      return;
+    }
+    try {
+      await options.trashItem(target); // to the Recycle Bin, never permanent
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Não foi possível mover para a Lixeira.' });
+    }
+  });
+
+  return controller;
+}
