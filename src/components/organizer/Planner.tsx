@@ -16,7 +16,7 @@ import {
   type OrgCard,
   type OrgData,
 } from '../../utils/organizer';
-import { COVER_CLASS, DND_CARD, MenuItem, Popover, SOFT_CLASS, fieldClass, hasType, type Update } from './shared';
+import { coverClass, DND_CARD, fieldClass, hasType, MenuItem, Popover, softClass, type Update } from './shared';
 
 export type PlannerView = 'agenda' | 'day' | 'week' | 'month';
 
@@ -200,7 +200,7 @@ export function Planner({ data, visible, today, update, onOpenCard }: Props) {
                     onDragOver={(e) => hasType(e, DND_CARD) && e.preventDefault()}
                     onDrop={(e) => dropOn(e, d)}
                     aria-label={`${d.split('-').reverse().join('/')}${shift ? `, ${data.shifts.name}` : ''}${items.length ? `, ${items.length} itens` : ''}`}
-                    className={`relative h-12 rounded-md text-xs border ${d === today ? 'border-blue-500 font-bold' : 'border-transparent'} ${shift ? SOFT_CLASS[data.shifts.color] : inMonth ? 'hover:bg-slate-100 dark:hover:bg-slate-800' : 'text-slate-400'}`}
+                    className={`relative h-12 rounded-md text-xs border ${d === today ? 'border-blue-500 font-bold' : 'border-transparent'} ${shift ? softClass(data.shifts.color) : inMonth ? 'hover:bg-slate-100 dark:hover:bg-slate-800' : 'text-slate-400'}`}
                   >
                     {fromIsoDate(d).getDate()}
                     {items.length > 0 && <span className="absolute bottom-1 left-1/2 -translate-x-1/2 text-[10px] font-semibold text-blue-700 dark:text-blue-300">{items.length}</span>}
@@ -292,7 +292,7 @@ function DaySection({
           <span className="text-slate-600 dark:text-slate-300">{title.rest}</span>
         </h3>
         {shift && (
-          <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${SOFT_CLASS[shift.color]}`}>
+          <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${softClass(shift.color)}`}>
             {shift.name}
             {shift.startTime ? ` ${shift.startTime}${shift.endTime ? `–${shift.endTime}` : ''}` : ''}
           </span>
@@ -319,7 +319,7 @@ function DaySection({
               }}
               className="flex items-start gap-1.5 rounded-lg px-1.5 py-1 hover:bg-slate-100 dark:hover:bg-slate-800"
             >
-              {c.cover && <span className={`mt-1 w-1 self-stretch rounded ${COVER_CLASS[c.cover]}`} aria-hidden="true" />}
+              {c.cover && <span className={`mt-1 w-1 self-stretch rounded ${coverClass(c.cover)}`} aria-hidden="true" />}
               <button type="button" onClick={() => onToggle(c)} aria-pressed={c.done} aria-label={c.done ? `Marcar “${c.title}” como não concluído` : `Marcar “${c.title}” como concluído`} className={`mt-0.5 shrink-0 ${c.done ? 'text-emerald-600' : 'text-slate-400 hover:text-slate-600'}`}>
                 {c.done ? <CheckCircle2 className="w-4 h-4" /> : <Circle className="w-4 h-4" />}
               </button>

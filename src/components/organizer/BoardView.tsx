@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { Archive, ChevronsLeftRight, ChevronsRightLeft, MoreHorizontal, Palette, Plus, X } from 'lucide-react';
 import {
-  LABEL_COLORS,
   cardsInColumn,
   moveCard,
   moveColumn,
@@ -16,7 +15,7 @@ import {
   type OrgData,
   type OrgLabel,
 } from '../../utils/organizer';
-import { CardTile, COLOR_NAME, COVER_CLASS, DND_CARD, DND_LIST, MenuItem, Popover, fieldClass, hasType, type Update } from './shared';
+import { CardTile, ColorPicker, boardIsLight, coverClass, DND_CARD, DND_LIST, fieldClass, hasType, MenuItem, Popover, type Update } from './shared';
 
 interface Props {
   data: OrgData;
@@ -173,7 +172,7 @@ export function BoardView({ data, board, visible, labels, today, update, onOpenC
         <button
           type="button"
           onClick={() => setAddingList(true)}
-          className="shrink-0 w-[272px] flex items-center gap-2 rounded-xl bg-white/25 hover:bg-white/35 backdrop-blur text-white font-medium text-sm px-3 py-3"
+          className={`shrink-0 w-[272px] flex items-center gap-2 rounded-xl backdrop-blur font-medium text-sm px-3 py-3 ${boardIsLight(board) ? 'bg-slate-900/10 hover:bg-slate-900/20 text-slate-900' : 'bg-black/30 hover:bg-black/40 text-white'}`}
         >
           <Plus className="w-4 h-4" aria-hidden="true" /> Adicionar outra lista
         </button>
@@ -194,7 +193,7 @@ function ListHeader({ board, colId, count, over, update }: { board: OrgBoard; co
 
   return (
     <div className="relative">
-      {col.color && <div className={`h-2 rounded-t-xl ${COVER_CLASS[col.color]}`} aria-hidden="true" />}
+      {col.color && <div className={`h-2 rounded-t-xl ${coverClass(col.color)}`} aria-hidden="true" />}
       <div
         className="flex items-center gap-1 px-3 pt-2.5 pb-2 cursor-grab active:cursor-grabbing"
         draggable={!editing}
@@ -305,11 +304,7 @@ function ListHeader({ board, colId, count, over, update }: { board: OrgBoard; co
       )}
       {menu === 'color' && (
         <Popover title="Cor da lista" onClose={() => setMenu(null)} className="right-0 top-10">
-          <div className="grid grid-cols-4 gap-2">
-            {LABEL_COLORS.map((c: LabelColor) => (
-              <button key={c} type="button" onClick={() => { patchCol({ color: c }); setMenu(null); }} aria-label={COLOR_NAME[c]} aria-pressed={col.color === c} className={`h-8 rounded-md ${COVER_CLASS[c]} ${col.color === c ? 'ring-2 ring-offset-2 ring-blue-500 dark:ring-offset-slate-900' : ''}`} />
-            ))}
-          </div>
+          <ColorPicker label="Cor da lista" value={col.color} onPick={(c: LabelColor) => patchCol({ color: c })} />
           <button type="button" onClick={() => { patchCol({ color: undefined }); setMenu(null); }} className="mt-2 w-full h-8 rounded-md text-sm hover:bg-slate-100 dark:hover:bg-slate-800">
             Sem cor
           </button>

@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useContext, useMemo, useRef, useState } from 'react';
+import { saveAttachment, deleteAttachment } from '../../services/organizerStore';
 import { Archive, ArchiveRestore, Check, Download, Inbox, Layers, Plus, Tag, Trash2 } from 'lucide-react';
 import {
   BOARD_BACKGROUNDS,
   INBOX,
-  LABEL_COLORS,
   cardsInColumn,
   createBoard,
   filterActive,
@@ -23,7 +23,7 @@ import {
   type OrgData,
   type OrgLabel,
 } from '../../utils/organizer';
-import { BG_CLASS, BG_NAME, CardTile, COLOR_NAME, DND_CARD, LABEL_CLASS, MenuItem, Popover, fieldClass, hasType, type Update } from './shared';
+import { BG_CLASS, BG_NAME, CardTile, ColorPicker, ColorSelect, FolderContext, boardBgClass, useFolderImage, DND_CARD, fieldClass, hasType, labelClass, MenuItem, Popover, type Update } from './shared';
 import { AddCard } from './BoardView';
 
 // ============================================================================ Table
@@ -89,7 +89,7 @@ export function TableView({ data, board, visible, labels, onOpenCard, update }: 
                     {c.labelIds.map((id) => {
                       const l = labels.get(id);
                       return l ? (
-                        <span key={id} className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${LABEL_CLASS[l.color]}`}>
+                        <span key={id} className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${labelClass(l.color)}`}>
                           {l.name}
                         </span>
                       ) : null;
@@ -153,7 +153,7 @@ export function FilterPanel({ filter, onChange, labels, onClose }: { filter: Car
       {labels.map((l) => (
         <label key={l.id} className="flex items-center gap-2 py-1 text-sm">
           <input type="checkbox" checked={filter.labelIds.includes(l.id)} onChange={() => onChange({ ...filter, labelIds: toggle(filter.labelIds, l.id) })} className="accent-blue-600" />
-          <span className={`flex-1 h-7 rounded px-2 flex items-center text-xs font-semibold ${LABEL_CLASS[l.color]}`}>{l.name}</span>
+          <span className={`flex-1 h-7 rounded px-2 flex items-center text-xs font-semibold ${labelClass(l.color)}`}>{l.name}</span>
         </label>
       ))}
       {filterActive(filter) && (
@@ -256,18 +256,12 @@ export function BoardMenu({
                 id={`ld-lbl-${l.id}`}
                 value={l.name}
                 onChange={(e) => update((d) => ({ ...d, updatedAt: Date.now(), labels: d.labels.map((x) => (x.id === l.id ? { ...x, name: e.target.value.slice(0, 60) } : x)) }))}
-                className={`flex-1 min-w-0 h-8 rounded px-2 text-xs font-semibold ${LABEL_CLASS[l.color]}`}
+                className={`flex-1 min-w-0 h-8 rounded px-2 text-xs font-semibold ${labelClass(l.color)}`}
               />
               <label className="sr-only" htmlFor={`ld-lblc-${l.id}`}>
                 Cor
               </label>
-              <select id={`ld-lblc-${l.id}`} value={l.color} onChange={(e) => update((d) => ({ ...d, updatedAt: Date.now(), labels: d.labels.map((x) => (x.id === l.id ? { ...x, color: e.target.value as LabelColor } : x)) }))} className={`${fieldClass} h-8 w-24 text-xs`}>
-                {LABEL_COLORS.map((c) => (
-                  <option key={c} value={c}>
-                    {COLOR_NAME[c]}
-                  </option>
-                ))}
-              </select>
+              <ColorSelect id={`ld-lblc-${l.id}`} label={`Cor de ${l.name}`} className="w-36" value={l.color} onChange={(c) => update((d) => ({ ...d, updatedAt: Date.now(), labels: d.labels.map((x) => (x.id === l.id ? { ...x, color: c } : x)) }))} />
               <button
                 type="button"
                 aria-label={`Excluir etiqueta ${l.name}`}
@@ -294,13 +288,7 @@ export function BoardMenu({
             <label htmlFor="ld-lbl-new-c" className="sr-only">
               Cor
             </label>
-            <select id="ld-lbl-new-c" value={labelDraft.color} onChange={(e) => setLabelDraft({ ...labelDraft, color: e.target.value as LabelColor })} className={`${fieldClass} h-8 w-24 text-xs`}>
-              {LABEL_COLORS.map((c) => (
-                <option key={c} value={c}>
-                  {COLOR_NAME[c]}
-                </option>
-              ))}
-            </select>
+            <ColorSelect id="ld-lbl-new-c" label="Cor da nova etiqueta" className="w-36" value={labelDraft.color} onChange={(c) => setLabelDraft({ ...labelDraft, color: c })} />
             <button type="submit" aria-label="Criar etiqueta" className="h-8 w-8 rounded bg-blue-600 text-white flex items-center justify-center">
               <Plus className="w-4 h-4" />
             </button>
@@ -330,18 +318,85 @@ export function BoardMenu({
           ))}
         </div>
       )}
-      {page === 'background' && (
-        <div className="grid grid-cols-2 gap-2">
-          {BOARD_BACKGROUNDS.map((bg) => (
-            <button key={bg} type="button" onClick={() => update((d) => updateBoard(d, board.id, (b) => ({ ...b, background: bg })))} aria-pressed={board.background === bg} className={`h-14 rounded-lg ${BG_CLASS[bg]} text-white text-xs font-semibold flex items-end p-1.5 ${board.background === bg ? 'ring-2 ring-offset-2 ring-blue-500 dark:ring-offset-slate-900' : ''}`}>
-              {BG_NAME[bg]}
-              {board.background === bg && <Check className="w-3.5 h-3.5 ml-auto" aria-hidden="true" />}
-            </button>
-          ))}
-        </div>
-      )}
+      {page === 'background' && <BackgroundPicker board={board} update={update} />}
     </Popover>
   );
+}
+
+function BackgroundPicker({ board, update }: { board: OrgBoard; update: Update }) {
+  const folder = useContext(FolderContext);
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const setBg = (p: Partial<OrgBoard>) => update((d) => updateBoard(d, board.id, (b) => ({ ...b, ...p })));
+  const photo = useFolderImage(board.backgroundImage);
+  const pickPhoto = async (file?: File) => {
+    if (!file || !folder) return;
+    if (!file.type.startsWith('image/')) return;
+    setBusy(true);
+    try {
+      const old = board.backgroundImage;
+      const path = await saveAttachment(folder, `fundo-${board.id}`, file);
+      setBg({ backgroundImage: path });
+      if (old) void deleteAttachment(folder, old);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="space-y-3">
+      <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">Foto</p>
+      {board.backgroundImage && photo && <img src={photo} alt="Foto atual do fundo" className="w-full h-24 object-cover rounded-lg" />}
+      <div className="flex gap-2">
+        <button type="button" disabled={busy || !folder} onClick={() => input.current?.click()} className="h-9 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium disabled:opacity-50">
+          {board.backgroundImage ? 'Trocar foto…' : 'Escolher foto…'}
+        </button>
+        {board.backgroundImage && (
+          <button
+            type="button"
+            onClick={() => {
+              if (folder && board.backgroundImage) void deleteAttachment(folder, board.backgroundImage);
+              setBg({ backgroundImage: undefined });
+            }}
+            className="h-9 px-3 rounded-lg text-sm hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            Remover foto
+          </button>
+        )}
+        <input ref={input} type="file" accept="image/*" hidden onChange={(e) => void pickPhoto(e.target.files?.[0])} />
+      </div>
+      <p className="text-[11px] text-slate-500 dark:text-slate-400">A foto fica guardada na pasta do organizador.</p>
+
+      <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">Degradês</p>
+      <div className="grid grid-cols-2 gap-2">
+        {BOARD_BACKGROUNDS.map((bg) => {
+          const on = !board.backgroundImage && board.background === bg;
+          return (
+            <button key={bg} type="button" onClick={() => setBg({ background: bg, backgroundImage: undefined })} aria-pressed={on} className={`h-12 rounded-lg ${BG_CLASS[bg]} text-white text-xs font-semibold flex items-end p-1.5 ${on ? 'ring-2 ring-offset-2 ring-blue-500 dark:ring-offset-slate-900' : ''}`}>
+              {BG_NAME[bg]}
+              {on && <Check className="w-3.5 h-3.5 ml-auto" aria-hidden="true" />}
+            </button>
+          );
+        })}
+      </div>
+      <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">Cor sólida</p>
+      <ColorPicker
+        label="Cor sólida do fundo"
+        value={!board.backgroundImage && board.background.startsWith('#') ? (board.background as LabelColor) : undefined}
+        onPick={(c) => {
+          const hex = c.startsWith('#') ? c : PRESET_HEX[c as keyof typeof PRESET_HEX];
+          setBg({ background: hex as `#${string}`, backgroundImage: undefined });
+        }}
+      />
+    </div>
+  );
+}
+
+/** Solid board colors for the preset swatches. */
+const PRESET_HEX = { blue: '#2f5bd3', green: '#15803d', amber: '#d97706', red: '#b91c1c', violet: '#6d28d9', pink: '#be185d', teal: '#0f766e', slate: '#475569' } as const;
+
+function BoardSwatch({ board }: { board: OrgBoard }) {
+  const photo = useFolderImage(board.backgroundImage);
+  return photo ? <img src={photo} alt="" className="w-10 h-8 rounded-md object-cover" /> : <span className={`w-10 h-8 rounded-md ${boardBgClass(board.background)}`} aria-hidden="true" />;
 }
 
 // ============================================================================ Boards
@@ -361,7 +416,7 @@ export function BoardSwitcher({ data, update, onClose }: { data: OrgData; update
               }}
               className={`w-full flex items-center gap-3 p-1.5 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 ${b.id === data.activeBoardId ? 'bg-slate-100 dark:bg-slate-800' : ''}`}
             >
-              <span className={`w-10 h-8 rounded-md ${BG_CLASS[b.background]}`} aria-hidden="true" />
+              <BoardSwatch board={b} />
               <span className="flex-1 text-sm font-medium truncate">{b.name}</span>
               <span className="text-xs text-slate-500 dark:text-slate-400">{data.cards.filter((c) => c.boardId === b.id && !c.archived).length}</span>
             </button>

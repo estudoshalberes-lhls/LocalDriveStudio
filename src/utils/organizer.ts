@@ -9,11 +9,17 @@
  */
 
 export type RepeatRule = 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly';
-export type LabelColor = 'blue' | 'green' | 'amber' | 'red' | 'violet' | 'pink' | 'teal' | 'slate';
-export const LABEL_COLORS: LabelColor[] = ['blue', 'green', 'amber', 'red', 'violet', 'pink', 'teal', 'slate'];
+export type PresetColor = 'blue' | 'green' | 'amber' | 'red' | 'violet' | 'pink' | 'teal' | 'slate';
+/** A preset name or any color as "#rrggbb". */
+export type LabelColor = PresetColor | `#${string}`;
+export const LABEL_COLORS: PresetColor[] = ['blue', 'green', 'amber', 'red', 'violet', 'pink', 'teal', 'slate'];
+export const HEX_RE = /^#[0-9a-f]{6}$/i;
+export const isHexColor = (c: string): c is `#${string}` => HEX_RE.test(c);
 
-export type BoardBackground = 'ocean' | 'sunset' | 'forest' | 'graphite' | 'lavender' | 'sand';
-export const BOARD_BACKGROUNDS: BoardBackground[] = ['ocean', 'sunset', 'forest', 'graphite', 'lavender', 'sand'];
+export type BoardGradient = 'ocean' | 'sunset' | 'forest' | 'graphite' | 'lavender' | 'sand';
+/** A preset gradient or a solid color "#rrggbb". A photo goes in OrgBoard.backgroundImage. */
+export type BoardBackground = BoardGradient | `#${string}`;
+export const BOARD_BACKGROUNDS: BoardGradient[] = ['ocean', 'sunset', 'forest', 'graphite', 'lavender', 'sand'];
 
 export interface OrgChecklistItem {
   id: string;
@@ -53,6 +59,8 @@ export interface OrgCard {
   done: boolean;
   archived: boolean;
   cover?: LabelColor;
+  /** Image used as cover: path of one of the card's attachments. */
+  coverImage?: string;
   labelIds: string[];
   checklist: OrgChecklistItem[];
   attachments: OrgAttachment[];
@@ -78,6 +86,8 @@ export interface OrgBoard {
   id: string;
   name: string;
   background: BoardBackground;
+  /** Photo inside the organizer folder (e.g. "anexos/fundo-<id>/praia.jpg"). */
+  backgroundImage?: string;
   columns: OrgColumn[];
   createdAt: number;
 }
@@ -162,7 +172,9 @@ export function createDefaultData(now = Date.now()): OrgData {
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const str = (v: unknown, max = 5000) => (typeof v === 'string' ? v.slice(0, max) : '');
-const color = (v: unknown, fallback: LabelColor = 'slate'): LabelColor => (LABEL_COLORS.includes(v as LabelColor) ? (v as LabelColor) : fallback);
+const color = (v: unknown, fallback: LabelColor = 'slate'): LabelColor =>
+  LABEL_COLORS.includes(v as PresetColor) ? (v as PresetColor) : typeof v === 'string' && isHexColor(v) ? (v.toLowerCase() as `#${string}`) : fallback;
+const safePath = (v: unknown) => (typeof v === 'string' && v && !v.includes('..') && !v.startsWith('/') ? v.slice(0, 500) : undefined);
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const dateList = (v: unknown) => (Array.isArray(v) ? [...new Set(v.map(String).filter((d) => DATE_RE.test(d)))].sort() : []);
 
@@ -211,7 +223,12 @@ export function parseOrganizerData(raw: unknown): OrgData {
     boards = raw.boards.filter(isObj).filter((b) => typeof b.id === 'string').map((b) => ({
       id: String(b.id),
       name: str(b.name, 120) || 'Quadro',
-      background: BOARD_BACKGROUNDS.includes(b.background as BoardBackground) ? (b.background as BoardBackground) : 'ocean',
+      background: BOARD_BACKGROUNDS.includes(b.background as BoardGradient)
+        ? (b.background as BoardGradient)
+        : typeof b.background === 'string' && isHexColor(b.background)
+          ? (b.background.toLowerCase() as `#${string}`)
+          : 'ocean',
+      ...(safePath(b.backgroundImage) ? { backgroundImage: safePath(b.backgroundImage) } : {}),
       columns: parseColumns(b.columns),
       createdAt: Number(b.createdAt) || Date.now(),
     }));
@@ -254,6 +271,7 @@ export function parseOrganizerData(raw: unknown): OrgData {
           done: Boolean(c.done) || v1DoneColumns.has(String(c.columnId)),
           archived: Boolean(c.archived),
           ...(c.cover ? { cover: color(c.cover) } : {}),
+          ...(safePath(c.coverImage) ? { coverImage: safePath(c.coverImage) } : {}),
           labelIds: Array.isArray(c.labelIds) ? c.labelIds.map(String).filter((id) => labelIds.has(id)) : [],
           checklist: Array.isArray(c.checklist)
             ? c.checklist.filter(isObj).map((it) => ({ id: typeof it.id === 'string' ? it.id : newId(), text: str(it.text, 500), done: Boolean(it.done) }))
@@ -407,6 +425,19 @@ export const REPEAT_LABEL: Record<RepeatRule, string> = {
   yearly: 'Todo ano',
 };
 
+
+// ---------------------------------------------------------------- colors
+/** True when dark text reads better than white on this color (WCAG luminance). */
+export function prefersDarkText(hex: string): boolean {
+  const n = parseInt(hex.slice(1), 16);
+  const lin = (v: number) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const L = 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+  // Contrast with white vs with near-black (#0f172a ≈ 0.009).
+  return (L + 0.05) / 0.059 > 1.05 / (L + 0.05);
+}
 
 // ---------------------------------------------------------------- plantões
 const DAY_MS = 86400000;

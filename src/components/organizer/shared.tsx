@@ -1,10 +1,17 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { ExtendedFileSystemDirectoryHandle } from '../../types/files';
+import { readAttachment } from '../../services/organizerStore';
 import { AlignLeft, CheckCircle2, CheckSquare, Circle, Clock, Paperclip, Repeat, Star, X } from 'lucide-react';
 import {
+  LABEL_COLORS,
   REPEAT_LABEL,
+  isHexColor,
+  prefersDarkText,
   formatShortDate,
   type BoardBackground,
+  type BoardGradient,
   type LabelColor,
+  type PresetColor,
   type OrgCard,
   type OrgData,
   type OrgLabel,
@@ -17,7 +24,7 @@ export const DND_CARD = 'application/x-ld-card';
 export const DND_LIST = 'application/x-ld-list';
 export const hasType = (e: React.DragEvent, t: string) => e.dataTransfer.types.includes(t);
 
-export const LABEL_CLASS: Record<LabelColor, string> = {
+export const LABEL_CLASS: Record<PresetColor, string> = {
   blue: 'bg-blue-600 text-white',
   green: 'bg-emerald-600 text-white',
   amber: 'bg-amber-500 text-slate-950',
@@ -27,7 +34,7 @@ export const LABEL_CLASS: Record<LabelColor, string> = {
   teal: 'bg-teal-600 text-white',
   slate: 'bg-slate-500 text-white',
 };
-export const COVER_CLASS: Record<LabelColor, string> = {
+export const COVER_CLASS: Record<PresetColor, string> = {
   blue: 'bg-blue-600',
   green: 'bg-emerald-600',
   amber: 'bg-amber-500',
@@ -37,7 +44,7 @@ export const COVER_CLASS: Record<LabelColor, string> = {
   teal: 'bg-teal-600',
   slate: 'bg-slate-500',
 };
-export const SOFT_CLASS: Record<LabelColor, string> = {
+export const SOFT_CLASS: Record<PresetColor, string> = {
   blue: 'bg-blue-100 text-blue-900 dark:bg-blue-500/20 dark:text-blue-100',
   green: 'bg-emerald-100 text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-100',
   amber: 'bg-amber-100 text-amber-950 dark:bg-amber-500/20 dark:text-amber-100',
@@ -47,7 +54,7 @@ export const SOFT_CLASS: Record<LabelColor, string> = {
   teal: 'bg-teal-100 text-teal-900 dark:bg-teal-500/20 dark:text-teal-100',
   slate: 'bg-slate-200 text-slate-800 dark:bg-slate-600/40 dark:text-slate-100',
 };
-export const COLOR_NAME: Record<LabelColor, string> = {
+export const COLOR_NAME: Record<PresetColor, string> = {
   blue: 'Azul',
   green: 'Verde',
   amber: 'Amarelo',
@@ -57,7 +64,7 @@ export const COLOR_NAME: Record<LabelColor, string> = {
   teal: 'Verde-água',
   slate: 'Cinza',
 };
-export const BG_CLASS: Record<BoardBackground, string> = {
+export const BG_CLASS: Record<BoardGradient, string> = {
   ocean: 'bg-gradient-to-br from-sky-700 via-cyan-600 to-teal-500',
   sunset: 'bg-gradient-to-br from-rose-500 via-orange-400 to-amber-300',
   forest: 'bg-gradient-to-br from-emerald-800 via-green-600 to-lime-500',
@@ -65,7 +72,7 @@ export const BG_CLASS: Record<BoardBackground, string> = {
   lavender: 'bg-gradient-to-br from-indigo-600 via-violet-500 to-fuchsia-400',
   sand: 'bg-gradient-to-br from-stone-500 via-amber-600 to-yellow-500',
 };
-export const BG_NAME: Record<BoardBackground, string> = {
+export const BG_NAME: Record<BoardGradient, string> = {
   ocean: 'Oceano',
   sunset: 'Pôr do sol',
   forest: 'Floresta',
@@ -73,6 +80,95 @@ export const BG_NAME: Record<BoardBackground, string> = {
   lavender: 'Lavanda',
   sand: 'Areia',
 };
+
+// ---- custom colors: a preset maps to Tailwind classes; "#rrggbb" gets a
+// generated class (inserted once) with readable text on top.
+const injected = new Set<string>();
+function hexClass(hex: string, kind: 'solid' | 'cover' | 'soft' | 'bg'): string {
+  const h = hex.slice(1).toLowerCase();
+  const name = `ld-c-${kind}-${h}`;
+  if (!injected.has(name) && typeof document !== 'undefined') {
+    injected.add(name);
+    let el = document.getElementById('ld-org-colors') as HTMLStyleElement | null;
+    if (!el) {
+      el = document.createElement('style');
+      el.id = 'ld-org-colors';
+      document.head.appendChild(el);
+    }
+    const text = prefersDarkText(hex) ? '#0f172a' : '#ffffff';
+    const rule =
+      kind === 'solid'
+        ? `.${name}{background-color:#${h};color:${text}}`
+        : kind === 'cover' || kind === 'bg'
+          ? `.${name}{background-color:#${h}}`
+          : `.${name}{background-color:#${h}38}`;
+    el.sheet?.insertRule(rule, el.sheet.cssRules.length);
+  }
+  return name;
+}
+export const labelClass = (c: LabelColor) => (isHexColor(c) ? hexClass(c, 'solid') : LABEL_CLASS[c]);
+export const coverClass = (c: LabelColor) => (isHexColor(c) ? hexClass(c, 'cover') : COVER_CLASS[c]);
+export const softClass = (c: LabelColor) => (isHexColor(c) ? hexClass(c, 'soft') : SOFT_CLASS[c]);
+export const colorName = (c: LabelColor) => (isHexColor(c) ? `Personalizada (${c})` : COLOR_NAME[c]);
+export const boardBgClass = (b: BoardBackground) => (isHexColor(b) ? hexClass(b, 'bg') : BG_CLASS[b]);
+/** Text/overlay style for things drawn on top of the board background. */
+export const boardIsLight = (b: { background: BoardBackground; backgroundImage?: string }) =>
+  !b.backgroundImage && isHexColor(b.background) && prefersDarkText(b.background);
+
+/** Preset swatches plus "Outra cor" (any color). */
+export function ColorPicker({ value, onPick, label }: { value?: LabelColor; onPick: (c: LabelColor) => void; label: string }) {
+  return (
+    <div>
+      <div className="grid grid-cols-4 gap-2" role="group" aria-label={label}>
+        {LABEL_COLORS.map((c) => (
+          <button key={c} type="button" onClick={() => onPick(c)} aria-label={COLOR_NAME[c]} aria-pressed={value === c} className={`h-8 rounded-md ${COVER_CLASS[c]} ${value === c ? 'ring-2 ring-offset-2 ring-blue-500 dark:ring-offset-slate-900' : ''}`} />
+        ))}
+      </div>
+      <label className="mt-2 flex items-center gap-2 text-sm">
+        <input
+          type="color"
+          value={value && isHexColor(value) ? value : '#3e5ec4'}
+          onChange={(e) => onPick(e.target.value.toLowerCase() as `#${string}`)}
+          className="h-8 w-12 rounded border border-slate-300 dark:border-slate-600 bg-transparent cursor-pointer"
+        />
+        Outra cor…
+        {value && isHexColor(value) && <span className="text-xs text-slate-500 dark:text-slate-400">{value}</span>}
+      </label>
+    </div>
+  );
+}
+
+// ---- images stored in the organizer folder (board photos, card covers)
+export const FolderContext = createContext<ExtendedFileSystemDirectoryHandle | null>(null);
+const urlCache = new Map<string, string>();
+export function useFolderImage(path?: string, folderOverride?: ExtendedFileSystemDirectoryHandle | null): string {
+  const ctx = useContext(FolderContext);
+  const folder = folderOverride ?? ctx;
+  const [url, setUrl] = useState(() => (path ? urlCache.get(path) ?? '' : ''));
+  useEffect(() => {
+    if (!path || !folder) {
+      setUrl('');
+      return;
+    }
+    const hit = urlCache.get(path);
+    if (hit) {
+      setUrl(hit);
+      return;
+    }
+    let alive = true;
+    void readAttachment(folder, path)
+      .then((f) => {
+        const u = URL.createObjectURL(f);
+        urlCache.set(path, u);
+        if (alive) setUrl(u);
+      })
+      .catch(() => alive && setUrl(''));
+    return () => {
+      alive = false;
+    };
+  }, [folder, path]);
+  return url;
+}
 
 export const fieldClass = 'h-9 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-950 px-2.5 text-sm text-slate-900 dark:text-slate-100';
 
@@ -168,7 +264,7 @@ export function CardTile({
       }}
       className="group relative rounded-lg bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 shadow-sm hover:ring-2 hover:ring-blue-500 cursor-pointer overflow-hidden"
     >
-      {card.cover && <div className={`h-8 ${COVER_CLASS[card.cover]}`} aria-hidden="true" />}
+      <TileCover card={card} />
       <button type="button" onClick={onOpen} className="absolute inset-0 w-full h-full z-0" aria-label={`Abrir cartão ${card.title}`} />
       <div className="relative z-10 pointer-events-none p-2.5">
         {card.labelIds.length > 0 && (
@@ -176,7 +272,7 @@ export function CardTile({
             {card.labelIds.map((id) => {
               const l = labels.get(id);
               return l ? (
-                <span key={id} className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${LABEL_CLASS[l.color]}`}>
+                <span key={id} className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${labelClass(l.color)}`}>
                   {l.name}
                 </span>
               ) : null;
@@ -234,5 +330,30 @@ export function CardTile({
         )}
       </div>
     </div>
+  );
+}
+
+function TileCover({ card }: { card: OrgCard }) {
+  const url = useFolderImage(card.coverImage);
+  if (card.coverImage && url) return <img src={url} alt="" className="w-full h-32 object-cover" />;
+  if (card.cover) return <div className={`h-8 ${coverClass(card.cover)}`} aria-hidden="true" />;
+  return null;
+}
+
+/** Lista de cores prontas + seletor livre ("Personalizada"). */
+export function ColorSelect({ id, value, onChange, label, className = '' }: { id?: string; value: LabelColor; onChange: (c: LabelColor) => void; label: string; className?: string }) {
+  const custom = isHexColor(value);
+  return (
+    <span className={`flex gap-1 ${className}`}>
+      <select id={id} aria-label={id ? undefined : label} value={custom ? 'custom' : value} onChange={(e) => e.target.value !== 'custom' && onChange(e.target.value as LabelColor)} className={`${fieldClass} flex-1 min-w-0 h-8 text-xs`}>
+        {LABEL_COLORS.map((c) => (
+          <option key={c} value={c}>
+            {colorName(c)}
+          </option>
+        ))}
+        <option value="custom">Personalizada</option>
+      </select>
+      <input type="color" aria-label={`${label}: escolher outra cor`} value={custom ? value : '#3e5ec4'} onChange={(e) => onChange(e.target.value.toLowerCase() as LabelColor)} className="h-8 w-9 shrink-0 rounded border border-slate-300 dark:border-slate-600 bg-transparent cursor-pointer" />
+    </span>
   );
 }

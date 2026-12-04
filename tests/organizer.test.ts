@@ -16,6 +16,7 @@ import {
   newCard,
   occurrencesInRange,
   parseOrganizerData,
+  prefersDarkText,
   shiftDaysInRange,
   sortedColumns,
   toIcs,
@@ -152,5 +153,38 @@ describe('organizador: quadros e cartões', () => {
     assert.equal(d.labels[0].color, 'slate');
     assert.equal(d.shifts.enabled, false);
     assert.equal(parseOrganizerData(null).boards.length, 1);
+  });
+});
+
+describe('cores e imagens personalizadas', () => {
+  it('mantém cores livres (#hex) e descarta valores inválidos', () => {
+    const base = createDefaultData();
+    const raw = JSON.parse(JSON.stringify(base));
+    raw.labels[0].color = '#12ab9F';
+    raw.labels[1].color = 'url(javascript:alert(1))';
+    raw.boards[0].background = '#fafafa';
+    raw.boards[0].columns[0].color = '#000000';
+    const d = parseOrganizerData(raw);
+    assert.equal(d.labels[0].color, '#12ab9f');
+    assert.notEqual(d.labels[1].color, 'url(javascript:alert(1))');
+    assert.equal(d.boards[0].background, '#fafafa');
+    assert.equal(d.boards[0].columns[0].color, '#000000');
+  });
+
+  it('guarda caminhos de imagem só dentro da pasta do organizador', () => {
+    const base = createDefaultData();
+    const raw = JSON.parse(JSON.stringify(base));
+    raw.boards[0].backgroundImage = 'anexos/fundo-x/foto.jpg';
+    raw.cards = [{ ...newCard(base.boards[0].id, base.boards[0].columns[0].id, { title: 'A' }), coverImage: '../../segredo.png' }];
+    const d = parseOrganizerData(raw);
+    assert.equal(d.boards[0].backgroundImage, 'anexos/fundo-x/foto.jpg');
+    assert.equal(d.cards[0].coverImage, undefined);
+  });
+
+  it('escolhe texto escuro em fundos claros', () => {
+    assert.equal(prefersDarkText('#ffffff'), true);
+    assert.equal(prefersDarkText('#fde047'), true);
+    assert.equal(prefersDarkText('#000000'), false);
+    assert.equal(prefersDarkText('#1e3a8a'), false);
   });
 });

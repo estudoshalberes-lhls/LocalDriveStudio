@@ -36,7 +36,7 @@ import {
   type OrgData,
   type RepeatRule,
 } from '../../utils/organizer';
-import { COLOR_NAME, COVER_CLASS, LABEL_CLASS, MenuItem, Popover, fieldClass, type Notify, type Update } from './shared';
+import { ColorPicker, colorName, coverClass, fieldClass, labelClass, MenuItem, Popover, useFolderImage, type Notify, type Update } from './shared';
 
 interface Props {
   card: OrgCard;
@@ -59,6 +59,8 @@ export function CardDialog({ card, data, folder, update, notify, onClose }: Prop
   const patch = (p: Partial<OrgCard>) => update((d) => upsertCard(d, { ...card, ...p }));
 
   const board = data.boards.find((b) => b.id === card.boardId);
+  const coverImg = useFolderImage(card.coverImage);
+  const hasCover = Boolean(coverImg || card.cover);
   const listTitle = card.columnId === INBOX ? 'Caixa de entrada' : board?.columns.find((c) => c.id === card.columnId)?.title ?? '';
 
   useEffect(() => {
@@ -119,6 +121,7 @@ export function CardDialog({ card, data, folder, update, notify, onClose }: Prop
   };
 
   const lbl = 'flex items-center gap-2 text-sm font-semibold text-slate-800 dark:text-slate-100 mb-2';
+  const imageAttachments = card.attachments.filter((a) => a.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(a.name));
   const checked = card.checklist.filter((i) => i.done).length;
 
   return (
@@ -143,27 +146,36 @@ export function CardDialog({ card, data, folder, update, notify, onClose }: Prop
         }}
         className={`relative w-full sm:max-w-3xl min-h-full sm:min-h-0 bg-white dark:bg-slate-900 sm:rounded-2xl shadow-2xl overflow-visible ${dragOver ? 'ring-4 ring-blue-500' : ''}`}
       >
-        <div className={`relative ${card.cover ? `h-24 ${COVER_CLASS[card.cover]}` : 'h-14 bg-slate-100 dark:bg-slate-800'} sm:rounded-t-2xl`}>
-          <span className={`absolute left-4 top-4 text-xs font-semibold px-2 py-1 rounded ${card.cover ? 'bg-black/30 text-white' : 'bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-100'}`}>{listTitle}</span>
+        <div
+          className={`relative bg-cover bg-center ${coverImg ? 'h-44' : card.cover ? `h-24 ${coverClass(card.cover)}` : 'h-14 bg-slate-100 dark:bg-slate-800'} sm:rounded-t-2xl`}
+          style={coverImg ? { backgroundImage: `url(${coverImg})` } : undefined}
+        >
+          <span className={`absolute left-4 top-4 text-xs font-semibold px-2 py-1 rounded ${hasCover ? 'bg-black/45 text-white' : 'bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-100'}`}>{listTitle}</span>
           <div className="absolute right-3 top-3 flex items-center gap-1">
-            <button type="button" onClick={() => setMenu(menu === 'cover' ? null : 'cover')} aria-label="Capa do cartão" aria-expanded={menu === 'cover'} className={`p-2 rounded-full ${card.cover ? 'text-white hover:bg-black/20' : 'hover:bg-slate-200 dark:hover:bg-slate-700'}`}>
+            <button type="button" onClick={() => setMenu(menu === 'cover' ? null : 'cover')} aria-label="Capa do cartão" aria-expanded={menu === 'cover'} className={`p-2 rounded-full ${hasCover ? 'text-white bg-black/30 hover:bg-black/45' : 'hover:bg-slate-200 dark:hover:bg-slate-700'}`}>
               <ImageIcon className="w-4 h-4" />
             </button>
-            <button type="button" onClick={() => setMenu(menu === 'main' ? null : 'main')} aria-label="Ações do cartão" aria-expanded={menu === 'main'} className={`p-2 rounded-full ${card.cover ? 'text-white hover:bg-black/20' : 'hover:bg-slate-200 dark:hover:bg-slate-700'}`}>
+            <button type="button" onClick={() => setMenu(menu === 'main' ? null : 'main')} aria-label="Ações do cartão" aria-expanded={menu === 'main'} className={`p-2 rounded-full ${hasCover ? 'text-white bg-black/30 hover:bg-black/45' : 'hover:bg-slate-200 dark:hover:bg-slate-700'}`}>
               <MoreHorizontal className="w-4 h-4" />
             </button>
-            <button type="button" onClick={onClose} aria-label="Fechar" className={`p-2 rounded-full ${card.cover ? 'text-white hover:bg-black/20' : 'hover:bg-slate-200 dark:hover:bg-slate-700'}`}>
+            <button type="button" onClick={onClose} aria-label="Fechar" className={`p-2 rounded-full ${hasCover ? 'text-white bg-black/30 hover:bg-black/45' : 'hover:bg-slate-200 dark:hover:bg-slate-700'}`}>
               <X className="w-4 h-4" />
             </button>
           </div>
           {menu === 'cover' && (
             <Popover title="Capa" onClose={() => setMenu(null)} className="right-3 top-12">
-              <div className="grid grid-cols-4 gap-2">
-                {LABEL_COLORS.map((c) => (
-                  <button key={c} type="button" aria-label={COLOR_NAME[c]} aria-pressed={card.cover === c} onClick={() => { patch({ cover: c }); setMenu(null); }} className={`h-10 rounded-md ${COVER_CLASS[c]} ${card.cover === c ? 'ring-2 ring-offset-2 ring-blue-500 dark:ring-offset-slate-900' : ''}`} />
-                ))}
-              </div>
-              <button type="button" onClick={() => { patch({ cover: undefined }); setMenu(null); }} className="mt-2 w-full h-8 rounded-md text-sm hover:bg-slate-100 dark:hover:bg-slate-800">
+              <ColorPicker label="Cor da capa" value={card.coverImage ? undefined : card.cover} onPick={(c) => patch({ cover: c, coverImage: undefined })} />
+              <p className="mt-3 mb-1 text-xs font-semibold text-slate-600 dark:text-slate-300">Imagem (dos anexos)</p>
+              {imageAttachments.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">Anexe uma imagem ao cartão para usá-la como capa.</p>
+              ) : (
+                <div className="grid grid-cols-3 gap-2">
+                  {imageAttachments.map((a) => (
+                    <CoverChoice key={a.id} path={a.path} name={a.name} active={card.coverImage === a.path} onPick={() => patch({ coverImage: a.path })} />
+                  ))}
+                </div>
+              )}
+              <button type="button" onClick={() => { patch({ cover: undefined, coverImage: undefined }); setMenu(null); }} className="mt-3 w-full h-8 rounded-md text-sm hover:bg-slate-100 dark:hover:bg-slate-800">
                 Remover capa
               </button>
             </Popover>
@@ -288,7 +300,7 @@ export function CardDialog({ card, data, folder, update, notify, onClose }: Prop
                     type="button"
                     aria-pressed={on}
                     onClick={() => patch({ labelIds: on ? card.labelIds.filter((x) => x !== l.id) : [...card.labelIds, l.id] })}
-                    className={`h-8 px-3 rounded-md text-sm font-semibold ${LABEL_CLASS[l.color]} ${on ? 'ring-2 ring-offset-2 ring-blue-500 dark:ring-offset-slate-900' : 'hover:brightness-110'}`}
+                    className={`h-8 px-3 rounded-md text-sm font-semibold ${labelClass(l.color)} ${on ? 'ring-2 ring-offset-2 ring-blue-500 dark:ring-offset-slate-900' : 'hover:brightness-110'}`}
                   >
                     {on && <Check className="inline w-3.5 h-3.5 mr-1" aria-hidden="true" />}
                     {l.name}
@@ -313,13 +325,15 @@ export function CardDialog({ card, data, folder, update, notify, onClose }: Prop
               <label htmlFor="ld-card-new-label-color" className="sr-only">
                 Cor da etiqueta
               </label>
-              <select id="ld-card-new-label-color" value={newLabel.color} onChange={(e) => setNewLabel({ ...newLabel, color: e.target.value as LabelColor })} className={fieldClass}>
+              <select id="ld-card-new-label-color" value={newLabel.color.startsWith('#') ? 'custom' : newLabel.color} onChange={(e) => e.target.value !== 'custom' && setNewLabel({ ...newLabel, color: e.target.value as LabelColor })} className={fieldClass}>
                 {LABEL_COLORS.map((c) => (
                   <option key={c} value={c}>
-                    {COLOR_NAME[c]}
+                    {colorName(c)}
                   </option>
                 ))}
+                <option value="custom">Personalizada</option>
               </select>
+              <input type="color" aria-label="Escolher outra cor para a etiqueta" value={newLabel.color.startsWith('#') ? newLabel.color : '#3e5ec4'} onChange={(e) => setNewLabel({ ...newLabel, color: e.target.value as LabelColor })} className="h-9 w-10 rounded border border-slate-300 dark:border-slate-600 bg-transparent cursor-pointer" />
               <button type="submit" disabled={!newLabel.name.trim()} className="h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-600 text-sm disabled:opacity-40">
                 Criar
               </button>
@@ -435,7 +449,7 @@ export function CardDialog({ card, data, folder, update, notify, onClose }: Prop
                       onClick={() => {
                         update((d) => {
                           const cur = d.cards.find((c) => c.id === card.id);
-                          return cur ? upsertCard(d, { ...cur, attachments: cur.attachments.filter((x) => x.id !== a.id) }) : d;
+                          return cur ? upsertCard(d, { ...cur, attachments: cur.attachments.filter((x) => x.id !== a.id), ...(cur.coverImage === a.path ? { coverImage: undefined } : {}) }) : d;
                         });
                         void deleteAttachment(folder, a.path);
                       }}
@@ -508,5 +522,14 @@ function AttachmentThumb({ folder, path, type }: { folder: ExtendedFileSystemDir
     <span className="w-16 h-12 rounded-md bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-[10px] font-semibold uppercase text-slate-600 dark:text-slate-300">
       {path.split('.').pop()?.slice(0, 4)}
     </span>
+  );
+}
+
+function CoverChoice({ path, name, active, onPick }: { path: string; name: string; active: boolean; onPick: () => void }) {
+  const url = useFolderImage(path);
+  return (
+    <button type="button" onClick={onPick} aria-pressed={active} aria-label={`Usar ${name} como capa`} className={`h-14 rounded-md overflow-hidden bg-slate-200 dark:bg-slate-700 ${active ? 'ring-2 ring-offset-2 ring-blue-500 dark:ring-offset-slate-900' : ''}`}>
+      {url && <img src={url} alt="" className="w-full h-full object-cover" />}
+    </button>
   );
 }

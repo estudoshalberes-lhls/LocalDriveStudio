@@ -17,7 +17,7 @@ import { CalendarView } from './organizer/CalendarView';
 import { CardDialog } from './organizer/CardDialog';
 import { BoardMenu, BoardSwitcher, FilterPanel, InboxPanel, TableView } from './organizer/Panels';
 import { Planner } from './organizer/Planner';
-import { BG_CLASS, MenuItem, Popover, type Notify } from './organizer/shared';
+import { FolderContext, MenuItem, Popover, boardBgClass, boardIsLight, useFolderImage, type Notify } from './organizer/shared';
 
 type BoardTab = 'board' | 'table' | 'calendar';
 type Panels = { inbox: boolean; planner: boolean; board: boolean };
@@ -206,6 +206,9 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
     }
   };
 
+  // Board photo, read from the organizer folder.
+  const bgImage = useFolderImage(data ? activeBoard(data).backgroundImage : undefined, folder);
+
   // ---------------------------------------------------------------- derived
   const labels = useMemo(() => new Map((data?.labels ?? []).map((l) => [l.id, l])), [data?.labels]);
   const labelNames = useMemo(() => new Map((data?.labels ?? []).map((l) => [l.id, l.name])), [data?.labels]);
@@ -255,12 +258,14 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
   }
 
   const board = activeBoard(data);
+  const lightBoard = boardIsLight(board);
   const card = openCard ? data.cards.find((c) => c.id === openCard) ?? null : null;
   const savedLabel =
     saveState.kind === 'saving' ? 'Salvando…' : saveState.kind === 'error' ? `Não salvou: ${saveState.msg}` : saveState.at ? `Salvo às ${new Date(saveState.at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : '';
   const viewIcon = tab === 'board' ? <Columns3 className="w-4 h-4" /> : tab === 'table' ? <Table2 className="w-4 h-4" /> : <CalendarDays className="w-4 h-4" />;
 
   return (
+    <FolderContext.Provider value={folder}>
     <div className="relative flex-1 min-h-0 min-w-0 flex flex-col bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <div className="flex-1 min-h-0 flex gap-3 p-2 sm:p-3 pb-16">
         {shown.inbox && (
@@ -274,8 +279,12 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
           </div>
         )}
         {shown.board && (
-          <section aria-label={`Quadro ${board.name}`} className={`flex-1 min-w-0 min-h-0 flex flex-col rounded-xl overflow-hidden shadow-sm ${BG_CLASS[board.background]} [contain:paint]`}>
-            <div className="relative z-30 flex flex-wrap items-center gap-2 px-3 py-2 bg-black/25 backdrop-blur-sm text-white">
+          <section
+            aria-label={`Quadro ${board.name}`}
+            className={`flex-1 min-w-0 min-h-0 flex flex-col rounded-xl overflow-hidden shadow-sm bg-cover bg-center ${boardBgClass(board.background)} [contain:paint]`}
+            style={bgImage ? { backgroundImage: `url(${bgImage})` } : undefined}
+          >
+            <div className={`relative z-30 flex flex-wrap items-center gap-2 px-3 py-2 backdrop-blur-sm ${lightBoard ? 'bg-white/60 text-slate-900' : bgImage ? 'bg-black/45 text-white' : 'bg-black/25 text-white'}`}>
               <h1 className="text-base font-bold truncate max-w-[40%]">{board.name}</h1>
               <button type="button" onClick={() => setPopover(popover === 'views' ? null : 'views')} aria-label="Visualizações" aria-expanded={popover === 'views'} className="h-8 px-2 rounded-md bg-white/20 hover:bg-white/30 inline-flex items-center gap-1">
                 {viewIcon}
@@ -364,5 +373,6 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
 
       {card && <CardDialog key={card.id} card={card} data={data} folder={folder} update={update} notify={onNotify} onClose={() => setOpenCard(null)} />}
     </div>
+    </FolderContext.Provider>
   );
 }

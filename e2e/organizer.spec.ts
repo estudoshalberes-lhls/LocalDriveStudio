@@ -202,3 +202,49 @@ test('organizador: planejador cria cartão no quadro, arrastar e soltar, plantõ
   const dentista = saved.data.cards.find((c: { title: string }) => c.title === 'Dentista');
   expect(dentista.date).toBe(today());
 });
+
+test('organizador: fundo com cor livre e foto, capa de cartão com imagem', async ({ page, isMobile }) => {
+  await stubFolderPicker(page, 'OrgC');
+  await openOrganizer(page, isMobile);
+  const board = page.getByRole('region', { name: /^Quadro Meu quadro/ });
+
+  // Solid light color → dark header text
+  await page.getByRole('button', { name: 'Menu do quadro' }).click();
+  await page.getByRole('button', { name: /^Plano de fundo/ }).click();
+  await page.getByLabel('Cor sólida do fundo').locator('..').locator('input[type="color"]').fill('#f5f0e1');
+  await expect(page.getByRole('button', { name: 'Menu do quadro' })).not.toHaveCSS('color', 'rgb(255, 255, 255)');
+
+  // Photo background
+  await page.locator('input[type="file"][accept="image/*"]').setInputFiles('e2e/fixtures/imagens/foto.png');
+  await expect(page.getByRole('img', { name: 'Foto atual do fundo' })).toBeVisible();
+  await expect(board).toHaveAttribute('style', /background-image: url\("?blob:/);
+  await page.keyboard.press('Escape');
+
+  // Card with an image attachment used as cover
+  const todo = page.getByRole('region', { name: /^Lista A fazer/ });
+  await todo.getByRole('button', { name: 'Adicionar um cartão' }).click();
+  await page.getByLabel('Título do cartão').fill('Viagem');
+  await page.getByLabel('Título do cartão').press('Enter');
+  await todo.getByRole('button', { name: 'Abrir cartão Viagem' }).click();
+  const dialog = page.locator('[aria-labelledby="ld-card-title"]');
+  await dialog.locator('input[type="file"]').setInputFiles('e2e/fixtures/imagens/foto.png');
+  await expect(dialog.getByText('foto.png').first()).toBeVisible();
+  await dialog.getByRole('button', { name: 'Capa do cartão' }).click();
+  await dialog.getByRole('button', { name: 'Usar foto.png como capa' }).click();
+  await expect(dialog.getByRole('button', { name: 'Usar foto.png como capa' })).toHaveAttribute('aria-pressed', 'true');
+
+  await page.waitForTimeout(300);
+  const a11y = await new AxeBuilder({ page }).include('[aria-labelledby="ld-card-title"]').withTags(['wcag2a', 'wcag2aa']).analyze();
+  expect(a11y.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ').slice(0, 300)}`)).toEqual([]);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+
+  await page.waitForTimeout(1200);
+  const saved = await readSaved(page, 'OrgC');
+  const b = saved.data.boards[0];
+  expect(b.background).toBe('#f5f0e1');
+  expect(b.backgroundImage).toMatch(/^anexos\/fundo-.+\/foto\.png$/);
+  const card = saved.data.cards.find((c: { title: string }) => c.title === 'Viagem');
+  expect(card.coverImage).toMatch(/^anexos\/.+\/foto\.png$/);
+  await expect(todo.getByRole('button', { name: 'Abrir cartão Viagem' }).locator('xpath=..').locator('img')).toBeVisible();
+});

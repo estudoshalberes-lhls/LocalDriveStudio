@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, Star } from 'lucide-react';
 import {
-  LABEL_COLORS,
   MONTHS,
   WEEKDAY_SHORT,
   activeBoard,
@@ -18,13 +17,12 @@ import {
   toggleShiftDay,
   upsertCard,
   weekDays,
-  type LabelColor,
   type OrgCard,
   type OrgData,
   type OrgLabel,
   type ShiftSchedule,
 } from '../../utils/organizer';
-import { COLOR_NAME, COVER_CLASS, DND_CARD, LABEL_CLASS, SOFT_CLASS, fieldClass, hasType, type Update } from './shared';
+import { ColorSelect, coverClass, DND_CARD, fieldClass, hasType, labelClass, softClass, type Update } from './shared';
 
 type Mode = 'month' | 'week' | 'year';
 
@@ -175,8 +173,8 @@ function MonthGrid({ data, visible, labels, cursor, mode, today, update, onOpenC
                 >
                   {fromIsoDate(day).getDate()}
                 </button>
-                {shift && <span className={`hidden sm:inline text-[10px] font-semibold px-1 rounded truncate ${SOFT_CLASS[data.shifts.color]}`}>{data.shifts.name}</span>}
-                {shift && <span className={`sm:hidden w-2 h-2 rounded-full ${COVER_CLASS[data.shifts.color]}`} aria-hidden="true" />}
+                {shift && <span className={`hidden sm:inline text-[10px] font-semibold px-1 rounded truncate ${softClass(data.shifts.color)}`}>{data.shifts.name}</span>}
+                {shift && <span className={`sm:hidden w-2 h-2 rounded-full ${coverClass(data.shifts.color)}`} aria-hidden="true" />}
               </div>
               <ul className="mt-0.5 space-y-0.5">
                 {items.slice(0, max).map((c) => {
@@ -189,7 +187,7 @@ function MonthGrid({ data, visible, labels, cursor, mode, today, update, onOpenC
                         onDragStart={(e) => e.dataTransfer.setData(DND_CARD, c.id)}
                         onClick={() => onOpenCard(c.id)}
                         className={`w-full text-left truncate rounded px-1 py-0.5 text-[11px] leading-tight ${
-                          c.done ? 'bg-slate-100 text-slate-600 line-through dark:bg-slate-800 dark:text-slate-300' : c.cover ? LABEL_CLASS[c.cover] : label ? LABEL_CLASS[label.color] : 'bg-blue-600 text-white'
+                          c.done ? 'bg-slate-100 text-slate-600 line-through dark:bg-slate-800 dark:text-slate-300' : c.cover ? labelClass(c.cover) : label ? labelClass(label.color) : 'bg-blue-600 text-white'
                         }`}
                       >
                         {c.important && <Star className="inline w-2.5 h-2.5 mr-0.5 -mt-px fill-current" aria-hidden="true" />}
@@ -248,7 +246,7 @@ function YearGrid({ data, visible, year, today, onPick }: { data: OrgData; visib
                   type="button"
                   onClick={() => onPick(d)}
                   aria-label={`${formatLongDate(d)}${shift ? `, ${data.shifts.name}` : ''}${n ? `, ${n} itens` : ''}`}
-                  className={`relative h-6 rounded text-[11px] ${d === today ? 'bg-blue-600 text-white' : shift ? SOFT_CLASS[data.shifts.color] : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}
+                  className={`relative h-6 rounded text-[11px] ${d === today ? 'bg-blue-600 text-white' : shift ? softClass(data.shifts.color) : 'hover:bg-slate-100 dark:hover:bg-slate-800'}`}
                 >
                   {fromIsoDate(d).getDate()}
                   {n > 0 && <span className="absolute left-1/2 -translate-x-1/2 bottom-0.5 w-1 h-1 rounded-full bg-blue-500" aria-hidden="true" />}
@@ -310,7 +308,7 @@ function ShiftsPanel({ data, cursor, today, update }: { data: OrgData; cursor: s
                 aria-pressed={on}
                 aria-label={`${formatLongDate(d)}: ${on ? s.name : 'sem plantão'}${isExtra ? ' (marcado à mão)' : ''}${isSkip ? ' (folga)' : ''}`}
                 onClick={() => update((x) => ({ ...x, updatedAt: Date.now(), shifts: toggleShiftDay(x.shifts, d) }))}
-                className={`relative h-14 rounded-lg border text-sm font-medium ${on ? `${COVER_CLASS[s.color]} text-white border-transparent` : 'border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'} ${other ? 'opacity-50' : ''} ${d === today ? 'ring-2 ring-blue-500 ring-offset-1 dark:ring-offset-slate-900' : ''}`}
+                className={`relative h-14 rounded-lg border text-sm font-medium ${on ? `${coverClass(s.color)} text-white border-transparent` : 'border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'} ${other ? 'opacity-50' : ''} ${d === today ? 'ring-2 ring-blue-500 ring-offset-1 dark:ring-offset-slate-900' : ''}`}
               >
                 {fromIsoDate(d).getDate()}
                 {isSkip && <span className="absolute bottom-0.5 left-0 right-0 text-[9px] text-slate-500 dark:text-slate-400">folga</span>}
@@ -332,16 +330,10 @@ function ShiftsPanel({ data, cursor, today, update }: { data: OrgData; cursor: s
             <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Nome</span>
             <input value={s.name} onChange={(e) => set({ name: e.target.value.slice(0, 60) || 'Plantão' })} className={`${fieldClass} w-full`} />
           </label>
-          <label className="block">
-            <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Cor</span>
-            <select value={s.color} onChange={(e) => set({ color: e.target.value as LabelColor })} className={`${fieldClass} w-full`}>
-              {LABEL_COLORS.map((c) => (
-                <option key={c} value={c}>
-                  {COLOR_NAME[c]}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="block">
+            <label htmlFor="ld-shift-color" className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Cor</label>
+            <ColorSelect id="ld-shift-color" label="Cor do plantão" value={s.color} onChange={(c) => set({ color: c })} />
+          </div>
           <label className="block">
             <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Início (opcional)</span>
             <input type="time" value={s.startTime ?? ''} onChange={(e) => set({ startTime: e.target.value || undefined })} className={`${fieldClass} w-full`} />
@@ -384,7 +376,7 @@ function ShiftsPanel({ data, cursor, today, update }: { data: OrgData; cursor: s
                     aria-pressed={on}
                     aria-label={`Semana ${wi + 1}, ${WEEKDAY_FULL[day]}`}
                     onClick={() => set({ weeks: s.weeks.map((w, i) => (i !== wi ? w : on ? w.filter((x) => x !== day) : [...w, day].sort())) })}
-                    className={`w-7 h-7 rounded-full text-xs font-semibold ${on ? `${COVER_CLASS[s.color]} text-white` : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'}`}
+                    className={`w-7 h-7 rounded-full text-xs font-semibold ${on ? `${coverClass(s.color)} text-white` : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'}`}
                   >
                     {letter}
                   </button>
