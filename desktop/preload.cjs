@@ -44,6 +44,12 @@ contextBridge.exposeInMainWorld('localDriveDesktop', {
       return () => ipcRenderer.removeListener('ld:update:state', listener);
     },
   },
+  /** Tray / start with Windows. */
+  desktop: {
+    settings: () => ipcRenderer.invoke('ld:desktop:settings'),
+    setCloseToTray: (on) => ipcRenderer.invoke('ld:desktop:set-close-to-tray', Boolean(on)),
+    setOpenAtLogin: (on) => ipcRenderer.invoke('ld:desktop:set-open-at-login', Boolean(on)),
+  },
   /** Shows the item selected in Explorer / Finder / the file manager. */
   showInFolder: (absPath) => ipcRenderer.invoke('ld:show-in-folder', String(absPath)),
 });

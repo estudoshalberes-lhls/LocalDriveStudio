@@ -12,6 +12,23 @@ interface DesktopApi {
   resolveFolder(name: string, sampleNames: string[], allowPrompt: boolean): Promise<string>;
   remote?: RemoteApi;
   update?: UpdateApi;
+  desktop?: DesktopSettingsApi;
+}
+
+export interface DesktopSettings {
+  closeToTray: boolean;
+  openAtLogin: boolean;
+  canOpenAtLogin: boolean;
+}
+
+export interface DesktopSettingsApi {
+  settings(): Promise<DesktopSettings>;
+  setCloseToTray(on: boolean): Promise<DesktopSettings>;
+  setOpenAtLogin(on: boolean): Promise<DesktopSettings>;
+}
+
+export function getDesktopSettingsApi(): DesktopSettingsApi | null {
+  return api()?.desktop ?? null;
 }
 
 export interface UpdateState {

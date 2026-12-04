@@ -6,7 +6,7 @@
  * Chromium engine, so everything that works in Chrome — opening folders on
  * disk, saving in place, video, PDF, WebAssembly — works here too.
  */
-const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, ipcMain, session, shell } = require('electron');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
@@ -357,7 +357,9 @@ for (const [channel, fn] of Object.entries(remoteHandlers)) {
   ipcMain.handle(channel, async (event, ...args) => {
     fromApp(event);
     if (!remoteConfig) remoteConfig = loadRemoteConfig();
-    return fn(BrowserWindow.fromWebContents(event.sender), ...args);
+    const result = await fn(BrowserWindow.fromWebContents(event.sender), ...args);
+    refreshTray();
+    return result;
   });
 }
 
@@ -514,6 +516,114 @@ function scheduleAutoUpdateCheck() {
   setTimeout(() => void checkForUpdates(), 15000);
 }
 
+// ---- Tray and start with Windows -------------------------------------------
+// "Continuar na bandeja ao fechar" keeps the server (and phone access) running
+// with no window; "Iniciar com o Windows" opens the app hidden at log-in.
+const appSettingsFile = () => path.join(app.getPath('userData'), 'app-settings.json');
+let appSettings = null;
+let tray = null;
+let isQuitting = false;
+const startHidden = process.argv.includes('--hidden');
+
+function loadAppSettings() {
+  if (appSettings) return appSettings;
+  try {
+    const c = JSON.parse(fs.readFileSync(appSettingsFile(), 'utf8'));
+    appSettings = { closeToTray: Boolean(c.closeToTray) };
+  } catch {
+    appSettings = { closeToTray: false };
+  }
+  return appSettings;
+}
+function saveAppSettings() {
+  try {
+    fs.writeFileSync(appSettingsFile(), JSON.stringify(appSettings));
+  } catch {
+    // not critical
+  }
+}
+const openAtLogin = () => (process.platform === 'win32' ? app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin : false);
+function setOpenAtLogin(on) {
+  if (process.platform !== 'win32') return;
+  app.setLoginItemSettings({ openAtLogin: Boolean(on), args: ['--hidden'] });
+}
+function desktopSettings() {
+  loadAppSettings();
+  return { closeToTray: appSettings.closeToTray, openAtLogin: openAtLogin(), canOpenAtLogin: process.platform === 'win32' && app.isPackaged };
+}
+
+function showMainWindow() {
+  if (!mainWindow) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function refreshTray() {
+  if (!tray) return;
+  const ctl = globalThis.__localDriveRemote;
+  const remoteOn = Boolean(ctl && ctl.status().enabled);
+  tray.setToolTip(remoteOn ? 'LocalDrive Studio — acesso pelo celular ligado' : 'LocalDrive Studio');
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Abrir LocalDrive Studio', click: showMainWindow },
+      { type: 'separator' },
+      {
+        label: 'Acesso pelo celular',
+        type: 'checkbox',
+        checked: remoteOn,
+        enabled: Boolean(ctl) && (remoteOn || (remoteConfig?.shares.length ?? 0) > 0),
+        click: (item) => {
+          if (!remoteConfig) remoteConfig = loadRemoteConfig();
+          if (item.checked) ctl.enable({ shares: remoteConfig.shares.filter((x) => fs.existsSync(x.absPath)), stateFile: remoteDevicesFile() });
+          else ctl.disable();
+          refreshTray();
+        },
+      },
+      { label: 'Continuar na bandeja ao fechar a janela', type: 'checkbox', checked: desktopSettings().closeToTray, click: (item) => { appSettings.closeToTray = item.checked; saveAppSettings(); } },
+      ...(desktopSettings().canOpenAtLogin
+        ? [{ label: 'Iniciar com o Windows', type: 'checkbox', checked: openAtLogin(), click: (item) => setOpenAtLogin(item.checked) }]
+        : []),
+      { type: 'separator' },
+      { label: 'Sair', click: () => { isQuitting = true; app.quit(); } },
+    ])
+  );
+}
+
+function createTray() {
+  if (tray) return;
+  const icon = nativeImage.createFromPath(path.join(__dirname, 'icon.png')).resize({ width: 16, height: 16 });
+  tray = new Tray(icon);
+  tray.on('click', showMainWindow);
+  tray.on('double-click', showMainWindow);
+  refreshTray();
+}
+
+const settingsHandlers = {
+  'ld:desktop:settings': () => desktopSettings(),
+  'ld:desktop:set-close-to-tray': (on) => {
+    loadAppSettings();
+    appSettings.closeToTray = Boolean(on);
+    saveAppSettings();
+    refreshTray();
+    return desktopSettings();
+  },
+  'ld:desktop:set-open-at-login': (on) => {
+    setOpenAtLogin(on);
+    refreshTray();
+    return desktopSettings();
+  },
+};
+for (const [channel, fn] of Object.entries(settingsHandlers)) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    fromApp(event);
+    return fn(...args);
+  });
+}
+
 function createWindow() {
   const state = loadWindowState();
   mainWindow = new BrowserWindow({
@@ -537,8 +647,17 @@ function createWindow() {
     },
   });
   if (state.maximized) mainWindow.maximize();
-  mainWindow.once('ready-to-show', () => mainWindow.show());
-  mainWindow.on('close', () => saveWindowState(mainWindow));
+  mainWindow.once('ready-to-show', () => {
+    // Started by Windows at log-in: stay in the tray until clicked.
+    if (!(startHidden && loadAppSettings() && tray)) mainWindow.show();
+  });
+  mainWindow.on('close', (event) => {
+    saveWindowState(mainWindow);
+    if (!isQuitting && loadAppSettings().closeToTray && tray) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -571,10 +690,9 @@ function createWindow() {
   void mainWindow.loadURL(appUrl);
 }
 
-app.on('second-instance', () => {
-  if (!mainWindow) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.focus();
+app.on('second-instance', () => showMainWindow());
+app.on('before-quit', () => {
+  isQuitting = true;
 });
 
 app.whenReady().then(async () => {
@@ -632,6 +750,7 @@ app.whenReady().then(async () => {
     app.quit();
     return;
   }
+  createTray();
   createWindow();
   scheduleAutoUpdateCheck();
 
@@ -641,5 +760,6 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
+  if (loadAppSettings().closeToTray && tray && !isQuitting) return; // keeps running in the tray
   if (process.platform !== 'darwin') app.quit();
 });
