@@ -335,4 +335,51 @@ describe('fileSystem operations on handles', () => {
     const movedBoruto = await animesDir.getDirectoryHandle('Boruto');
     assert.equal(await entryExistsInDirectory(movedBoruto, 'Ep01.mkv'), true);
   });
+  it('"Substituir" keeps the original intact until the new copy is complete', async () => {
+    const { rootHandle } = createMemoryFsRoot('HD');
+    const write = async (dir: ExtendedFileSystemDirectoryHandle, name: string, text: string) => {
+      const fh = await dir.getFileHandle(name, { create: true });
+      const w = await fh.createWritable();
+      await w.write(text);
+      await w.close();
+    };
+    const read = async (dir: ExtendedFileSystemDirectoryHandle, name: string) =>
+      await (await (await dir.getFileHandle(name)).getFile()).text();
+
+    await write(rootHandle, 'doc.txt', 'NOVO');
+    await createFolderInDirectory(rootHandle, '', 'Destino');
+    const dest = await rootHandle.getDirectoryHandle('Destino');
+    await write(dest, 'doc.txt', 'ANTIGO');
+    const entry = (await listDirectoryEntries(rootHandle, '')).find((e) => e.name === 'doc.txt')!;
+
+    // A failing copy must leave the old file untouched and no temp file behind.
+    const ctrl = new AbortController();
+    ctrl.abort();
+    await assert.rejects(
+      moveOrCopyEntryToDirectory(rootHandle, entry, 'Destino', 'copy', {
+        conflictResolution: 'replace',
+        signal: ctrl.signal,
+      })
+    );
+    assert.equal(await read(dest, 'doc.txt'), 'ANTIGO');
+    assert.deepEqual((await listDirectoryEntries(dest, 'Destino')).map((e) => e.name), ['doc.txt']);
+    const raw: string[] = [];
+    for await (const h of dest.values()) raw.push((h as { name: string }).name);
+    assert.deepEqual(raw, ['doc.txt']);
+
+    // A successful replace swaps the content in place.
+    const replaced = await moveOrCopyEntryToDirectory(rootHandle, entry, 'Destino', 'copy', {
+      conflictResolution: 'replace',
+    });
+    assert.equal(replaced.path, 'Destino/doc.txt');
+    assert.equal(await read(dest, 'doc.txt'), 'NOVO');
+    assert.equal(await read(rootHandle, 'doc.txt'), 'NOVO');
+
+    // Move + replace removes the source and keeps a single target.
+    await write(rootHandle, 'doc.txt', 'MOVIDO');
+    const entry2 = (await listDirectoryEntries(rootHandle, '')).find((e) => e.name === 'doc.txt')!;
+    await moveOrCopyEntryToDirectory(rootHandle, entry2, 'Destino', 'move', { conflictResolution: 'replace' });
+    assert.equal(await read(dest, 'doc.txt'), 'MOVIDO');
+    assert.equal(await entryExistsInDirectory(rootHandle, 'doc.txt'), false);
+  });
 });

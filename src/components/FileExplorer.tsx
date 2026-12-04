@@ -1228,9 +1228,18 @@ export const FileExplorer = memo(function FileExplorer({
   } | null>(null);
   const [marqueeActive, setMarqueeActive] = useState(false);
   const marqueeStartRef = useRef<{
+    /** Viewport coords of the press (used for the 5px drag threshold). */
     x: number;
     y: number;
+    /** Same point in the scroller's content coordinates (survives scrolling). */
+    contentX: number;
+    contentY: number;
+    scroller: HTMLElement;
     additive: boolean;
+    /** Selection before the drag; ctrl/shift-drag adds to it without making it sticky. */
+    base: string[];
+    /** Content-space rects of every item seen during this drag (the list is virtualized). */
+    seen: Map<string, { left: number; top: number; right: number; bottom: number }>;
   } | null>(null);
   const marqueeBoxRef = useRef<{
     left: number;
@@ -1369,50 +1378,120 @@ export const FileExplorer = memo(function FileExplorer({
     };
   }, [floatingMenu]);
 
-  // Marquee drag-selection listeners
+  // Marquee drag-selection listeners. Works in content coordinates of the
+  // scrolling element, so the box keeps its start point while scrolling (wheel
+  // or auto-scroll near the edges), and remembers items that were virtualized
+  // out of the DOM after being covered.
   useEffect(() => {
     if (!marqueeActive) return;
 
-    const handleMouseMove = (ev: MouseEvent) => {
+    let lastClientX = marqueeStartRef.current?.x ?? 0;
+    let lastClientY = marqueeStartRef.current?.y ?? 0;
+    let frame = 0;
+    let autoScrollFrame = 0;
+    let lastKey = '';
+
+    const update = () => {
+      frame = 0;
       const start = marqueeStartRef.current;
-      const container = viewportContainerRef.current;
-      if (!start || !container) return;
-
-      const dx = Math.abs(ev.clientX - start.x);
-      const dy = Math.abs(ev.clientY - start.y);
-      if (dx <= 5 && dy <= 5 && !marqueeBoxRef.current) return;
-
-      const cRect = container.getBoundingClientRect();
-      const clampedX = Math.max(cRect.left, Math.min(cRect.right, ev.clientX));
-      const clampedY = Math.max(cRect.top, Math.min(cRect.bottom, ev.clientY));
+      if (!start) return;
+      const scroller = start.scroller;
+      const sRect = scroller.getBoundingClientRect();
+      const clientX = Math.max(sRect.left, Math.min(sRect.right, lastClientX));
+      const clientY = Math.max(sRect.top, Math.min(sRect.bottom, lastClientY));
+      const curX = clientX - sRect.left + scroller.scrollLeft;
+      const curY = clientY - sRect.top + scroller.scrollTop;
       const box = {
-        left: Math.min(start.x, clampedX),
-        top: Math.min(start.y, clampedY),
-        width: Math.abs(clampedX - start.x),
-        height: Math.abs(clampedY - start.y),
+        left: Math.min(start.contentX, curX),
+        top: Math.min(start.contentY, curY),
+        right: Math.max(start.contentX, curX),
+        bottom: Math.max(start.contentY, curY),
       };
-      marqueeBoxRef.current = box;
-      setMarqueeBox(box);
 
-      const matched: string[] = [];
-      const itemNodes = container.querySelectorAll<HTMLElement>('[data-entry-path]');
-      itemNodes.forEach((node) => {
+      // Visible part of the box, in viewport coordinates, for the overlay.
+      const vTop = Math.max(sRect.top, box.top - scroller.scrollTop + sRect.top);
+      const vBottom = Math.min(sRect.bottom, box.bottom - scroller.scrollTop + sRect.top);
+      const vLeft = box.left - scroller.scrollLeft + sRect.left;
+      const vRight = box.right - scroller.scrollLeft + sRect.left;
+      const shown = {
+        left: vLeft,
+        top: vTop,
+        width: Math.max(0, vRight - vLeft),
+        height: Math.max(0, vBottom - vTop),
+      };
+      marqueeBoxRef.current = shown;
+      setMarqueeBox(shown);
+
+      scroller.querySelectorAll<HTMLElement>('[data-entry-path]').forEach((node) => {
         const path = node.dataset.entryPath;
         if (!path) return;
         const r = node.getBoundingClientRect();
-        const intersects =
-          r.right >= box.left &&
-          r.left <= box.left + box.width &&
-          r.bottom >= box.top &&
-          r.top <= box.top + box.height;
-        if (intersects) matched.push(path);
+        if (r.width === 0 && r.height === 0) return;
+        start.seen.set(path, {
+          left: r.left - sRect.left + scroller.scrollLeft,
+          top: r.top - sRect.top + scroller.scrollTop,
+          right: r.right - sRect.left + scroller.scrollLeft,
+          bottom: r.bottom - sRect.top + scroller.scrollTop,
+        });
       });
-      onMarqueeSelectPathsRef.current?.(matched, start.additive);
+
+      const matched: string[] = [];
+      start.seen.forEach((r, path) => {
+        if (r.right >= box.left && r.left <= box.right && r.bottom >= box.top && r.top <= box.bottom) {
+          matched.push(path);
+        }
+      });
+      const result = start.additive ? Array.from(new Set([...start.base, ...matched])) : matched;
+      const key = result.join('\n');
+      if (key !== lastKey) {
+        lastKey = key;
+        onMarqueeSelectPathsRef.current?.(result, false);
+      }
     };
 
-    const handleMouseUp = (ev: MouseEvent) => {
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+
+    // Scroll the list while the pointer is held near its top/bottom edge.
+    const autoScroll = () => {
+      autoScrollFrame = 0;
       const start = marqueeStartRef.current;
+      if (!start || !marqueeBoxRef.current) return;
+      const sRect = start.scroller.getBoundingClientRect();
+      const edge = 48;
+      let dy = 0;
+      if (lastClientY < sRect.top + edge) dy = -Math.ceil((sRect.top + edge - lastClientY) / 4);
+      else if (lastClientY > sRect.bottom - edge) dy = Math.ceil((lastClientY - (sRect.bottom - edge)) / 4);
+      if (dy !== 0) {
+        const before = start.scroller.scrollTop;
+        start.scroller.scrollTop = before + Math.max(-40, Math.min(40, dy));
+        if (start.scroller.scrollTop !== before) schedule();
+        autoScrollFrame = requestAnimationFrame(autoScroll);
+      }
+    };
+
+    const finish = (ev?: MouseEvent) => {
+      // Apply the last pointer position before ending (a frame may be pending).
+      if (frame && ev) {
+        cancelAnimationFrame(frame);
+        lastClientX = ev.clientX;
+        lastClientY = ev.clientY;
+        update();
+      }
+      const start = marqueeStartRef.current;
+      if (marqueeBoxRef.current) {
+        // The click that follows a box selection must not re-select the row
+        // under the pointer (it would replace the whole selection).
+        const swallow = (ce: MouseEvent) => {
+          ce.stopPropagation();
+          ce.preventDefault();
+        };
+        window.addEventListener('click', swallow, { capture: true, once: true });
+        setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
+      }
       if (
+        ev &&
         start &&
         !marqueeBoxRef.current &&
         !start.additive &&
@@ -1428,11 +1507,49 @@ export const FileExplorer = memo(function FileExplorer({
       setMarqueeActive(false);
     };
 
+    const handleMouseMove = (ev: MouseEvent) => {
+      const start = marqueeStartRef.current;
+      if (!start) return;
+      // Button released outside the window: no mouseup reached us.
+      if ((ev.buttons & 1) === 0) {
+        finish();
+        return;
+      }
+      lastClientX = ev.clientX;
+      lastClientY = ev.clientY;
+      const dx = Math.abs(ev.clientX - start.x);
+      const dy = Math.abs(ev.clientY - start.y);
+      if (dx <= 5 && dy <= 5 && !marqueeBoxRef.current) return;
+      ev.preventDefault();
+      schedule();
+      if (!autoScrollFrame) autoScrollFrame = requestAnimationFrame(autoScroll);
+    };
+
+    const handleScroll = () => {
+      if (marqueeBoxRef.current) schedule();
+    };
+    const handleKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape' && marqueeStartRef.current) {
+        onMarqueeSelectPathsRef.current?.(marqueeStartRef.current.base, false);
+        finish();
+      }
+    };
+    const handleMouseUp = (ev: MouseEvent) => finish(ev);
+    const scroller = marqueeStartRef.current?.scroller;
+
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
+    window.addEventListener('blur', handleMouseUp as unknown as EventListener);
+    window.addEventListener('keydown', handleKey);
+    scroller?.addEventListener('scroll', handleScroll, { passive: true });
     return () => {
+      if (frame) cancelAnimationFrame(frame);
+      if (autoScrollFrame) cancelAnimationFrame(autoScrollFrame);
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('blur', handleMouseUp as unknown as EventListener);
+      window.removeEventListener('keydown', handleKey);
+      scroller?.removeEventListener('scroll', handleScroll);
     };
   }, [marqueeActive]);
 
@@ -1877,7 +1994,19 @@ export const FileExplorer = memo(function FileExplorer({
       if (e.button !== 0 || activeSection === 'trash') return;
       if (permissionMode !== 'granted' && permissionMode !== 'fallback') return;
       const target = e.target as HTMLElement | null;
+      // The empty part of a list row's name column also starts a box
+      // selection (as in Windows Explorer's details view); the icon, the name
+      // and the other columns keep dragging the file itself.
+      const onBlankRowArea = Boolean(
+        target &&
+          target.tagName === 'DIV' &&
+          target.closest('[data-marquee-zone]') &&
+          !Array.from(target.childNodes).some(
+            (n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? '').trim() !== ''
+          )
+      );
       if (
+        !onBlankRowArea &&
         target?.closest(
           '[data-entry-path], button, input, select, textarea, a, [role="menu"]'
         )
@@ -1886,12 +2015,51 @@ export const FileExplorer = memo(function FileExplorer({
       }
       const container = viewportContainerRef.current;
       if (!container) return;
-      const rect = container.getBoundingClientRect();
-      if (e.clientX > rect.right - 16 || e.clientY > rect.bottom - 16) return;
+      // The element that actually scrolls (the virtual list/grid, or the
+      // animated list), found from the press point.
+      const findScroller = (): HTMLElement => {
+        let el: HTMLElement | null = target;
+        while (el && el !== container) {
+          const oy = getComputedStyle(el).overflowY;
+          if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight) return el;
+          el = el.parentElement;
+        }
+        const firstItem = container.querySelector<HTMLElement>('[data-entry-path]');
+        el = firstItem?.parentElement ?? null;
+        while (el && el !== container) {
+          const oy = getComputedStyle(el).overflowY;
+          if (oy === 'auto' || oy === 'scroll') return el;
+          el = el.parentElement;
+        }
+        return container;
+      };
+      const scroller = findScroller();
+      const sRect = scroller.getBoundingClientRect();
+      // Pressing on the scrollbar must scroll, not start a selection.
+      if (
+        e.clientX > sRect.left + scroller.clientWidth ||
+        e.clientY > sRect.top + scroller.clientHeight
+      ) {
+        return;
+      }
+      // Stop the browser from selecting text while dragging the box.
+      e.preventDefault();
+      // preventDefault also keeps focus where it was: release a focused field
+      // so Delete / Ctrl+A act on the files afterwards.
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active !== document.body && active.matches('input, textarea, select, [contenteditable="true"]')) {
+        active.blur();
+      }
+      const additive = e.ctrlKey || e.metaKey || e.shiftKey;
       marqueeStartRef.current = {
         x: e.clientX,
         y: e.clientY,
-        additive: e.ctrlKey || e.metaKey || e.shiftKey,
+        contentX: e.clientX - sRect.left + scroller.scrollLeft,
+        contentY: e.clientY - sRect.top + scroller.scrollTop,
+        scroller,
+        additive,
+        base: additive ? Array.from(selectedPathsRef.current) : [],
+        seen: new Map(),
       };
       marqueeBoxRef.current = null;
       setMarqueeActive(true);
@@ -3097,715 +3265,1031 @@ export const FileExplorer = memo(function FileExplorer({
         );
       })()}
 
-      {/* Contextual sub-header: Strictly single-line Back/Forward/Up + Active Folder + Tools Dropdown + Sort + View switcher */}
-      <div className="flex items-center justify-between gap-2 px-4 sm:px-6 py-2 border-b border-slate-200 dark:border-slate-800 shrink-0">
-        {/* Left: Navigation buttons + History Dropdown + Compact Active Folder or Editable Path */}
-        <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
-          <div
-            ref={historyDropdownRef}
-            className="relative flex items-center gap-1 shrink-0"
-            role="group"
-            aria-label="Navegação entre pastas"
-          >
-            <button
-              type="button"
-              onClick={() => onGoBack?.()}
-              onContextMenu={(e) => {
-                if (navHistory.length > 1) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setHistoryMenuOpen((v) => !v);
-                }
-              }}
-              disabled={!canGoBack}
-              className={`h-8 px-2.5 rounded-lg border inline-flex items-center gap-1.5 text-xs font-medium transition-all ${
-                canGoBack
-                  ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
-                  : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-300 dark:text-slate-600 cursor-not-allowed'
-              }`}
-              title="Voltar (Alt+← ou Backspace · Botão direito: histórico)"
-              aria-label="Voltar"
+      <div className="relative shrink-0">
+        {/* Contextual sub-header: Strictly single-line Back/Forward/Up + Active Folder + Tools Dropdown + Sort + View switcher */}
+        <div
+          inert={selectedPaths.size > 0 || undefined}
+          className="flex items-center justify-between gap-2 px-4 sm:px-6 py-2 border-b border-slate-200 dark:border-slate-800 shrink-0"
+        >
+          {/* Left: Navigation buttons + History Dropdown + Compact Active Folder or Editable Path */}
+          <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+            <div
+              ref={historyDropdownRef}
+              className="relative flex items-center gap-1 shrink-0"
+              role="group"
+              aria-label="Navegação entre pastas"
             >
-              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden 2xl:inline">Voltar</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onGoForward?.()}
-              onContextMenu={(e) => {
-                if (navHistory.length > 1) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setHistoryMenuOpen((v) => !v);
-                }
-              }}
-              disabled={!canGoForward}
-              className={`h-8 w-8 rounded-lg border inline-flex items-center justify-center transition-all ${
-                canGoForward
-                  ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
-                  : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-300 dark:text-slate-600 cursor-not-allowed'
-              }`}
-              title="Avançar (Alt+→ · Botão direito: histórico)"
-              aria-label="Avançar"
-            >
-              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
-            </button>
-            {navHistory.length > 1 && onJumpToHistory && (
               <button
                 type="button"
-                onClick={() => setHistoryMenuOpen((v) => !v)}
-                className={`h-8 w-7 rounded-lg border inline-flex items-center justify-center transition-colors ${
-                  historyMenuOpen
-                    ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                    : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                onClick={() => onGoBack?.()}
+                onContextMenu={(e) => {
+                  if (navHistory.length > 1) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setHistoryMenuOpen((v) => !v);
+                  }
+                }}
+                disabled={!canGoBack}
+                className={`h-8 px-2.5 rounded-lg border inline-flex items-center gap-1.5 text-xs font-medium transition-all ${
+                  canGoBack
+                    ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
+                    : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-300 dark:text-slate-600 cursor-not-allowed'
                 }`}
-                title="Histórico de pastas visitadas"
-                aria-label="Abrir histórico de navegação"
+                title="Voltar (Alt+← ou Backspace · Botão direito: histórico)"
+                aria-label="Voltar"
               >
-                <ChevronDown className="w-3.5 h-3.5" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => onGoUp?.()}
-              disabled={!canGoUp}
-              className={`h-8 px-2 rounded-lg border inline-flex items-center gap-1 text-xs font-medium transition-all ${
-                canGoUp
-                  ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
-                  : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-300 dark:text-slate-600 cursor-not-allowed'
-              }`}
-              title="Subir para a pasta pai (Alt+↑)"
-              aria-label="Subir um nível"
-            >
-              <CornerLeftUp className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden 2xl:inline">Acima</span>
-            </button>
-
-            {historyMenuOpen && navHistory.length > 0 && onJumpToHistory && (
-              <div className="absolute left-0 top-full mt-1.5 w-64 max-h-72 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
-                <div className="px-3 py-1 text-[11px] font-semibold text-slate-400">
-                  Histórico desta aba
-                </div>
-                {navHistory
-                  .map((loc, idx) => ({ loc, idx }))
-                  .reverse()
-                  .map(({ loc, idx }) => {
-                    const isCurrent = idx === navHistoryIdx;
-                    return (
-                      <button
-                        key={`${idx}-${loc.section}-${loc.path}-${loc.filter}-${loc.tagId ?? ''}`}
-                        type="button"
-                        onClick={() => {
-                          setHistoryMenuOpen(false);
-                          onJumpToHistory(idx);
-                        }}
-                        className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-xs text-left transition-colors ${
-                          isCurrent
-                            ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold'
-                            : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate">{formatHistoryLabel(loc)}</div>
-                        </div>
-                        {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
-                      </button>
-                    );
-                  })}
-              </div>
-            )}
-          </div>
-
-          <div className="h-5 w-px bg-slate-200 dark:bg-slate-700 shrink-0" />
-
-          {editingPath ? (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                commitPathEdit();
-              }}
-              className="flex items-center gap-1.5 flex-1 min-w-0 max-w-md"
-            >
-              <div className="relative flex-1 min-w-0">
-                <input
-                  ref={pathInputRef}
-                  type="text"
-                  value={pathDraft}
-                  onChange={(e) => setPathDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      setEditingPath(false);
-                    }
-                  }}
-                  placeholder="Digite o caminho relativo (vazio = raiz)..."
-                  className="w-full h-8 px-3 rounded-lg border border-blue-400 dark:border-blue-600 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
-                />
-              </div>
-              <button
-                type="submit"
-                className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium shrink-0"
-              >
-                Ir
+                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden 2xl:inline">Voltar</span>
               </button>
               <button
                 type="button"
-                onClick={() => setEditingPath(false)}
-                className="h-8 w-8 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center justify-center shrink-0"
-                title="Cancelar edição do caminho"
+                onClick={() => onGoForward?.()}
+                onContextMenu={(e) => {
+                  if (navHistory.length > 1) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setHistoryMenuOpen((v) => !v);
+                  }
+                }}
+                disabled={!canGoForward}
+                className={`h-8 w-8 rounded-lg border inline-flex items-center justify-center transition-all ${
+                  canGoForward
+                    ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
+                    : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-300 dark:text-slate-600 cursor-not-allowed'
+                }`}
+                title="Avançar (Alt+→ · Botão direito: histórico)"
+                aria-label="Avançar"
               >
-                <X className="w-3.5 h-3.5" />
+                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
               </button>
-            </form>
-          ) : activeSection === 'drive' &&
-            !searchQuery.trim() &&
-            activeFilter === 'all' &&
-            !activeTag &&
-            !hasAdvancedFilters ? (
-            <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
-              <nav
-                aria-label="Caminho da pasta"
-                className="flex items-center min-w-0 overflow-hidden font-mono text-[13px]"
-                title={currentPath ? `${rootName}/${currentPath}` : rootName || 'Raiz'}
-              >
-                {(() => {
-                  const segs = [
-                    { label: rootName || 'Raiz', path: '' },
-                    ...breadcrumbs.map((label, i) => ({
-                      label,
-                      path: breadcrumbs.slice(0, i + 1).join('/'),
-                    })),
-                  ];
-                  // Keep the root and the last two folders; collapse the middle on deep paths.
-                  const shown =
-                    segs.length > 3
-                      ? [segs[0], null, ...segs.slice(-2)]
-                      : segs;
-                  return shown.map((seg, i) => {
-                    const sep =
-                      i > 0 ? (
-                        <span
-                          key={`sep-${i}`}
-                          aria-hidden="true"
-                          className="px-1 text-slate-300 dark:text-slate-600 shrink-0"
-                        >
-                          /
-                        </span>
-                      ) : null;
-                    if (!seg) {
-                      return [
-                        sep,
-                        <span key="ellipsis" className="px-1 text-slate-400 shrink-0" title={currentPath}>
-                          …
-                        </span>,
-                      ];
-                    }
-                    const isCurrent = seg.path === currentPath;
-                    const isDrop = dropTarget?.path === seg.path;
-                    return [
-                      sep,
-                      <button
-                        key={seg.path || '__root'}
-                        type="button"
-                        aria-current={isCurrent ? 'location' : undefined}
-                        onClick={() => !isCurrent && onNavigatePath(seg.path)}
-                        onDragOver={(e) => handleTargetDragOver(e, seg.path, seg.label)}
-                        onDragLeave={(e) => handleTargetDragLeave(e, seg.path)}
-                        onDrop={(e) => handleTargetDrop(e, seg.path)}
-                        className={`h-8 px-1.5 rounded-md inline-flex items-center gap-1.5 min-w-0 transition-colors ${
-                          isDrop
-                            ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 ring-2 ring-blue-500'
-                            : isCurrent
-                              ? 'text-slate-900 dark:text-slate-50 font-semibold cursor-default'
-                              : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        } ${isCurrent ? 'shrink-0 max-w-[16rem]' : 'shrink min-w-[2.5rem] max-w-[9rem]'}`}
-                      >
-                        {seg.path === '' && (
-                          <HardDrive className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />
-                        )}
-                        <span className="truncate">{seg.label}</span>
-                      </button>,
-                    ];
-                  });
-                })()}
-              </nav>
-              {permissionMode === 'fallback' && (
-                <CopyModeBadge
-                  canEnableDirectWrite={fsApiSupported}
-                  onEnableDirectWrite={onConnectFolder}
-                />
-              )}
-              {onTogglePinCurrentFolderTab && (
+              {navHistory.length > 1 && onJumpToHistory && (
                 <button
                   type="button"
-                  onClick={onTogglePinCurrentFolderTab}
-                  className={`h-7 px-2 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 border transition-colors shrink-0 whitespace-nowrap ${
-                    isCurrentFolderPinnedAsTab
-                      ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:border-blue-300 dark:hover:border-blue-700 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-50/70 dark:hover:bg-blue-950/40'
+                  onClick={() => setHistoryMenuOpen((v) => !v)}
+                  className={`h-8 w-7 rounded-lg border inline-flex items-center justify-center transition-colors ${
+                    historyMenuOpen
+                      ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                      : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
-                  title={
-                    isCurrentFolderPinnedAsTab
-                      ? 'Remover esta pasta da barra de abas'
-                      : 'Fixar esta pasta na barra de abas para voltar a ela com um clique'
-                  }
-                  aria-label={isCurrentFolderPinnedAsTab ? 'Desafixar pasta das abas' : 'Fixar pasta como aba'}
+                  title="Histórico de pastas visitadas"
+                  aria-label="Abrir histórico de navegação"
                 >
-                  {isCurrentFolderPinnedAsTab ? (
-                    <PinOff className="w-3 h-3 shrink-0" />
-                  ) : (
-                    <Pin className="w-3 h-3 shrink-0" />
-                  )}
-                  <span className="hidden 2xl:inline">
-                    {isCurrentFolderPinnedAsTab ? 'Fixada como aba' : 'Fixar como aba'}
-                  </span>
+                  <ChevronDown className="w-3.5 h-3.5" />
                 </button>
               )}
               <button
                 type="button"
-                onClick={() => {
-                  setPathDraft(currentPath);
-                  setEditingPath(true);
-                  window.setTimeout(() => {
-                    pathInputRef.current?.focus();
-                    pathInputRef.current?.select();
-                  }, 10);
-                }}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
-                title="Digitar ou colar caminho da pasta (Ctrl+L)"
-                aria-label="Editar caminho"
+                onClick={() => onGoUp?.()}
+                disabled={!canGoUp}
+                className={`h-8 px-2 rounded-lg border inline-flex items-center gap-1 text-xs font-medium transition-all ${
+                  canGoUp
+                    ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
+                    : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-300 dark:text-slate-600 cursor-not-allowed'
+                }`}
+                title="Subir para a pasta pai (Alt+↑)"
+                aria-label="Subir um nível"
               >
-                <Pencil className="w-3.5 h-3.5" />
+                <CornerLeftUp className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden 2xl:inline">Acima</span>
               </button>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2 min-w-0 overflow-hidden">
-              {activeTag && (
-                <span
-                  className="w-2.5 h-2.5 rounded-full shrink-0"
-                  style={{ backgroundColor: activeTag.color }}
-                />
-              )}
-              <h1 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
-                {activeSection === 'trash'
-                  ? 'Lixeira local'
-                  : searchQuery.trim()
-                    ? searchMode === 'content'
-                      ? `Conteúdo: "${searchQuery.trim()}"`
-                      : `Resultados para "${searchQuery.trim()}"`
-                    : activeTag
-                      ? `Etiqueta: ${activeTag.name}`
-                      : hasAdvancedFilters
-                        ? 'Filtro avançado'
-                        : activeSection === 'recent'
-                          ? 'Arquivos Recentes'
-                          : activeSection === 'favorites'
-                            ? 'Favoritos'
-                            : FILTER_TITLES[activeFilter]}
-              </h1>
-              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0">
-                · {activeSection === 'trash' ? trashItems.length : entries.length}{' '}
-                {(activeSection === 'trash' ? trashItems.length : entries.length) === 1
-                  ? 'item'
-                  : 'itens'}
-              </span>
-              {indexing && activeSection !== 'trash' && (
-                <span className="hidden md:inline text-xs text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0">
-                  · Indexando...
-                </span>
-              )}
-            </div>
-          )}
-        </div>
 
-        {/* Right: Pinned Tools + Compact "Ferramentas & Estúdios" Dropdown + Filters + Sort + View & Details controls */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          {(() => {
-            type ToolCategory =
-              | 'Organizar'
-              | 'Converter e editar'
-              | 'Estudar e criar';
-            const availableTools: {
-              id: string;
-              category: ToolCategory;
-              label: string;
-              desc: string;
-              icon: React.ReactNode;
-              onClick: () => void;
-            }[] = [];
-
-            if (
-              canMutate &&
-              activeSection === 'drive' &&
-              !isGlobalQuery &&
-              entries.length > 0 &&
-              onOpenFolderOrganizer
-            ) {
-              availableTools.push({
-                id: 'organizer',
-                category: 'Organizar',
-                label: 'Organizar arquivos',
-                desc: 'Criar pastas por tipo/extensão e mover automaticamente',
-                icon: (
-                  <FolderTree className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                ),
-                onClick: onOpenFolderOrganizer,
-              });
-            }
-            if (
-              uiProfile !== 'essential' &&
-              canMutate &&
-              activeSection === 'drive' &&
-              !isGlobalQuery &&
-              onOpenFolderSync
-            ) {
-              availableTools.push({
-                id: 'sync',
-                category: 'Organizar',
-                label: 'Sync & backup',
-                desc: 'Espelhamento incremental entre pastas locais',
-                icon: (
-                  <FolderSync className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                ),
-                onClick: onOpenFolderSync,
-              });
-            }
-            if (activeSection !== 'trash' && rootName && onOpenDiskTreemap) {
-              availableTools.push({
-                id: 'treemap',
-                category: 'Organizar',
-                label: 'Mapa de espaço (Treemap)',
-                desc: 'Mapeador visual interativo por tamanho em disco',
-                icon: (
-                  <PieChart className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                ),
-                onClick: onOpenDiskTreemap,
-              });
-            }
-            if (
-              activeSection !== 'trash' &&
-              files.length > 0 &&
-              onOpenIntegrityChecker
-            ) {
-              availableTools.push({
-                id: 'sha256',
-                category: 'Organizar',
-                label: 'Auditoria SHA-256',
-                desc: 'Gerar ou conferir manifesto de integridade',
-                icon: (
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                ),
-                onClick: () => onOpenIntegrityChecker(files),
-              });
-            }
-            if (
-              activeSection !== 'trash' &&
-              files.length > 0 &&
-              onOpenBatchFindReplace
-            ) {
-              availableTools.push({
-                id: 'replace',
-                category: 'Converter e editar',
-                label: 'Substituir em lote',
-                desc: 'Busca e substituição em lote (Regex)',
-                icon: (
-                  <Replace className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                ),
-                onClick: onOpenBatchFindReplace,
-              });
-            }
-            if (activeSection !== 'trash' && files.length > 0 && onOpenOcr) {
-              availableTools.push({
-                id: 'ocr',
-                category: 'Converter e editar',
-                label: 'OCR local',
-                desc: 'Extrair texto de imagens e PDFs escaneados',
-                icon: (
-                  <ScanText className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                ),
-                onClick: () => onOpenOcr(),
-              });
-            }
-            if (activeSection !== 'trash' && rootName && onOpenWhiteboard) {
-              availableTools.push({
-                id: 'whiteboard',
-                category: 'Estudar e criar',
-                label: 'Quadro SVG',
-                desc: 'Quadro branco vetorial local (.svg)',
-                icon: (
-                  <PenTool className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                ),
-                onClick: onOpenWhiteboard,
-              });
-            }
-            if (
-              activeSection !== 'trash' &&
-              rootName &&
-              onOpenCalendarTimeline
-            ) {
-              availableTools.push({
-                id: 'calendar',
-                category: 'Estudar e criar',
-                label: 'Calendário & linha do tempo',
-                desc: 'Achar arquivos pelo dia em que foram editados',
-                icon: (
-                  <Calendar className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                ),
-                onClick: onOpenCalendarTimeline,
-              });
-            }
-            if (activeSection !== 'trash' && rootName && onOpenSpatialBoard) {
-              availableTools.push({
-                id: 'spatial',
-                category: 'Estudar e criar',
-                label: 'Mesa visual infinita',
-                desc: 'Canvas livre de projetos com arquivos reais',
-                icon: (
-                  <LayoutDashboard className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
-                ),
-                onClick: onOpenSpatialBoard,
-              });
-            }
-
-            if (uiProfile === 'essential') {
-              const allowedEssential = new Set(['organizer']);
-              for (let i = availableTools.length - 1; i >= 0; i--) {
-                if (!allowedEssential.has(availableTools[i].id)) {
-                  availableTools.splice(i, 1);
-                }
-              }
-            }
-
-            const directOrganizerVisible =
-              canMutate &&
-              activeSection === 'drive' &&
-              !isGlobalQuery &&
-              entries.length > 0 &&
-              Boolean(onOpenFolderOrganizer);
-
-            if (availableTools.length === 0 && !directOrganizerVisible) return null;
-
-            const pinnedTools = availableTools.filter(
-              (t) =>
-                pinnedToolIds.includes(t.id) &&
-                !(t.id === 'organizer' && directOrganizerVisible)
-            );
-            const categories: ToolCategory[] = [
-              'Organizar',
-              'Converter e editar',
-              'Estudar e criar',
-            ];
-
-            return (
-              <>
-                {directOrganizerVisible && onOpenFolderOrganizer && (
-                  <button
-                    type="button"
-                    onClick={onOpenFolderOrganizer}
-                    className="inline-flex h-8 px-2.5 rounded-lg border border-blue-200 dark:border-blue-800/80 bg-blue-50/70 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-900/60 text-xs font-medium items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-                    title="Organizar arquivos automaticamente criando pastas por tipo, extensão ou regra"
-                  >
-                    <FolderTree className="w-3.5 h-3.5 shrink-0" />
-                    <span className="hidden sm:inline">Organizar</span>
-                  </button>
-                )}
-                {pinnedTools.map((tool) => (
-                  <button
-                    key={tool.id}
-                    type="button"
-                    onClick={tool.onClick}
-                    className="hidden xl:inline-flex h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-                    title={tool.desc}
-                  >
-                    {tool.icon}
-                    <span>{tool.label}</span>
-                  </button>
-                ))}
-
-                {availableTools.length > 0 && (
-                <div ref={toolsDropdownRef} className="relative shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setToolsMenuOpen((v) => !v)}
-                    className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                      toolsMenuOpen
-                        ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
-                    }`}
-                    title="Abrir menu de ferramentas e estúdios da pasta"
-                  >
-                    <Layers className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                    <span className="hidden sm:inline">Ferramentas</span>
-                    <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                  </button>
-
-                  {toolsMenuOpen && (
-                    <div className="absolute right-0 top-full mt-1.5 w-76 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
-                      <div className="px-3 py-1.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                          Ferramentas desta pasta ({availableTools.length})
-                        </span>
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                          Fixar na barra
-                        </span>
-                      </div>
-                      {onOpenToolsHub && (
+              {historyMenuOpen && navHistory.length > 0 && onJumpToHistory && (
+                <div className="absolute left-0 top-full mt-1.5 w-64 max-h-72 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
+                  <div className="px-3 py-1 text-[11px] font-semibold text-slate-400">
+                    Histórico desta aba
+                  </div>
+                  {navHistory
+                    .map((loc, idx) => ({ loc, idx }))
+                    .reverse()
+                    .map(({ loc, idx }) => {
+                      const isCurrent = idx === navHistoryIdx;
+                      return (
                         <button
+                          key={`${idx}-${loc.section}-${loc.path}-${loc.filter}-${loc.tagId ?? ''}`}
                           type="button"
                           onClick={() => {
-                            setToolsMenuOpen(false);
-                            onOpenToolsHub();
+                            setHistoryMenuOpen(false);
+                            onJumpToHistory(idx);
                           }}
-                          className="w-full px-3 py-2 text-left text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 border-b border-slate-100 dark:border-slate-800"
+                          className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 text-xs text-left transition-colors ${
+                            isCurrent
+                              ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold'
+                              : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
                         >
-                          Ver todas as ferramentas
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate">{formatHistoryLabel(loc)}</div>
+                          </div>
+                          {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
                         </button>
-                      )}
-                      <div className="max-h-96 overflow-y-auto py-1 space-y-1.5">
-                        {categories.map((cat) => {
-                          const items = availableTools.filter((t) => t.category === cat);
-                          if (items.length === 0) return null;
-                          return (
-                            <div key={cat}>
-                              <div className="px-3 pt-1 pb-0.5 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
-                                {cat}
-                              </div>
-                              {items.map((tool) => {
-                                const isPinned = pinnedToolIds.includes(tool.id);
-                                return (
-                                  <div
-                                    key={tool.id}
-                                    className="flex items-center justify-between gap-1 px-2 py-0.5 hover:bg-slate-50 dark:hover:bg-slate-800/70"
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setToolsMenuOpen(false);
-                                        tool.onClick();
-                                      }}
-                                      className="flex items-center gap-2.5 flex-1 min-w-0 text-left px-1.5 py-1 rounded-lg"
-                                    >
-                                      {tool.icon}
-                                      <div className="min-w-0 flex-1">
-                                        <div className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
-                                          {tool.label}
-                                        </div>
-                                        <div className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
-                                          {tool.desc}
-                                        </div>
-                                      </div>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        togglePinTool(tool.id);
-                                      }}
-                                      className={`p-1.5 rounded-md transition-colors ${
-                                        isPinned
-                                          ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/40'
-                                          : 'text-slate-300 dark:text-slate-600 hover:text-slate-600 dark:hover:text-slate-300'
-                                      }`}
-                                      title={
-                                        isPinned
-                                          ? 'Desafixar da barra superior'
-                                          : 'Fixar atalho na barra superior'
-                                      }
-                                    >
-                                      <Pin className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
+                      );
+                    })}
                 </div>
+              )}
+            </div>
+
+            <div className="h-5 w-px bg-slate-200 dark:bg-slate-700 shrink-0" />
+
+            {editingPath ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  commitPathEdit();
+                }}
+                className="flex items-center gap-1.5 flex-1 min-w-0 max-w-md"
+              >
+                <div className="relative flex-1 min-w-0">
+                  <input
+                    ref={pathInputRef}
+                    type="text"
+                    value={pathDraft}
+                    onChange={(e) => setPathDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setEditingPath(false);
+                      }
+                    }}
+                    placeholder="Digite o caminho relativo (vazio = raiz)..."
+                    className="w-full h-8 px-3 rounded-lg border border-blue-400 dark:border-blue-600 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium shrink-0"
+                >
+                  Ir
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingPath(false)}
+                  className="h-8 w-8 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center justify-center shrink-0"
+                  title="Cancelar edição do caminho"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            ) : activeSection === 'drive' &&
+              !searchQuery.trim() &&
+              activeFilter === 'all' &&
+              !activeTag &&
+              !hasAdvancedFilters ? (
+              <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
+                <nav
+                  aria-label="Caminho da pasta"
+                  className="flex items-center min-w-0 overflow-hidden font-mono text-[13px]"
+                  title={currentPath ? `${rootName}/${currentPath}` : rootName || 'Raiz'}
+                >
+                  {(() => {
+                    const segs = [
+                      { label: rootName || 'Raiz', path: '' },
+                      ...breadcrumbs.map((label, i) => ({
+                        label,
+                        path: breadcrumbs.slice(0, i + 1).join('/'),
+                      })),
+                    ];
+                    // Keep the root and the last two folders; collapse the middle on deep paths.
+                    const shown =
+                      segs.length > 3
+                        ? [segs[0], null, ...segs.slice(-2)]
+                        : segs;
+                    return shown.map((seg, i) => {
+                      const sep =
+                        i > 0 ? (
+                          <span
+                            key={`sep-${i}`}
+                            aria-hidden="true"
+                            className="px-1 text-slate-300 dark:text-slate-600 shrink-0"
+                          >
+                            /
+                          </span>
+                        ) : null;
+                      if (!seg) {
+                        return [
+                          sep,
+                          <span key="ellipsis" className="px-1 text-slate-400 shrink-0" title={currentPath}>
+                            …
+                          </span>,
+                        ];
+                      }
+                      const isCurrent = seg.path === currentPath;
+                      const isDrop = dropTarget?.path === seg.path;
+                      return [
+                        sep,
+                        <button
+                          key={seg.path || '__root'}
+                          type="button"
+                          aria-current={isCurrent ? 'location' : undefined}
+                          onClick={() => !isCurrent && onNavigatePath(seg.path)}
+                          onDragOver={(e) => handleTargetDragOver(e, seg.path, seg.label)}
+                          onDragLeave={(e) => handleTargetDragLeave(e, seg.path)}
+                          onDrop={(e) => handleTargetDrop(e, seg.path)}
+                          className={`h-8 px-1.5 rounded-md inline-flex items-center gap-1.5 min-w-0 transition-colors ${
+                            isDrop
+                              ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 ring-2 ring-blue-500'
+                              : isCurrent
+                                ? 'text-slate-900 dark:text-slate-50 font-semibold cursor-default'
+                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          } ${isCurrent ? 'shrink-0 max-w-[16rem]' : 'shrink min-w-[2.5rem] max-w-[9rem]'}`}
+                        >
+                          {seg.path === '' && (
+                            <HardDrive className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+                          )}
+                          <span className="truncate">{seg.label}</span>
+                        </button>,
+                      ];
+                    });
+                  })()}
+                </nav>
+                {permissionMode === 'fallback' && (
+                  <CopyModeBadge
+                    canEnableDirectWrite={fsApiSupported}
+                    onEnableDirectWrite={onConnectFolder}
+                  />
                 )}
-              </>
-            );
-          })()}
-
-          {onChangeAdvancedFilters && activeSection !== 'trash' && (
-            <button
-              type="button"
-              onClick={() => setFiltersOpen((v) => !v)}
-              className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                filtersOpen || hasAdvancedFilters
-                  ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
-              }`}
-              title="Filtros avançados combináveis e pastas inteligentes"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Filtros</span>
-              {activeAdvancedFilterCount > 0 && (
-                <span className="tabular-nums font-semibold">
-                  ({activeAdvancedFilterCount})
+                {onTogglePinCurrentFolderTab && (
+                  <button
+                    type="button"
+                    onClick={onTogglePinCurrentFolderTab}
+                    className={`h-7 px-2 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 border transition-colors shrink-0 whitespace-nowrap ${
+                      isCurrentFolderPinnedAsTab
+                        ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:border-blue-300 dark:hover:border-blue-700 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-50/70 dark:hover:bg-blue-950/40'
+                    }`}
+                    title={
+                      isCurrentFolderPinnedAsTab
+                        ? 'Remover esta pasta da barra de abas'
+                        : 'Fixar esta pasta na barra de abas para voltar a ela com um clique'
+                    }
+                    aria-label={isCurrentFolderPinnedAsTab ? 'Desafixar pasta das abas' : 'Fixar pasta como aba'}
+                  >
+                    {isCurrentFolderPinnedAsTab ? (
+                      <PinOff className="w-3 h-3 shrink-0" />
+                    ) : (
+                      <Pin className="w-3 h-3 shrink-0" />
+                    )}
+                    <span className="hidden 2xl:inline">
+                      {isCurrentFolderPinnedAsTab ? 'Fixada como aba' : 'Fixar como aba'}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPathDraft(currentPath);
+                    setEditingPath(true);
+                    window.setTimeout(() => {
+                      pathInputRef.current?.focus();
+                      pathInputRef.current?.select();
+                    }, 10);
+                  }}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+                  title="Digitar ou colar caminho da pasta (Ctrl+L)"
+                  aria-label="Editar caminho"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 min-w-0 overflow-hidden">
+                {activeTag && (
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: activeTag.color }}
+                  />
+                )}
+                <h1 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {activeSection === 'trash'
+                    ? 'Lixeira local'
+                    : searchQuery.trim()
+                      ? searchMode === 'content'
+                        ? `Conteúdo: "${searchQuery.trim()}"`
+                        : `Resultados para "${searchQuery.trim()}"`
+                      : activeTag
+                        ? `Etiqueta: ${activeTag.name}`
+                        : hasAdvancedFilters
+                          ? 'Filtro avançado'
+                          : activeSection === 'recent'
+                            ? 'Arquivos Recentes'
+                            : activeSection === 'favorites'
+                              ? 'Favoritos'
+                              : FILTER_TITLES[activeFilter]}
+                </h1>
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0">
+                  · {activeSection === 'trash' ? trashItems.length : entries.length}{' '}
+                  {(activeSection === 'trash' ? trashItems.length : entries.length) === 1
+                    ? 'item'
+                    : 'itens'}
                 </span>
-              )}
-            </button>
-          )}
-
-          <div className="flex items-center gap-1">
-            <select
-              value={sortField}
-              onChange={(e) => onChangeSortField(e.target.value as SortField)}
-              aria-label="Ordenar por"
-              className="h-8 px-2.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="name">Nome</option>
-              <option value="lastModified">Modificação</option>
-              <option value="size">Tamanho</option>
-              <option value="category">Tipo</option>
-            </select>
-            <button
-              type="button"
-              onClick={onToggleSortDirection}
-              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-              title={
-                sortDirection === 'asc'
-                  ? 'Ordem crescente (clique para inverter)'
-                  : 'Ordem decrescente (clique para inverter)'
-              }
-              aria-label="Inverter direção da ordenação"
-            >
-              {sortDirection === 'asc' ? (
-                <ArrowUpAZ className="w-4 h-4" />
-              ) : (
-                <ArrowDownAZ className="w-4 h-4" />
-              )}
-            </button>
+                {indexing && activeSection !== 'trash' && (
+                  <span className="hidden md:inline text-xs text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0">
+                    · Indexando...
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
-          <ViewOptionsMenu
-            viewMode={viewMode}
-            density={density}
-            detailsOpen={detailsOpen}
-            groupBy={groupBy}
-            onChangeViewMode={onChangeViewMode}
-            onChangeDensity={onChangeDensity}
-            onChangeGroupBy={handleChangeGroupBy}
-            onToggleDetails={onToggleDetails}
-          />
+          {/* Right: Pinned Tools + Compact "Ferramentas & Estúdios" Dropdown + Filters + Sort + View & Details controls */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {(() => {
+              type ToolCategory =
+                | 'Organizar'
+                | 'Converter e editar'
+                | 'Estudar e criar';
+              const availableTools: {
+                id: string;
+                category: ToolCategory;
+                label: string;
+                desc: string;
+                icon: React.ReactNode;
+                onClick: () => void;
+              }[] = [];
 
-          {permissionMode === 'granted' && (
-            <button
-              type="button"
-              onClick={onRefresh}
-              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
-              title="Atualizar listagem do HD local"
-              aria-label="Atualizar pasta"
-            >
-              <RefreshCw
-                className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`}
-              />
-            </button>
-          )}
+              if (
+                canMutate &&
+                activeSection === 'drive' &&
+                !isGlobalQuery &&
+                entries.length > 0 &&
+                onOpenFolderOrganizer
+              ) {
+                availableTools.push({
+                  id: 'organizer',
+                  category: 'Organizar',
+                  label: 'Organizar arquivos',
+                  desc: 'Criar pastas por tipo/extensão e mover automaticamente',
+                  icon: (
+                    <FolderTree className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                  ),
+                  onClick: onOpenFolderOrganizer,
+                });
+              }
+              if (
+                uiProfile !== 'essential' &&
+                canMutate &&
+                activeSection === 'drive' &&
+                !isGlobalQuery &&
+                onOpenFolderSync
+              ) {
+                availableTools.push({
+                  id: 'sync',
+                  category: 'Organizar',
+                  label: 'Sync & backup',
+                  desc: 'Espelhamento incremental entre pastas locais',
+                  icon: (
+                    <FolderSync className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                  ),
+                  onClick: onOpenFolderSync,
+                });
+              }
+              if (activeSection !== 'trash' && rootName && onOpenDiskTreemap) {
+                availableTools.push({
+                  id: 'treemap',
+                  category: 'Organizar',
+                  label: 'Mapa de espaço (Treemap)',
+                  desc: 'Mapeador visual interativo por tamanho em disco',
+                  icon: (
+                    <PieChart className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                  ),
+                  onClick: onOpenDiskTreemap,
+                });
+              }
+              if (
+                activeSection !== 'trash' &&
+                files.length > 0 &&
+                onOpenIntegrityChecker
+              ) {
+                availableTools.push({
+                  id: 'sha256',
+                  category: 'Organizar',
+                  label: 'Auditoria SHA-256',
+                  desc: 'Gerar ou conferir manifesto de integridade',
+                  icon: (
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  ),
+                  onClick: () => onOpenIntegrityChecker(files),
+                });
+              }
+              if (
+                activeSection !== 'trash' &&
+                files.length > 0 &&
+                onOpenBatchFindReplace
+              ) {
+                availableTools.push({
+                  id: 'replace',
+                  category: 'Converter e editar',
+                  label: 'Substituir em lote',
+                  desc: 'Busca e substituição em lote (Regex)',
+                  icon: (
+                    <Replace className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                  ),
+                  onClick: onOpenBatchFindReplace,
+                });
+              }
+              if (activeSection !== 'trash' && files.length > 0 && onOpenOcr) {
+                availableTools.push({
+                  id: 'ocr',
+                  category: 'Converter e editar',
+                  label: 'OCR local',
+                  desc: 'Extrair texto de imagens e PDFs escaneados',
+                  icon: (
+                    <ScanText className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                  ),
+                  onClick: () => onOpenOcr(),
+                });
+              }
+              if (activeSection !== 'trash' && rootName && onOpenWhiteboard) {
+                availableTools.push({
+                  id: 'whiteboard',
+                  category: 'Estudar e criar',
+                  label: 'Quadro SVG',
+                  desc: 'Quadro branco vetorial local (.svg)',
+                  icon: (
+                    <PenTool className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                  ),
+                  onClick: onOpenWhiteboard,
+                });
+              }
+              if (
+                activeSection !== 'trash' &&
+                rootName &&
+                onOpenCalendarTimeline
+              ) {
+                availableTools.push({
+                  id: 'calendar',
+                  category: 'Estudar e criar',
+                  label: 'Calendário & linha do tempo',
+                  desc: 'Achar arquivos pelo dia em que foram editados',
+                  icon: (
+                    <Calendar className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                  ),
+                  onClick: onOpenCalendarTimeline,
+                });
+              }
+              if (activeSection !== 'trash' && rootName && onOpenSpatialBoard) {
+                availableTools.push({
+                  id: 'spatial',
+                  category: 'Estudar e criar',
+                  label: 'Mesa visual infinita',
+                  desc: 'Canvas livre de projetos com arquivos reais',
+                  icon: (
+                    <LayoutDashboard className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                  ),
+                  onClick: onOpenSpatialBoard,
+                });
+              }
+
+              if (uiProfile === 'essential') {
+                const allowedEssential = new Set(['organizer']);
+                for (let i = availableTools.length - 1; i >= 0; i--) {
+                  if (!allowedEssential.has(availableTools[i].id)) {
+                    availableTools.splice(i, 1);
+                  }
+                }
+              }
+
+              const directOrganizerVisible =
+                canMutate &&
+                activeSection === 'drive' &&
+                !isGlobalQuery &&
+                entries.length > 0 &&
+                Boolean(onOpenFolderOrganizer);
+
+              if (availableTools.length === 0 && !directOrganizerVisible) return null;
+
+              const pinnedTools = availableTools.filter(
+                (t) =>
+                  pinnedToolIds.includes(t.id) &&
+                  !(t.id === 'organizer' && directOrganizerVisible)
+              );
+              const categories: ToolCategory[] = [
+                'Organizar',
+                'Converter e editar',
+                'Estudar e criar',
+              ];
+
+              return (
+                <>
+                  {directOrganizerVisible && onOpenFolderOrganizer && (
+                    <button
+                      type="button"
+                      onClick={onOpenFolderOrganizer}
+                      className="inline-flex h-8 px-2.5 rounded-lg border border-blue-200 dark:border-blue-800/80 bg-blue-50/70 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-900/60 text-xs font-medium items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                      title="Organizar arquivos automaticamente criando pastas por tipo, extensão ou regra"
+                    >
+                      <FolderTree className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden sm:inline">Organizar</span>
+                    </button>
+                  )}
+                  {pinnedTools.map((tool) => (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      onClick={tool.onClick}
+                      className="hidden xl:inline-flex h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                      title={tool.desc}
+                    >
+                      {tool.icon}
+                      <span>{tool.label}</span>
+                    </button>
+                  ))}
+
+                  {availableTools.length > 0 && (
+                  <div ref={toolsDropdownRef} className="relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setToolsMenuOpen((v) => !v)}
+                      className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                        toolsMenuOpen
+                          ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                      }`}
+                      title="Abrir menu de ferramentas e estúdios da pasta"
+                    >
+                      <Layers className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                      <span className="hidden sm:inline">Ferramentas</span>
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                    </button>
+
+                    {toolsMenuOpen && (
+                      <div className="absolute right-0 top-full mt-1.5 w-76 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
+                        <div className="px-3 py-1.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            Ferramentas desta pasta ({availableTools.length})
+                          </span>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Fixar na barra
+                          </span>
+                        </div>
+                        {onOpenToolsHub && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setToolsMenuOpen(false);
+                              onOpenToolsHub();
+                            }}
+                            className="w-full px-3 py-2 text-left text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 border-b border-slate-100 dark:border-slate-800"
+                          >
+                            Ver todas as ferramentas
+                          </button>
+                        )}
+                        <div className="max-h-96 overflow-y-auto py-1 space-y-1.5">
+                          {categories.map((cat) => {
+                            const items = availableTools.filter((t) => t.category === cat);
+                            if (items.length === 0) return null;
+                            return (
+                              <div key={cat}>
+                                <div className="px-3 pt-1 pb-0.5 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                                  {cat}
+                                </div>
+                                {items.map((tool) => {
+                                  const isPinned = pinnedToolIds.includes(tool.id);
+                                  return (
+                                    <div
+                                      key={tool.id}
+                                      className="flex items-center justify-between gap-1 px-2 py-0.5 hover:bg-slate-50 dark:hover:bg-slate-800/70"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setToolsMenuOpen(false);
+                                          tool.onClick();
+                                        }}
+                                        className="flex items-center gap-2.5 flex-1 min-w-0 text-left px-1.5 py-1 rounded-lg"
+                                      >
+                                        {tool.icon}
+                                        <div className="min-w-0 flex-1">
+                                          <div className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
+                                            {tool.label}
+                                          </div>
+                                          <div className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                                            {tool.desc}
+                                          </div>
+                                        </div>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          togglePinTool(tool.id);
+                                        }}
+                                        className={`p-1.5 rounded-md transition-colors ${
+                                          isPinned
+                                            ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                                            : 'text-slate-300 dark:text-slate-600 hover:text-slate-600 dark:hover:text-slate-300'
+                                        }`}
+                                        title={
+                                          isPinned
+                                            ? 'Desafixar da barra superior'
+                                            : 'Fixar atalho na barra superior'
+                                        }
+                                      >
+                                        <Pin className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  )}
+                </>
+              );
+            })()}
+
+            {onChangeAdvancedFilters && activeSection !== 'trash' && (
+              <button
+                type="button"
+                onClick={() => setFiltersOpen((v) => !v)}
+                className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  filtersOpen || hasAdvancedFilters
+                    ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                }`}
+                title="Filtros avançados combináveis e pastas inteligentes"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Filtros</span>
+                {activeAdvancedFilterCount > 0 && (
+                  <span className="tabular-nums font-semibold">
+                    ({activeAdvancedFilterCount})
+                  </span>
+                )}
+              </button>
+            )}
+
+            <div className="flex items-center gap-1">
+              <select
+                value={sortField}
+                onChange={(e) => onChangeSortField(e.target.value as SortField)}
+                aria-label="Ordenar por"
+                className="h-8 px-2.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <option value="name">Nome</option>
+                <option value="lastModified">Modificação</option>
+                <option value="size">Tamanho</option>
+                <option value="category">Tipo</option>
+              </select>
+              <button
+                type="button"
+                onClick={onToggleSortDirection}
+                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                title={
+                  sortDirection === 'asc'
+                    ? 'Ordem crescente (clique para inverter)'
+                    : 'Ordem decrescente (clique para inverter)'
+                }
+                aria-label="Inverter direção da ordenação"
+              >
+                {sortDirection === 'asc' ? (
+                  <ArrowUpAZ className="w-4 h-4" />
+                ) : (
+                  <ArrowDownAZ className="w-4 h-4" />
+                )}
+              </button>
+            </div>
+
+            <ViewOptionsMenu
+              viewMode={viewMode}
+              density={density}
+              detailsOpen={detailsOpen}
+              groupBy={groupBy}
+              onChangeViewMode={onChangeViewMode}
+              onChangeDensity={onChangeDensity}
+              onChangeGroupBy={handleChangeGroupBy}
+              onToggleDetails={onToggleDetails}
+            />
+
+            {permissionMode === 'granted' && (
+              <button
+                type="button"
+                onClick={onRefresh}
+                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                title="Atualizar listagem do HD local"
+                aria-label="Atualizar pasta"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`}
+                />
+              </button>
+            )}
+          </div>
         </div>
+        {/* Contextual Batch Action Bar */}
+        {selectedPaths.size > 0 && (
+          <div className="absolute inset-0 z-20 px-4 sm:px-6 bg-blue-50 dark:bg-[#141b2e] border-b border-blue-200 dark:border-blue-900 flex items-center justify-between gap-3 min-w-0">
+            <div className="flex items-center gap-3 shrink-0 text-xs font-medium text-blue-800 dark:text-blue-200">
+              <span className="tabular-nums">
+                {selectedPaths.size}{' '}
+                {selectedPaths.size === 1 ? 'selecionado' : 'selecionados'}
+              </span>
+              <button
+                type="button"
+                onClick={onToggleSelectAll}
+                className="underline hover:no-underline text-blue-700 dark:text-blue-300"
+              >
+                {allSelected ? 'Desmarcar todos' : 'Selecionar todos'}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto [scrollbar-width:none] py-1">
+              <button
+                type="button"
+                disabled={exportingZip}
+                onClick={onBatchDownloadZip}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                {exportingZip ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Archive className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                )}
+                <span>{exportingZip ? 'Compactando...' : 'Baixar .ZIP'}</span>
+              </button>
+
+              {canMergePdfs && canMutate && onBatchMergePdfs && (
+                <button
+                  type="button"
+                  onClick={onBatchMergePdfs}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/60 whitespace-nowrap"
+                >
+                  <FileStack className="w-3.5 h-3.5" />
+                  <span>Unir PDFs</span>
+                </button>
+              )}
+
+              {uiProfile !== 'essential' && selectedDossierEntries.length >= 2 && onOpenPdfDossier && (
+                <button
+                  type="button"
+                  onClick={() => onOpenPdfDossier(selectedDossierEntries)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                  title="Montar dossiê PDF misto com os PDFs, imagens e textos selecionados"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Dossiê PDF</span>
+                </button>
+              )}
+
+              {canBatchImagesToPdf && canMutate && onBatchImagesToPdf && (
+                <button
+                  type="button"
+                  onClick={onBatchImagesToPdf}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                  title="Gerar um PDF offline combinando as imagens selecionadas"
+                >
+                  <FileImage className="w-3.5 h-3.5" />
+                  <span>Imagens → PDF</span>
+                </button>
+              )}
+
+              {canBatchProcessImages && canMutate && onOpenBatchImageModal && (
+                <button
+                  type="button"
+                  onClick={onOpenBatchImageModal}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 whitespace-nowrap"
+                >
+                  <ImageDown className="w-3.5 h-3.5" />
+                  <span>Converter imagens</span>
+                </button>
+              )}
+
+              {canBatchProcessVideos && canMutate && onOpenBatchVideoModal && (
+                <button
+                  type="button"
+                  onClick={onOpenBatchVideoModal}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                  title="Converter vídeos (.flv, .avi, .mkv, .wmv...) em lote para MP4 ou MP3"
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  <span>Converter vídeos</span>
+                </button>
+              )}
+
+              {selectedPaths.size === 1 && onQuickLookEntry && (() => {
+                const singleEntry = entries.find((e) => e.kind === 'file' && selectedPaths.has(e.path));
+                if (!singleEntry) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onQuickLookEntry(singleEntry)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                    title="Quick Look instantâneo (Espaço)"
+                  >
+                    <Eye className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                    <span>Quick Look</span>
+                  </button>
+                );
+              })()}
+
+              {onOpenSideBySide && (() => {
+                const selectedFiles = entries.filter(
+                  (e) => e.kind === 'file' && selectedPaths.has(e.path)
+                );
+                if (selectedFiles.length !== 2) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSideBySide(selectedFiles[0], selectedFiles[1])}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 whitespace-nowrap"
+                    title="Abrir os 2 arquivos lado a lado para ler e editar ambos ao mesmo tempo"
+                  >
+                    <Columns2 className="w-3.5 h-3.5" />
+                    <span>Abrir lado a lado</span>
+                  </button>
+                );
+              })()}
+
+              {canCompareSelected && (
+                <button
+                  type="button"
+                  onClick={onCompareSelected}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                >
+                  <GitCompareArrows className="w-3.5 h-3.5" />
+                  <span>Comparar 2 arquivos</span>
+                </button>
+              )}
+
+              {uiProfile !== 'essential' && onOpenBatchMacro && (
+                <button
+                  type="button"
+                  onClick={onOpenBatchMacro}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                  title="Executar fluxo sequencial de ações em lote (otimizar, renomear, etiquetar, ZIP)"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Fluxo em lote</span>
+                </button>
+              )}
+
+              {uiProfile !== 'essential' && onOpenIntegrityChecker && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenIntegrityChecker(
+                      entries.filter((e) => e.kind === 'file' && selectedPaths.has(e.path))
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 whitespace-nowrap"
+                  title="Gerar ou conferir hashes SHA-256 dos selecionados"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>SHA-256</span>
+                </button>
+              )}
+
+              {onAddEntriesToShelf && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const list = entries.filter((e) => selectedPaths.has(e.path));
+                    if (list.length > 0) onAddEntriesToShelf(list);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                  title="Adicionar selecionados à prateleira persistente (para mover/copiar/compactar entre pastas)"
+                >
+                  <PackagePlus className="w-3.5 h-3.5" />
+                  <span>Prateleira</span>
+                </button>
+              )}
+
+              {onOpenPrivacySanitizer && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenPrivacySanitizer(
+                      entries.filter((e) => e.kind === 'file' && selectedPaths.has(e.path))
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                  title="Inspecionar e limpar metadados ocultos (EXIF, GPS, PDF, DOCX) dos selecionados"
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  <span>Sanitizar</span>
+                </button>
+              )}
+
+              {onOpenPhotoGallery &&
+                entries.some(
+                  (e) =>
+                    e.kind === 'file' &&
+                    selectedPaths.has(e.path) &&
+                    isImageExtension(e.extension)
+                ) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const firstImg = entries.find(
+                        (e) =>
+                          e.kind === 'file' &&
+                          selectedPaths.has(e.path) &&
+                          isImageExtension(e.extension)
+                      );
+                      onOpenPhotoGallery(firstImg?.path);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                    title="Abrir fotos selecionadas na galeria profissional (Lightbox / EXIF / antes e depois)"
+                  >
+                    <FileImage className="w-3.5 h-3.5" />
+                    <span>Galeria</span>
+                  </button>
+                )}
+
+              {canMutate && onOpenFolderOrganizer && (
+                <button
+                  type="button"
+                  onClick={onOpenFolderOrganizer}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                  title="Criar pastas por tipo e mover arquivos selecionados"
+                >
+                  <FolderTree className="w-3.5 h-3.5" />
+                  <span>Organizar por tipo</span>
+                </button>
+              )}
+
+              {canMutate && selectedPaths.size >= 2 && (
+                <button
+                  type="button"
+                  onClick={onBatchRename}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  <TextCursorInput className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Renomear em lote</span>
+                </button>
+              )}
+
+              {canMutate && (
+                <button
+                  type="button"
+                  onClick={onBatchMoveCopy}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  title="Mover, recortar ou copiar selecionados diretamente para outra pasta"
+                >
+                  <FolderInput className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                  <span>Mover / copiar</span>
+                </button>
+              )}
+
+              {onSendToDevice && (
+                <button
+                  type="button"
+                  onClick={onSendToDevice}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  title="Mandar os selecionados para um celular ou tablet no mesmo Wi-Fi, por QR code"
+                >
+                  <Smartphone className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                  <span>Enviar pelo Wi-Fi</span>
+                </button>
+              )}
+
+              {canMutate && onBatchCutSelected && (
+                <button
+                  type="button"
+                  onClick={onBatchCutSelected}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/50 whitespace-nowrap"
+                  title="Recortar selecionados para colar em outra pasta (Ctrl+X)"
+                >
+                  <Scissors className="w-3.5 h-3.5" />
+                  <span>Recortar</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onBatchFavorite}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+              >
+                <Star className="w-3.5 h-3.5 text-amber-500" />
+                <span>Favoritar</span>
+              </button>
+
+              {canMutate && (
+                <button
+                  type="button"
+                  onClick={onBatchDelete}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg bg-red-600 hover:bg-red-700 text-white whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Excluir</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onClearSelection}
+                className="p-1.5 rounded-lg text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60"
+                title="Limpar seleção"
+                aria-label="Limpar seleção"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Discreet 1-click Organize Suggestion or Active Visual Grouping Strip */}
@@ -4123,317 +4607,6 @@ export const FileExplorer = memo(function FileExplorer({
           </div>
         )}
 
-      {/* Contextual Batch Action Bar */}
-      {selectedPaths.size > 0 && (
-        <div className="px-4 sm:px-6 py-2 bg-blue-50 dark:bg-blue-950/50 border-b border-blue-200 dark:border-blue-900 flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-3 text-xs font-medium text-blue-800 dark:text-blue-200">
-            <span className="tabular-nums">
-              {selectedPaths.size}{' '}
-              {selectedPaths.size === 1 ? 'selecionado' : 'selecionados'}
-            </span>
-            <button
-              type="button"
-              onClick={onToggleSelectAll}
-              className="underline hover:no-underline text-blue-700 dark:text-blue-300"
-            >
-              {allSelected ? 'Desmarcar todos' : 'Selecionar todos'}
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              disabled={exportingZip}
-              onClick={onBatchDownloadZip}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
-            >
-              {exportingZip ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Archive className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-              )}
-              <span>{exportingZip ? 'Compactando...' : 'Baixar .ZIP'}</span>
-            </button>
-
-            {canMergePdfs && canMutate && onBatchMergePdfs && (
-              <button
-                type="button"
-                onClick={onBatchMergePdfs}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/60 whitespace-nowrap"
-              >
-                <FileStack className="w-3.5 h-3.5" />
-                <span>Unir PDFs</span>
-              </button>
-            )}
-
-            {uiProfile !== 'essential' && selectedDossierEntries.length >= 2 && onOpenPdfDossier && (
-              <button
-                type="button"
-                onClick={() => onOpenPdfDossier(selectedDossierEntries)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                title="Montar dossiê PDF misto com os PDFs, imagens e textos selecionados"
-              >
-                <BookOpen className="w-3.5 h-3.5" />
-                <span>Dossiê PDF</span>
-              </button>
-            )}
-
-            {canBatchImagesToPdf && canMutate && onBatchImagesToPdf && (
-              <button
-                type="button"
-                onClick={onBatchImagesToPdf}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                title="Gerar um PDF offline combinando as imagens selecionadas"
-              >
-                <FileImage className="w-3.5 h-3.5" />
-                <span>Imagens → PDF</span>
-              </button>
-            )}
-
-            {canBatchProcessImages && canMutate && onOpenBatchImageModal && (
-              <button
-                type="button"
-                onClick={onOpenBatchImageModal}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 whitespace-nowrap"
-              >
-                <ImageDown className="w-3.5 h-3.5" />
-                <span>Converter imagens</span>
-              </button>
-            )}
-
-            {canBatchProcessVideos && canMutate && onOpenBatchVideoModal && (
-              <button
-                type="button"
-                onClick={onOpenBatchVideoModal}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                title="Converter vídeos (.flv, .avi, .mkv, .wmv...) em lote para MP4 ou MP3"
-              >
-                <Film className="w-3.5 h-3.5" />
-                <span>Converter vídeos</span>
-              </button>
-            )}
-
-            {selectedPaths.size === 1 && onQuickLookEntry && (() => {
-              const singleEntry = entries.find((e) => e.kind === 'file' && selectedPaths.has(e.path));
-              if (!singleEntry) return null;
-              return (
-                <button
-                  type="button"
-                  onClick={() => onQuickLookEntry(singleEntry)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-                  title="Quick Look instantâneo (Espaço)"
-                >
-                  <Eye className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                  <span>Quick Look</span>
-                </button>
-              );
-            })()}
-
-            {onOpenSideBySide && (() => {
-              const selectedFiles = entries.filter(
-                (e) => e.kind === 'file' && selectedPaths.has(e.path)
-              );
-              if (selectedFiles.length !== 2) return null;
-              return (
-                <button
-                  type="button"
-                  onClick={() => onOpenSideBySide(selectedFiles[0], selectedFiles[1])}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 whitespace-nowrap"
-                  title="Abrir os 2 arquivos lado a lado para ler e editar ambos ao mesmo tempo"
-                >
-                  <Columns2 className="w-3.5 h-3.5" />
-                  <span>Abrir lado a lado</span>
-                </button>
-              );
-            })()}
-
-            {canCompareSelected && (
-              <button
-                type="button"
-                onClick={onCompareSelected}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-              >
-                <GitCompareArrows className="w-3.5 h-3.5" />
-                <span>Comparar 2 arquivos</span>
-              </button>
-            )}
-
-            {uiProfile !== 'essential' && onOpenBatchMacro && (
-              <button
-                type="button"
-                onClick={onOpenBatchMacro}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                title="Executar fluxo sequencial de ações em lote (otimizar, renomear, etiquetar, ZIP)"
-              >
-                <Layers className="w-3.5 h-3.5" />
-                <span>Fluxo em lote</span>
-              </button>
-            )}
-
-            {uiProfile !== 'essential' && onOpenIntegrityChecker && (
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenIntegrityChecker(
-                    entries.filter((e) => e.kind === 'file' && selectedPaths.has(e.path))
-                  )
-                }
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 whitespace-nowrap"
-                title="Gerar ou conferir hashes SHA-256 dos selecionados"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>SHA-256</span>
-              </button>
-            )}
-
-            {onAddEntriesToShelf && (
-              <button
-                type="button"
-                onClick={() => {
-                  const list = entries.filter((e) => selectedPaths.has(e.path));
-                  if (list.length > 0) onAddEntriesToShelf(list);
-                }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                title="Adicionar selecionados à prateleira persistente (para mover/copiar/compactar entre pastas)"
-              >
-                <PackagePlus className="w-3.5 h-3.5" />
-                <span>Prateleira</span>
-              </button>
-            )}
-
-            {onOpenPrivacySanitizer && (
-              <button
-                type="button"
-                onClick={() =>
-                  onOpenPrivacySanitizer(
-                    entries.filter((e) => e.kind === 'file' && selectedPaths.has(e.path))
-                  )
-                }
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                title="Inspecionar e limpar metadados ocultos (EXIF, GPS, PDF, DOCX) dos selecionados"
-              >
-                <ShieldAlert className="w-3.5 h-3.5" />
-                <span>Sanitizar</span>
-              </button>
-            )}
-
-            {onOpenPhotoGallery &&
-              entries.some(
-                (e) =>
-                  e.kind === 'file' &&
-                  selectedPaths.has(e.path) &&
-                  isImageExtension(e.extension)
-              ) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const firstImg = entries.find(
-                      (e) =>
-                        e.kind === 'file' &&
-                        selectedPaths.has(e.path) &&
-                        isImageExtension(e.extension)
-                    );
-                    onOpenPhotoGallery(firstImg?.path);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                  title="Abrir fotos selecionadas na galeria profissional (Lightbox / EXIF / antes e depois)"
-                >
-                  <FileImage className="w-3.5 h-3.5" />
-                  <span>Galeria</span>
-                </button>
-              )}
-
-            {canMutate && onOpenFolderOrganizer && (
-              <button
-                type="button"
-                onClick={onOpenFolderOrganizer}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                title="Criar pastas por tipo e mover arquivos selecionados"
-              >
-                <FolderTree className="w-3.5 h-3.5" />
-                <span>Organizar por tipo</span>
-              </button>
-            )}
-
-            {canMutate && selectedPaths.size >= 2 && (
-              <button
-                type="button"
-                onClick={onBatchRename}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-              >
-                <TextCursorInput className="w-3.5 h-3.5 text-slate-500" />
-                <span>Renomear em lote</span>
-              </button>
-            )}
-
-            {canMutate && (
-              <button
-                type="button"
-                onClick={onBatchMoveCopy}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-                title="Mover, recortar ou copiar selecionados diretamente para outra pasta"
-              >
-                <FolderInput className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                <span>Mover / copiar</span>
-              </button>
-            )}
-
-            {onSendToDevice && (
-              <button
-                type="button"
-                onClick={onSendToDevice}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-                title="Mandar os selecionados para um celular ou tablet no mesmo Wi-Fi, por QR code"
-              >
-                <Smartphone className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                <span>Enviar pelo Wi-Fi</span>
-              </button>
-            )}
-
-            {canMutate && onBatchCutSelected && (
-              <button
-                type="button"
-                onClick={onBatchCutSelected}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/50 whitespace-nowrap"
-                title="Recortar selecionados para colar em outra pasta (Ctrl+X)"
-              >
-                <Scissors className="w-3.5 h-3.5" />
-                <span>Recortar</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={onBatchFavorite}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-            >
-              <Star className="w-3.5 h-3.5 text-amber-500" />
-              <span>Favoritar</span>
-            </button>
-
-            {canMutate && (
-              <button
-                type="button"
-                onClick={onBatchDelete}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg bg-red-600 hover:bg-red-700 text-white whitespace-nowrap"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Excluir</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={onClearSelection}
-              className="p-1.5 rounded-lg text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60"
-              title="Limpar seleção"
-              aria-label="Limpar seleção"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Protected Folder Unlocked Session Notice */}
       {activeProtectedFolderPath && activeSection === 'drive' && (

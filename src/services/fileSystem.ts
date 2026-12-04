@@ -169,7 +169,8 @@ export function isIgnoredSystemEntry(name: string): boolean {
     IGNORED_SYSTEM_ENTRIES.has(lower) ||
     lower.endsWith('.crswap') ||
     lower.startsWith('~$') ||
-    lower.startsWith('.~lock.')
+    lower.startsWith('.~lock.') ||
+    lower.startsWith('.ld-replace-')
   );
 }
 
@@ -1261,6 +1262,25 @@ async function copyFileHandleToDirectory(
   throw new Error(`Falha ao copiar "${targetName}" após tentativas de recuperação.`);
 }
 
+/** Runs `worker` over `items` with at most `limit` in flight. */
+async function forEachLimit<T>(items: readonly T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const run = async () => {
+    while (next < items.length) {
+      const item = items[next++];
+      await worker(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run));
+}
+
+/**
+ * Copies a folder tree. The whole tree is scanned first (folders are listed in
+ * parallel and recreated on the destination), then every file goes through ONE
+ * shared adaptive pool. Before, each subfolder was copied one after the other
+ * with its own small pool, so trees made of many small folders (photos by
+ * date, projects, music albums) ran far below the disk's speed.
+ */
 async function copyDirectoryHandleRecursive(
   sourceDirHandle: ExtendedFileSystemDirectoryHandle,
   targetParentDir: ExtendedFileSystemDirectoryHandle,
@@ -1270,80 +1290,77 @@ async function copyDirectoryHandleRecursive(
     onBytesDelta?: (delta: number, fileName: string) => void;
   }
 ): Promise<ExtendedFileSystemDirectoryHandle> {
-  if (options?.signal?.aborted) {
-    throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
-  }
-  const destDir = await targetParentDir.getDirectoryHandle(targetName, {
-    create: true,
-  });
+  const throwIfAborted = () => {
+    if (options?.signal?.aborted) {
+      throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+    }
+  };
+  throwIfAborted();
+  const rootDest = await targetParentDir.getDirectoryHandle(targetName, { create: true });
 
-  const childFiles: Array<{
+  type FileJob = {
     handle: ExtendedFileSystemFileHandle;
     size: number;
-  }> = [];
-  const childDirs: ExtendedFileSystemDirectoryHandle[] = [];
+    sourceDir: ExtendedFileSystemDirectoryHandle;
+    destDir: ExtendedFileSystemDirectoryHandle;
+  };
+  const jobs: FileJob[] = [];
+  let level: Array<{ src: ExtendedFileSystemDirectoryHandle; dest: ExtendedFileSystemDirectoryHandle }> = [
+    { src: sourceDirHandle, dest: rootDest },
+  ];
 
-  for await (const childHandle of sourceDirHandle.values()) {
-    if (options?.signal?.aborted) {
-      throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
-    }
-    if (childHandle.kind === 'file') {
-      const fh = childHandle as ExtendedFileSystemFileHandle;
-      let sz = 0;
+  while (level.length > 0) {
+    const nextLevel: typeof level = [];
+    await forEachLimit(level, 8, async ({ src, dest }) => {
+      const files: ExtendedFileSystemFileHandle[] = [];
+      const dirs: ExtendedFileSystemDirectoryHandle[] = [];
       try {
-        sz = (await fh.getFile()).size;
-      } catch {
-        // best-effort size hint for adaptive scheduler
-      }
-      childFiles.push({ handle: fh, size: sz });
-    } else {
-      childDirs.push(childHandle as ExtendedFileSystemDirectoryHandle);
-    }
-  }
-
-  // Copy direct files concurrently with adaptive weight budgeting
-  if (childFiles.length > 0) {
-    await runAdaptiveTransferPool(
-      childFiles,
-      (item) => item.size,
-      async (item) => {
-        try {
-          await copyFileHandleToDirectory(
-            item.handle,
-            destDir,
-            item.handle.name,
-            {
-              ...options,
-              sourceParentDir: sourceDirHandle,
-              sourceFileName: item.handle.name,
-            }
-          );
-        } catch (err) {
-          if (err instanceof DOMException && err.name === 'NotFoundError') {
-            return;
-          }
-          throw err;
+        for await (const child of src.values()) {
+          throwIfAborted();
+          if (child.kind === 'file') files.push(child as ExtendedFileSystemFileHandle);
+          else dirs.push(child as ExtendedFileSystemDirectoryHandle);
         }
-      },
-      { maxSlots: 6, signal: options?.signal }
-    );
-  }
-
-  for (const subDir of childDirs) {
-    if (options?.signal?.aborted) {
-      throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
-    }
-    try {
-      await copyDirectoryHandleRecursive(subDir, destDir, subDir.name, options);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'NotFoundError') {
-        continue;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'NotFoundError') return; // folder vanished
+        throw err;
       }
-      throw err;
-    }
+      for (const dir of dirs) {
+        nextLevel.push({ src: dir, dest: await dest.getDirectoryHandle(dir.name, { create: true }) });
+      }
+      // Size hints for the scheduler, read in parallel (one IPC each).
+      await forEachLimit(files, 16, async (fh) => {
+        let size = 0;
+        try {
+          size = (await fh.getFile()).size;
+        } catch {
+          // best-effort size hint
+        }
+        jobs.push({ handle: fh, size, sourceDir: src, destDir: dest });
+      });
+    });
+    level = nextLevel;
   }
 
-  return destDir;
+  throwIfAborted();
+  await runAdaptiveTransferPool(
+    jobs,
+    (job) => job.size,
+    async (job) => {
+      try {
+        await copyFileHandleToDirectory(job.handle, job.destDir, job.handle.name, {
+          ...options,
+          sourceParentDir: job.sourceDir,
+          sourceFileName: job.handle.name,
+        });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'NotFoundError') return;
+        throw err;
+      }
+    },
+    { maxSlots: 8, signal: options?.signal }
+  );
+  throwIfAborted();
+  return rootDest;
 }
 
 /**
@@ -1663,6 +1680,56 @@ export async function estimateEntryBytes(
   }
 }
 
+/** Hidden name used while a replacement is being written next to the original. */
+export function makeReplaceTempName(name: string): string {
+  return `.ld-replace-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}-${name}`;
+}
+
+/**
+ * "Substituir" without risking the existing item: the new copy is written under
+ * a hidden temporary name first; only when it is complete is the old item
+ * removed and the new one renamed into place. If anything fails before that,
+ * the original stays untouched and the partial copy is cleaned up.
+ */
+async function safeReplace(
+  destDir: ExtendedFileSystemDirectoryHandle,
+  entry: LocalEntry,
+  normalizedTarget: string,
+  writeUnder: (tempName: string) => Promise<LocalEntry>
+): Promise<LocalEntry> {
+  const tempName = makeReplaceTempName(entry.name);
+  try {
+    await writeUnder(tempName);
+  } catch (err) {
+    await destDir.removeEntry(tempName, { recursive: true }).catch(() => {});
+    throw err;
+  }
+  // New content is safely on disk: now swap it in.
+  await destDir.removeEntry(entry.name, { recursive: true });
+  const tempHandle =
+    entry.kind === 'directory'
+      ? await destDir.getDirectoryHandle(tempName)
+      : await destDir.getFileHandle(tempName);
+  let finalHandle: ExtendedFileSystemFileHandle | ExtendedFileSystemDirectoryHandle | null = null;
+  if (typeof tempHandle.move === 'function') {
+    try {
+      await tempHandle.move(entry.name);
+      finalHandle = entry.kind === 'directory' ? await destDir.getDirectoryHandle(entry.name) : await destDir.getFileHandle(entry.name);
+    } catch {
+      finalHandle = null;
+    }
+  }
+  if (!finalHandle) {
+    // Rename not supported here: copy under the final name, then drop the temp.
+    finalHandle =
+      entry.kind === 'directory'
+        ? await copyDirectoryHandleRecursive(tempHandle as ExtendedFileSystemDirectoryHandle, destDir, entry.name)
+        : await copyFileHandleToDirectory(tempHandle as ExtendedFileSystemFileHandle, destDir, entry.name);
+    await destDir.removeEntry(tempName, { recursive: true }).catch(() => {});
+  }
+  return await buildEntryFromHandle(finalHandle, normalizedTarget);
+}
+
 export async function moveOrCopyEntryToDirectory(
   rootHandle: ExtendedFileSystemDirectoryHandle,
   entry: LocalEntry,
@@ -1675,12 +1742,27 @@ export async function moveOrCopyEntryToDirectory(
     sourceParentDirHandle?: ExtendedFileSystemDirectoryHandle;
     targetDirHandle?: ExtendedFileSystemDirectoryHandle;
     skipPermissionCheck?: boolean;
+    /** Internal: write under this exact name (used by the safe replace). */
+    targetNameOverride?: string;
   }
 ): Promise<LocalEntry> {
   const normalizedTarget = targetDirPath.replace(/^\/+|\/+$/g, '');
 
   if (operation === 'move' && entry.parentPath === normalizedTarget) {
     return entry;
+  }
+
+  if (options?.conflictResolution === 'replace' && !options.targetNameOverride && entry.parentPath !== normalizedTarget) {
+    const destDir = options.targetDirHandle ?? (await resolveDirectoryByPath(rootHandle, normalizedTarget));
+    if (await entryExistsInDirectory(destDir, entry.name)) {
+      return await safeReplace(destDir, entry, normalizedTarget, (tempName) =>
+        moveOrCopyEntryToDirectory(rootHandle, entry, targetDirPath, operation, {
+          ...options,
+          conflictResolution: undefined,
+          targetNameOverride: tempName,
+        })
+      );
+    }
   }
 
   if (
@@ -1716,15 +1798,11 @@ export async function moveOrCopyEntryToDirectory(
   const sourceHandle = await resolveLiveEntryHandle(sourceParentDir, entry);
 
   if (operation === 'copy') {
-    let finalName = entry.name;
-    const exists = await entryExistsInDirectory(targetDir, entry.name);
+    let finalName = options?.targetNameOverride ?? entry.name;
+    const exists = !options?.targetNameOverride && (await entryExistsInDirectory(targetDir, entry.name));
     if (exists) {
-      if (options?.conflictResolution === 'replace' && entry.parentPath !== normalizedTarget) {
-        await targetDir.removeEntry(entry.name, { recursive: true });
-        finalName = entry.name;
-      } else {
-        finalName = await resolveUniqueCopyName(targetDir, entry.name, entry.kind);
-      }
+      // "replace" is handled by safeReplace (writes under a temporary name first).
+      finalName = await resolveUniqueCopyName(targetDir, entry.name, entry.kind);
     }
     const copiedHandle =
       entry.kind === 'file'
@@ -1744,11 +1822,9 @@ export async function moveOrCopyEntryToDirectory(
   }
 
   // Operation === 'move'
-  let targetName = entry.name;
-  if (await entryExistsInDirectory(targetDir, entry.name)) {
-    if (options?.conflictResolution === 'replace') {
-      await targetDir.removeEntry(entry.name, { recursive: true });
-    } else if (options?.conflictResolution === 'keep-both') {
+  let targetName = options?.targetNameOverride ?? entry.name;
+  if (!options?.targetNameOverride && (await entryExistsInDirectory(targetDir, entry.name))) {
+    if (options?.conflictResolution === 'keep-both') {
       targetName = await resolveUniqueCopyName(targetDir, entry.name, entry.kind);
     } else {
       throw new Error(
@@ -1862,6 +1938,8 @@ export async function moveOrCopyEntryBetweenRoots(
     sourceParentDirHandle?: ExtendedFileSystemDirectoryHandle;
     targetDirHandle?: ExtendedFileSystemDirectoryHandle;
     skipPermissionCheck?: boolean;
+    /** Internal: write under this exact name (used by the safe replace). */
+    targetNameOverride?: string;
   }
 ): Promise<LocalEntry> {
   let isSameRoot = false;
@@ -1869,6 +1947,20 @@ export async function moveOrCopyEntryBetweenRoots(
     isSameRoot = await sourceRootHandle.isSameEntry(destRootHandle);
   } catch {
     isSameRoot = sourceRootHandle === destRootHandle;
+  }
+
+  if (!isSameRoot && options?.conflictResolution === 'replace' && !options.targetNameOverride) {
+    const normalized = targetDirPath.replace(/^\/+|\/+$/g, '');
+    const destDir = options.targetDirHandle ?? (await resolveDirectoryByPath(destRootHandle, normalized));
+    if (await entryExistsInDirectory(destDir, entry.name)) {
+      return await safeReplace(destDir, entry, normalized, (tempName) =>
+        moveOrCopyEntryBetweenRoots(sourceRootHandle, entry, destRootHandle, targetDirPath, operation, {
+          ...options,
+          conflictResolution: undefined,
+          targetNameOverride: tempName,
+        })
+      );
+    }
   }
 
   if (isSameRoot) {
@@ -1938,15 +2030,10 @@ export async function moveOrCopyEntryBetweenRoots(
   }
 
   if (operation === 'copy') {
-    let finalName = entry.name;
-    const exists = await entryExistsInDirectory(targetDir, entry.name);
+    let finalName = options?.targetNameOverride ?? entry.name;
+    const exists = !options?.targetNameOverride && (await entryExistsInDirectory(targetDir, entry.name));
     if (exists) {
-      if (options?.conflictResolution === 'replace') {
-        await targetDir.removeEntry(entry.name, { recursive: true });
-        finalName = entry.name;
-      } else {
-        finalName = await resolveUniqueCopyName(targetDir, entry.name, entry.kind);
-      }
+      finalName = await resolveUniqueCopyName(targetDir, entry.name, entry.kind);
     }
     const copiedHandle =
       entry.kind === 'file'
@@ -1974,11 +2061,9 @@ export async function moveOrCopyEntryBetweenRoots(
     // proceed
   }
 
-  let targetName = entry.name;
-  if (await entryExistsInDirectory(targetDir, entry.name)) {
-    if (options?.conflictResolution === 'replace') {
-      await targetDir.removeEntry(entry.name, { recursive: true });
-    } else if (options?.conflictResolution === 'keep-both') {
+  let targetName = options?.targetNameOverride ?? entry.name;
+  if (!options?.targetNameOverride && (await entryExistsInDirectory(targetDir, entry.name))) {
+    if (options?.conflictResolution === 'keep-both') {
       targetName = await resolveUniqueCopyName(targetDir, entry.name, entry.kind);
     } else {
       throw new Error(

@@ -339,8 +339,14 @@ function NetflixVideoCard({
 
   return (
     <div
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
+      // Expanded preview is a mouse-only interaction: a tap on a phone fires
+      // mouseenter but never mouseleave, which left the card stuck open.
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'mouse') handleMouseEnter();
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType === 'mouse') handleMouseLeave();
+      }}
       className={`relative shrink-0 snap-start transition-all duration-300 ease-out origin-center ${
         compactGrid ? 'w-full' : 'w-[215px] sm:w-[255px] md:w-[275px]'
       } ${effectiveHovered ? 'z-30 scale-[1.18]' : 'z-10 scale-100'}`}
@@ -537,10 +543,16 @@ function NetflixVideoCard({
                   </span>
                 )}
               </div>
-              <p className="text-[10px] text-zinc-400 truncate mt-1">
-                {subtitle}
-                {audio ? ` · ${audio}` : ''}
-              </p>
+              {(() => {
+                // The line above already shows year, duration and audio; skip repeats.
+                const shown = new Set([year, durationLabel, audio].filter(Boolean));
+                const extra = (subtitle || '')
+                  .split(' · ')
+                  .map((part) => part.trim())
+                  .filter((part) => part && !shown.has(part))
+                  .join(' · ');
+                return extra ? <p className="text-[11px] text-zinc-400 truncate mt-1">{extra}</p> : null;
+              })()}
             </div>
           </div>
         )}
@@ -1465,8 +1477,8 @@ export function VideoLibrary({
                   </div>
                 </div>
 
-                {/* Bottom-Right Mute Toggle + Quality Maturity Pill */}
-                <div className="absolute right-0 bottom-24 sm:bottom-28 z-10 flex items-center gap-3">
+                {/* Mute toggle + quality pill: top-right on phones so it never covers the buttons */}
+                <div className="absolute right-0 top-28 sm:top-auto sm:bottom-28 z-10 flex items-center gap-3">
                   {heroVideoUrl && (
                     <button
                       type="button"
