@@ -1,4 +1,4 @@
-import { isDesktopApp, openInSystem } from './services/desktopBridge';
+import { getUpdateApi, isDesktopApp, openInSystem } from './services/desktopBridge';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
@@ -22,6 +22,7 @@ import {
   ShieldOff,
   StickyNote,
   Smartphone,
+  RefreshCw,
   Download,
   Undo2,
   X,
@@ -333,6 +334,7 @@ const AppShortcutsModal = lazyNamed(
 );
 const LanTransferModal = lazyNamed(() => import('./components/LanTransferModal'), 'LanTransferModal');
 const RemoteAccessModal = lazyNamed(() => import('./components/RemoteAccessModal'), 'RemoteAccessModal');
+const UpdateModal = lazyNamed(() => import('./components/UpdateModal'), 'UpdateModal');
 const ToolsHubModal = lazyNamed(() => import('./components/ToolsHubModal'), 'ToolsHubModal');
 const MusicLibrary = lazyNamed(() => import('./components/MusicLibrary'), 'MusicLibrary');
 const NowPlayingView = lazyNamed(() => import('./components/NowPlayingView'), 'NowPlayingView');
@@ -1037,6 +1039,7 @@ export default function App() {
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [videoLibraryOpen, setVideoLibraryOpen] = useState(false);
   const [remoteAccessOpen, setRemoteAccessOpen] = useState(false);
+  const [updateOpen, setUpdateOpen] = useState(false);
   const [lanTransfer, setLanTransfer] = useState<{
     mode: 'send' | 'receive';
     entries: LocalEntry[];
@@ -1109,6 +1112,24 @@ export default function App() {
 
   // Toasts
   const { toasts, addToast, dismissToast } = useToasts();
+
+  // Installed app: tell once when a new version is found by the automatic check.
+  useEffect(() => {
+    const up = getUpdateApi();
+    if (!up) return;
+    let told = '';
+    return up.onState((st) => {
+      if ((st.status === 'available' || st.status === 'ready') && st.version && told !== st.version + st.status) {
+        told = st.version + st.status;
+        addToast({
+          type: 'info',
+          title: st.status === 'ready' ? `Versão ${st.version} pronta para instalar` : `Nova versão disponível: ${st.version}`,
+          description: st.status === 'ready' ? 'Será instalada ao fechar o programa.' : 'Atualize sem precisar desinstalar.',
+          action: { label: st.status === 'ready' ? 'Instalar agora' : 'Ver', onClick: () => setUpdateOpen(true) },
+        });
+      }
+    });
+  }, [addToast]);
 
   // Installed app: open an entry with the computer's own program / show it in Explorer.
   const handleOpenInSystem = useCallback(
@@ -12958,6 +12979,7 @@ export default function App() {
       {activeConflict && <FileConflictModal conflict={activeConflict} />}
 
       {/* Installed app: phone browses / streams / edits shared folders */}
+      {updateOpen && <UpdateModal onClose={() => setUpdateOpen(false)} />}
       {remoteAccessOpen && (
         <RemoteAccessModal onClose={() => setRemoteAccessOpen(false)} connectedRoot={rootHandle} />
       )}
@@ -13085,6 +13107,9 @@ export default function App() {
               { id: 'gallery', category: 'Estudar e criar', label: 'Ver fotos em galeria', desc: 'Tela cheia, dados EXIF e comparação antes/depois.', keywords: 'lightbox fotos', icon: <Images className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchPhotoGallery() },
               { id: 'whiteboard', category: 'Estudar e criar', label: 'Quadro branco', desc: 'Desenhe e salve como SVG.', keywords: 'whiteboard svg desenho', icon: <PenTool className={ic} />, onRun: () => setWhiteboardOpen(true) },
               { id: 'spatial', category: 'Estudar e criar', label: 'Mesa de projetos', desc: 'Espalhe arquivos e notas numa área livre.', keywords: 'canvas mesa infinita', icon: <LayoutDashboard className={ic} />, onRun: () => setSpatialBoardOpen(true) },
+              ...(isDesktopApp()
+                ? [{ id: 'app-update', category: 'Enviar e receber' as const, label: 'Verificar atualizações', desc: 'Baixe e instale a versão nova sem desinstalar.', keywords: 'atualizar atualização versão nova update instalar', icon: <RefreshCw className={ic} />, onRun: () => setUpdateOpen(true) }]
+                : []),
               ...(isDesktopApp()
                 ? [{ id: 'remote-access', category: 'Enviar e receber' as const, label: 'Acesso pelo celular', desc: 'Assista, ouça e edite os arquivos deste PC pelo celular, no mesmo Wi-Fi.', keywords: 'celular remoto streaming assistir editar wifi qr acesso telefone', icon: <Smartphone className={ic} />, onRun: () => setRemoteAccessOpen(true) }]
                 : []),

@@ -11,6 +11,34 @@ interface DesktopApi {
   showInFolder(absPath: string): Promise<{ ok: boolean }>;
   resolveFolder(name: string, sampleNames: string[], allowPrompt: boolean): Promise<string>;
   remote?: RemoteApi;
+  update?: UpdateApi;
+}
+
+export interface UpdateState {
+  status: 'idle' | 'checking' | 'available' | 'none' | 'downloading' | 'ready' | 'error' | 'unsupported';
+  currentVersion: string;
+  version: string;
+  notes: string;
+  releaseDate: string;
+  progress: number;
+  error: string;
+  portable: boolean;
+  autoCheck: boolean;
+  lastChecked: number;
+}
+
+export interface UpdateApi {
+  state(): Promise<UpdateState>;
+  check(): Promise<UpdateState>;
+  download(): Promise<UpdateState>;
+  install(): Promise<UpdateState>;
+  setAutoCheck(on: boolean): Promise<UpdateState>;
+  onState(cb: (s: UpdateState) => void): () => void;
+}
+
+/** Update controls of the installed app (null in the browser). */
+export function getUpdateApi(): UpdateApi | null {
+  return api()?.update ?? null;
 }
 
 export interface RemoteStatus {

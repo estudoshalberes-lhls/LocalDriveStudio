@@ -367,6 +367,153 @@ ipcMain.handle('ld:show-in-folder', (event, target) => {
   return { ok: true };
 });
 
+// ---- Updates ----------------------------------------------------------------
+// The installed app checks GitHub Releases (public installers repository, see
+// electron-builder.yml), downloads the new installer in the background and
+// installs it on restart — no need to uninstall. The portable .exe cannot
+// replace itself: it only points to the download page.
+const RELEASES_PAGE = 'https://github.com/estudoshalberes-lhls/LocalDriveStudio-releases/releases/latest';
+const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_DIR);
+const updateConfigFile = () => path.join(app.getPath('userData'), 'update-config.json');
+let updateState = {
+  status: 'idle', // idle | checking | available | none | downloading | ready | error | unsupported
+  currentVersion: app.getVersion(),
+  version: '',
+  notes: '',
+  releaseDate: '',
+  progress: 0,
+  error: '',
+  portable: isPortable,
+  autoCheck: true,
+  lastChecked: 0,
+};
+let updaterInstance = null;
+
+function loadUpdateConfig() {
+  try {
+    const c = JSON.parse(fs.readFileSync(updateConfigFile(), 'utf8'));
+    updateState.autoCheck = c.autoCheck !== false;
+    updateState.lastChecked = Number(c.lastChecked) || 0;
+  } catch {
+    // defaults
+  }
+}
+function saveUpdateConfig() {
+  try {
+    fs.writeFileSync(updateConfigFile(), JSON.stringify({ autoCheck: updateState.autoCheck, lastChecked: updateState.lastChecked }));
+  } catch {
+    // not critical
+  }
+}
+function setUpdateState(patch) {
+  updateState = { ...updateState, ...patch };
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send('ld:update:state', updateState);
+  }
+}
+const plainNotes = (notes) => {
+  const text = Array.isArray(notes) ? notes.map((n) => n.note || '').join('\n\n') : String(notes || '');
+  return text.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|li|h\d)>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\n{3,}/g, '\n\n').trim();
+};
+
+function getUpdater() {
+  if (updaterInstance !== null) return updaterInstance;
+  if (!app.isPackaged) {
+    updaterInstance = false;
+    return false;
+  }
+  try {
+    const { autoUpdater } = require('electron-updater');
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.allowPrerelease = false;
+    autoUpdater.logger = null;
+    autoUpdater.on('checking-for-update', () => setUpdateState({ status: 'checking', error: '' }));
+    autoUpdater.on('update-not-available', () => setUpdateState({ status: 'none' }));
+    autoUpdater.on('update-available', (info) =>
+      setUpdateState({ status: 'available', version: info.version, notes: plainNotes(info.releaseNotes), releaseDate: info.releaseDate || '' })
+    );
+    autoUpdater.on('download-progress', (p) => setUpdateState({ status: 'downloading', progress: Math.round(p.percent || 0) }));
+    autoUpdater.on('update-downloaded', (info) => setUpdateState({ status: 'ready', version: info.version, progress: 100 }));
+    autoUpdater.on('error', (err) => {
+      const msg = String((err && err.message) || err);
+      const friendly = /404|Cannot find latest|No published versions/i.test(msg)
+        ? 'Ainda não há versões publicadas para atualização.'
+        : /ENOTFOUND|ETIMEDOUT|ECONNREFUSED|net::/i.test(msg)
+          ? 'Sem conexão com a internet.'
+          : 'Não foi possível verificar ou baixar a atualização.';
+      setUpdateState({ status: 'error', error: friendly });
+    });
+    updaterInstance = autoUpdater;
+  } catch {
+    updaterInstance = false;
+  }
+  return updaterInstance;
+}
+
+async function checkForUpdates() {
+  const up = getUpdater();
+  if (!up) {
+    setUpdateState({ status: 'unsupported', error: 'Atualizações funcionam apenas no aplicativo instalado.' });
+    return updateState;
+  }
+  updateState.lastChecked = Date.now();
+  saveUpdateConfig();
+  try {
+    await up.checkForUpdates();
+  } catch {
+    // reported through the 'error' event
+  }
+  return updateState;
+}
+
+const updateHandlers = {
+  'ld:update:state': () => updateState,
+  'ld:update:check': () => checkForUpdates(),
+  'ld:update:download': async () => {
+    if (isPortable) {
+      void shell.openExternal(RELEASES_PAGE);
+      return updateState;
+    }
+    const up = getUpdater();
+    if (!up || updateState.status !== 'available') return updateState;
+    setUpdateState({ status: 'downloading', progress: 0 });
+    try {
+      await up.downloadUpdate();
+    } catch {
+      // reported through the 'error' event
+    }
+    return updateState;
+  },
+  'ld:update:install': () => {
+    const up = getUpdater();
+    if (!up || updateState.status !== 'ready') return updateState;
+    // Silent install over the current one, then reopen the app.
+    setImmediate(() => up.quitAndInstall(true, true));
+    return updateState;
+  },
+  'ld:update:set-auto': (on) => {
+    updateState.autoCheck = Boolean(on);
+    saveUpdateConfig();
+    setUpdateState({});
+    return updateState;
+  },
+};
+for (const [channel, fn] of Object.entries(updateHandlers)) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    fromApp(event);
+    return fn(...args);
+  });
+}
+
+function scheduleAutoUpdateCheck() {
+  loadUpdateConfig();
+  if (!updateState.autoCheck || !app.isPackaged) return;
+  // At most once every 6 hours, a little after start so it never slows the opening.
+  if (Date.now() - updateState.lastChecked < 6 * 60 * 60 * 1000) return;
+  setTimeout(() => void checkForUpdates(), 15000);
+}
+
 function createWindow() {
   const state = loadWindowState();
   mainWindow = new BrowserWindow({
@@ -486,6 +633,7 @@ app.whenReady().then(async () => {
     return;
   }
   createWindow();
+  scheduleAutoUpdateCheck();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

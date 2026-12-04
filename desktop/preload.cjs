@@ -31,6 +31,19 @@ contextBridge.exposeInMainWorld('localDriveDesktop', {
     revoke: (id) => ipcRenderer.invoke('ld:remote:revoke', String(id)),
     setAutoStart: (on) => ipcRenderer.invoke('ld:remote:set-autostart', Boolean(on)),
   },
+  /** Updates: check, download in the background and install on restart. */
+  update: {
+    state: () => ipcRenderer.invoke('ld:update:state'),
+    check: () => ipcRenderer.invoke('ld:update:check'),
+    download: () => ipcRenderer.invoke('ld:update:download'),
+    install: () => ipcRenderer.invoke('ld:update:install'),
+    setAutoCheck: (on) => ipcRenderer.invoke('ld:update:set-auto', Boolean(on)),
+    onState: (cb) => {
+      const listener = (_e, state) => cb(state);
+      ipcRenderer.on('ld:update:state', listener);
+      return () => ipcRenderer.removeListener('ld:update:state', listener);
+    },
+  },
   /** Shows the item selected in Explorer / Finder / the file manager. */
   showInFolder: (absPath) => ipcRenderer.invoke('ld:show-in-folder', String(absPath)),
 });

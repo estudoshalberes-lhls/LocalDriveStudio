@@ -33,6 +33,14 @@ nsis:
   installerLanguages: [pt_BR]
   language: '1046'
   artifactName: LocalDrive-Studio-Instalador-${version}.${ext}
+# Updates: the installed app downloads new versions from the GitHub
+# Releases of a PUBLIC repository that only holds the installers (the code
+# repository is private). The release workflow publishes there.
+publish:
+  provider: github
+  owner: estudoshalberes-lhls
+  repo: LocalDriveStudio-releases
+  releaseType: release
 mac:
   icon: desktop/icon.png
   category: public.app-category.productivity

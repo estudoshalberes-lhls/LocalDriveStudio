@@ -51,7 +51,9 @@ fs.copyFileSync(path.join(root, 'desktop', 'preload.cjs'), path.join(out, 'prelo
 fs.copyFileSync(path.join(root, 'desktop', 'icon.png'), path.join(out, 'icon.png'));
 
 // 3. Minimal package.json for the packaged app.
-const version = rootPkg.desktopVersion ?? (rootPkg.version === '0.0.0' ? '1.0.0' : rootPkg.version);
+// DESKTOP_VERSION (set by the release workflow) wins over package.json.
+const version = (process.env.DESKTOP_VERSION || '').replace(/^v/, '') || rootPkg.desktopVersion || (rootPkg.version === '0.0.0' ? '1.0.0' : rootPkg.version);
+if (!/^\d+\.\d+\.\d+(-[\w.]+)?$/.test(version)) throw new Error(`Versão inválida: ${version}`);
 const sharpVersion = rootPkg.dependencies.sharp;
 fs.writeFileSync(
   path.join(out, 'package.json'),
@@ -64,7 +66,7 @@ fs.writeFileSync(
       author: 'LocalDrive Studio',
       main: 'main.cjs',
       type: 'commonjs',
-      dependencies: { sharp: sharpVersion },
+      dependencies: { sharp: sharpVersion, 'electron-updater': rootPkg.devDependencies['electron-updater'] },
     },
     null,
     2
@@ -72,7 +74,7 @@ fs.writeFileSync(
 );
 
 // 4. sharp with the prebuilt binary for the target system.
-console.log(`Instalando sharp para ${platform}-${arch}...`);
+console.log(`Instalando sharp e o atualizador para ${platform}-${arch}...`);
 execFileSync(
   process.platform === 'win32' ? 'npm.cmd' : 'npm',
   ['install', '--omit=dev', '--no-package-lock', '--no-audit', '--no-fund', `--os=${platform}`, `--cpu=${arch}`],
