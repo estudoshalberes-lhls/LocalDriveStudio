@@ -29,6 +29,7 @@ import {
   ShieldCheck,
   Star,
   StickyNote,
+  CalendarDays,
   Tag,
   Trash2,
   X,
@@ -371,6 +372,7 @@ export const Sidebar = memo(function Sidebar({
     }[] = [
       { id: 'dashboard', label: 'Painel', icon: LayoutDashboard },
       { id: 'drive', label: 'Meu HD conectado', icon: HardDrive },
+      { id: 'organizer', label: 'Organizador', icon: CalendarDays },
       { id: 'notes', label: 'Notas de estudo', icon: StickyNote, count: studyNotesCount },
       { id: 'recent', label: 'Recentes', icon: Clock, count: recentCount },
       { id: 'favorites', label: 'Favoritos', icon: Star, count: favoritesCount },

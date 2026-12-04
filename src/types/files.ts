@@ -18,6 +18,7 @@ export type FilterCategory =
 export type SidebarSection =
   | 'dashboard'
   | 'drive'
+  | 'organizer'
   | 'notes'
   | 'recent'
   | 'favorites'

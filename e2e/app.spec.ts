@@ -21,7 +21,8 @@ async function expectAccessible(page: Page) {
 }
 
 async function expectNoHorizontalScroll(page: Page) {
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  // Device width, not innerWidth (a wide page also widens innerWidth on phones).
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - (window.visualViewport?.width ?? window.innerWidth));
   expect(overflow).toBeLessThanOrEqual(1);
 }
 
