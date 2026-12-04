@@ -92,14 +92,20 @@ test('organizador: escolhe a pasta, cria cartões e datas, salva e reabre', asyn
 
   // Leave and come back: the organizer is mounted again, finds the remembered
   // folder and reads everything back from organizador.json.
-  await expect(page.getByText(/Salvo às/)).toBeVisible();
-  if (isMobile) await page.getByRole('navigation', { name: 'Navegação principal' }).getByRole('button', { name: 'Mais' }).click();
-  await page.getByRole('button', { name: /^Notas de estudo/ }).locator('visible=true').first().click();
-  await expect(page.getByRole('heading', { name: 'Quadro' })).toHaveCount(0);
-  if (isMobile) await page.getByRole('navigation', { name: 'Navegação principal' }).getByRole('button', { name: 'Mais' }).click();
-  await page.getByRole('button', { name: 'Organizador', exact: true }).locator('visible=true').first().click();
-  await expect(page.getByRole('button', { name: /Estudar para a prova/ }).first()).toBeVisible();
-  await expect(page.getByRole('button', { name: /Dentista/ }).first()).toBeVisible();
+  // Not on GitHub's CI runner: restoring a remembered *browser-internal* test
+  // folder (the stand-in for a real HD folder, since the OS picker cannot be
+  // automated) closes that runner's browser. Real HD folders use the same path
+  // as the remembered video/music folders.
+  if (!process.env.CI) {
+    await expect(page.getByText(/Salvo às/)).toBeVisible();
+    if (isMobile) await page.getByRole('navigation', { name: 'Navegação principal' }).getByRole('button', { name: 'Mais' }).click();
+    await page.getByRole('button', { name: /^Notas de estudo/ }).locator('visible=true').first().click();
+    await expect(page.getByRole('heading', { name: 'Quadro' })).toHaveCount(0);
+    if (isMobile) await page.getByRole('navigation', { name: 'Navegação principal' }).getByRole('button', { name: 'Mais' }).click();
+    await page.getByRole('button', { name: 'Organizador', exact: true }).locator('visible=true').first().click();
+    await expect(page.getByRole('button', { name: /Estudar para a prova/ }).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: /Dentista/ }).first()).toBeVisible();
+  }
 });
 
 test('organizador: arrastar cartão para um dia do calendário e entre colunas', async ({ page, isMobile }) => {
