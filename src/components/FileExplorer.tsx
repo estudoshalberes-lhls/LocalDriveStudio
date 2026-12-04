@@ -24,6 +24,7 @@ import {
   ChevronRight,
   ClipboardPaste,
   Columns2,
+  AppWindow,
   Copy,
   CopyPlus,
   CornerLeftUp,
@@ -193,6 +194,8 @@ export interface FileExplorerProps {
   onCompareSelected: () => void;
   onOpenSideBySide?: (left: LocalEntry, right: LocalEntry) => void;
   onOpenEntrySideBySide?: (entry: LocalEntry) => void;
+  /** Installed app only: open with the computer's program, or show in Explorer/Finder. */
+  onOpenInSystem?: (entry: LocalEntry, mode: 'open' | 'reveal') => void;
   onBatchFavorite: () => void;
   onBatchDelete: () => void;
   onToggleDetails: () => void;
@@ -829,6 +832,7 @@ export const FileExplorer = memo(function FileExplorer({
   onCompareSelected,
   onOpenSideBySide,
   onOpenEntrySideBySide,
+  onOpenInSystem,
   onBatchFavorite,
   onBatchDelete,
   onToggleDetails,
@@ -5817,6 +5821,33 @@ export const FileExplorer = memo(function FileExplorer({
               </span>
               <span className="text-[11px] text-slate-400">Enter</span>
             </button>
+
+            {onOpenInSystem && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFloatingMenu(null);
+                    onOpenInSystem(entry, 'open');
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                >
+                  <AppWindow className="w-3.5 h-3.5 text-slate-400" />
+                  <span>{entry.kind === 'directory' ? 'Abrir no Explorador' : 'Abrir no programa padrão'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFloatingMenu(null);
+                    onOpenInSystem(entry, 'reveal');
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Mostrar na pasta</span>
+                </button>
+              </>
+            )}
 
             {entry.kind === 'file' && onOpenEntrySideBySide && (
               <button

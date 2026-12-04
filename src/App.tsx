@@ -1,3 +1,4 @@
+import { isDesktopApp, openInSystem } from './services/desktopBridge';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
@@ -1106,6 +1107,29 @@ export default function App() {
 
   // Toasts
   const { toasts, addToast, dismissToast } = useToasts();
+
+  // Installed app: open an entry with the computer's own program / show it in Explorer.
+  const handleOpenInSystem = useCallback(
+    async (entry: LocalEntry, mode: 'open' | 'reveal') => {
+      const root = rootHandleRef.current;
+      if (!root) return;
+      const { result, message } = await openInSystem(root, entry.path, mode);
+      if (result === 'no-path') {
+        addToast({
+          type: 'info',
+          title: 'Pasta não localizada',
+          description: 'Escolha onde está a pasta conectada no computador para abrir arquivos com outros programas.',
+        });
+      } else if (result === 'error') {
+        addToast({
+          type: 'error',
+          title: mode === 'open' ? 'Não foi possível abrir no programa do computador' : 'Não foi possível mostrar na pasta',
+          description: message || 'O sistema não encontrou um programa para este tipo de arquivo.',
+        });
+      }
+    },
+    [addToast]
+  );
 
   // Hidden fallback & direct upload inputs
   const fallbackDirInputRef = useRef<HTMLInputElement>(null);
@@ -12420,6 +12444,7 @@ export default function App() {
                 onOpenEntrySideBySide={(entry) => {
                   void handleOpenEntrySideBySide(entry);
                 }}
+                onOpenInSystem={isDesktopApp() && rootHandle ? handleOpenInSystem : undefined}
                 onBatchFavorite={handleBatchFavoriteStable}
                 onBatchDelete={handleOpenBatchDelete}
                 onToggleDetails={handleToggleDetailsStable}

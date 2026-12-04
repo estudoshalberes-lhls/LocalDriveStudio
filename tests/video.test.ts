@@ -14,6 +14,11 @@ import {
   parseEpisodeInfo,
   searchVideos,
   seasonFromFolder,
+  buildVideoItems,
+  assignVideoFolder,
+  removeVideoFolder,
+  parseVideoFolderMap,
+  EMPTY_VIDEO_FOLDER_MAP,
 } from '../src/utils/videoLibrary';
 import {
   decodeSubtitleBytes,
@@ -192,5 +197,61 @@ describe('Embedded tracks (ffmpeg probe log)', () => {
   it('explains codecs browsers cannot play', () => {
     assert.match(describeUnsupportedCodec('hevc')!, /HEVC/);
     assert.equal(describeUnsupportedCodec('h264'), null);
+  });
+});
+
+describe('category folders (Filmes / Séries / Animes)', () => {
+  const f = (path: string) => ({ path, name: path.split('/').pop()!, lastModified: 0, size: 1 });
+  const map = { movie: ['Midia/Filmes'], series: ['Midia/Series'], anime: ['Midia/Animes'] };
+  const files = [
+    f('Midia/Animes/Boruto/Boruto Naruto Next Generations/ep 01.mkv'),
+    f('Midia/Animes/Boruto/Boruto Naruto Next Generations/ep 02.mkv'),
+    f('Midia/Animes/Boruto/Two Blue Vortex/Boruto 01.mkv'),
+    f('Midia/Animes/Boruto/Temporada 1/abertura.mkv'),
+    f('Midia/Series/Dark/S01/Dark.S01E03.mkv'),
+    f('Midia/Filmes/Harry Potter 2 (2002)/hp2.mkv'),
+    f('Midia/Filmes/Matrix 1999.mkv'),
+    f('Outros/[SubsPlease] Frieren - 05 (1080p).mkv'),
+  ];
+  const items = buildVideoItems(files, () => undefined, () => undefined, map);
+  const by = (p: string) => items.find((i) => i.path.endsWith(p))!;
+
+  it('treats each subfolder as one title and each inner folder as a season', () => {
+    const a = by('Next Generations/ep 02.mkv');
+    assert.equal(a.kind, 'anime');
+    assert.equal(a.episode!.series, 'Boruto');
+    // "Temporada 1" keeps 1; the unnamed folders follow in alphabetical order.
+    assert.equal(by('Temporada 1/abertura.mkv').episode!.season, 1);
+    assert.equal(a.episode!.season, 2);
+    assert.equal(a.episode!.episode, 2);
+    assert.equal(by('Two Blue Vortex/Boruto 01.mkv').episode!.season, 3);
+    const shows = groupSeries(items).filter((g) => g.name === 'Boruto');
+    assert.equal(shows.length, 1);
+    assert.equal(shows[0].kind, 'anime');
+    assert.deepEqual(shows[0].seasons.map((s) => s.season), [1, 2, 3]);
+  });
+
+  it('keeps movies as movies and names them after their folder', () => {
+    const hp = by('hp2.mkv');
+    assert.equal(hp.kind, 'movie');
+    assert.equal(hp.episode, null);
+    assert.equal(hp.title, 'Harry Potter 2');
+    assert.equal(by('Matrix 1999.mkv').kind, 'movie');
+  });
+
+  it('series folders win over anime guessing; outside folders stay automatic', () => {
+    const d = by('Dark.S01E03.mkv');
+    assert.equal(d.kind, 'series');
+    assert.equal(d.episode!.series, 'Dark');
+    assert.equal(d.episode!.episode, 3);
+    assert.equal(by('Frieren - 05 (1080p).mkv').kind, 'anime');
+  });
+
+  it('a folder belongs to only one category', () => {
+    let m = assignVideoFolder(EMPTY_VIDEO_FOLDER_MAP, 'series', 'Midia/Animes');
+    m = assignVideoFolder(m, 'anime', 'Midia/Animes/');
+    assert.deepEqual(m, { movie: [], series: [], anime: ['Midia/Animes'] });
+    assert.deepEqual(removeVideoFolder(m, 'anime', 'Midia/Animes').anime, []);
+    assert.deepEqual(parseVideoFolderMap({ movie: ['/A/'], series: 'x', anime: [3] }), { movie: ['A'], series: [], anime: [] });
   });
 });

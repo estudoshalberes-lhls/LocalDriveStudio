@@ -37,7 +37,7 @@ import {
 } from '../utils/subtitles';
 import {
   formatEpisodeCode,
-  formatSeasonLabel,
+  formatSeasonGroupLabel,
   formatVideoKindLabel,
   WATCHED_RATIO,
   type SeriesGroup,
@@ -1187,7 +1187,7 @@ export function StreamingVideoPlayer({
                       : 'bg-white/10 text-zinc-300 hover:text-white'
                   }`}
                 >
-                  {formatSeasonLabel(s.season)}
+                  {formatSeasonGroupLabel(s)}
                 </button>
               ))}
             </div>
