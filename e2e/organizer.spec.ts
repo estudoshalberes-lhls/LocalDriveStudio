@@ -94,7 +94,13 @@ test('organizador: escolhe a pasta, cria cartões e datas, salva e reabre', asyn
   await page.reload();
   if (isMobile) await page.getByRole('navigation', { name: 'Navegação principal' }).getByRole('button', { name: 'Mais' }).click();
   await page.getByRole('button', { name: 'Organizador', exact: true }).locator('visible=true').first().click();
-  await expect(page.getByRole('button', { name: /Estudar para a prova/ }).first()).toBeVisible();
+  // Depending on the browser, a remembered folder opens directly or asks to
+  // allow access again (one click, no new folder choice).
+  const allow = page.getByRole('button', { name: /Permitir acesso a “MeuOrganizador”/ });
+  const card = page.getByRole('button', { name: /Estudar para a prova/ }).first();
+  await expect(allow.or(card)).toBeVisible();
+  if (await allow.isVisible()) await allow.click();
+  await expect(card).toBeVisible();
 });
 
 test('organizador: arrastar cartão para um dia do calendário e entre colunas', async ({ page, isMobile }) => {
