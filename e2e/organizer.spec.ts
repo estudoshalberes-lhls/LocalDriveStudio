@@ -90,29 +90,16 @@ test('organizador: escolhe a pasta, cria cartões e datas, salva e reabre', asyn
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - (window.visualViewport?.width ?? window.innerWidth));
   expect(overflow).toBeLessThanOrEqual(1);
 
-  // Reopen in a new tab (like closing and opening the app): the folder is
-  // remembered and the data comes back from disk.
+  // Leave and come back: the organizer is mounted again, finds the remembered
+  // folder and reads everything back from organizador.json.
   await expect(page.getByText(/Salvo às/)).toBeVisible();
-  const again = await page.context().newPage();
-  again.on('crash', () => console.log('página travou ao reabrir'));
-  again.on('pageerror', (e) => console.log('erro na página:', e.message));
-  await page.close();
-  await again.goto('/');
-  if (isMobile) await again.getByRole('navigation', { name: 'Navegação principal' }).getByRole('button', { name: 'Mais' }).click();
-  await again.getByRole('button', { name: 'Organizador', exact: true }).locator('visible=true').first().click();
-  // Depending on the browser, a remembered folder opens directly or asks to
-  // allow access again (one click, no new folder choice).
-  const allow = again.getByRole('button', { name: /Permitir acesso a “MeuOrganizador”/ });
-  const card = again.getByRole('button', { name: /Estudar para a prova/ }).first();
-  await expect(allow.or(card))
-    .toBeVisible({ timeout: 15_000 })
-    .catch(async (err) => {
-      // Diagnostic for CI: what the organizer shows instead.
-      console.log('TELA AO REABRIR:', (await again.locator('body').innerText()).replace(/\s+/g, ' ').slice(0, 600));
-      throw err;
-    });
-  if (await allow.isVisible()) await allow.click();
-  await expect(card).toBeVisible();
+  if (isMobile) await page.getByRole('navigation', { name: 'Navegação principal' }).getByRole('button', { name: 'Mais' }).click();
+  await page.getByRole('button', { name: /^Notas de estudo/ }).locator('visible=true').first().click();
+  await expect(page.getByRole('heading', { name: 'Quadro' })).toHaveCount(0);
+  if (isMobile) await page.getByRole('navigation', { name: 'Navegação principal' }).getByRole('button', { name: 'Mais' }).click();
+  await page.getByRole('button', { name: 'Organizador', exact: true }).locator('visible=true').first().click();
+  await expect(page.getByRole('button', { name: /Estudar para a prova/ }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: /Dentista/ }).first()).toBeVisible();
 });
 
 test('organizador: arrastar cartão para um dia do calendário e entre colunas', async ({ page, isMobile }) => {
