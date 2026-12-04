@@ -15,6 +15,8 @@ export interface EpisodeInfo {
   episode: number;
   episodeEnd?: number;
   title: string;
+  /** Name of the season folder when it is not just "Temporada N" (e.g. "Two Blue Vortex"). */
+  seasonName?: string;
 }
 
 export interface VideoProgress {
@@ -44,6 +46,8 @@ export interface VideoItem {
 
 export interface SeasonGroup {
   season: number;
+  /** Folder name of the season, when it has one of its own. */
+  name?: string;
   episodes: VideoItem[];
   watchedCount: number;
 }
@@ -425,14 +429,174 @@ export function seriesKey(name: string): string {
 /** Watched when at least 90% was seen (or explicitly marked). */
 export const WATCHED_RATIO = 0.9;
 
+/**
+ * Folders the user assigned to each category (paths inside the connected
+ * folder, e.g. "Mídia/Animes"). Anything inside one of them always goes to
+ * that category; the rest is still recognized automatically.
+ */
+export interface VideoFolderMap {
+  movie: string[];
+  series: string[];
+  anime: string[];
+}
+
+export const EMPTY_VIDEO_FOLDER_MAP: VideoFolderMap = { movie: [], series: [], anime: [] };
+
+const cleanFolder = (p: string) => p.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+
+/**
+ * Assigns a folder to one category, removing it from the others so the same
+ * folder can never feed two categories.
+ */
+export function assignVideoFolder(map: VideoFolderMap, kind: VideoKind, folder: string): VideoFolderMap {
+  const f = cleanFolder(folder);
+  const strip = (list: string[]) => list.filter((x) => cleanFolder(x).toLowerCase() !== f.toLowerCase());
+  const next: VideoFolderMap = { movie: strip(map.movie), series: strip(map.series), anime: strip(map.anime) };
+  next[kind] = [...next[kind], f].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  return next;
+}
+
+export function removeVideoFolder(map: VideoFolderMap, kind: VideoKind, folder: string): VideoFolderMap {
+  const f = cleanFolder(folder).toLowerCase();
+  return { ...map, [kind]: map[kind].filter((x) => cleanFolder(x).toLowerCase() !== f) };
+}
+
+export function parseVideoFolderMap(raw: unknown): VideoFolderMap {
+  const list = (v: unknown) =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && cleanFolder(x) !== '').map(cleanFolder) : [];
+  if (!raw || typeof raw !== 'object') return { movie: [], series: [], anime: [] };
+  const o = raw as Record<string, unknown>;
+  return { movie: list(o.movie), series: list(o.series), anime: list(o.anime) };
+}
+
+/** Category folder (from the map) that contains `path`, deepest first. */
+function categoryRootFor(path: string, map: VideoFolderMap | null | undefined): { kind: VideoKind; root: string } | null {
+  if (!map) return null;
+  const target = cleanFolder(path).toLowerCase();
+  let best: { kind: VideoKind; root: string } | null = null;
+  for (const kind of ['movie', 'series', 'anime'] as const) {
+    for (const raw of map[kind]) {
+      const folder = cleanFolder(raw);
+      const low = folder.toLowerCase();
+      if (!low) continue;
+      if (target.startsWith(low + '/') && (!best || low.length > best.root.length)) best = { kind, root: folder };
+    }
+  }
+  return best;
+}
+
+type VideoEntryLike = { path: string; name: string; lastModified: number; size: number };
+type ItemOverride = { kind: VideoKind; episode: EpisodeInfo | null; title?: string };
+
+/**
+ * Builds the library items. Inside a category folder the structure decides,
+ * not the file names:
+ *   Filmes/<filme>/arquivo            → one movie per subfolder
+ *   Séries|Animes/<título>/<pasta>/ep → one show per subfolder, and every
+ *                                       folder inside it is a season
+ *                                       (numbered by its name, e.g. "Temporada 2",
+ *                                       or else by alphabetical order)
+ * Videos outside the category folders are still recognized automatically.
+ */
+export function buildVideoItems(
+  entries: VideoEntryLike[],
+  progressFor: (path: string) => VideoProgress | undefined,
+  watchedFor: (path: string) => number | undefined,
+  folderMap?: VideoFolderMap | null
+): VideoItem[] {
+  const placed = new Map<string, ItemOverride>();
+  if (folderMap) {
+    type Pending = { entry: VideoEntryLike; kind: VideoKind; segs: string[] };
+    const pending: Pending[] = [];
+    for (const entry of entries) {
+      const hit = categoryRootFor(entry.path, folderMap);
+      if (!hit) continue;
+      const segs = cleanFolder(entry.path).slice(hit.root.length + 1).split('/').filter(Boolean);
+      pending.push({ entry, kind: hit.kind, segs });
+    }
+
+    // Movies: a video inside "Filmes/<pasta>/" takes the folder's name when it
+    // is the only video of that folder.
+    const perMovieFolder = new Map<string, number>();
+    for (const p of pending) {
+      if (p.kind === 'movie' && p.segs.length >= 2) {
+        const k = p.entry.path.slice(0, p.entry.path.length - p.segs.slice(1).join('/').length);
+        perMovieFolder.set(k, (perMovieFolder.get(k) ?? 0) + 1);
+      }
+    }
+
+    // Shows: collect season folders per show to number unnamed ones by order.
+    const seasonFolders = new Map<string, Set<string>>();
+    const episodeFiles = new Map<string, string[]>();
+    for (const p of pending) {
+      if (p.kind === 'movie' || p.segs.length < 2) continue;
+      const showKey = `${p.kind}|${p.segs[0]}`;
+      const seasonName = p.segs.length >= 3 ? p.segs[1] : '';
+      if (!seasonFolders.has(showKey)) seasonFolders.set(showKey, new Set());
+      if (seasonName) seasonFolders.get(showKey)!.add(seasonName);
+      const bucket = `${showKey}|${seasonName}`;
+      if (!episodeFiles.has(bucket)) episodeFiles.set(bucket, []);
+      episodeFiles.get(bucket)!.push(p.entry.path);
+    }
+    const seasonNumber = new Map<string, number>();
+    for (const [showKey, names] of seasonFolders) {
+      const sorted = [...names].sort((a, b) => collator.compare(a, b));
+      const used = new Set<number>();
+      for (const n of sorted) {
+        const num = seasonFromFolder(n);
+        if (num !== null) {
+          seasonNumber.set(`${showKey}|${n}`, num);
+          used.add(num);
+        }
+      }
+      let next = 1;
+      for (const n of sorted) {
+        if (seasonNumber.has(`${showKey}|${n}`)) continue;
+        while (used.has(next)) next += 1;
+        seasonNumber.set(`${showKey}|${n}`, next);
+        used.add(next);
+      }
+    }
+    for (const list of episodeFiles.values()) list.sort((a, b) => collator.compare(a, b));
+
+    for (const p of pending) {
+      if (p.kind === 'movie') {
+        const ownFolder = p.segs.length >= 2 ? p.entry.path.slice(0, p.entry.path.length - p.segs.slice(1).join('/').length) : '';
+        const title =
+          ownFolder && perMovieFolder.get(ownFolder) === 1 ? cleanVideoTitle(p.segs[0]).title : undefined;
+        placed.set(p.entry.path, { kind: 'movie', episode: null, title });
+        continue;
+      }
+      if (p.segs.length < 2) continue; // loose file right in the category folder: automatic
+      const showKey = `${p.kind}|${p.segs[0]}`;
+      const seasonName = p.segs.length >= 3 ? p.segs[1] : '';
+      const parsed = parseEpisodeInfo(p.entry.path);
+      const season = seasonName ? seasonNumber.get(`${showKey}|${seasonName}`) ?? 1 : parsed?.season ?? 1;
+      const order = (episodeFiles.get(`${showKey}|${seasonName}`) ?? []).indexOf(p.entry.path) + 1;
+      const episode: EpisodeInfo = {
+        series: stripTrailingSeasonFromSeries(tidy(p.segs[0])).series || p.segs[0],
+        season,
+        episode: parsed?.episode ?? Math.max(1, order),
+        ...(parsed?.episodeEnd ? { episodeEnd: parsed.episodeEnd } : {}),
+        title: parsed?.title ?? '',
+        ...(seasonName && seasonFromFolder(seasonName) === null ? { seasonName: tidy(seasonName) } : {}),
+      };
+      placed.set(p.entry.path, { kind: p.kind, episode });
+    }
+  }
+  return entries.map((e) => buildVideoItem(e, progressFor(e.path), watchedFor(e.path), placed.get(e.path)));
+}
+
 export function buildVideoItem(
-  entry: { path: string; name: string; lastModified: number; size: number },
+  entry: VideoEntryLike,
   progress: VideoProgress | undefined,
-  watchedAt: number | undefined
+  watchedAt: number | undefined,
+  override?: ItemOverride
 ): VideoItem {
-  const episode = parseEpisodeInfo(entry.path);
+  const episode = override ? override.episode : parseEpisodeInfo(entry.path);
   const clean = cleanVideoTitle(entry.name);
-  const kind = classifyVideoKind(entry.path, episode);
+  if (override?.title) clean.title = override.title;
+  const kind = override ? override.kind : classifyVideoKind(entry.path, episode);
   const badges = extractVideoBadges(entry.name);
   const ratio =
     progress && progress.duration > 0
@@ -515,6 +679,7 @@ export function groupSeries(items: VideoItem[]): SeriesGroup[] {
       })
       .map(([season, eps]) => ({
         season,
+        name: eps.find((e) => e.episode?.seasonName)?.episode?.seasonName,
         episodes: eps,
         watchedCount: eps.filter((e) => e.watched).length,
       }));
@@ -678,6 +843,11 @@ export function formatEpisodeCode(ep: EpisodeInfo): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   const seasonLabel = ep.season === 0 ? 'ESP' : `T${ep.season}`;
   return `${seasonLabel} E${pad(ep.episode)}${ep.episodeEnd ? `–${pad(ep.episodeEnd)}` : ''}`;
+}
+
+/** "Temporada 3 · Two Blue Vortex" when the season folder has its own name. */
+export function formatSeasonGroupLabel(group: { season: number; name?: string }): string {
+  return group.name ? `${formatSeasonLabel(group.season)} · ${group.name}` : formatSeasonLabel(group.season);
 }
 
 export function formatSeasonLabel(season: number): string {

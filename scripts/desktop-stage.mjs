@@ -5,7 +5,7 @@
  *   dist/        the built web app (run `vite build` first)
  *   node_modules only the native image library (sharp) for the target OS
  *
- * Usage: node scripts/desktop-stage.mjs [--platform=win32|linux|darwin] [--arch=x64|arm64]
+ * Usage: node scripts/desktop-stage.mjs [--platform=win32|darwin] [--arch=x64|arm64]
  */
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
@@ -47,6 +47,7 @@ await build({
 // 2. Web app and Electron entry.
 fs.cpSync(path.join(root, 'dist'), path.join(out, 'dist'), { recursive: true });
 fs.copyFileSync(path.join(root, 'desktop', 'main.cjs'), path.join(out, 'main.cjs'));
+fs.copyFileSync(path.join(root, 'desktop', 'preload.cjs'), path.join(out, 'preload.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'icon.png'), path.join(out, 'icon.png'));
 
 // 3. Minimal package.json for the packaged app.

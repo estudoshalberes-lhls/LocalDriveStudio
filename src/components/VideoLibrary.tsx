@@ -6,8 +6,11 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { isVideoExtension } from '../utils/fileHelpers';
+import { VideoCategoryFolders } from './VideoCategoryFolders';
 import {
   ArrowLeft,
+  FolderCog,
   Check,
   CheckCheck,
   ChevronDown,
@@ -39,10 +42,12 @@ import {
 } from '../services/mediaFolderPrefs';
 import {
   buildVideoCatalog,
-  buildVideoItem,
+  buildVideoItems,
+  parseVideoFolderMap,
+  type VideoFolderMap,
   findNextEpisode,
   formatEpisodeCode,
-  formatSeasonLabel,
+  formatSeasonGroupLabel,
   formatVideoKindLabel,
   searchVideos,
   seriesKey,
@@ -339,8 +344,14 @@ function NetflixVideoCard({
 
   return (
     <div
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
+      // Expanded preview is a mouse-only interaction: a tap on a phone fires
+      // mouseenter but never mouseleave, which left the card stuck open.
+      onPointerEnter={(e) => {
+        if (e.pointerType === 'mouse') handleMouseEnter();
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType === 'mouse') handleMouseLeave();
+      }}
       className={`relative shrink-0 snap-start transition-all duration-300 ease-out origin-center ${
         compactGrid ? 'w-full' : 'w-[215px] sm:w-[255px] md:w-[275px]'
       } ${effectiveHovered ? 'z-30 scale-[1.18]' : 'z-10 scale-100'}`}
@@ -537,10 +548,16 @@ function NetflixVideoCard({
                   </span>
                 )}
               </div>
-              <p className="text-[10px] text-zinc-400 truncate mt-1">
-                {subtitle}
-                {audio ? ` · ${audio}` : ''}
-              </p>
+              {(() => {
+                // The line above already shows year, duration and audio; skip repeats.
+                const shown = new Set([year, durationLabel, audio].filter(Boolean));
+                const extra = (subtitle || '')
+                  .split(' · ')
+                  .map((part) => part.trim())
+                  .filter((part) => part && !shown.has(part))
+                  .join(' · ');
+                return extra ? <p className="text-[11px] text-zinc-400 truncate mt-1">{extra}</p> : null;
+              })()}
             </div>
           </div>
         )}
@@ -681,9 +698,47 @@ export function VideoLibrary({
     return map;
   }, [entries]);
 
+  // Folders the user assigned to Filmes / Séries / Animes (per connected folder).
+  const folderMapKey = `ld:video-category-folders:${workspaceKey}`;
+  const [folderMap, setFolderMap] = useState<VideoFolderMap>(() => {
+    try {
+      return parseVideoFolderMap(JSON.parse(localStorage.getItem(folderMapKey) || 'null'));
+    } catch {
+      return parseVideoFolderMap(null);
+    }
+  });
+  useEffect(() => {
+    try {
+      setFolderMap(parseVideoFolderMap(JSON.parse(localStorage.getItem(folderMapKey) || 'null')));
+    } catch {
+      setFolderMap(parseVideoFolderMap(null));
+    }
+  }, [folderMapKey]);
+  const updateFolderMap = useCallback(
+    (next: VideoFolderMap) => {
+      setFolderMap(next);
+      try {
+        localStorage.setItem(folderMapKey, JSON.stringify(next));
+      } catch {
+        // storage unavailable: keeps working for this session
+      }
+    },
+    [folderMapKey]
+  );
+  const [categoryFoldersOpen, setCategoryFoldersOpen] = useState(false);
+  const videoFolders = useMemo(() => {
+    const set = new Set<string>();
+    for (const e of allWorkspaceFiles && allWorkspaceFiles.length ? allWorkspaceFiles : entries) {
+      if (e.kind !== 'file' || !isVideoExtension(e.extension)) continue;
+      const segs = e.path.split('/').filter(Boolean).slice(0, -1);
+      for (let i = 1; i <= segs.length; i += 1) set.add(segs.slice(0, i).join('/'));
+    }
+    return [...set].sort((a, b) => collator.compare(a, b));
+  }, [allWorkspaceFiles, entries]);
+
   const items = useMemo(
-    () => entries.map((e) => buildVideoItem(e, resumeMap[e.path], watched[e.path] ?? 0)),
-    [entries, resumeMap, watched]
+    () => buildVideoItems(entries, (p) => resumeMap[p], (p) => watched[p] ?? 0, folderMap),
+    [entries, folderMap, resumeMap, watched]
   );
 
   const catalog = useMemo(() => buildVideoCatalog(items), [items]);
@@ -1134,6 +1189,16 @@ export function VideoLibrary({
             )}
           </div>
 
+          <button
+            type="button"
+            onClick={() => setCategoryFoldersOpen(true)}
+            aria-label="Pastas de filmes, séries e animes"
+            title="Pastas de filmes, séries e animes"
+            className="w-8 h-8 rounded-full flex items-center justify-center text-white/90 hover:text-white hover:bg-white/10 transition-colors"
+          >
+            <FolderCog className="w-4 h-4" />
+          </button>
+
           {/* Fixed Folder Picker */}
           {onSelectPinnedFolder && (
             <MediaFolderPicker
@@ -1465,8 +1530,8 @@ export function VideoLibrary({
                   </div>
                 </div>
 
-                {/* Bottom-Right Mute Toggle + Quality Maturity Pill */}
-                <div className="absolute right-0 bottom-24 sm:bottom-28 z-10 flex items-center gap-3">
+                {/* Mute toggle + quality pill: top-right on phones so it never covers the buttons */}
+                <div className="absolute right-0 top-28 sm:top-auto sm:bottom-28 z-10 flex items-center gap-3">
                   {heroVideoUrl && (
                     <button
                       type="button"
@@ -1898,14 +1963,14 @@ export function VideoLibrary({
                             >
                               {activeDetailShow.seasons.map((sg) => (
                                 <option key={sg.season} value={sg.season}>
-                                  {formatSeasonLabel(sg.season)} (
+                                  {formatSeasonGroupLabel(sg)} (
                                   {sg.episodes.length} eps)
                                 </option>
                               ))}
                             </select>
                           ) : (
                             <span className="text-sm font-semibold text-zinc-400">
-                              {formatSeasonLabel(activeSeasonGroup.season)}
+                              {formatSeasonGroupLabel(activeSeasonGroup)}
                             </span>
                           )}
                         </div>
@@ -2041,6 +2106,14 @@ export function VideoLibrary({
           }}
         />
       )}
+      <VideoCategoryFolders
+        open={categoryFoldersOpen}
+        onClose={() => setCategoryFoldersOpen(false)}
+        value={folderMap}
+        onChange={updateFolderMap}
+        folders={videoFolders}
+        rootName={rootName}
+      />
     </div>
   );
 }

@@ -1288,7 +1288,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         </div>
 
         {/* Name + Icon + Tags + Snippet */}
-        <div className="flex-1 min-w-0 pl-2 pr-4 flex items-center gap-2.5">
+        <div data-marquee-zone="" className="flex-1 min-w-0 pl-2 pr-4 flex items-center gap-2.5">
           {isTransferring ? (
             <Loader2
               className={`${isCompact ? 'w-4 h-4' : 'w-5 h-5'} text-blue-600 dark:text-blue-400 animate-spin shrink-0`}

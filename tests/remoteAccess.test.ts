@@ -1,0 +1,157 @@
+import { after, before, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import fs from 'node:fs';
+import express from 'express';
+import { registerRemoteAccess, resolveInside, safeSegment, type RemoteController } from '../server/remoteAccess.ts';
+
+describe('remote access helpers', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ld-remote-paths-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'ld-remote-outside-'));
+  fs.mkdirSync(path.join(root, 'Filmes'));
+  fs.writeFileSync(path.join(root, 'Filmes', 'a.mp4'), 'x');
+  fs.writeFileSync(path.join(outside, 'segredo.txt'), 'x');
+  try {
+    fs.symlinkSync(outside, path.join(root, 'atalho'), 'junction');
+  } catch {
+    // symlinks may be unavailable; the check below then just skips
+  }
+
+  it('keeps every path inside the shared folder', async () => {
+    assert.equal(await resolveInside(root, 'Filmes/a.mp4'), fs.realpathSync(path.join(root, 'Filmes', 'a.mp4')));
+    assert.equal(await resolveInside(root, ''), fs.realpathSync(root));
+    for (const bad of ['../x', 'Filmes/../../x', '..\\x', 'C:/Windows', '/etc/passwd']) {
+      const r = await resolveInside(root, bad);
+      assert.ok(r === null || r.startsWith(fs.realpathSync(root)), bad);
+    }
+    if (fs.existsSync(path.join(root, 'atalho'))) {
+      assert.equal(await resolveInside(root, 'atalho/segredo.txt'), null);
+    }
+    assert.equal(await resolveInside(root, 'Filmes/novo.txt'), null);
+    assert.ok((await resolveInside(root, 'Filmes/novo.txt', false))?.endsWith('novo.txt'));
+  });
+
+  it('cleans names for Windows', () => {
+    assert.equal(safeSegment('a<b>:c?.txt'), 'a_b__c_.txt');
+    assert.equal(safeSegment('..'), '');
+    assert.equal(safeSegment('nome. '), 'nome');
+    assert.equal(safeSegment('CON.txt'), '_CON.txt');
+    assert.equal(safeSegment('pasta/arquivo'), 'pasta_arquivo');
+  });
+});
+
+describe('remote access server', () => {
+  let server: Server;
+  let base = '';
+  let ctl: RemoteController;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ld-remote-share-'));
+  const trashed: string[] = [];
+  let cookie = '';
+
+  before(async () => {
+    fs.mkdirSync(path.join(root, 'Series', 'Show', 'Temporada 1'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'Series', 'Show', 'Temporada 1', 'Show S01E01.mp4'), Buffer.alloc(1000, 7));
+    fs.writeFileSync(path.join(root, 'nota.txt'), 'original');
+    const app = express();
+    ctl = registerRemoteAccess(app, {
+      trashItem: async (p) => {
+        trashed.push(p);
+        fs.rmSync(p, { recursive: true, force: true });
+      },
+    });
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, '127.0.0.1', () => resolve());
+    });
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  after(() => {
+    server.close();
+  });
+
+  const get = (p: string, headers: Record<string, string> = {}) => fetch(base + p, { headers: { cookie, ...headers }, redirect: 'manual' });
+
+  it('is closed until the desktop app turns it on, then needs pairing', async () => {
+    assert.equal((await get('/api/remote/session')).status, 503);
+    const st = ctl.enable({ shares: [{ id: 's1', name: 'HD', absPath: root, writable: true }] });
+    assert.equal(st.enabled, true);
+    assert.equal((await get('/api/remote/session')).status, 401);
+    assert.equal((await get('/remoto/parear/' + 'f'.repeat(32))).status, 410);
+  });
+
+  it('pairs with the one-time code and sets an HttpOnly cookie', async () => {
+    const code = ctl.newPairingCode().pairing?.path.split('/').pop() ?? '';
+    assert.match(code, /^[a-f0-9]{32}$/);
+    const res = await get(`/remoto/parear/${code}`);
+    assert.equal(res.status, 302);
+    const set = res.headers.get('set-cookie') || '';
+    assert.match(set, /HttpOnly/);
+    assert.match(set, /SameSite=Strict/);
+    cookie = set.split(';')[0];
+    assert.equal((await get(`/remoto/parear/${code}`)).status, 410, 'code works only once');
+    const s = await (await get('/api/remote/session')).json();
+    assert.deepEqual(s.shares, [{ id: 's1', name: 'HD', writable: true }]);
+  });
+
+  it('lists, streams with Range, writes safely and trashes', async () => {
+    const list = await (await get('/api/remote/list?share=s1&path=')).json();
+    assert.deepEqual(list.entries.map((e: { name: string }) => e.name).sort(), ['Series', 'nota.txt']);
+    assert.equal((await get('/api/remote/list?share=s1&path=..')).status, 404);
+    assert.equal((await get('/api/remote/list?share=nope&path=')).status, 404);
+
+    const idx = await (await get('/api/remote/media-index?share=s1')).json();
+    assert.deepEqual(idx.files.map((f: { path: string }) => f.path), ['Series/Show/Temporada 1/Show S01E01.mp4']);
+
+    const part = await get('/api/remote/file?share=s1&path=' + encodeURIComponent('Series/Show/Temporada 1/Show S01E01.mp4'), { Range: 'bytes=10-19' });
+    assert.equal(part.status, 206);
+    assert.equal((await part.arrayBuffer()).byteLength, 10);
+
+    // Writes need the custom header.
+    const noHeader = await fetch(`${base}/api/remote/file?share=s1&path=nota.txt&mode=replace`, { method: 'PUT', headers: { cookie }, body: 'x' });
+    assert.equal(noHeader.status, 400);
+    const put = await fetch(`${base}/api/remote/file?share=s1&path=nota.txt&mode=replace`, {
+      method: 'PUT',
+      headers: { cookie, 'X-LocalDrive-Remote': '1' },
+      body: 'editado no celular',
+    });
+    assert.equal(put.status, 200);
+    assert.equal(fs.readFileSync(path.join(root, 'nota.txt'), 'utf8'), 'editado no celular');
+    assert.deepEqual(fs.readdirSync(root).filter((n) => n.startsWith('.ld-remote-')), []);
+
+    const upload = await fetch(`${base}/api/remote/file?share=s1&path=nota.txt&mode=new`, {
+      method: 'PUT',
+      headers: { cookie, 'X-LocalDrive-Remote': '1' },
+      body: 'foto',
+    });
+    assert.equal((await upload.json()).name, 'nota (2).txt');
+
+    const escape = await fetch(`${base}/api/remote/file?share=s1&path=${encodeURIComponent('../fora.txt')}&mode=new`, {
+      method: 'PUT',
+      headers: { cookie, 'X-LocalDrive-Remote': '1' },
+      body: 'x',
+    });
+    assert.notEqual(escape.status, 200);
+    assert.equal(fs.existsSync(path.join(root, '..', 'fora.txt')), false);
+
+    const del = await fetch(`${base}/api/remote/delete?share=s1&path=${encodeURIComponent('nota (2).txt')}`, {
+      method: 'POST',
+      headers: { cookie, 'X-LocalDrive-Remote': '1' },
+    });
+    assert.equal(del.status, 200);
+    assert.equal(trashed.length, 1);
+
+    // Read-only share refuses writes.
+    ctl.setShares([{ id: 's1', name: 'HD', absPath: root, writable: false }]);
+    const ro = await fetch(`${base}/api/remote/mkdir?share=s1&path=&name=Nova`, { method: 'POST', headers: { cookie, 'X-LocalDrive-Remote': '1' } });
+    assert.equal(ro.status, 403);
+
+    // Revoked device loses access; turning off closes everything.
+    const dev = ctl.status().devices[0];
+    ctl.revokeDevice(dev.id);
+    assert.equal((await get('/api/remote/session')).status, 401);
+    ctl.disable();
+    assert.equal((await get('/api/remote/session')).status, 503);
+  });
+});

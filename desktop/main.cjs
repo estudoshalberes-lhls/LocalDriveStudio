@@ -1,12 +1,12 @@
 /**
- * LocalDrive Studio for the desktop (Windows, macOS, Linux).
+ * LocalDrive Studio for the desktop (Windows; macOS also builds).
  *
  * Starts the same server `npm start` runs (bundled into server.mjs, in
  * production mode) and shows the app in its own window. The window is the
  * Chromium engine, so everything that works in Chrome — opening folders on
  * disk, saving in place, video, PDF, WebAssembly — works here too.
  */
-const { app, BrowserWindow, Menu, dialog, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
@@ -65,6 +65,8 @@ async function startServer() {
   process.env.NODE_ENV = 'production';
   process.env.PORT = String(port);
   process.env.LOCALDRIVE_DESKTOP = '1';
+  // Lets the server move items to the Recycle Bin (phone access "Excluir").
+  globalThis.__localDriveHooks = { trashItem: (p) => shell.trashItem(p) };
   await import(pathToFileURL(path.join(__dirname, 'server.mjs')).href);
   const url = `http://localhost:${port}/`;
   await waitForServer(url);
@@ -128,9 +130,7 @@ function isSystemPath(target) {
   const bases =
     process.platform === 'win32'
       ? [env.WINDIR || env.SystemRoot, env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432, env.ProgramData, env.APPDATA, env.LOCALAPPDATA]
-      : process.platform === 'darwin'
-        ? ['/System', '/Library', '/usr', '/bin', '/sbin', '/private', '/Applications', path.join(app.getPath('home'), 'Library')]
-        : ['/etc', '/usr', '/bin', '/sbin', '/lib', '/lib64', '/boot', '/dev', '/proc', '/sys', '/var', '/run', '/snap'];
+      : ['/System', '/Library', '/usr', '/bin', '/sbin', '/private', '/Applications', path.join(app.getPath('home'), 'Library')];
   bases.push(path.join(app.getPath('home'), '.ssh'), app.getPath('userData'));
   return bases.some(inside);
 }
@@ -138,6 +138,234 @@ function isSystemPath(target) {
 function isAppUrl(url) {
   return Boolean(appUrl) && url.startsWith(appUrl.replace(/\/$/, ''));
 }
+
+// ---- "Open in the computer's program" / "Show in folder" -------------------
+// Files that run code when opened: ask first, so a click (or a compromised
+// page) never launches a program silently.
+const RUNNABLE_EXT = new Set([
+  '.exe', '.msi', '.bat', '.cmd', '.com', '.scr', '.pif', '.cpl', '.ps1', '.psm1',
+  '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.hta', '.lnk', '.url', '.reg',
+  '.jar', '.appref-ms', '.msc', '.command', '.app',
+]);
+
+function checkLocalPath(event, target) {
+  if (!event.senderFrame || !isAppUrl(event.senderFrame.url)) throw new Error('Origem não permitida.');
+  if (typeof target !== 'string' || !target || target.length > 4096 || !path.isAbsolute(target)) {
+    throw new Error('Caminho inválido.');
+  }
+  const resolved = path.resolve(target);
+  if (!fs.existsSync(resolved)) throw new Error('O item não foi encontrado no disco.');
+  return resolved;
+}
+
+ipcMain.handle('ld:open-path', async (event, target) => {
+  const resolved = checkLocalPath(event, target);
+  const isDir = fs.statSync(resolved).isDirectory();
+  if (!isDir && RUNNABLE_EXT.has(path.extname(resolved).toLowerCase())) {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning',
+      buttons: ['Executar', 'Cancelar'],
+      defaultId: 1,
+      cancelId: 1,
+      title: 'Abrir programa',
+      message: `"${path.basename(resolved)}" é um programa ou script.`,
+      detail: 'Abrir este arquivo vai executá-lo no seu computador. Só continue se você confia nele.',
+    });
+    if (response !== 0) return { ok: false, cancelled: true };
+  }
+  const error = await shell.openPath(resolved);
+  return error ? { ok: false, error } : { ok: true };
+});
+
+// Folders the user granted to the page. Chromium never tells the page where a
+// picked folder is on disk, but the permission request carries the real path:
+// remember it so "Abrir no programa do computador" can find the files.
+const knownFoldersFile = () => path.join(app.getPath('userData'), 'known-folders.json');
+let knownFolders = null;
+function loadKnownFolders() {
+  if (knownFolders) return knownFolders;
+  try {
+    const list = JSON.parse(fs.readFileSync(knownFoldersFile(), 'utf8'));
+    knownFolders = Array.isArray(list) ? list.filter((p) => typeof p === 'string') : [];
+  } catch {
+    knownFolders = [];
+  }
+  return knownFolders;
+}
+function rememberFolder(dir) {
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return;
+  const list = loadKnownFolders().filter((p) => p !== dir);
+  list.unshift(dir);
+  knownFolders = list.slice(0, 100);
+  try {
+    fs.writeFileSync(knownFoldersFile(), JSON.stringify(knownFolders));
+  } catch {
+    // not critical
+  }
+}
+function folderMatches(dir, name, samples) {
+  try {
+    if (path.basename(dir) !== name && !(name === dir || dir.endsWith(name))) return false;
+    if (!fs.statSync(dir).isDirectory()) return false;
+    return samples.every((s) => fs.existsSync(path.join(dir, s)));
+  } catch {
+    return false;
+  }
+}
+
+function fromApp(event) {
+  if (!event.senderFrame || !isAppUrl(event.senderFrame.url)) throw new Error('Origem não permitida.');
+}
+
+ipcMain.handle('ld:resolve-folder', async (event, name, samples, allowPrompt) => {
+  fromApp(event);
+  return resolveFolderPath(BrowserWindow.fromWebContents(event.sender), name, samples, allowPrompt);
+});
+
+async function resolveFolderPath(win, name, samples, allowPrompt) {
+  const safeSamples = (Array.isArray(samples) ? samples : [])
+    .filter((s) => typeof s === 'string' && s && !s.includes('/') && !s.includes('\\') && s !== '..')
+    .slice(0, 8);
+  const hit = loadKnownFolders().find((dir) => folderMatches(dir, name, safeSamples));
+  if (hit) return hit;
+  if (!allowPrompt) return '';
+  // Not seen yet (e.g. connected before this version): ask the user once.
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    title: `Onde está a pasta "${name}" no computador?`,
+    buttonLabel: 'Usar esta pasta',
+    properties: ['openDirectory'],
+  });
+  if (canceled || !filePaths[0]) return '';
+  if (!folderMatches(filePaths[0], name, safeSamples)) {
+    throw new Error(`A pasta escolhida não é "${name}" conectada no LocalDrive.`);
+  }
+  rememberFolder(filePaths[0]);
+  return filePaths[0];
+}
+
+// ---- "Acesso pelo celular" ---------------------------------------------------
+// Config (folders shared with the phone, auto start) lives here, in the main
+// process; the server only receives the final list. Nothing is reachable from
+// HTTP to change it.
+const remoteConfigFile = () => path.join(app.getPath('userData'), 'remote-config.json');
+const remoteDevicesFile = () => path.join(app.getPath('userData'), 'remote-devices.json');
+function loadRemoteConfig() {
+  try {
+    const c = JSON.parse(fs.readFileSync(remoteConfigFile(), 'utf8'));
+    return {
+      autoStart: Boolean(c.autoStart),
+      shares: Array.isArray(c.shares)
+        ? c.shares.filter((x) => x && typeof x.absPath === 'string' && typeof x.id === 'string')
+        : [],
+    };
+  } catch {
+    return { autoStart: false, shares: [] };
+  }
+}
+let remoteConfig = null;
+function saveRemoteConfig() {
+  try {
+    fs.writeFileSync(remoteConfigFile(), JSON.stringify(remoteConfig));
+  } catch {
+    // not critical
+  }
+}
+const remoteCtl = () => globalThis.__localDriveRemote;
+function remoteStatus() {
+  const ctl = remoteCtl();
+  const st = ctl ? ctl.status() : { enabled: false, shares: [], devices: [], addresses: [], pairing: null, port: 0 };
+  return {
+    ...st,
+    shares: remoteConfig.shares.map((s) => ({ ...s, missing: !fs.existsSync(s.absPath) })),
+    autoStart: remoteConfig.autoStart,
+  };
+}
+function pushSharesToServer() {
+  const ctl = remoteCtl();
+  if (ctl) ctl.setShares(remoteConfig.shares.filter((s) => fs.existsSync(s.absPath)));
+}
+function addRemoteShare(absPath, writable) {
+  const resolved = path.resolve(absPath);
+  if (isSystemPath(resolved)) throw new Error('Pastas do sistema não podem ser liberadas para o celular.');
+  const existing = remoteConfig.shares.find((s) => s.absPath.toLowerCase() === resolved.toLowerCase());
+  if (existing) {
+    existing.writable = Boolean(writable);
+  } else {
+    remoteConfig.shares.push({
+      id: require('node:crypto').randomBytes(6).toString('hex'),
+      name: path.basename(resolved) || resolved,
+      absPath: resolved,
+      writable: Boolean(writable),
+    });
+  }
+  saveRemoteConfig();
+  pushSharesToServer();
+}
+
+const remoteHandlers = {
+  'ld:remote:status': () => remoteStatus(),
+  'ld:remote:set-enabled': (_win, on) => {
+    const ctl = remoteCtl();
+    if (!ctl) throw new Error('Servidor interno indisponível.');
+    if (on) ctl.enable({ shares: remoteConfig.shares.filter((s) => fs.existsSync(s.absPath)), stateFile: remoteDevicesFile() });
+    else ctl.disable();
+    return remoteStatus();
+  },
+  'ld:remote:add-folder': async (win, writable) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      title: 'Escolha a pasta que o celular poderá acessar',
+      buttonLabel: 'Liberar esta pasta',
+      properties: ['openDirectory'],
+    });
+    if (!canceled && filePaths[0]) addRemoteShare(filePaths[0], writable);
+    return remoteStatus();
+  },
+  'ld:remote:add-connected': async (win, name, samples, writable) => {
+    const dir = await resolveFolderPath(win, String(name), Array.isArray(samples) ? samples : [], true);
+    if (dir) addRemoteShare(dir, writable);
+    return remoteStatus();
+  },
+  'ld:remote:update-share': (_win, id, writable) => {
+    const share = remoteConfig.shares.find((s) => s.id === id);
+    if (share) share.writable = Boolean(writable);
+    saveRemoteConfig();
+    pushSharesToServer();
+    return remoteStatus();
+  },
+  'ld:remote:remove-share': (_win, id) => {
+    remoteConfig.shares = remoteConfig.shares.filter((s) => s.id !== id);
+    saveRemoteConfig();
+    pushSharesToServer();
+    return remoteStatus();
+  },
+  'ld:remote:new-code': () => {
+    remoteCtl()?.newPairingCode();
+    return remoteStatus();
+  },
+  'ld:remote:revoke': (_win, id) => {
+    remoteCtl()?.revokeDevice(String(id));
+    return remoteStatus();
+  },
+  'ld:remote:set-autostart': (_win, on) => {
+    remoteConfig.autoStart = Boolean(on);
+    saveRemoteConfig();
+    return remoteStatus();
+  },
+};
+for (const [channel, fn] of Object.entries(remoteHandlers)) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    fromApp(event);
+    if (!remoteConfig) remoteConfig = loadRemoteConfig();
+    return fn(BrowserWindow.fromWebContents(event.sender), ...args);
+  });
+}
+
+ipcMain.handle('ld:show-in-folder', (event, target) => {
+  fromApp(event);
+  shell.showItemInFolder(checkLocalPath(event, target));
+  return { ok: true };
+});
 
 function createWindow() {
   const state = loadWindowState();
@@ -158,6 +386,7 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: true,
+      preload: path.join(__dirname, 'preload.cjs'),
     },
   });
   if (state.maximized) mainWindow.maximize();
@@ -207,8 +436,12 @@ app.whenReady().then(async () => {
   // The app runs only on this computer's own server: grant what it asks for
   // (folder access, clipboard, notifications, wake lock, full screen) there.
   const allow = (origin) => Boolean(origin) && isAppUrl(origin);
-  session.defaultSession.setPermissionRequestHandler((wc, _permission, callback, details) => {
-    callback(allow(details.requestingUrl || wc.getURL()));
+  session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+    const ok = allow(details.requestingUrl || wc.getURL());
+    if (ok && permission === 'fileSystem' && details.isDirectory && details.filePath) {
+      rememberFolder(details.filePath);
+    }
+    callback(ok);
   });
   session.defaultSession.setPermissionCheckHandler((_wc, _permission, origin) => allow(origin));
 
@@ -243,6 +476,10 @@ app.whenReady().then(async () => {
   try {
     await clearCachesAfterUpdate();
     appUrl = await startServer();
+    remoteConfig = loadRemoteConfig();
+    if (remoteConfig.autoStart && remoteConfig.shares.length && remoteCtl()) {
+      remoteCtl().enable({ shares: remoteConfig.shares.filter((s) => fs.existsSync(s.absPath)), stateFile: remoteDevicesFile() });
+    }
   } catch (err) {
     dialog.showErrorBox(APP_TITLE, 'Não foi possível iniciar o LocalDrive Studio.\n\n' + (err && err.message ? err.message : String(err)));
     app.quit();

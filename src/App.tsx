@@ -1,3 +1,4 @@
+import { isDesktopApp, openInSystem } from './services/desktopBridge';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
@@ -331,6 +332,7 @@ const AppShortcutsModal = lazyNamed(
   'AppShortcutsModal'
 );
 const LanTransferModal = lazyNamed(() => import('./components/LanTransferModal'), 'LanTransferModal');
+const RemoteAccessModal = lazyNamed(() => import('./components/RemoteAccessModal'), 'RemoteAccessModal');
 const ToolsHubModal = lazyNamed(() => import('./components/ToolsHubModal'), 'ToolsHubModal');
 const MusicLibrary = lazyNamed(() => import('./components/MusicLibrary'), 'MusicLibrary');
 const NowPlayingView = lazyNamed(() => import('./components/NowPlayingView'), 'NowPlayingView');
@@ -1034,6 +1036,7 @@ export default function App() {
   const [musicLibraryOpen, setMusicLibraryOpen] = useState(false);
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [videoLibraryOpen, setVideoLibraryOpen] = useState(false);
+  const [remoteAccessOpen, setRemoteAccessOpen] = useState(false);
   const [lanTransfer, setLanTransfer] = useState<{
     mode: 'send' | 'receive';
     entries: LocalEntry[];
@@ -1106,6 +1109,29 @@ export default function App() {
 
   // Toasts
   const { toasts, addToast, dismissToast } = useToasts();
+
+  // Installed app: open an entry with the computer's own program / show it in Explorer.
+  const handleOpenInSystem = useCallback(
+    async (entry: LocalEntry, mode: 'open' | 'reveal') => {
+      const root = rootHandleRef.current;
+      if (!root) return;
+      const { result, message } = await openInSystem(root, entry.path, mode);
+      if (result === 'no-path') {
+        addToast({
+          type: 'info',
+          title: 'Pasta não localizada',
+          description: 'Escolha onde está a pasta conectada no computador para abrir arquivos com outros programas.',
+        });
+      } else if (result === 'error') {
+        addToast({
+          type: 'error',
+          title: mode === 'open' ? 'Não foi possível abrir no programa do computador' : 'Não foi possível mostrar na pasta',
+          description: message || 'O sistema não encontrou um programa para este tipo de arquivo.',
+        });
+      }
+    },
+    [addToast]
+  );
 
   // Hidden fallback & direct upload inputs
   const fallbackDirInputRef = useRef<HTMLInputElement>(null);
@@ -12420,6 +12446,7 @@ export default function App() {
                 onOpenEntrySideBySide={(entry) => {
                   void handleOpenEntrySideBySide(entry);
                 }}
+                onOpenInSystem={isDesktopApp() && rootHandle ? handleOpenInSystem : undefined}
                 onBatchFavorite={handleBatchFavoriteStable}
                 onBatchDelete={handleOpenBatchDelete}
                 onToggleDetails={handleToggleDetailsStable}
@@ -12930,6 +12957,11 @@ export default function App() {
       {/* File Conflict Resolution Modal (Replace / Keep Both / Skip) */}
       {activeConflict && <FileConflictModal conflict={activeConflict} />}
 
+      {/* Installed app: phone browses / streams / edits shared folders */}
+      {remoteAccessOpen && (
+        <RemoteAccessModal onClose={() => setRemoteAccessOpen(false)} connectedRoot={rootHandle} />
+      )}
+
       {/* Send/receive files with a phone on the same Wi-Fi */}
       {lanTransfer && (
         <LanTransferModal
@@ -13053,6 +13085,9 @@ export default function App() {
               { id: 'gallery', category: 'Estudar e criar', label: 'Ver fotos em galeria', desc: 'Tela cheia, dados EXIF e comparação antes/depois.', keywords: 'lightbox fotos', icon: <Images className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchPhotoGallery() },
               { id: 'whiteboard', category: 'Estudar e criar', label: 'Quadro branco', desc: 'Desenhe e salve como SVG.', keywords: 'whiteboard svg desenho', icon: <PenTool className={ic} />, onRun: () => setWhiteboardOpen(true) },
               { id: 'spatial', category: 'Estudar e criar', label: 'Mesa de projetos', desc: 'Espalhe arquivos e notas numa área livre.', keywords: 'canvas mesa infinita', icon: <LayoutDashboard className={ic} />, onRun: () => setSpatialBoardOpen(true) },
+              ...(isDesktopApp()
+                ? [{ id: 'remote-access', category: 'Enviar e receber' as const, label: 'Acesso pelo celular', desc: 'Assista, ouça e edite os arquivos deste PC pelo celular, no mesmo Wi-Fi.', keywords: 'celular remoto streaming assistir editar wifi qr acesso telefone', icon: <Smartphone className={ic} />, onRun: () => setRemoteAccessOpen(true) }]
+                : []),
               { id: 'lan-send', category: 'Enviar e receber', label: 'Enviar para outro aparelho', desc: 'Para um celular ou tablet no mesmo Wi-Fi, por QR code.', keywords: 'celular wifi qr compartilhar rede local transferir', icon: <Smartphone className={ic} />, onRun: () => setLanTransfer({ mode: 'send', entries: selectedEntries }) },
               { id: 'lan-receive', category: 'Enviar e receber', label: 'Receber de outro aparelho', desc: 'Fotos e arquivos do celular direto para a pasta aberta.', keywords: 'celular wifi qr receber rede local importar', icon: <Download className={ic} />, unavailableReason: needFolder, onRun: () => setLanTransfer({ mode: 'receive', entries: [] }) },
               { id: 'shortcuts', category: 'Estudar e criar', label: 'Atalhos de teclado', desc: 'Veja e personalize as teclas de cada ação.', keywords: 'atalhos teclas keyboard', icon: <Keyboard className={ic} />, onRun: () => setShortcutsModalOpen(true) },

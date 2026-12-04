@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Music2,
   Clapperboard,
@@ -316,28 +316,41 @@ export const Sidebar = memo(function Sidebar({
     [folderPaths]
   );
 
-  // Auto-expand ancestor folders in the HD tree when navigating into a subfolder
+  // Follow navigation in the HD tree: open only the folders on the way to the
+  // current one. Folders opened this way close again when you leave them;
+  // folders you opened yourself (arrow / "expand all") stay as you left them.
+  const autoExpandedRef = useRef<Set<string>>(new Set());
+  const expandedRef = useRef(expandedFolderPaths);
+  expandedRef.current = expandedFolderPaths;
   useEffect(() => {
     const clean = currentPath.replace(/^\/+|\/+$/g, '');
-    if (!clean) return;
-    const parts = clean.split('/').filter(Boolean);
-    if (parts.length === 0) return;
-    setExpandedFolderPaths((prev) => {
-      let changed = false;
-      const next = new Set(prev);
-      let acc = '';
-      for (const seg of parts) {
-        acc = acc ? `${acc}/${seg}` : seg;
-        if (!next.has(acc)) {
-          next.add(acc);
-          changed = true;
-        }
+    const onPath = new Set<string>();
+    let acc = '';
+    for (const seg of clean.split('/').filter(Boolean)) {
+      acc = acc ? `${acc}/${seg}` : seg;
+      onPath.add(acc);
+    }
+    const prev = expandedRef.current;
+    const next = new Set(prev);
+    const auto = new Set<string>();
+    for (const p of autoExpandedRef.current) {
+      if (!onPath.has(p)) next.delete(p);
+      else auto.add(p);
+    }
+    for (const p of onPath) {
+      if (!next.has(p)) {
+        next.add(p);
+        auto.add(p);
       }
-      return changed ? next : prev;
-    });
+    }
+    autoExpandedRef.current = auto;
+    if (next.size !== prev.size || [...next].some((p) => !prev.has(p))) {
+      setExpandedFolderPaths(next);
+    }
   }, [currentPath]);
 
   const toggleExpandFolder = (folderPath: string) => {
+    autoExpandedRef.current.delete(folderPath);
     setExpandedFolderPaths((prev) => {
       const next = new Set(prev);
       if (next.has(folderPath)) {
@@ -947,7 +960,10 @@ export const Sidebar = memo(function Sidebar({
                       currentPath={activeSection === 'drive' ? currentPath.replace(/^\/+|\/+$/g, '') : null}
                       expanded={expandedFolderPaths}
                       onToggle={toggleExpandFolder}
-                      onSetExpanded={setExpandedFolderPaths}
+                      onSetExpanded={(paths) => {
+                        autoExpandedRef.current = new Set();
+                        setExpandedFolderPaths(paths);
+                      }}
                       onOpen={(path) => {
                         onSelectTag(null);
                         onSelectPinnedFolder?.(path);

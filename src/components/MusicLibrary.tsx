@@ -726,45 +726,44 @@ export function MusicLibrary({
           carousel ? 'w-40 sm:w-44 shrink-0 snap-start' : 'w-full'
         }`}
       >
+        {/* The whole card opens the group; the play button sits beside it (never inside it). */}
         <button
           type="button"
           onClick={() => openGroup(g, type)}
-          className="w-full text-left block focus:outline-none"
-        >
-          <div className="relative mb-3">
-            <Cover
-              src={g.cover}
-              label={g.name}
-              className="w-full aspect-square shadow-lg shadow-black/50"
-              round={type === 'artist'}
-            />
-            <span
-              role="button"
-              tabIndex={-1}
-              aria-label={`Tocar ${g.name}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (isPlayingGroup) playerControls.togglePlay();
-                else playList(g.tracks);
-              }}
-              className={`absolute right-2 bottom-2 w-11 h-11 rounded-full bg-[#1DB954] hover:bg-[#1ed760] hover:scale-105 text-black shadow-xl shadow-black/60 flex items-center justify-center transition-all duration-200 ${
-                isPlayingGroup
-                  ? 'opacity-100 translate-y-0'
-                  : 'opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0'
-              }`}
-            >
-              {isPlayingGroup ? (
-                <Pause className="w-5 h-5 fill-current" />
-              ) : (
-                <Play className="w-5 h-5 fill-current ml-0.5" />
-              )}
-            </span>
-          </div>
-          <p className="truncate text-sm font-bold text-white">{g.name}</p>
-          <p className="mt-1 truncate text-xs text-zinc-400">
-            {type === 'artist' ? 'Artista' : g.subtitle}
-          </p>
-        </button>
+          aria-label={`${g.name}, ${type === 'artist' ? 'artista' : g.subtitle}`}
+          className="absolute inset-0 z-0 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
+        />
+        <div className="relative mb-3 pointer-events-none">
+          <Cover
+            src={g.cover}
+            label={g.name}
+            className="w-full aspect-square shadow-lg shadow-black/50"
+            round={type === 'artist'}
+          />
+          <button
+            type="button"
+            aria-label={isPlayingGroup ? `Pausar ${g.name}` : `Tocar ${g.name}`}
+            onClick={() => {
+              if (isPlayingGroup) playerControls.togglePlay();
+              else playList(g.tracks);
+            }}
+            className={`pointer-events-auto absolute z-10 right-2 bottom-2 w-11 h-11 rounded-full bg-[#1DB954] hover:bg-[#1ed760] hover:scale-105 text-black shadow-xl shadow-black/60 flex items-center justify-center transition-all duration-200 focus-visible:opacity-100 focus-visible:translate-y-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-white ${
+              isPlayingGroup
+                ? 'opacity-100 translate-y-0'
+                : 'opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0'
+            }`}
+          >
+            {isPlayingGroup ? (
+              <Pause className="w-5 h-5 fill-current" />
+            ) : (
+              <Play className="w-5 h-5 fill-current ml-0.5" />
+            )}
+          </button>
+        </div>
+        <p aria-hidden="true" className="pointer-events-none truncate text-sm font-bold text-white">{g.name}</p>
+        <p aria-hidden="true" className="pointer-events-none mt-1 truncate text-xs text-zinc-400">
+          {type === 'artist' ? 'Artista' : g.subtitle}
+        </p>
       </div>
     );
   };
@@ -783,9 +782,10 @@ export function MusicLibrary({
             accentHue: mix.accentHue,
           })
         }
-        className="w-full text-left block focus:outline-none"
-      >
-        <div className="relative mb-3 overflow-hidden rounded-md">
+        aria-label={`${mix.title}, ${mix.subtitle}`}
+        className="absolute inset-0 z-0 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
+      />
+        <div className="relative mb-3 overflow-hidden rounded-md pointer-events-none">
           <Cover
             src={mix.cover}
             label={mix.title}
@@ -799,22 +799,17 @@ export function MusicLibrary({
           <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-black/70 text-white">
             MIX
           </span>
-          <span
-            role="button"
-            tabIndex={-1}
+          <button
+            type="button"
             aria-label={`Tocar ${mix.title}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              playList(mix.tracks);
-            }}
-            className="absolute right-2 bottom-3 w-11 h-11 rounded-full bg-[#1DB954] hover:bg-[#1ed760] hover:scale-105 text-black shadow-xl shadow-black/60 flex items-center justify-center opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-200"
+            onClick={() => playList(mix.tracks)}
+            className="pointer-events-auto absolute z-10 right-2 bottom-3 w-11 h-11 rounded-full bg-[#1DB954] hover:bg-[#1ed760] hover:scale-105 text-black shadow-xl shadow-black/60 flex items-center justify-center opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 focus-visible:opacity-100 focus-visible:translate-y-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-white transition-all duration-200"
           >
             <Play className="w-5 h-5 fill-current ml-0.5" />
-          </span>
+          </button>
         </div>
-        <p className="truncate text-sm font-bold text-white">{mix.title}</p>
-        <p className="mt-1 line-clamp-2 text-xs text-zinc-400">{mix.subtitle}</p>
-      </button>
+        <p aria-hidden="true" className="pointer-events-none truncate text-sm font-bold text-white">{mix.title}</p>
+        <p aria-hidden="true" className="pointer-events-none mt-1 line-clamp-2 text-xs text-zinc-400">{mix.subtitle}</p>
     </div>
   );
 
@@ -1435,35 +1430,31 @@ export function MusicLibrary({
                         playlist: pl,
                       })
                     }
-                    className="w-full text-left block"
-                  >
-                    <div className="relative mb-3">
-                      <Cover
-                        src={tracks.find((t) => t.cover)?.cover ?? null}
-                        label={pl.name}
-                        className="w-full aspect-square shadow-lg"
-                      />
-                      <span
-                        role="button"
-                        tabIndex={-1}
-                        aria-label={`Tocar ${pl.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          playList(tracks);
-                        }}
-                        className="absolute right-2 bottom-2 w-11 h-11 rounded-full bg-[#1DB954] hover:bg-[#1ed760] hover:scale-105 text-black shadow-xl flex items-center justify-center opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all"
-                      >
-                        <Play className="w-5 h-5 fill-current ml-0.5" />
-                      </span>
-                    </div>
-                    <p className="truncate text-sm font-bold text-white">
-                      {pl.name}
-                    </p>
-                    <p className="mt-1 truncate text-xs text-zinc-400">
-                      {tracks.length}{' '}
-                      {tracks.length === 1 ? 'música' : 'músicas'}
-                    </p>
-                  </button>
+                    aria-label={`${pl.name}, ${tracks.length} ${tracks.length === 1 ? 'música' : 'músicas'}`}
+                    className="absolute inset-0 z-0 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1DB954]"
+                  />
+                  <div className="relative mb-3 pointer-events-none">
+                    <Cover
+                      src={tracks.find((t) => t.cover)?.cover ?? null}
+                      label={pl.name}
+                      className="w-full aspect-square shadow-lg"
+                    />
+                    <button
+                      type="button"
+                      aria-label={`Tocar ${pl.name}`}
+                      onClick={() => playList(tracks)}
+                      className="pointer-events-auto absolute z-10 right-2 bottom-2 w-11 h-11 rounded-full bg-[#1DB954] hover:bg-[#1ed760] hover:scale-105 text-black shadow-xl flex items-center justify-center opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 focus-visible:opacity-100 focus-visible:translate-y-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-white transition-all"
+                    >
+                      <Play className="w-5 h-5 fill-current ml-0.5" />
+                    </button>
+                  </div>
+                  <p aria-hidden="true" className="pointer-events-none truncate text-sm font-bold text-white">
+                    {pl.name}
+                  </p>
+                  <p aria-hidden="true" className="pointer-events-none mt-1 truncate text-xs text-zinc-400">
+                    {tracks.length}{' '}
+                    {tracks.length === 1 ? 'música' : 'músicas'}
+                  </p>
                 </div>
               );
             })}
