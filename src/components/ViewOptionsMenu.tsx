@@ -11,6 +11,9 @@ interface ViewOptionsMenuProps {
   onChangeDensity: (density: ListDensity) => void;
   onChangeGroupBy?: (groupBy: GroupByMode) => void;
   onToggleDetails: () => void;
+  /** How items open with the mouse: one click (web style) or two (Windows Explorer style). */
+  openMode?: 'single' | 'double';
+  onChangeOpenMode?: (mode: 'single' | 'double') => void;
 }
 
 const GROUP_BY_OPTIONS: Array<{ value: GroupByMode; label: string }> = [
@@ -32,6 +35,8 @@ export function ViewOptionsMenu({
   onChangeDensity,
   onChangeGroupBy,
   onToggleDetails,
+  openMode,
+  onChangeOpenMode,
 }: ViewOptionsMenuProps) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -138,6 +143,16 @@ export function ViewOptionsMenu({
                   })}
                 </div>
               ))}
+            </>
+          )}
+          {onChangeOpenMode && (
+            <>
+              <div className="my-1.5 border-t border-slate-100 dark:border-slate-800" />
+              <p className="px-3 pt-1 pb-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Abrir itens com o mouse
+              </p>
+              {item('Dois cliques', openMode === 'double', () => onChangeOpenMode('double'))}
+              {item('Um clique', openMode === 'single', () => onChangeOpenMode('single'))}
             </>
           )}
           <div className="my-1.5 border-t border-slate-100 dark:border-slate-800" />
