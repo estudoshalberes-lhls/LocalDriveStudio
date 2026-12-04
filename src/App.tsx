@@ -267,6 +267,19 @@ import {
   markOrganizeHistoryReverted,
 } from './services/organizeHistory';
 import {
+  createTransferProgressTracker,
+  DirectoryNameReservation,
+  runAdaptiveTransferPool,
+} from './services/transferEngine';
+import {
+  countMediaEntriesByFolder,
+  filterEntriesByPinnedFolder,
+  loadDedicatedMediaDirHandle,
+  loadPinnedMediaFolder,
+  saveDedicatedMediaDirHandle,
+  savePinnedMediaFolder,
+} from './services/mediaFolderPrefs';
+import {
   buildWatchedRuleGroups,
   findMatchingWatchedRules,
   loadWatchedFolderRules,
@@ -3570,8 +3583,6 @@ export default function App() {
         entriesToProcess.map((e) => estimateEntryBytes(srcRoot, e))
       );
       const totalBytes = byteEstimates.reduce((sum, n) => sum + n, 0);
-      const startedAt = performance.now();
-      let bytesTransferred = 0;
 
       updateTask(taskCtx.taskId, {
         progress: 0,
@@ -3601,29 +3612,36 @@ export default function App() {
         resolvedDestDirForCheck = null;
       }
 
+      // Cache resolved source parent directory handles & destination existing names once for the entire batch
+      const sourceParentCache = new Map<
+        string,
+        Promise<ExtendedFileSystemDirectoryHandle>
+      >();
+      const getSourceParentHandle = (parentPath: string) => {
+        let p = sourceParentCache.get(parentPath);
+        if (!p) {
+          p = resolveDirectoryByPath(srcRoot, parentPath);
+          sourceParentCache.set(parentPath, p);
+        }
+        return p;
+      };
+
+      const destNames = resolvedDestDirForCheck
+        ? await DirectoryNameReservation.fromDirectory(resolvedDestDirForCheck)
+        : null;
+
+      // Phase 1: Validate nesting guards & resolve any interactive name conflicts upfront
+      const plannedTransfers: Array<{
+        entry: LocalEntry;
+        estimate: number;
+        conflictResolution: 'replace' | 'keep-both' | undefined;
+        sourceParentDirHandle?: ExtendedFileSystemDirectoryHandle;
+      }> = [];
+
       for (let i = 0; i < entriesToProcess.length; i++) {
         if (taskCtx.signal.aborted) break;
         const entry = entriesToProcess[i];
-        const entryStartBytes = bytesTransferred;
-        setTransferringPath(entry.path);
-        updateTaskThrottled(
-          taskCtx.taskId,
-          {
-            progress:
-              totalBytes > 0
-                ? Math.round((bytesTransferred / totalBytes) * 100)
-                : Math.round((i / totalItems) * 100),
-            bytesTransferred,
-            totalBytes,
-            completedItems: i,
-            totalItems,
-            currentItemName: entry.name,
-          },
-          i === 0
-        );
-
         try {
-          // Physical directory guard: prevent duplicating a folder onto itself or inside itself across HDs
           if (resolvedDestDirForCheck && entry.kind === 'directory') {
             try {
               const sourceDirHandle = await resolveDirectoryByPath(
@@ -3651,15 +3669,22 @@ export default function App() {
             }
           }
 
+          let sourceParentHandle: ExtendedFileSystemDirectoryHandle | undefined;
+          try {
+            sourceParentHandle = await getSourceParentHandle(entry.parentPath);
+          } catch {
+            sourceParentHandle = undefined;
+          }
+
           let physicallySameParent =
             !isCrossRoot && entry.parentPath === normalizedDestPath;
-          if (!physicallySameParent && resolvedDestDirForCheck) {
+          if (
+            !physicallySameParent &&
+            resolvedDestDirForCheck &&
+            sourceParentHandle
+          ) {
             try {
-              const srcParentHandle = await resolveDirectoryByPath(
-                srcRoot,
-                entry.parentPath
-              );
-              physicallySameParent = await srcParentHandle.isSameEntry(
+              physicallySameParent = await sourceParentHandle.isSameEntry(
                 resolvedDestDirForCheck
               );
             } catch {
@@ -3674,19 +3699,23 @@ export default function App() {
             continue;
           }
 
-          if (
-            resolvedDestDirForCheck &&
-            !isSameDirCopy &&
-            !isSameDirMove &&
-            (await entryExistsInDirectory(resolvedDestDirForCheck, entry.name))
-          ) {
+          const hasCollision =
+            resolvedDestDirForCheck && !isSameDirCopy && !isSameDirMove
+              ? destNames
+                ? destNames.has(entry.name)
+                : await entryExistsInDirectory(
+                    resolvedDestDirForCheck,
+                    entry.name
+                  )
+              : false;
+
+          if (hasCollision && resolvedDestDirForCheck) {
             let chosenAction = applyAllConflictAction;
             if (!chosenAction) {
               let existingSize: number | undefined;
               try {
-                const existingHandle = await resolvedDestDirForCheck.getFileHandle(
-                  entry.name
-                );
+                const existingHandle =
+                  await resolvedDestDirForCheck.getFileHandle(entry.name);
                 const existingFile = await existingHandle.getFile();
                 existingSize = existingFile.size;
               } catch {
@@ -3712,83 +3741,16 @@ export default function App() {
               continue;
             }
             conflictResolution = chosenAction;
+          } else if (destNames) {
+            destNames.reserve(entry.name);
           }
 
-          let receivedDelta = 0;
-          const transferOpts = {
-            signal: taskCtx.signal,
+          plannedTransfers.push({
+            entry,
+            estimate: byteEstimates[i],
             conflictResolution,
-            onBytesDelta: (delta: number, fileName: string) => {
-              receivedDelta += delta;
-              bytesTransferred += delta;
-              const elapsedSec = Math.max(
-                0.05,
-                (performance.now() - startedAt) / 1000
-              );
-              const pct =
-                totalBytes > 0
-                  ? Math.round((bytesTransferred / totalBytes) * 100)
-                  : Math.round(((i + 0.5) / totalItems) * 100);
-              updateTaskThrottled(taskCtx.taskId, {
-                progress: Math.min(99, pct),
-                bytesTransferred,
-                totalBytes,
-                speedBps: bytesTransferred / elapsedSec,
-                completedItems: i,
-                totalItems,
-                currentItemName: fileName,
-              });
-            },
-          };
-
-          const resultEntry = isCrossRoot
-            ? await moveOrCopyEntryBetweenRoots(
-                srcRoot,
-                entry,
-                dstRoot,
-                targetDirPath,
-                operation,
-                transferOpts
-              )
-            : await moveOrCopyEntryToDirectory(
-                srcRoot,
-                entry,
-                targetDirPath,
-                operation,
-                transferOpts
-              );
-
-          const estimatedForEntry = byteEstimates[i];
-          if (receivedDelta < estimatedForEntry) {
-            bytesTransferred = entryStartBytes + estimatedForEntry;
-          }
-
-          succeeded += 1;
-          if (operation === 'move' && (resultEntry.path !== entry.path || isCrossRoot)) {
-            if (entry.kind === 'file') {
-              movedTrackEntries.push({
-                oldPath: entry.path,
-                newEntry: resultEntry,
-              });
-            }
-          }
-          if (!isCrossRoot && operation === 'move' && resultEntry.path !== entry.path) {
-            movedRemaps.push({
-              oldPath: entry.path,
-              newPath: resultEntry.path,
-              isDir: entry.kind === 'directory',
-            });
-            movedUndoItems.push({
-              entry: resultEntry,
-              originalParentPath: entry.parentPath,
-            });
-          } else if (!isCrossRoot && operation === 'copy') {
-            recordFileActivity(
-              resultEntry.path,
-              'copied',
-              `Copiado de "${entry.name}"`
-            );
-          }
+            sourceParentDirHandle: sourceParentHandle,
+          });
         } catch (err) {
           if (err instanceof DOMException && err.name === 'AbortError') {
             break;
@@ -3801,6 +3763,139 @@ export default function App() {
           }
         }
       }
+
+      // Phase 2: Execute planned transfers through the adaptive weighted parallel pool
+      const tracker = createTransferProgressTracker(
+        Math.max(1, plannedTransfers.length),
+        totalBytes,
+        (info) => {
+          const pct =
+            info.totalBytes > 0
+              ? Math.round((info.bytesTransferred / info.totalBytes) * 100)
+              : Math.round(
+                  (info.completedItems / Math.max(1, info.totalItems)) * 100
+                );
+          updateTaskThrottled(
+            taskCtx.taskId,
+            {
+              progress: Math.min(99, pct),
+              bytesTransferred: info.bytesTransferred,
+              totalBytes: info.totalBytes,
+              speedBps: info.speedBps,
+              completedItems: info.completedItems,
+              totalItems: info.totalItems,
+              currentItemName: info.currentItemName,
+            },
+            info.completedItems === info.totalItems
+          );
+        },
+        80
+      );
+
+      // Keep same-name collisions serialized (if any); otherwise run adaptively in parallel
+      const hasNameConflicts = plannedTransfers.some(
+        (p) => p.conflictResolution !== undefined
+      );
+
+      await runAdaptiveTransferPool(
+        plannedTransfers,
+        (item) => item.estimate,
+        async (item) => {
+          if (taskCtx.signal.aborted) {
+            throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+          }
+          const { entry, estimate, conflictResolution, sourceParentDirHandle } =
+            item;
+          setTransferringPath(entry.path);
+          let receivedDelta = 0;
+
+          try {
+            const transferOpts = {
+              signal: taskCtx.signal,
+              conflictResolution,
+              sourceParentDirHandle,
+              targetDirHandle: resolvedDestDirForCheck ?? undefined,
+              skipPermissionCheck: true,
+              onBytesDelta: (delta: number, fileName: string) => {
+                receivedDelta += delta;
+                tracker.addBytes(delta, fileName);
+              },
+            };
+
+            const resultEntry = isCrossRoot
+              ? await moveOrCopyEntryBetweenRoots(
+                  srcRoot,
+                  entry,
+                  dstRoot,
+                  targetDirPath,
+                  operation,
+                  transferOpts
+                )
+              : await moveOrCopyEntryToDirectory(
+                  srcRoot,
+                  entry,
+                  targetDirPath,
+                  operation,
+                  transferOpts
+                );
+
+            if (receivedDelta < estimate) {
+              tracker.addBytes(estimate - receivedDelta, entry.name);
+            }
+
+            succeeded += 1;
+            tracker.completeItem(entry.name);
+
+            if (
+              operation === 'move' &&
+              (resultEntry.path !== entry.path || isCrossRoot)
+            ) {
+              if (entry.kind === 'file') {
+                movedTrackEntries.push({
+                  oldPath: entry.path,
+                  newEntry: resultEntry,
+                });
+              }
+            }
+            if (
+              !isCrossRoot &&
+              operation === 'move' &&
+              resultEntry.path !== entry.path
+            ) {
+              movedRemaps.push({
+                oldPath: entry.path,
+                newPath: resultEntry.path,
+                isDir: entry.kind === 'directory',
+              });
+              movedUndoItems.push({
+                entry: resultEntry,
+                originalParentPath: entry.parentPath,
+              });
+            } else if (!isCrossRoot && operation === 'copy') {
+              recordFileActivity(
+                resultEntry.path,
+                'copied',
+                `Copiado de "${entry.name}"`
+              );
+            }
+          } catch (err) {
+            if (err instanceof DOMException && err.name === 'AbortError') {
+              throw err;
+            }
+            tracker.completeItem(entry.name);
+            if (!firstError) {
+              firstError =
+                err instanceof Error
+                  ? err.message
+                  : 'Erro de permissão ou bloqueio no sistema de arquivos.';
+            }
+          }
+        },
+        {
+          maxSlots: hasNameConflicts ? 1 : 6,
+          signal: taskCtx.signal,
+        }
+      );
       setTransferringPath(null);
       lastInternalMutationAtRef.current = Date.now();
 
@@ -6211,7 +6306,27 @@ export default function App() {
       const touchedSourceParents = new Set<string>();
 
       try {
+        const perm = await requestHandlePermission(rootHandle, 'readwrite');
+        if (perm !== 'granted') {
+          throw new Error(
+            'Permissão de leitura e escrita necessária para organizar pastas.'
+          );
+        }
         const baseDirHandle = await resolveDirectoryByPath(rootHandle, currentPath);
+        const sourceParentCache = new Map<
+          string,
+          Promise<ExtendedFileSystemDirectoryHandle>
+        >();
+        const getSourceParent = (parentPath: string) => {
+          let p = sourceParentCache.get(parentPath);
+          if (!p) {
+            p = resolveDirectoryByPath(rootHandle, parentPath);
+            sourceParentCache.set(parentPath, p);
+          }
+          return p;
+        };
+        let quarantineDirHandle: ExtendedFileSystemDirectoryHandle | null = null;
+
         for (const group of groups) {
           if (signal.aborted) break;
           const isFlattenRoot = group.folderName === '.';
@@ -6235,120 +6350,157 @@ export default function App() {
               ? `${currentPath}/${segments.join('/')}`
               : segments.join('/');
 
-          for (const fileEntry of group.files) {
-            if (signal.aborted) break;
-            processed += 1;
-            updateTaskThrottled(
-              taskId,
-              {
-                progress: Math.round((processed / totalFiles) * 100),
-                completedItems: doneCount,
-                totalItems: totalFiles,
-                currentItemName: fileEntry.name,
-              },
-              processed === 1 || processed === totalFiles
-            );
-            try {
-              if (!isCopy && fileEntry.parentPath === targetDirPath) {
-                skippedCount += 1;
-                continue;
-              }
+          // Pre-scan destination names once so non-colliding moves/copies run in parallel
+          const existingInTarget =
+            await DirectoryNameReservation.fromDirectory(targetDirHandle);
+          const duplicateNamesInGroup = new Set<string>();
+          const seenInGroup = new Set<string>();
+          for (const f of group.files) {
+            const low = f.name.toLowerCase();
+            if (seenInGroup.has(low) || existingInTarget.has(low)) {
+              duplicateNamesInGroup.add(low);
+            }
+            seenInGroup.add(low);
+          }
+          const hasGroupCollisions = duplicateNamesInGroup.size > 0;
 
-              let effectiveTargetDirPath = targetDirPath;
-              const exists = await entryExistsInDirectory(
-                targetDirHandle,
-                fileEntry.name
+          await runAdaptiveTransferPool(
+            group.files,
+            (f) => f.size,
+            async (fileEntry) => {
+              if (signal.aborted) {
+                throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+              }
+              processed += 1;
+              updateTaskThrottled(
+                taskId,
+                {
+                  progress: Math.round((processed / totalFiles) * 100),
+                  completedItems: doneCount,
+                  totalItems: totalFiles,
+                  currentItemName: fileEntry.name,
+                },
+                processed === 1 || processed === totalFiles
               );
+              try {
+                if (!isCopy && fileEntry.parentPath === targetDirPath) {
+                  skippedCount += 1;
+                  return;
+                }
 
-              if (exists && options.conflictMode === 'skip') {
-                skippedCount += 1;
-                continue;
-              }
+                let effectiveTargetDirPath = targetDirPath;
+                let effectiveTargetDirHandle = targetDirHandle;
+                const mayExist =
+                  hasGroupCollisions &&
+                  duplicateNamesInGroup.has(fileEntry.name.toLowerCase());
+                const exists = mayExist
+                  ? await entryExistsInDirectory(targetDirHandle, fileEntry.name)
+                  : false;
 
-              if (
-                exists &&
-                (options.conflictMode === 'skip-identical' ||
-                  options.conflictMode === 'quarantine-duplicate')
-              ) {
-                try {
-                  const existingHandle = await targetDirHandle.getFileHandle(
-                    fileEntry.name
-                  );
-                  const [srcFile, dstFile] = await Promise.all([
-                    readEntryFile(fileEntry),
-                    existingHandle.getFile(),
-                  ]);
-                  const identical = await areFilesContentIdentical(
-                    srcFile,
-                    dstFile
-                  );
-                  if (identical) {
-                    if (options.conflictMode === 'skip-identical') {
-                      skippedCount += 1;
-                      continue;
+                if (exists && options.conflictMode === 'skip') {
+                  skippedCount += 1;
+                  return;
+                }
+
+                if (
+                  exists &&
+                  (options.conflictMode === 'skip-identical' ||
+                    options.conflictMode === 'quarantine-duplicate')
+                ) {
+                  try {
+                    const existingHandle = await targetDirHandle.getFileHandle(
+                      fileEntry.name
+                    );
+                    const [srcFile, dstFile] = await Promise.all([
+                      readEntryFile(fileEntry),
+                      existingHandle.getFile(),
+                    ]);
+                    const identical = await areFilesContentIdentical(
+                      srcFile,
+                      dstFile
+                    );
+                    if (identical) {
+                      if (options.conflictMode === 'skip-identical') {
+                        skippedCount += 1;
+                        return;
+                      }
+                      if (!quarantineDirHandle) {
+                        quarantineDirHandle =
+                          await baseDirHandle.getDirectoryHandle(
+                            '_Duplicados',
+                            { create: true }
+                          );
+                      }
+                      effectiveTargetDirHandle = quarantineDirHandle;
+                      effectiveTargetDirPath = currentPath
+                        ? `${currentPath}/_Duplicados`
+                        : '_Duplicados';
+                      duplicateQuarantinedCount += 1;
                     }
-                    // Quarantine identical duplicate into _Duplicados
-                    await baseDirHandle.getDirectoryHandle('_Duplicados', {
-                      create: true,
-                    });
-                    effectiveTargetDirPath = currentPath
-                      ? `${currentPath}/_Duplicados`
-                      : '_Duplicados';
-                    duplicateQuarantinedCount += 1;
+                  } catch {
+                    // Fall through to keep-both if comparison fails
                   }
-                } catch {
-                  // Fall through to keep-both if comparison fails
+                }
+
+                const conflictResolution =
+                  options.conflictMode === 'replace' ? 'replace' : 'keep-both';
+                const sourceParentDirHandle = await getSourceParent(
+                  fileEntry.parentPath
+                );
+
+                const resultEntry = await moveOrCopyEntryToDirectory(
+                  rootHandle,
+                  fileEntry,
+                  effectiveTargetDirPath,
+                  options.operation,
+                  {
+                    signal,
+                    conflictResolution,
+                    sourceParentDirHandle,
+                    targetDirHandle: effectiveTargetDirHandle,
+                    skipPermissionCheck: true,
+                  }
+                );
+                doneCount += 1;
+                if (!isCopy && resultEntry.path !== fileEntry.path) {
+                  touchedSourceParents.add(fileEntry.parentPath);
+                  movedRemaps.push({
+                    oldPath: fileEntry.path,
+                    newPath: resultEntry.path,
+                    isDir: false,
+                  });
+                  movedUndoItems.push({
+                    entry: resultEntry,
+                    originalParentPath: fileEntry.parentPath,
+                  });
+                  historyMoves.push({
+                    fromPath: fileEntry.path,
+                    toPath: resultEntry.path,
+                    fileName: resultEntry.name,
+                    fromParentPath: fileEntry.parentPath,
+                    toParentPath: effectiveTargetDirPath,
+                  });
+                } else if (isCopy) {
+                  recordFileActivity(
+                    resultEntry.path,
+                    'copied',
+                    `Organizado por ${modeLabel}`
+                  );
+                }
+              } catch (err) {
+                if (err instanceof DOMException && err.name === 'AbortError') {
+                  throw err;
+                }
+                if (!firstError) {
+                  firstError =
+                    err instanceof Error
+                      ? err.message
+                      : 'Erro ao processar arquivo durante organização.';
                 }
               }
-
-              const conflictResolution =
-                options.conflictMode === 'replace' ? 'replace' : 'keep-both';
-
-              const resultEntry = await moveOrCopyEntryToDirectory(
-                rootHandle,
-                fileEntry,
-                effectiveTargetDirPath,
-                options.operation,
-                { signal, conflictResolution }
-              );
-              doneCount += 1;
-              if (!isCopy && resultEntry.path !== fileEntry.path) {
-                touchedSourceParents.add(fileEntry.parentPath);
-                movedRemaps.push({
-                  oldPath: fileEntry.path,
-                  newPath: resultEntry.path,
-                  isDir: false,
-                });
-                movedUndoItems.push({
-                  entry: resultEntry,
-                  originalParentPath: fileEntry.parentPath,
-                });
-                historyMoves.push({
-                  fromPath: fileEntry.path,
-                  toPath: resultEntry.path,
-                  fileName: resultEntry.name,
-                  fromParentPath: fileEntry.parentPath,
-                  toParentPath: effectiveTargetDirPath,
-                });
-              } else if (isCopy) {
-                recordFileActivity(
-                  resultEntry.path,
-                  'copied',
-                  `Organizado por ${modeLabel}`
-                );
-              }
-            } catch (err) {
-              if (err instanceof DOMException && err.name === 'AbortError') {
-                throw err;
-              }
-              if (!firstError) {
-                firstError =
-                  err instanceof Error
-                    ? err.message
-                    : 'Erro ao processar arquivo durante organização.';
-              }
-            }
-          }
+            },
+            { maxSlots: hasGroupCollisions ? 1 : 6, signal }
+          );
         }
 
         if (
@@ -11580,6 +11732,185 @@ export default function App() {
       );
   }, [currentEntries, indexedEntries]);
 
+  // Fixed / Pinned folders for Video & Music libraries (avoids reading the entire HD)
+  const [pinnedVideoFolder, setPinnedVideoFolder] = useState<string>(() =>
+    loadPinnedMediaFolder(workspaceKey, 'video')
+  );
+  const [pinnedMusicFolder, setPinnedMusicFolder] = useState<string>(() =>
+    loadPinnedMediaFolder(workspaceKey, 'music')
+  );
+  const [dedicatedVideoScope, setDedicatedVideoScope] = useState<{
+    name: string;
+    entries: LocalEntry[];
+    allFiles: LocalEntry[];
+  } | null>(null);
+  const [dedicatedMusicScope, setDedicatedMusicScope] = useState<{
+    name: string;
+    entries: LocalEntry[];
+    playlistFiles: LocalEntry[];
+  } | null>(null);
+
+  useEffect(() => {
+    setPinnedVideoFolder(loadPinnedMediaFolder(workspaceKey, 'video'));
+    setPinnedMusicFolder(loadPinnedMediaFolder(workspaceKey, 'music'));
+  }, [workspaceKey]);
+
+  const loadDedicatedDirIntoScope = useCallback(
+    async (
+      kind: 'video' | 'music',
+      dirHandle: ExtendedFileSystemDirectoryHandle,
+      allowPrompt: boolean
+    ) => {
+      const perm = allowPrompt
+        ? await requestHandlePermission(dirHandle, 'read')
+        : await checkHandlePermission(dirHandle, 'read');
+      if (perm !== 'granted') return false;
+      const indexed = await indexDirectoryRecursive(dirHandle, 8, 8000);
+      if (kind === 'video') {
+        const videos = indexed
+          .filter((item) => item.kind === 'file' && isVideoExtension(item.extension))
+          .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true }));
+        setDedicatedVideoScope({
+          name: dirHandle.name,
+          entries: videos,
+          allFiles: indexed,
+        });
+      } else {
+        const audios = indexed
+          .filter((item) => item.kind === 'file' && isAudioExtension(item.extension))
+          .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true }));
+        const playlists = indexed.filter(
+          (item) =>
+            item.kind === 'file' &&
+            ['m3u', 'm3u8'].includes(item.extension.toLowerCase())
+        );
+        setDedicatedMusicScope({
+          name: dirHandle.name,
+          entries: audios,
+          playlistFiles: playlists,
+        });
+      }
+      return true;
+    },
+    []
+  );
+
+  // Restore saved dedicated OS folder when opening VideoLibrary or MusicLibrary
+  useEffect(() => {
+    if (!videoLibraryOpen || dedicatedVideoScope) return;
+    let cancelled = false;
+    void loadDedicatedMediaDirHandle('video').then((handle) => {
+      if (!cancelled && handle) {
+        void loadDedicatedDirIntoScope('video', handle, false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [dedicatedVideoScope, loadDedicatedDirIntoScope, videoLibraryOpen]);
+
+  useEffect(() => {
+    if (!musicLibraryOpen || dedicatedMusicScope) return;
+    let cancelled = false;
+    void loadDedicatedMediaDirHandle('music').then((handle) => {
+      if (!cancelled && handle) {
+        void loadDedicatedDirIntoScope('music', handle, false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [dedicatedMusicScope, loadDedicatedDirIntoScope, musicLibraryOpen]);
+
+  const handleSelectPinnedVideoFolder = useCallback(
+    (folderPath: string) => {
+      setPinnedVideoFolder(folderPath);
+      savePinnedMediaFolder(workspaceKey, 'video', folderPath);
+    },
+    [workspaceKey]
+  );
+
+  const handleSelectPinnedMusicFolder = useCallback(
+    (folderPath: string) => {
+      setPinnedMusicFolder(folderPath);
+      savePinnedMediaFolder(workspaceKey, 'music', folderPath);
+    },
+    [workspaceKey]
+  );
+
+  const handlePickDedicatedMediaFolder = useCallback(
+    async (kind: 'video' | 'music') => {
+      try {
+        const picked = await pickLocalDirectory();
+        if (!picked) return;
+        await saveDedicatedMediaDirHandle(kind, picked.handle);
+        const ok = await loadDedicatedDirIntoScope(kind, picked.handle, true);
+        if (ok) {
+          addToast({
+            type: 'success',
+            title:
+              kind === 'video'
+                ? 'Pasta fixa de vídeos definida'
+                : 'Pasta fixa de músicas definida',
+            description: `Lendo somente "${picked.handle.name}".`,
+          });
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        addToast({
+          type: 'error',
+          title: 'Não foi possível selecionar a pasta',
+          description:
+            err instanceof Error ? err.message : 'Verifique as permissões.',
+        });
+      }
+    },
+    [addToast, loadDedicatedDirIntoScope]
+  );
+
+  const handleClearDedicatedMediaFolder = useCallback((kind: 'video' | 'music') => {
+    void saveDedicatedMediaDirHandle(kind, null);
+    if (kind === 'video') setDedicatedVideoScope(null);
+    else setDedicatedMusicScope(null);
+  }, []);
+
+  const videoFolderOptions = useMemo(
+    () => countMediaEntriesByFolder(allWorkspaceVideoEntries, allFolderPaths),
+    [allFolderPaths, allWorkspaceVideoEntries]
+  );
+
+  const musicFolderOptions = useMemo(
+    () => countMediaEntriesByFolder(allWorkspaceAudioEntries, allFolderPaths),
+    [allFolderPaths, allWorkspaceAudioEntries]
+  );
+
+  const scopedVideoEntries = useMemo(() => {
+    if (dedicatedVideoScope) return dedicatedVideoScope.entries;
+    return filterEntriesByPinnedFolder(
+      allWorkspaceVideoEntries,
+      pinnedVideoFolder
+    );
+  }, [allWorkspaceVideoEntries, dedicatedVideoScope, pinnedVideoFolder]);
+
+  const scopedVideoCompanionFiles = useMemo(() => {
+    if (dedicatedVideoScope) return dedicatedVideoScope.allFiles;
+    const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
+    return filterEntriesByPinnedFolder(source, pinnedVideoFolder);
+  }, [currentEntries, dedicatedVideoScope, indexedEntries, pinnedVideoFolder]);
+
+  const scopedMusicEntries = useMemo(() => {
+    if (dedicatedMusicScope) return dedicatedMusicScope.entries;
+    return filterEntriesByPinnedFolder(
+      allWorkspaceAudioEntries,
+      pinnedMusicFolder
+    );
+  }, [allWorkspaceAudioEntries, dedicatedMusicScope, pinnedMusicFolder]);
+
+  const scopedMusicPlaylistFiles = useMemo(() => {
+    if (dedicatedMusicScope) return dedicatedMusicScope.playlistFiles;
+    return filterEntriesByPinnedFolder(workspacePlaylistFiles, pinnedMusicFolder);
+  }, [dedicatedMusicScope, pinnedMusicFolder, workspacePlaylistFiles]);
+
   // Open isolated sidebar streaming apps without conflicting with the explorer's players
   const openMusicLibraryExclusive = useCallback(() => {
     if (musicState.isPlaying) {
@@ -12615,12 +12946,30 @@ export default function App() {
         <MusicLibrary
           open
           onClose={() => setMusicLibraryOpen(false)}
-          workspaceKey={workspaceKey}
-          entries={allWorkspaceAudioEntries}
-          playlistFiles={workspacePlaylistFiles}
+          workspaceKey={
+            dedicatedMusicScope
+              ? `dedicated-music::${dedicatedMusicScope.name}`
+              : workspaceKey
+          }
+          entries={scopedMusicEntries}
+          playlistFiles={scopedMusicPlaylistFiles}
           musicState={musicState}
           musicControls={musicControls}
           onNotify={addToast}
+          pinnedFolderPath={pinnedMusicFolder}
+          dedicatedFolderName={dedicatedMusicScope?.name ?? null}
+          folderOptions={musicFolderOptions}
+          totalHdAudioCount={allWorkspaceAudioEntries.length}
+          rootName={rootName}
+          onSelectPinnedFolder={handleSelectPinnedMusicFolder}
+          onPickDedicatedOsFolder={
+            fsApiSupported
+              ? () => void handlePickDedicatedMediaFolder('music')
+              : undefined
+          }
+          onClearDedicatedOsFolder={() =>
+            handleClearDedicatedMediaFolder('music')
+          }
         />
       )}
 
@@ -12629,11 +12978,13 @@ export default function App() {
         <VideoLibrary
           open
           onClose={() => setVideoLibraryOpen(false)}
-          workspaceKey={workspaceKey}
-          entries={allWorkspaceVideoEntries}
-          allWorkspaceFiles={
-            indexedEntries.length > 0 ? indexedEntries : currentEntries
+          workspaceKey={
+            dedicatedVideoScope
+              ? `dedicated-video::${dedicatedVideoScope.name}`
+              : workspaceKey
           }
+          entries={scopedVideoEntries}
+          allWorkspaceFiles={scopedVideoCompanionFiles}
           resumeMap={mediaResumeMap ?? {}}
           watched={watchedVideos}
           onSaveMediaResume={handleSaveMediaResume}
@@ -12641,6 +12992,20 @@ export default function App() {
             setVideoWatched(workspaceKey, path, value);
             if (!value) handleSaveMediaResume({ path, remove: true });
           }}
+          pinnedFolderPath={pinnedVideoFolder}
+          dedicatedFolderName={dedicatedVideoScope?.name ?? null}
+          folderOptions={videoFolderOptions}
+          totalHdVideoCount={allWorkspaceVideoEntries.length}
+          rootName={rootName}
+          onSelectPinnedFolder={handleSelectPinnedVideoFolder}
+          onPickDedicatedOsFolder={
+            fsApiSupported
+              ? () => void handlePickDedicatedMediaFolder('video')
+              : undefined
+          }
+          onClearDedicatedOsFolder={() =>
+            handleClearDedicatedMediaFolder('video')
+          }
         />
       )}
 

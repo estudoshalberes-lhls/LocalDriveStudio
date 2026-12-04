@@ -54,6 +54,7 @@ export interface StreamingVideoPlayerProps {
   allWorkspaceFiles: LocalEntry[];
   entryByPath: Map<string, LocalEntry>;
   resumeRecord?: MediaResumeRecord;
+  startFromBeginning?: boolean;
   onSelectVideo: (item: VideoItem) => void;
   onSaveMediaResume: (
     payload: MediaResumeRecord | { path: string; remove: true }
@@ -85,6 +86,7 @@ export function StreamingVideoPlayer({
   allWorkspaceFiles,
   entryByPath,
   resumeRecord,
+  startFromBeginning = false,
   onSelectVideo,
   onSaveMediaResume,
   onSetWatched,
@@ -98,6 +100,26 @@ export function StreamingVideoPlayer({
   const streamSessionIdRef = useRef<string | null>(null);
   const objectUrlRef = useRef<string | null>(null);
   const appliedInitialSeekRef = useRef<boolean>(false);
+  const usingTranscodeRef = useRef<boolean>(false);
+  const lastNonZeroVolumeRef = useRef<number>(1);
+  const playbackPosRef = useRef<{ currentTime: number; duration: number }>({
+    currentTime: 0,
+    duration: item.duration || 0,
+  });
+  const latestEntryRef = useRef<LocalEntry>(entry);
+  latestEntryRef.current = entry;
+  const latestItemRef = useRef<VideoItem>(item);
+  latestItemRef.current = item;
+  const latestShowRef = useRef<SeriesGroup | null>(show);
+  latestShowRef.current = show;
+  const latestStartFromBeginningRef = useRef<boolean>(startFromBeginning);
+  latestStartFromBeginningRef.current = startFromBeginning;
+  const latestResumeRecordRef = useRef<MediaResumeRecord | undefined>(resumeRecord);
+  latestResumeRecordRef.current = resumeRecord;
+  const latestOnSaveResumeRef = useRef(onSaveMediaResume);
+  latestOnSaveResumeRef.current = onSaveMediaResume;
+  const latestOnSetWatchedRef = useRef(onSetWatched);
+  latestOnSetWatchedRef.current = onSetWatched;
 
   const [videoSrc, setVideoSrc] = useState<string | null>(null);
   const [usingTranscode, setUsingTranscode] = useState(false);
@@ -153,25 +175,36 @@ export function StreamingVideoPlayer({
     }
   }, []);
 
-  // Load video source on entry change
+  // Load video source ONLY when entry.path actually changes (never on resume/watched metadata updates!)
   useEffect(() => {
     let cancelled = false;
     cleanupMediaSource();
     appliedInitialSeekRef.current = false;
-    markedWatchedRef.current = item.watched;
+    usingTranscodeRef.current = false;
+    markedWatchedRef.current = latestItemRef.current.watched;
+    playbackPosRef.current = {
+      currentTime: 0,
+      duration: latestItemRef.current.duration || 0,
+    };
     setLoading(true);
     setError(null);
     setUsingTranscode(false);
     setVideoSrc(null);
+    setIsPlaying(false);
     setCurrentTime(0);
-    setDuration(item.duration || 0);
+    setDuration(latestItemRef.current.duration || 0);
     setNextCountdown(null);
     setDismissedNextPrompt(false);
-    setDrawerSeason(item.episode?.season ?? show?.seasons[0]?.season ?? 1);
+    setDrawerSeason(
+      latestItemRef.current.episode?.season ??
+        latestShowRef.current?.seasons[0]?.season ??
+        1
+    );
 
+    const activeEntry = latestEntryRef.current;
     void (async () => {
       try {
-        const file = await readEntryFile(entry);
+        const file = await readEntryFile(activeEntry);
         if (cancelled) return;
         const url = URL.createObjectURL(file);
         objectUrlRef.current = url;
@@ -191,21 +224,23 @@ export function StreamingVideoPlayer({
       cancelled = true;
       cleanupMediaSource();
     };
-  }, [cleanupMediaSource, entry, item.duration, item.episode?.season, item.watched, show?.seasons]);
+  }, [cleanupMediaSource, entry.path]);
 
-  // Auto-select best matching subtitle (Portuguese first) when opening a video
+  // Auto-select best matching subtitle (Portuguese first) ONLY when switching videos
+  const subtitleOptionsRef = useRef(subtitleOptions);
+  subtitleOptionsRef.current = subtitleOptions;
   useEffect(() => {
-    const first = subtitleOptions[0]?.entry.path ?? null;
+    const first = subtitleOptionsRef.current[0]?.entry.path ?? null;
     setSelectedSubPath(first);
-  }, [entry.path, subtitleOptions]);
+  }, [entry.path]);
 
-  // Load selected subtitle cues
+  // Load selected subtitle cues (keyed on selectedSubPath, not transient array refs)
   useEffect(() => {
     if (!selectedSubPath) {
       setSubCues([]);
       return;
     }
-    const subEntry = subtitleOptions.find(
+    const subEntry = subtitleOptionsRef.current.find(
       (s) => s.entry.path === selectedSubPath
     )?.entry;
     if (!subEntry) {
@@ -226,23 +261,31 @@ export function StreamingVideoPlayer({
     return () => {
       cancelled = true;
     };
-  }, [selectedSubPath, subtitleOptions]);
+  }, [selectedSubPath]);
 
   // Fallback to localhost FFmpeg transcode stream when native browser decoding fails
   const startServerTranscode = useCallback(async () => {
-    if (usingTranscode) {
+    if (usingTranscodeRef.current) {
       setLoading(false);
       setError(
         'Não foi possível reproduzir este formato de vídeo. Tente converter para MP4.'
       );
       return;
     }
+    usingTranscodeRef.current = true;
     setUsingTranscode(true);
     setLoading(true);
     setError(null);
+    const activeEntry = latestEntryRef.current;
+    const requestedPath = activeEntry.path;
     try {
-      const file = await readEntryFile(entry);
-      const result = await requestUniversalVideoStream(file, entry.name);
+      const file = await readEntryFile(activeEntry);
+      if (latestEntryRef.current.path !== requestedPath) return;
+      const result = await requestUniversalVideoStream(file, activeEntry.name);
+      if (latestEntryRef.current.path !== requestedPath) {
+        releaseUniversalVideoStream(result.sessionId);
+        return;
+      }
       if (objectUrlRef.current) {
         URL.revokeObjectURL(objectUrlRef.current);
         objectUrlRef.current = null;
@@ -250,12 +293,13 @@ export function StreamingVideoPlayer({
       streamSessionIdRef.current = result.sessionId;
       setVideoSrc(result.streamUrl);
     } catch {
+      if (latestEntryRef.current.path !== requestedPath) return;
       setLoading(false);
       setError(
         'O navegador não conseguiu decodificar este vídeo (codec não suportado nativamente).'
       );
     }
-  }, [entry, usingTranscode]);
+  }, []);
 
   // Auto-hide Netflix HUD after 3s of inactivity during playback
   const revealHud = useCallback(() => {
@@ -290,10 +334,15 @@ export function StreamingVideoPlayer({
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
-    if (v.paused) {
-      void v.play().catch(() => {});
+    if (v.paused || v.ended) {
+      setIsPlaying(true);
+      void v.play().catch(() => {
+        setIsPlaying(false);
+      });
     } else {
       v.pause();
+      setIsPlaying(false);
+      setHudVisible(true);
     }
   }, []);
 
@@ -301,17 +350,28 @@ export function StreamingVideoPlayer({
     const v = videoRef.current;
     if (!v) return;
     const max = Number.isFinite(v.duration) ? v.duration : duration;
-    v.currentTime = Math.max(0, Math.min(max || 0, v.currentTime + deltaSec));
-    setCurrentTime(v.currentTime);
+    const target = Math.max(0, Math.min(max || 0, v.currentTime + deltaSec));
+    v.currentTime = target;
+    setCurrentTime(target);
+    playbackPosRef.current = { currentTime: target, duration: max || 0 };
+    if (max > 0 && max - target > 15) {
+      setNextCountdown(null);
+    }
     revealHud();
   }, [duration, revealHud]);
 
   const seekTo = useCallback((sec: number) => {
     const v = videoRef.current;
     if (!v) return;
-    v.currentTime = Math.max(0, sec);
-    setCurrentTime(v.currentTime);
-  }, []);
+    const max = Number.isFinite(v.duration) ? v.duration : duration;
+    const target = Math.max(0, max > 0 ? Math.min(max, sec) : sec);
+    v.currentTime = target;
+    setCurrentTime(target);
+    playbackPosRef.current = { currentTime: target, duration: max || 0 };
+    if (max > 0 && max - target > 15) {
+      setNextCountdown(null);
+    }
+  }, [duration]);
 
   const toggleFullscreen = useCallback(() => {
     const el = containerRef.current;
@@ -325,6 +385,9 @@ export function StreamingVideoPlayer({
 
   const applyVolume = useCallback((nextVol: number) => {
     const clamped = Math.max(0, Math.min(1, nextVol));
+    if (clamped > 0.01) {
+      lastNonZeroVolumeRef.current = clamped;
+    }
     setVolume(clamped);
     setMuted(clamped === 0);
     if (videoRef.current) {
@@ -335,10 +398,20 @@ export function StreamingVideoPlayer({
 
   const toggleMute = useCallback(() => {
     const v = videoRef.current;
-    const nextMuted = !muted;
-    setMuted(nextMuted);
-    if (v) v.muted = nextMuted;
-  }, [muted]);
+    const currentlySilent = muted || volume <= 0.01;
+    if (currentlySilent) {
+      const restored = lastNonZeroVolumeRef.current > 0.01 ? lastNonZeroVolumeRef.current : 1;
+      setMuted(false);
+      setVolume(restored);
+      if (v) {
+        v.volume = restored;
+        v.muted = false;
+      }
+    } else {
+      setMuted(true);
+      if (v) v.muted = true;
+    }
+  }, [muted, volume]);
 
   const applySpeed = useCallback((rate: number) => {
     setSpeed(rate);
@@ -348,26 +421,41 @@ export function StreamingVideoPlayer({
     setSpeedMenuOpen(false);
   }, []);
 
-  // Save final resume position on exit/unmount
+  // Save final resume position on exit/pause/unmount (uses playbackPosRef fallback if video already detached)
   const persistProgressNow = useCallback(() => {
     const v = videoRef.current;
-    if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
-    const ratio = v.currentTime / v.duration;
+    const pos =
+      v && Number.isFinite(v.currentTime)
+        ? v.currentTime
+        : playbackPosRef.current.currentTime;
+    const dur =
+      v && Number.isFinite(v.duration) && v.duration > 0
+        ? v.duration
+        : playbackPosRef.current.duration;
+    if (!Number.isFinite(dur) || dur <= 0) return;
+    const ratio = pos / dur;
     if (ratio >= WATCHED_RATIO) {
       if (!markedWatchedRef.current) {
         markedWatchedRef.current = true;
-        onSetWatched(entry.path, true);
+        latestOnSetWatchedRef.current(entry.path, true);
       }
-      onSaveMediaResume({ path: entry.path, remove: true });
-    } else if (v.currentTime >= 3) {
-      onSaveMediaResume({
+      latestOnSaveResumeRef.current({ path: entry.path, remove: true });
+    } else if (pos >= 3) {
+      latestOnSaveResumeRef.current({
         path: entry.path,
-        position: v.currentTime,
-        duration: v.duration,
+        position: pos,
+        duration: dur,
         updatedAt: Date.now(),
       });
     }
-  }, [entry.path, onSaveMediaResume, onSetWatched]);
+  }, [entry.path]);
+
+  // Persist progress if player unmounts unexpectedly
+  useEffect(() => {
+    return () => {
+      persistProgressNow();
+    };
+  }, [persistProgressNow]);
 
   const handleExit = useCallback(() => {
     persistProgressNow();
@@ -395,7 +483,7 @@ export function StreamingVideoPlayer({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (
-        e.target instanceof HTMLInputElement ||
+        (e.target instanceof HTMLInputElement && e.target.type !== 'range') ||
         e.target instanceof HTMLTextAreaElement ||
         e.target instanceof HTMLSelectElement
       ) {
@@ -411,31 +499,42 @@ export function StreamingVideoPlayer({
         else handleExit();
       } else if (e.key === ' ' || key === 'k') {
         e.preventDefault();
+        e.stopPropagation();
+        if (e.target instanceof HTMLElement && e.target !== document.body) {
+          e.target.blur();
+        }
         togglePlay();
         revealHud();
       } else if (e.key === 'ArrowLeft' || key === 'j') {
         e.preventDefault();
+        e.stopPropagation();
         seekBy(-10);
       } else if (e.key === 'ArrowRight' || key === 'l') {
         e.preventDefault();
+        e.stopPropagation();
         seekBy(10);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
+        e.stopPropagation();
         applyVolume(volume + 0.1);
         revealHud();
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
+        e.stopPropagation();
         applyVolume(volume - 0.1);
         revealHud();
       } else if (key === 'm') {
         e.preventDefault();
+        e.stopPropagation();
         toggleMute();
         revealHud();
       } else if (key === 'f') {
         e.preventDefault();
+        e.stopPropagation();
         toggleFullscreen();
       } else if (key === 'n' && nextEpisode) {
         e.preventDefault();
+        e.stopPropagation();
         persistProgressNow();
         onSelectVideo(nextEpisode);
       }
@@ -505,19 +604,26 @@ export function StreamingVideoPlayer({
             v.playbackRate = speed;
             if (!appliedInitialSeekRef.current) {
               appliedInitialSeekRef.current = true;
-              const savedPos = resumeRecord?.position ?? item.position;
+              const currentItem = latestItemRef.current;
+              const savedPos =
+                latestResumeRecordRef.current?.position ?? currentItem.position;
               if (
-                !item.watched &&
+                !latestStartFromBeginningRef.current &&
+                !currentItem.watched &&
                 savedPos > 3 &&
                 (dur === 0 || savedPos < dur * WATCHED_RATIO)
               ) {
                 v.currentTime = savedPos;
                 setCurrentTime(savedPos);
+                playbackPosRef.current = { currentTime: savedPos, duration: dur };
+              } else {
+                playbackPosRef.current = { currentTime: 0, duration: dur };
               }
             }
           }}
           onCanPlay={() => setLoading(false)}
           onWaiting={() => setLoading(true)}
+          onPlay={() => setIsPlaying(true)}
           onPlaying={() => {
             setLoading(false);
             setIsPlaying(true);
@@ -531,13 +637,14 @@ export function StreamingVideoPlayer({
             const nowPos = v.currentTime;
             const dur = Number.isFinite(v.duration) ? v.duration : duration;
             setCurrentTime(nowPos);
+            playbackPosRef.current = { currentTime: nowPos, duration: dur };
             if (dur > 0 && dur !== duration) setDuration(dur);
 
             // Auto-mark watched at 90%
             if (dur > 0 && nowPos / dur >= WATCHED_RATIO && !markedWatchedRef.current) {
               markedWatchedRef.current = true;
-              onSetWatched(entry.path, true);
-              onSaveMediaResume({ path: entry.path, remove: true });
+              latestOnSetWatchedRef.current(entry.path, true);
+              latestOnSaveResumeRef.current({ path: entry.path, remove: true });
             }
 
             // Trigger Netflix "Next Episode" countdown in the final 15s
@@ -560,7 +667,7 @@ export function StreamingVideoPlayer({
               nowMs - lastSavedAtRef.current >= 5000
             ) {
               lastSavedAtRef.current = nowMs;
-              onSaveMediaResume({
+              latestOnSaveResumeRef.current({
                 path: entry.path,
                 position: nowPos,
                 duration: dur,
@@ -572,9 +679,9 @@ export function StreamingVideoPlayer({
             setIsPlaying(false);
             if (!markedWatchedRef.current) {
               markedWatchedRef.current = true;
-              onSetWatched(entry.path, true);
+              latestOnSetWatchedRef.current(entry.path, true);
             }
-            onSaveMediaResume({ path: entry.path, remove: true });
+            latestOnSaveResumeRef.current({ path: entry.path, remove: true });
             if (nextEpisode && !dismissedNextPrompt) {
               setNextCountdown(5);
             } else {
@@ -747,7 +854,11 @@ export function StreamingVideoPlayer({
         <div className="absolute inset-0 z-10 flex items-center justify-center gap-8 sm:gap-12 pointer-events-none">
           <button
             type="button"
-            onClick={() => seekBy(-10)}
+            onClick={(e) => {
+              e.stopPropagation();
+              e.currentTarget.blur();
+              seekBy(-10);
+            }}
             aria-label="Voltar 10 segundos"
             className="pointer-events-auto w-14 h-14 rounded-full bg-black/45 hover:bg-black/70 border border-white/15 flex flex-col items-center justify-center text-white transition-transform hover:scale-105"
           >
@@ -757,7 +868,11 @@ export function StreamingVideoPlayer({
 
           <button
             type="button"
-            onClick={togglePlay}
+            onClick={(e) => {
+              e.stopPropagation();
+              e.currentTarget.blur();
+              togglePlay();
+            }}
             aria-label={isPlaying ? 'Pausar' : 'Reproduzir'}
             className="pointer-events-auto w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-white/95 hover:bg-white text-black shadow-2xl flex items-center justify-center transition-transform hover:scale-105"
           >
@@ -770,7 +885,11 @@ export function StreamingVideoPlayer({
 
           <button
             type="button"
-            onClick={() => seekBy(10)}
+            onClick={(e) => {
+              e.stopPropagation();
+              e.currentTarget.blur();
+              seekBy(10);
+            }}
             aria-label="Avançar 10 segundos"
             className="pointer-events-auto w-14 h-14 rounded-full bg-black/45 hover:bg-black/70 border border-white/15 flex flex-col items-center justify-center text-white transition-transform hover:scale-105"
           >
@@ -814,7 +933,11 @@ export function StreamingVideoPlayer({
           <div className="flex items-center gap-1.5 sm:gap-2.5">
             <button
               type="button"
-              onClick={togglePlay}
+              onClick={(e) => {
+                e.stopPropagation();
+                e.currentTarget.blur();
+                togglePlay();
+              }}
               aria-label={isPlaying ? 'Pausar' : 'Assistir'}
               className="w-10 h-10 rounded-full hover:bg-white/15 flex items-center justify-center text-white"
             >
@@ -827,7 +950,11 @@ export function StreamingVideoPlayer({
 
             <button
               type="button"
-              onClick={() => seekBy(-10)}
+              onClick={(e) => {
+                e.stopPropagation();
+                e.currentTarget.blur();
+                seekBy(-10);
+              }}
               title="Voltar 10s (←)"
               aria-label="Voltar 10 segundos"
               className="w-9 h-9 rounded-full hover:bg-white/15 flex items-center justify-center text-zinc-200 hover:text-white"
@@ -837,7 +964,11 @@ export function StreamingVideoPlayer({
 
             <button
               type="button"
-              onClick={() => seekBy(10)}
+              onClick={(e) => {
+                e.stopPropagation();
+                e.currentTarget.blur();
+                seekBy(10);
+              }}
               title="Avançar 10s (→)"
               aria-label="Avançar 10 segundos"
               className="w-9 h-9 rounded-full hover:bg-white/15 flex items-center justify-center text-zinc-200 hover:text-white"
@@ -848,9 +979,13 @@ export function StreamingVideoPlayer({
             <div className="flex items-center gap-1.5 ml-1">
               <button
                 type="button"
-                onClick={toggleMute}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.blur();
+                  toggleMute();
+                }}
                 title="Mudo (M)"
-                aria-label={muted ? 'Ativar som' : 'Silenciar'}
+                aria-label={muted || volume === 0 ? 'Ativar som' : 'Silenciar'}
                 className="w-9 h-9 rounded-full hover:bg-white/15 flex items-center justify-center text-zinc-200 hover:text-white"
               >
                 {muted || volume === 0 ? (
@@ -998,7 +1133,11 @@ export function StreamingVideoPlayer({
 
             <button
               type="button"
-              onClick={toggleFullscreen}
+              onClick={(e) => {
+                e.stopPropagation();
+                e.currentTarget.blur();
+                toggleFullscreen();
+              }}
               title="Tela cheia (F)"
               aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
               className="w-9 h-9 rounded-full hover:bg-white/15 flex items-center justify-center text-white"
@@ -1087,7 +1226,7 @@ export function StreamingVideoPlayer({
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block text-[11px] font-bold text-zinc-400">
-                      {formatEpisodeCode(ep.episode!)}
+                      {ep.episode ? formatEpisodeCode(ep.episode) : 'Episódio'}
                       {isCurrent ? ' · Assistindo agora' : ''}
                     </span>
                     <span className="block truncate text-sm font-semibold text-white">

@@ -1,7 +1,8 @@
 import { getExtension, guessMimeType } from './fileHelpers';
+import { runConcurrentPool } from '../services/transferEngine';
 
-/** Maximum file size (32 MB) to eagerly snapshot in memory during drop so OS temp cleanup cannot break writes. */
-const EAGER_BUFFER_MAX_BYTES = 32 * 1024 * 1024;
+/** Maximum file size (4 MB) to eagerly snapshot in memory during drop so OS temp cleanup cannot break tiny writes without double-copying large Explorer files. */
+const EAGER_BUFFER_MAX_BYTES = 4 * 1024 * 1024;
 
 /** Retry delays (ms) when a dropped file/folder starts at 0 bytes (e.g. WinRAR / 7-Zip delayed extraction). */
 const DEFAULT_HYDRATION_DELAYS_MS = [120, 220, 350, 500, 700];
@@ -605,19 +606,15 @@ async function collectFromDirectoryHandle(
     }
   }
 
-  for (const child of children) {
-    if (child.name === '.DS_Store' || child.name === 'Thumbs.db') continue;
-    const relPath = prefixPath ? `${prefixPath}/${child.name}` : child.name;
-    if (child.kind === 'directory') {
-      await collectFromDirectoryHandle(
-        child as FileSystemDirectoryHandle,
-        relPath,
-        options,
-        outFiles,
-        emptyArchiveDrops,
-        counter
-      );
-    } else {
+  const validChildren = children.filter(
+    (c) => c.name !== '.DS_Store' && c.name !== 'Thumbs.db'
+  );
+  const childFiles = validChildren.filter((c) => c.kind === 'file');
+  const childDirs = validChildren.filter((c) => c.kind === 'directory');
+
+  if (childFiles.length > 0) {
+    await runConcurrentPool(childFiles, 8, async (child) => {
+      const relPath = prefixPath ? `${prefixPath}/${child.name}` : child.name;
       const res = await resolveSingleFileSource(
         {
           fileHandle: child as FileSystemFileHandle,
@@ -628,7 +625,21 @@ async function collectFromDirectoryHandle(
       if (res.recovered) counter.recovered += 1;
       if (res.file) outFiles.push(res.file);
       else if (res.emptyName) emptyArchiveDrops.push(relPath);
-    }
+    });
+  }
+
+  if (childDirs.length > 0) {
+    await runConcurrentPool(childDirs, 4, async (child) => {
+      const relPath = prefixPath ? `${prefixPath}/${child.name}` : child.name;
+      await collectFromDirectoryHandle(
+        child as FileSystemDirectoryHandle,
+        relPath,
+        options,
+        outFiles,
+        emptyArchiveDrops,
+        counter
+      );
+    });
   }
 }
 
@@ -650,19 +661,15 @@ async function collectFromWebkitDirectoryEntry(
     }
   }
 
-  for (const child of children) {
-    if (child.name === '.DS_Store' || child.name === 'Thumbs.db') continue;
-    const relPath = prefixPath ? `${prefixPath}/${child.name}` : child.name;
-    if (child.isDirectory) {
-      await collectFromWebkitDirectoryEntry(
-        child,
-        relPath,
-        options,
-        outFiles,
-        emptyArchiveDrops,
-        counter
-      );
-    } else if (child.isFile) {
+  const validChildren = children.filter(
+    (c) => c.name !== '.DS_Store' && c.name !== 'Thumbs.db'
+  );
+  const childFiles = validChildren.filter((c) => c.isFile);
+  const childDirs = validChildren.filter((c) => c.isDirectory);
+
+  if (childFiles.length > 0) {
+    await runConcurrentPool(childFiles, 8, async (child) => {
+      const relPath = prefixPath ? `${prefixPath}/${child.name}` : child.name;
       const res = await resolveSingleFileSource(
         {
           webkitEntry: child,
@@ -673,7 +680,21 @@ async function collectFromWebkitDirectoryEntry(
       if (res.recovered) counter.recovered += 1;
       if (res.file) outFiles.push(res.file);
       else if (res.emptyName) emptyArchiveDrops.push(relPath);
-    }
+    });
+  }
+
+  if (childDirs.length > 0) {
+    await runConcurrentPool(childDirs, 4, async (child) => {
+      const relPath = prefixPath ? `${prefixPath}/${child.name}` : child.name;
+      await collectFromWebkitDirectoryEntry(
+        child,
+        relPath,
+        options,
+        outFiles,
+        emptyArchiveDrops,
+        counter
+      );
+    });
   }
 }
 
@@ -690,7 +711,7 @@ export async function resolveExternalDropPayload(
   const emptyArchiveDrops: string[] = [];
   const counter = { recovered: 0 };
 
-  for (const item of payload.items) {
+  await runConcurrentPool(payload.items, 6, async (item) => {
     const handle = item.handlePromise ? await item.handlePromise : null;
 
     if (handle?.kind === 'directory') {
@@ -702,7 +723,7 @@ export async function resolveExternalDropPayload(
         emptyArchiveDrops,
         counter
       );
-      continue;
+      return;
     }
 
     if (item.webkitEntry?.isDirectory) {
@@ -714,7 +735,7 @@ export async function resolveExternalDropPayload(
         emptyArchiveDrops,
         counter
       );
-      continue;
+      return;
     }
 
     const res = await resolveSingleFileSource(
@@ -733,7 +754,7 @@ export async function resolveExternalDropPayload(
     } else if (res.emptyName) {
       emptyArchiveDrops.push(res.emptyName);
     }
-  }
+  });
 
   return {
     files,
