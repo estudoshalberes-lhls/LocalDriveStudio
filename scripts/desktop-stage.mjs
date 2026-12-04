@@ -5,7 +5,7 @@
  *   dist/        the built web app (run `vite build` first)
  *   node_modules only the native image library (sharp) for the target OS
  *
- * Usage: node scripts/desktop-stage.mjs [--platform=win32|linux|darwin] [--arch=x64|arm64]
+ * Usage: node scripts/desktop-stage.mjs [--platform=win32|darwin] [--arch=x64|arm64]
  */
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';

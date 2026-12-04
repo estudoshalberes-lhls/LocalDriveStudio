@@ -1,5 +1,5 @@
 /**
- * LocalDrive Studio for the desktop (Windows, macOS, Linux).
+ * LocalDrive Studio for the desktop (Windows; macOS also builds).
  *
  * Starts the same server `npm start` runs (bundled into server.mjs, in
  * production mode) and shows the app in its own window. The window is the
@@ -128,9 +128,7 @@ function isSystemPath(target) {
   const bases =
     process.platform === 'win32'
       ? [env.WINDIR || env.SystemRoot, env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432, env.ProgramData, env.APPDATA, env.LOCALAPPDATA]
-      : process.platform === 'darwin'
-        ? ['/System', '/Library', '/usr', '/bin', '/sbin', '/private', '/Applications', path.join(app.getPath('home'), 'Library')]
-        : ['/etc', '/usr', '/bin', '/sbin', '/lib', '/lib64', '/boot', '/dev', '/proc', '/sys', '/var', '/run', '/snap'];
+      : ['/System', '/Library', '/usr', '/bin', '/sbin', '/private', '/Applications', path.join(app.getPath('home'), 'Library')];
   bases.push(path.join(app.getPath('home'), '.ssh'), app.getPath('userData'));
   return bases.some(inside);
 }
@@ -145,7 +143,7 @@ function isAppUrl(url) {
 const RUNNABLE_EXT = new Set([
   '.exe', '.msi', '.bat', '.cmd', '.com', '.scr', '.pif', '.cpl', '.ps1', '.psm1',
   '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.hta', '.lnk', '.url', '.reg',
-  '.jar', '.appref-ms', '.msc', '.sh', '.command', '.app', '.desktop', '.run', '.appimage',
+  '.jar', '.appref-ms', '.msc', '.command', '.app',
 ]);
 
 function checkLocalPath(event, target) {
