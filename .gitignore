@@ -13,3 +13,7 @@ dev-dist/
 # Desktop build output
 desktop-app/
 release/
+
+# Playwright
+test-results/
+playwright-report/

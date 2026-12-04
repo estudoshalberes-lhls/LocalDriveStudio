@@ -142,6 +142,21 @@ describe('remote access server', () => {
     assert.equal(del.status, 200);
     assert.equal(trashed.length, 1);
 
+    // Shared watch progress: phone writes, computer reads (and the other way round).
+    const ep = 'Series/Show/Temporada 1/Show S01E01.mp4';
+    const putP = await fetch(`${base}/api/remote/progress?share=s1&path=${encodeURIComponent(ep)}`, {
+      method: 'PUT',
+      headers: { cookie, 'X-LocalDrive-Remote': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ position: 42, duration: 100, updatedAt: 2000 }),
+    });
+    assert.equal(putP.status, 200);
+    const absEp = fs.realpathSync(path.join(root, ...ep.split('/')));
+    assert.equal(ctl.progressUnder(fs.realpathSync(root))[absEp]?.position, 42);
+    ctl.putProgress(absEp, { position: 10, duration: 100, updatedAt: 1000 }); // older: ignored
+    ctl.putProgress(absEp, { position: 60, duration: 100, updatedAt: 3000 });
+    const prog = await (await get('/api/remote/progress?share=s1')).json();
+    assert.equal(prog.progress[ep].position, 60);
+
     // Read-only share refuses writes.
     ctl.setShares([{ id: 's1', name: 'HD', absPath: root, writable: false }]);
     const ro = await fetch(`${base}/api/remote/mkdir?share=s1&path=&name=Nova`, { method: 'POST', headers: { cookie, 'X-LocalDrive-Remote': '1' } });

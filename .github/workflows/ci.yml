@@ -1,0 +1,44 @@
+name: Testes
+
+# On every pull request, on main and on work branches: types, unit tests, build and interface
+# tests in a real Chromium (computer and phone sizes, with accessibility).
+on:
+  pull_request:
+  push:
+    branches: [main, 'claude/**']
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Instalar dependências
+        run: bun install --frozen-lockfile
+
+      - name: Checar tipos
+        run: npx tsc --noEmit -p .
+
+      - name: Testes unitários
+        run: npm test
+
+      - name: Compilar o site
+        run: bun run build
+
+      - name: Instalar o navegador dos testes
+        run: npx playwright install --with-deps chromium
+
+      - name: Testes de interface
+        run: npm run test:e2e

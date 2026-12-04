@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  CheckCircle2,
   ChevronRight,
   FolderCog,
   Clapperboard,
@@ -42,9 +43,11 @@ import {
   RemoteError,
   remoteApi,
   saveProgress,
+  syncProgress,
   type RemoteListEntry,
   type RemoteShareInfo,
 } from './api';
+import { downloadOffline, getOfflineFile, isOffline, listOffline, offlineSupported, removeOffline, type OfflineItem } from './offline';
 
 const DocxEditor = lazy(() => import('../components/editors/DocxEditor').then((m) => ({ default: m.DocxEditor })));
 const SheetEditor = lazy(() => import('../components/editors/SheetEditor').then((m) => ({ default: m.SheetEditor })));
@@ -88,6 +91,8 @@ export function RemoteApp() {
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [nowPlaying, setNowPlaying] = useState<{ queue: string[]; index: number } | null>(null);
+  const [offlineItems] = useState<OfflineItem[]>(() => listOffline());
+  const [offlinePlaying, setOfflinePlaying] = useState<OfflineItem | null>(null);
 
   // Follow the phone's light/dark setting.
   useEffect(() => {
@@ -96,6 +101,14 @@ export function RemoteApp() {
     apply();
     mq.addEventListener('change', apply);
     document.title = 'LocalDrive no celular';
+    // "Adicionar à tela inicial" opens straight at /remoto.
+    let link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    if (!link) {
+      link = document.createElement('link');
+      link.rel = 'manifest';
+      document.head.appendChild(link);
+    }
+    link.href = '/remoto/manifest.webmanifest';
     return () => mq.removeEventListener('change', apply);
   }, []);
 
@@ -141,7 +154,23 @@ export function RemoteApp() {
           <button type="button" onClick={() => void connect()} className="mt-2 inline-flex items-center gap-2 h-10 px-4 rounded-lg bg-blue-600 text-white text-sm font-medium">
             <RefreshCw className="w-4 h-4" aria-hidden="true" /> Tentar de novo
           </button>
+          {offlineItems.length > 0 && (
+            <div className="mt-6 w-full max-w-sm text-left">
+              <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 px-2">Disponível sem conexão</h2>
+              <ul className="mt-1">
+                {offlineItems.map((i) => (
+                  <li key={i.share + i.path}>
+                    <button type="button" onClick={() => setOfflinePlaying(i)} className="w-full flex items-center gap-3 px-2 py-2.5 rounded-lg text-left active:bg-slate-200 dark:active:bg-slate-800">
+                      <Play className="w-5 h-5 text-blue-600 shrink-0" aria-hidden="true" />
+                      <span className="text-sm truncate">{i.name.replace(/\.[^.]+$/, '')}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
+        {offlinePlaying && <OfflinePlayer item={offlinePlaying} onClose={() => setOfflinePlaying(null)} />}
       </Screen>
     );
   }
@@ -237,6 +266,37 @@ export function RemoteApp() {
         </div>
       )}
     </Screen>
+  );
+}
+
+/** Plays a saved copy while the computer is unreachable. */
+function OfflinePlayer({ item, onClose }: { item: OfflineItem; onClose: () => void }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    let u = '';
+    void getOfflineFile(item.share, item.path).then((f) => {
+      if (f) {
+        u = URL.createObjectURL(f);
+        setUrl(u);
+      }
+    });
+    return () => {
+      if (u) URL.revokeObjectURL(u);
+    };
+  }, [item]);
+  const isAudio = AUDIO_RE.test(item.path);
+  return (
+    <div className="fixed inset-0 z-[85] bg-black flex flex-col" role="dialog" aria-modal="true" aria-label={item.name}>
+      <div className="flex items-center gap-2 px-3 py-2 text-white">
+        <button type="button" onClick={onClose} aria-label="Fechar" className="p-2 rounded-full hover:bg-white/10">
+          <ArrowLeft className="w-5 h-5" />
+        </button>
+        <p className="min-w-0 flex-1 text-sm truncate">{item.name}</p>
+      </div>
+      <div className="flex-1 min-h-0 flex items-center justify-center">
+        {url && (isAudio ? <audio src={url} controls autoPlay className="w-full px-4" /> : <video src={url} controls autoPlay playsInline className="max-w-full max-h-full" />)}
+      </div>
+    </div>
   );
 }
 
@@ -448,6 +508,8 @@ function FilesView({
               <button type="button" onClick={() => open(e)} className="flex-1 min-w-0 flex items-center gap-3 px-2 py-2.5 rounded-lg text-left active:bg-slate-200 dark:active:bg-slate-800">
                 {e.kind === 'directory' ? (
                   <Folder className="w-6 h-6 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true" />
+                ) : isImageExtension(e.extension) || VIDEO_RE.test(e.name) ? (
+                  <Thumb share={share.id} path={e.path} className="w-10 h-10 rounded-md shrink-0" fallback={<FileTypeIcon category={e.category} extension={e.extension} className="w-6 h-6" />} />
                 ) : (
                   <FileTypeIcon category={e.category} extension={e.extension} className="w-6 h-6" />
                 )}
@@ -466,6 +528,22 @@ function FilesView({
 
       {menuFor && (
         <Sheet title={menuFor.name} onClose={() => setMenuFor(null)}>
+ {menuFor.kind === 'file' && offlineSupported() && (VIDEO_RE.test(menuFor.name) || AUDIO_RE.test(menuFor.name)) && (
+            <SheetButton
+              icon={CheckCircle2}
+              label={isOffline(share.id, menuFor.path) ? 'Apagar a cópia offline' : 'Guardar para ver offline'}
+              onClick={() => {
+                const target = menuFor;
+                if (isOffline(share.id, target.path)) void removeOffline(share.id, target.path).then(() => notify('Cópia offline apagada.'));
+                else {
+                  notify('Baixando para ver offline…');
+                  void downloadOffline(share.id, target.path, remoteApi.fileUrl(share.id, target.path), () => {})
+                    .then(() => notify('Pronto: disponível sem conexão.'))
+                    .catch((err) => notify((err as Error).message, true));
+                }
+              }}
+            />
+          )}
           {menuFor.kind === 'file' && (
             <SheetButton icon={Download} label="Baixar no celular" onClick={() => (window.location.href = remoteApi.fileUrl(share.id, menuFor.path, true))} />
           )}
@@ -518,18 +596,100 @@ function SheetButton({ icon: Icon, label, onClick, danger }: { icon: typeof Down
 // ============================================================================
 // Video player: direct streaming with seeking; converted on the computer when
 // the phone cannot play the format.
+function fmtTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) sec = 0;
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s2 = Math.floor(sec % 60);
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s2).padStart(2, '0')}` : `${m}:${String(s2).padStart(2, '0')}`;
+}
+
+/** Download-for-offline button with progress, for one file. */
+function OfflineButton({ share, path, light }: { share: RemoteShareInfo; path: string; light?: boolean }) {
+  const [saved, setSaved] = useState(() => isOffline(share.id, path));
+  const [ratio, setRatio] = useState<number | null>(null);
+  const [err, setErr] = useState('');
+  const ctrl = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setSaved(isOffline(share.id, path));
+    const on = () => setSaved(isOffline(share.id, path));
+    window.addEventListener('ld-offline-change', on);
+    return () => {
+      window.removeEventListener('ld-offline-change', on);
+      ctrl.current?.abort();
+    };
+  }, [path, share.id]);
+  if (!offlineSupported()) return null;
+  const cls = light ? 'text-white hover:bg-white/10' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800';
+  const start = async () => {
+    setErr('');
+    setRatio(0);
+    ctrl.current = new AbortController();
+    try {
+      await downloadOffline(share.id, path, remoteApi.fileUrl(share.id, path), setRatio, ctrl.current.signal);
+    } catch (e) {
+      if ((e as Error).name !== 'AbortError') setErr((e as Error).message);
+    } finally {
+      setRatio(null);
+    }
+  };
+  if (ratio !== null) {
+    return (
+      <button type="button" onClick={() => ctrl.current?.abort()} className={`px-2 py-1.5 rounded-full text-xs tabular-nums ${cls}`} aria-label={`Baixando ${Math.round(ratio * 100)}%. Toque para cancelar`}>
+        {Math.round(ratio * 100)}%
+      </button>
+    );
+  }
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => (saved ? void removeOffline(share.id, path) : void start())}
+        aria-label={saved ? 'Remover da memória do celular' : 'Baixar para ver offline'}
+        title={err || (saved ? 'Disponível offline (toque para remover)' : 'Baixar para ver offline')}
+        className={`p-2 rounded-full ${cls}`}
+      >
+        {saved ? <CheckCircle2 className="w-5 h-5 text-emerald-500" /> : <Download className="w-5 h-5" />}
+      </button>
+      {err && <span role="alert" className="sr-only">{err}</span>}
+    </>
+  );
+}
+
+// Video player: offline copy when saved, else direct streaming with seeking;
+// converted on the computer when the phone cannot play the format.
 function VideoPlayer({ share, path, queue, onChange, onClose }: { share: RemoteShareInfo; path: string; queue: string[]; onChange: (p: string) => void; onClose: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [converted, setConverted] = useState<{ offset: number } | null>(null);
   const [failed, setFailed] = useState(false);
   const [subUrl, setSubUrl] = useState('');
+  const [offlineUrl, setOfflineUrl] = useState<string | null | undefined>(undefined);
+  const [total, setTotal] = useState(0);
+  const [now, setNow] = useState(0);
+  const [dragging, setDragging] = useState<number | null>(null);
   const progress = useMemo(() => loadProgress(share.id)[path], [path, share.id]);
   const nextPath = queue[queue.indexOf(path) + 1];
 
   useEffect(() => {
     setConverted(null);
     setFailed(false);
-  }, [path]);
+    setTotal(0);
+    let url = '';
+    setOfflineUrl(undefined);
+    void getOfflineFile(share.id, path).then((f) => {
+      url = f ? URL.createObjectURL(f) : '';
+      setOfflineUrl(f ? url : null);
+    });
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [path, share.id]);
+
+  // Full length of converted streams (the stream itself does not tell it).
+  useEffect(() => {
+    if (!converted || total) return;
+    void remoteApi.probe(share.id, path).then((r) => setTotal(r.duration)).catch(() => {});
+  }, [converted, path, share.id, total]);
 
   // Subtitle with the same name (.srt / .vtt), converted to WebVTT.
   useEffect(() => {
@@ -551,7 +711,12 @@ function VideoPlayer({ share, path, queue, onChange, onClose }: { share: RemoteS
     };
   }, [path, share.id]);
 
-  const src = converted ? remoteApi.streamUrl(share.id, path, converted.offset) : remoteApi.fileUrl(share.id, path);
+  const src =
+    offlineUrl && !converted
+      ? offlineUrl
+      : converted
+        ? remoteApi.streamUrl(share.id, path, converted.offset)
+        : remoteApi.fileUrl(share.id, path);
 
   const onLoaded = () => {
     const v = videoRef.current;
@@ -559,12 +724,16 @@ function VideoPlayer({ share, path, queue, onChange, onClose }: { share: RemoteS
     if (!converted && progress && progress.position > 5 && progress.position < progress.duration - 10) v.currentTime = progress.position;
     void v.play().catch(() => {});
   };
+  const lastSaved = useRef(0);
   const onTime = () => {
     const v = videoRef.current;
     if (!v) return;
     const pos = (converted?.offset ?? 0) + v.currentTime;
-    const dur = Number.isFinite(v.duration) && !converted ? v.duration : progress?.duration || 0;
-    if (Math.floor(pos) % 5 === 0) saveProgress(share.id, path, { position: pos, duration: dur, updatedAt: Date.now() });
+    setNow(pos);
+    if (Date.now() - lastSaved.current < 5000) return;
+    lastSaved.current = Date.now();
+    const dur = converted ? total || progress?.duration || 0 : Number.isFinite(v.duration) ? v.duration : 0;
+    saveProgress(share.id, path, { position: pos, duration: dur, updatedAt: Date.now() });
   };
   const onError = () => {
     if (!converted) {
@@ -572,14 +741,19 @@ function VideoPlayer({ share, path, queue, onChange, onClose }: { share: RemoteS
       setConverted({ offset: progress && progress.position < (progress.duration || Infinity) - 10 ? progress.position : 0 });
     } else setFailed(true);
   };
+  const seekConverted = (t: number) => {
+    setDragging(null);
+    setConverted({ offset: Math.max(0, Math.min(total ? total - 1 : t, t)) });
+  };
 
   return (
     <div className="fixed inset-0 z-[85] bg-black flex flex-col" role="dialog" aria-modal="true" aria-label={baseName(path)}>
-      <div className="flex items-center gap-2 px-3 py-2 text-white">
+      <div className="flex items-center gap-1 px-3 py-2 text-white">
         <button type="button" onClick={onClose} aria-label="Fechar" className="p-2 rounded-full hover:bg-white/10">
           <ArrowLeft className="w-5 h-5" />
         </button>
         <p className="min-w-0 flex-1 text-sm font-medium truncate">{baseName(path)}</p>
+        {!converted && <OfflineButton share={share} path={path} light />}
         {nextPath && (
           <button type="button" onClick={() => onChange(nextPath)} aria-label="Próximo vídeo" className="p-2 rounded-full hover:bg-white/10">
             <SkipForward className="w-5 h-5" />
@@ -591,6 +765,8 @@ function VideoPlayer({ share, path, queue, onChange, onClose }: { share: RemoteS
           <p className="px-6 text-center text-sm text-white/80">
             Este vídeo não pôde ser reproduzido nem convertido. Instale o ffmpeg no computador ou baixe o arquivo.
           </p>
+        ) : offlineUrl === undefined ? (
+          <Loader2 className="w-6 h-6 animate-spin text-white/70" aria-label="Carregando" />
         ) : (
           <video
             key={src}
@@ -604,7 +780,7 @@ function VideoPlayer({ share, path, queue, onChange, onClose }: { share: RemoteS
             onTimeUpdate={onTime}
             onError={onError}
             onEnded={() => {
-              saveProgress(share.id, path, { position: 0, duration: 0, updatedAt: Date.now() });
+              saveProgress(share.id, path, null);
               if (nextPath) onChange(nextPath);
             }}
           >
@@ -613,21 +789,36 @@ function VideoPlayer({ share, path, queue, onChange, onClose }: { share: RemoteS
         )}
       </div>
       {converted && !failed && (
-        <p className="px-4 py-2 text-xs text-white/70 text-center">
-          Convertendo no computador para o celular. Para pular para outro ponto, use os botões abaixo.
-          <span className="mt-2 flex justify-center gap-2">
-            {[-60, 60, 300].map((d) => (
-              <button
-                key={d}
-                type="button"
-                className="px-3 py-1.5 rounded-full bg-white/15 text-white"
-                onClick={() => setConverted((c) => ({ offset: Math.max(0, (c?.offset ?? 0) + (videoRef.current?.currentTime ?? 0) + d) }))}
-              >
-                {d > 0 ? `+${d / 60} min` : `${d / 60} min`}
-              </button>
-            ))}
-          </span>
-        </p>
+        <div className="px-4 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-white">
+          <p className="text-[11px] text-white/60 mb-1">Convertido no computador para o celular. Use esta barra para avançar ou voltar.</p>
+          {total > 0 ? (
+            <div className="flex items-center gap-3">
+              <span className="text-xs tabular-nums w-14 text-right">{fmtTime(dragging ?? now)}</span>
+              <input
+                type="range"
+                min={0}
+                max={Math.floor(total)}
+                step={1}
+                value={Math.floor(dragging ?? now)}
+                aria-label="Posição no vídeo"
+                aria-valuetext={`${fmtTime(dragging ?? now)} de ${fmtTime(total)}`}
+                onChange={(e) => setDragging(Number(e.target.value))}
+                onPointerUp={(e) => seekConverted(Number((e.target as HTMLInputElement).value))}
+                onKeyUp={(e) => seekConverted(Number((e.target as HTMLInputElement).value))}
+                className="flex-1 accent-blue-500"
+              />
+              <span className="text-xs tabular-nums w-14">{fmtTime(total)}</span>
+            </div>
+          ) : (
+            <span className="flex justify-center gap-2">
+              {[-60, 60, 300].map((d) => (
+                <button key={d} type="button" className="px-3 py-1.5 rounded-full bg-white/15 text-white text-xs" onClick={() => seekConverted(now + d)}>
+                  {d > 0 ? `+${d / 60} min` : `${d / 60} min`}
+                </button>
+              ))}
+            </span>
+          )}
+        </div>
       )}
     </div>
   );
@@ -779,7 +970,10 @@ function VideosView({ share, onPlay }: { share: RemoteShareInfo; onPlay: (path: 
   const [show, setShow] = useState<SeriesGroup | null>(null);
   const [season, setSeason] = useState(0);
   const [query, setQuery] = useState('');
-  const progress = useMemo(() => loadProgress(share.id), [share.id, files]);
+  const [progress, setProgress] = useState(() => loadProgress(share.id));
+  useEffect(() => {
+    void syncProgress(share.id).then(setProgress);
+  }, [share.id, files]);
   const mapKey = `ld-remote-video-folders:${share.id}`;
   const [folderMap, setFolderMap] = useState<VideoFolderMap>(() => {
     try {
@@ -850,7 +1044,7 @@ function VideosView({ share, onPlay }: { share: RemoteShareInfo; onPlay: (path: 
         )}
         <ul className="px-2">
           {sg.episodes.map((ep) => (
-            <VideoRow key={ep.path} item={ep} label={`${formatEpisodeCode(ep.episode!)}${ep.episode!.title ? ` · ${ep.episode!.title}` : ''}`} onClick={() => onPlay(ep.path, queue)} />
+            <VideoRow key={ep.path} share={share.id} item={ep} label={`${formatEpisodeCode(ep.episode!)}${ep.episode!.title ? ` · ${ep.episode!.title}` : ''}`} onClick={() => onPlay(ep.path, queue)} />
           ))}
         </ul>
       </div>
@@ -887,10 +1081,11 @@ function VideosView({ share, onPlay }: { share: RemoteShareInfo; onPlay: (path: 
           <FolderCog className="w-4 h-4" />
         </button>
       </div>
+      {!q && <DownloadedSection share={share} onPlay={onPlay} />}
       {!q && continuing.length > 0 && (
         <Section title="Continuar assistindo">
           {continuing.map((it) => (
-            <VideoRow key={it.path} item={it} label={it.episode ? `${it.episode.series} · ${formatEpisodeCode(it.episode)}` : it.title} onClick={() => onPlay(it.path, it.episode ? (shows.find((s) => s.episodes.some((e) => e.path === it.path))?.episodes.map((e) => e.path) ?? [it.path]) : [it.path])} />
+            <VideoRow key={it.path} share={share.id} item={it} label={it.episode ? `${it.episode.series} · ${formatEpisodeCode(it.episode)}` : it.title} onClick={() => onPlay(it.path, it.episode ? (shows.find((s) => s.episodes.some((e) => e.path === it.path))?.episodes.map((e) => e.path) ?? [it.path]) : [it.path])} />
           ))}
         </Section>
       )}
@@ -902,7 +1097,7 @@ function VideosView({ share, onPlay }: { share: RemoteShareInfo; onPlay: (path: 
             {list.map((s) => (
               <li key={s.key}>
                 <button type="button" onClick={() => { setShow(s); setSeason(s.upNext?.episode?.season ?? s.seasons[0]?.season ?? 1); }} className="w-full flex items-center gap-3 px-2 py-2.5 rounded-lg text-left active:bg-slate-200 dark:active:bg-slate-800">
-                  <Clapperboard className="w-6 h-6 text-slate-500 shrink-0" aria-hidden="true" />
+                  <Thumb share={share.id} path={(s.upNext ?? s.episodes[0]).path} className="w-20 h-12 rounded-md shrink-0" fallback={<Clapperboard className="w-6 h-6 text-slate-500 shrink-0" aria-hidden="true" />} />
                   <span className="min-w-0 flex-1">
                     <span className="block text-sm truncate">{s.name}</span>
                     <span className="block text-xs text-slate-500 dark:text-slate-400">
@@ -919,11 +1114,39 @@ function VideosView({ share, onPlay }: { share: RemoteShareInfo; onPlay: (path: 
       {fMovies.length > 0 && (
         <Section title="Filmes">
           {fMovies.map((m) => (
-            <VideoRow key={m.path} item={m} label={m.year ? `${m.title} (${m.year})` : m.title} onClick={() => onPlay(m.path, [m.path])} />
+            <VideoRow key={m.path} share={share.id} item={m} label={m.year ? `${m.title} (${m.year})` : m.title} onClick={() => onPlay(m.path, [m.path])} />
           ))}
         </Section>
       )}
     </div>
+  );
+}
+
+function DownloadedSection({ share, onPlay }: { share: RemoteShareInfo; onPlay: (path: string, queue: string[]) => void }) {
+  const [items, setItems] = useState<OfflineItem[]>(() => listOffline().filter((i) => i.share === share.id && VIDEO_RE.test(i.path)));
+  useEffect(() => {
+    const on = () => setItems(listOffline().filter((i) => i.share === share.id && VIDEO_RE.test(i.path)));
+    window.addEventListener('ld-offline-change', on);
+    return () => window.removeEventListener('ld-offline-change', on);
+  }, [share.id]);
+  if (!items.length) return null;
+  return (
+    <Section title="Baixados no celular">
+      {items.map((i) => (
+        <li key={i.path} className="flex items-center">
+          <button type="button" onClick={() => onPlay(i.path, [i.path])} className="flex-1 min-w-0 flex items-center gap-3 px-2 py-2.5 rounded-lg text-left active:bg-slate-200 dark:active:bg-slate-800">
+            <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" aria-hidden="true" />
+            <span className="min-w-0">
+              <span className="block text-sm truncate">{i.name.replace(/\.[^.]+$/, '')}</span>
+              <span className="block text-xs text-slate-500 dark:text-slate-400">{formatBytes(i.size)}</span>
+            </span>
+          </button>
+          <button type="button" onClick={() => void removeOffline(i.share, i.path)} aria-label={`Apagar ${i.name} do celular`} className="p-3 text-slate-500">
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </li>
+      ))}
+    </Section>
   );
 }
 
@@ -936,11 +1159,25 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
-function VideoRow({ item, label, onClick }: { item: VideoItem; label: string; onClick: () => void }) {
+/** Small preview (photo, video frame or album cover) made by the computer. */
+function Thumb({ share, path, className, fallback }: { share: string; path: string; className: string; fallback: React.ReactNode }) {
+  const [ok, setOk] = useState(true);
+  if (!ok) return <>{fallback}</>;
+  return <img src={remoteApi.thumbUrl(share, path)} alt="" loading="lazy" decoding="async" onError={() => setOk(false)} className={`${className} object-cover bg-slate-200 dark:bg-slate-800`} />;
+}
+
+function VideoRow({ item, label, onClick, share }: { item: VideoItem; label: string; onClick: () => void; share?: string }) {
   return (
     <li>
       <button type="button" onClick={onClick} className="w-full flex items-center gap-3 px-2 py-2.5 rounded-lg text-left active:bg-slate-200 dark:active:bg-slate-800">
-        <Play className={`w-5 h-5 shrink-0 ${item.watched ? 'text-slate-400' : 'text-blue-600 dark:text-blue-400'}`} aria-hidden="true" />
+        {share ? (
+          <span className="relative shrink-0">
+            <Thumb share={share} path={item.path} className="w-20 h-12 rounded-md" fallback={<span className="w-20 h-12 rounded-md bg-slate-200 dark:bg-slate-800 flex items-center justify-center"><Play className="w-5 h-5 text-slate-400" aria-hidden="true" /></span>} />
+            {item.watched && <span className="absolute inset-0 rounded-md bg-black/40" aria-hidden="true" />}
+          </span>
+        ) : (
+          <Play className={`w-5 h-5 shrink-0 ${item.watched ? 'text-slate-400' : 'text-blue-600 dark:text-blue-400'}`} aria-hidden="true" />
+        )}
         <span className="min-w-0 flex-1">
           <span className="block text-sm truncate">{label}</span>
           {item.progress > 0 && !item.watched && (
@@ -1029,7 +1266,7 @@ function MusicView({ share, onPlay }: { share: RemoteShareInfo; onPlay: (queue: 
           .map(([dir, tracks]) => (
             <li key={dir}>
               <button type="button" onClick={() => setAlbum(dir)} className="w-full flex items-center gap-3 px-2 py-2.5 rounded-lg text-left active:bg-slate-200 dark:active:bg-slate-800">
-                <Music2 className="w-6 h-6 text-slate-500 shrink-0" aria-hidden="true" />
+                <Thumb share={share.id} path={tracks[0]} className="w-12 h-12 rounded-md shrink-0" fallback={<Music2 className="w-6 h-6 text-slate-500 shrink-0" aria-hidden="true" />} />
                 <span className="min-w-0 flex-1">
                   <span className="block text-sm truncate">{baseName(dir) || share.name}</span>
                   <span className="block text-xs text-slate-500 dark:text-slate-400 truncate">
@@ -1052,6 +1289,18 @@ function MiniPlayer({ share, queue, index, onIndex, onClose }: { share: RemoteSh
   const [dur, setDur] = useState(0);
   const path = queue[index];
   const title = baseName(path).replace(/\.[^.]+$/, '');
+  const [src, setSrc] = useState('');
+  useEffect(() => {
+    let u = '';
+    setSrc('');
+    void getOfflineFile(share.id, path).then((f) => {
+      u = f ? URL.createObjectURL(f) : '';
+      setSrc(u || remoteApi.fileUrl(share.id, path));
+    });
+    return () => {
+      if (u) URL.revokeObjectURL(u);
+    };
+  }, [path, share.id]);
 
   // Lock-screen / headset controls.
   useEffect(() => {
@@ -1065,7 +1314,7 @@ function MiniPlayer({ share, queue, index, onIndex, onClose }: { share: RemoteSh
     <div className="shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2">
       <audio
         ref={audioRef}
-        src={remoteApi.fileUrl(share.id, path)}
+        src={src || undefined}
         autoPlay
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}

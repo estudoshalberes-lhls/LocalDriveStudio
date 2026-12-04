@@ -1908,6 +1908,32 @@ export const FileExplorer = memo(function FileExplorer({
     ]
   );
 
+  // Mouse: open with two clicks (Windows Explorer) or one (web style). Touch
+  // always opens with a tap. Saved per computer.
+  const [openMode, setOpenMode] = useState<'single' | 'double'>(() => {
+    try {
+      return localStorage.getItem('ld-open-mode') === 'single' ? 'single' : 'double';
+    } catch {
+      return 'double';
+    }
+  });
+  const openModeRef = useRef(openMode);
+  openModeRef.current = openMode;
+  const handleChangeOpenMode = useCallback((mode: 'single' | 'double') => {
+    setOpenMode(mode);
+    try {
+      localStorage.setItem('ld-open-mode', mode);
+    } catch {
+      // storage unavailable
+    }
+  }, []);
+  const handleItemDoubleOpen = useCallback(
+    (entry: LocalEntry) => {
+      if (openModeRef.current === 'double') onOpenEntry(entry);
+    },
+    [onOpenEntry]
+  );
+
   const handleItemClick = useCallback(
     (e: React.MouseEvent, entry: LocalEntry) => {
       if (e.ctrlKey || e.metaKey || e.shiftKey) {
@@ -1923,6 +1949,10 @@ export const FileExplorer = memo(function FileExplorer({
         return;
       }
       onFocusEntry(entry);
+      const pointerType = (e.nativeEvent as PointerEvent).pointerType;
+      // Two-click mode: a single mouse click only highlights the item.
+      const finePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches;
+      if (openModeRef.current === 'double' && finePointer && pointerType !== 'touch' && pointerType !== 'pen') return;
       onOpenEntry(entry);
     },
     [onFocusEntry, onOpenEntry, onToggleSelectEntry]
@@ -3966,6 +3996,8 @@ export const FileExplorer = memo(function FileExplorer({
               onChangeDensity={onChangeDensity}
               onChangeGroupBy={handleChangeGroupBy}
               onToggleDetails={onToggleDetails}
+              openMode={openMode}
+              onChangeOpenMode={handleChangeOpenMode}
             />
 
             {permissionMode === 'granted' && (
@@ -5148,7 +5180,7 @@ export const FileExplorer = memo(function FileExplorer({
                                       searchQuery={searchQuery}
                                       onItemClick={handleItemClick}
                                       onContextMenu={handleItemContextMenu}
-                                      onOpenEntry={onOpenEntry}
+                                      onOpenEntry={handleItemDoubleOpen}
                                       onToggleSelect={onToggleSelectEntry}
                                       onFocusEntry={onFocusEntry}
                                       onToggleFavorite={onToggleFavorite}
@@ -5252,7 +5284,7 @@ export const FileExplorer = memo(function FileExplorer({
                               searchQuery={searchQuery}
                               onItemClick={handleItemClick}
                               onContextMenu={handleItemContextMenu}
-                              onOpenEntry={onOpenEntry}
+                              onOpenEntry={handleItemDoubleOpen}
                               onToggleSelect={onToggleSelectEntry}
                               onFocusEntry={onFocusEntry}
                               onToggleFavorite={onToggleFavorite}
@@ -5446,7 +5478,7 @@ export const FileExplorer = memo(function FileExplorer({
                                       searchQuery={searchQuery}
                                       onItemClick={handleItemClick}
                                       onContextMenu={handleItemContextMenu}
-                                      onOpenEntry={onOpenEntry}
+                                      onOpenEntry={handleItemDoubleOpen}
                                       onToggleSelect={onToggleSelectEntry}
                                       onFocusEntry={onFocusEntry}
                                       onToggleFavorite={onToggleFavorite}
@@ -5499,7 +5531,7 @@ export const FileExplorer = memo(function FileExplorer({
                                         searchQuery={searchQuery}
                                         onItemClick={handleItemClick}
                                         onContextMenu={handleItemContextMenu}
-                                        onOpenEntry={onOpenEntry}
+                                        onOpenEntry={handleItemDoubleOpen}
                                         onToggleSelect={onToggleSelectEntry}
                                         onFocusEntry={onFocusEntry}
                                         onToggleFavorite={onToggleFavorite}
@@ -5588,7 +5620,7 @@ export const FileExplorer = memo(function FileExplorer({
                                 tagById={tagById}
                                 onItemClick={handleItemClick}
                                 onContextMenu={handleItemContextMenu}
-                                onOpenEntry={onOpenEntry}
+                                onOpenEntry={handleItemDoubleOpen}
                                 onToggleSelect={onToggleSelectEntry}
                                 onFocusEntry={onFocusEntry}
                                 onToggleFavorite={onToggleFavorite}
@@ -5664,7 +5696,7 @@ export const FileExplorer = memo(function FileExplorer({
                                   searchQuery={searchQuery}
                                   onItemClick={handleItemClick}
                                   onContextMenu={handleItemContextMenu}
-                                  onOpenEntry={onOpenEntry}
+                                  onOpenEntry={handleItemDoubleOpen}
                                   onToggleSelect={onToggleSelectEntry}
                                   onFocusEntry={onFocusEntry}
                                   onToggleFavorite={onToggleFavorite}

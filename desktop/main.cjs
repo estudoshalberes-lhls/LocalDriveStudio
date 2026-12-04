@@ -6,7 +6,7 @@
  * Chromium engine, so everything that works in Chrome — opening folders on
  * disk, saving in place, video, PDF, WebAssembly — works here too.
  */
-const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, ipcMain, session, shell } = require('electron');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
@@ -357,7 +357,9 @@ for (const [channel, fn] of Object.entries(remoteHandlers)) {
   ipcMain.handle(channel, async (event, ...args) => {
     fromApp(event);
     if (!remoteConfig) remoteConfig = loadRemoteConfig();
-    return fn(BrowserWindow.fromWebContents(event.sender), ...args);
+    const result = await fn(BrowserWindow.fromWebContents(event.sender), ...args);
+    refreshTray();
+    return result;
   });
 }
 
@@ -366,6 +368,275 @@ ipcMain.handle('ld:show-in-folder', (event, target) => {
   shell.showItemInFolder(checkLocalPath(event, target));
   return { ok: true };
 });
+
+// ---- Updates ----------------------------------------------------------------
+// The installed app checks GitHub Releases (public installers repository, see
+// electron-builder.yml), downloads the new installer in the background and
+// installs it on restart — no need to uninstall. The portable .exe cannot
+// replace itself: it only points to the download page.
+const RELEASES_PAGE = 'https://github.com/estudoshalberes-lhls/LocalDriveStudio-releases/releases/latest';
+const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_DIR);
+const updateConfigFile = () => path.join(app.getPath('userData'), 'update-config.json');
+let updateState = {
+  status: 'idle', // idle | checking | available | none | downloading | ready | error | unsupported
+  currentVersion: app.getVersion(),
+  version: '',
+  notes: '',
+  releaseDate: '',
+  progress: 0,
+  error: '',
+  portable: isPortable,
+  autoCheck: true,
+  lastChecked: 0,
+};
+let updaterInstance = null;
+
+function loadUpdateConfig() {
+  try {
+    const c = JSON.parse(fs.readFileSync(updateConfigFile(), 'utf8'));
+    updateState.autoCheck = c.autoCheck !== false;
+    updateState.lastChecked = Number(c.lastChecked) || 0;
+  } catch {
+    // defaults
+  }
+}
+function saveUpdateConfig() {
+  try {
+    fs.writeFileSync(updateConfigFile(), JSON.stringify({ autoCheck: updateState.autoCheck, lastChecked: updateState.lastChecked }));
+  } catch {
+    // not critical
+  }
+}
+function setUpdateState(patch) {
+  updateState = { ...updateState, ...patch };
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed()) win.webContents.send('ld:update:state', updateState);
+  }
+}
+const plainNotes = (notes) => {
+  const text = Array.isArray(notes) ? notes.map((n) => n.note || '').join('\n\n') : String(notes || '');
+  return text.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|li|h\d)>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\n{3,}/g, '\n\n').trim();
+};
+
+function getUpdater() {
+  if (updaterInstance !== null) return updaterInstance;
+  if (!app.isPackaged) {
+    updaterInstance = false;
+    return false;
+  }
+  try {
+    const { autoUpdater } = require('electron-updater');
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.allowPrerelease = false;
+    autoUpdater.logger = null;
+    autoUpdater.on('checking-for-update', () => setUpdateState({ status: 'checking', error: '' }));
+    autoUpdater.on('update-not-available', () => setUpdateState({ status: 'none' }));
+    autoUpdater.on('update-available', (info) =>
+      setUpdateState({ status: 'available', version: info.version, notes: plainNotes(info.releaseNotes), releaseDate: info.releaseDate || '' })
+    );
+    autoUpdater.on('download-progress', (p) => setUpdateState({ status: 'downloading', progress: Math.round(p.percent || 0) }));
+    autoUpdater.on('update-downloaded', (info) => setUpdateState({ status: 'ready', version: info.version, progress: 100 }));
+    autoUpdater.on('error', (err) => {
+      const msg = String((err && err.message) || err);
+      const friendly = /404|Cannot find latest|No published versions/i.test(msg)
+        ? 'Ainda não há versões publicadas para atualização.'
+        : /ENOTFOUND|ETIMEDOUT|ECONNREFUSED|net::/i.test(msg)
+          ? 'Sem conexão com a internet.'
+          : 'Não foi possível verificar ou baixar a atualização.';
+      setUpdateState({ status: 'error', error: friendly });
+    });
+    updaterInstance = autoUpdater;
+  } catch {
+    updaterInstance = false;
+  }
+  return updaterInstance;
+}
+
+async function checkForUpdates() {
+  const up = getUpdater();
+  if (!up) {
+    setUpdateState({ status: 'unsupported', error: 'Atualizações funcionam apenas no aplicativo instalado.' });
+    return updateState;
+  }
+  updateState.lastChecked = Date.now();
+  saveUpdateConfig();
+  try {
+    await up.checkForUpdates();
+  } catch {
+    // reported through the 'error' event
+  }
+  return updateState;
+}
+
+const updateHandlers = {
+  'ld:update:state': () => updateState,
+  'ld:update:check': () => checkForUpdates(),
+  'ld:update:download': async () => {
+    if (isPortable) {
+      void shell.openExternal(RELEASES_PAGE);
+      return updateState;
+    }
+    const up = getUpdater();
+    if (!up || updateState.status !== 'available') return updateState;
+    setUpdateState({ status: 'downloading', progress: 0 });
+    try {
+      await up.downloadUpdate();
+    } catch {
+      // reported through the 'error' event
+    }
+    return updateState;
+  },
+  'ld:update:install': () => {
+    const up = getUpdater();
+    if (!up || updateState.status !== 'ready') return updateState;
+    // Silent install over the current one, then reopen the app.
+    setImmediate(() => up.quitAndInstall(true, true));
+    return updateState;
+  },
+  'ld:update:set-auto': (on) => {
+    updateState.autoCheck = Boolean(on);
+    saveUpdateConfig();
+    setUpdateState({});
+    return updateState;
+  },
+};
+for (const [channel, fn] of Object.entries(updateHandlers)) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    fromApp(event);
+    return fn(...args);
+  });
+}
+
+function scheduleAutoUpdateCheck() {
+  loadUpdateConfig();
+  if (!updateState.autoCheck || !app.isPackaged) return;
+  // At most once every 6 hours, a little after start so it never slows the opening.
+  if (Date.now() - updateState.lastChecked < 6 * 60 * 60 * 1000) return;
+  setTimeout(() => void checkForUpdates(), 15000);
+}
+
+// ---- Tray and start with Windows -------------------------------------------
+// "Continuar na bandeja ao fechar" keeps the server (and phone access) running
+// with no window; "Iniciar com o Windows" opens the app hidden at log-in.
+const appSettingsFile = () => path.join(app.getPath('userData'), 'app-settings.json');
+let appSettings = null;
+let tray = null;
+let isQuitting = false;
+const startHidden = process.argv.includes('--hidden');
+
+function loadAppSettings() {
+  if (appSettings) return appSettings;
+  try {
+    const c = JSON.parse(fs.readFileSync(appSettingsFile(), 'utf8'));
+    appSettings = { closeToTray: Boolean(c.closeToTray) };
+  } catch {
+    appSettings = { closeToTray: false };
+  }
+  return appSettings;
+}
+function saveAppSettings() {
+  try {
+    fs.writeFileSync(appSettingsFile(), JSON.stringify(appSettings));
+  } catch {
+    // not critical
+  }
+}
+const openAtLogin = () => (process.platform === 'win32' ? app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin : false);
+function setOpenAtLogin(on) {
+  if (process.platform !== 'win32') return;
+  app.setLoginItemSettings({ openAtLogin: Boolean(on), args: ['--hidden'] });
+}
+function desktopSettings() {
+  loadAppSettings();
+  return { closeToTray: appSettings.closeToTray, openAtLogin: openAtLogin(), canOpenAtLogin: process.platform === 'win32' && app.isPackaged };
+}
+
+function showMainWindow() {
+  if (!mainWindow) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function refreshTray() {
+  if (!tray) return;
+  const ctl = globalThis.__localDriveRemote;
+  const remoteOn = Boolean(ctl && ctl.status().enabled);
+  tray.setToolTip(remoteOn ? 'LocalDrive Studio — acesso pelo celular ligado' : 'LocalDrive Studio');
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Abrir LocalDrive Studio', click: showMainWindow },
+      { type: 'separator' },
+      {
+        label: 'Acesso pelo celular',
+        type: 'checkbox',
+        checked: remoteOn,
+        enabled: Boolean(ctl) && (remoteOn || (remoteConfig?.shares.length ?? 0) > 0),
+        click: (item) => {
+          if (!remoteConfig) remoteConfig = loadRemoteConfig();
+          if (item.checked) ctl.enable({ shares: remoteConfig.shares.filter((x) => fs.existsSync(x.absPath)), stateFile: remoteDevicesFile() });
+          else ctl.disable();
+          refreshTray();
+        },
+      },
+      { label: 'Continuar na bandeja ao fechar a janela', type: 'checkbox', checked: desktopSettings().closeToTray, click: (item) => { appSettings.closeToTray = item.checked; saveAppSettings(); } },
+      ...(desktopSettings().canOpenAtLogin
+        ? [{ label: 'Iniciar com o Windows', type: 'checkbox', checked: openAtLogin(), click: (item) => setOpenAtLogin(item.checked) }]
+        : []),
+      { type: 'separator' },
+      { label: 'Sair', click: () => { isQuitting = true; app.quit(); } },
+    ])
+  );
+}
+
+function createTray() {
+  if (tray) return;
+  const icon = nativeImage.createFromPath(path.join(__dirname, 'icon.png')).resize({ width: 16, height: 16 });
+  tray = new Tray(icon);
+  tray.on('click', showMainWindow);
+  tray.on('double-click', showMainWindow);
+  refreshTray();
+}
+
+// Watch progress shared with the phone ("continuar assistindo" on both).
+ipcMain.handle('ld:progress:list', (event, absRoot) => {
+  fromApp(event);
+  if (typeof absRoot !== 'string' || !path.isAbsolute(absRoot)) return {};
+  return remoteCtl()?.progressUnder(absRoot) ?? {};
+});
+ipcMain.handle('ld:progress:put', (event, absPath, rec) => {
+  fromApp(event);
+  if (typeof absPath !== 'string' || !path.isAbsolute(absPath)) return false;
+  const ok = rec && typeof rec === 'object' && Number.isFinite(Number(rec.position));
+  remoteCtl()?.putProgress(absPath, ok ? { position: Number(rec.position), duration: Number(rec.duration) || 0, updatedAt: Number(rec.updatedAt) || Date.now() } : null);
+  return true;
+});
+
+const settingsHandlers = {
+  'ld:desktop:settings': () => desktopSettings(),
+  'ld:desktop:set-close-to-tray': (on) => {
+    loadAppSettings();
+    appSettings.closeToTray = Boolean(on);
+    saveAppSettings();
+    refreshTray();
+    return desktopSettings();
+  },
+  'ld:desktop:set-open-at-login': (on) => {
+    setOpenAtLogin(on);
+    refreshTray();
+    return desktopSettings();
+  },
+};
+for (const [channel, fn] of Object.entries(settingsHandlers)) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    fromApp(event);
+    return fn(...args);
+  });
+}
 
 function createWindow() {
   const state = loadWindowState();
@@ -390,8 +661,17 @@ function createWindow() {
     },
   });
   if (state.maximized) mainWindow.maximize();
-  mainWindow.once('ready-to-show', () => mainWindow.show());
-  mainWindow.on('close', () => saveWindowState(mainWindow));
+  mainWindow.once('ready-to-show', () => {
+    // Started by Windows at log-in: stay in the tray until clicked.
+    if (!(startHidden && loadAppSettings() && tray)) mainWindow.show();
+  });
+  mainWindow.on('close', (event) => {
+    saveWindowState(mainWindow);
+    if (!isQuitting && loadAppSettings().closeToTray && tray) {
+      event.preventDefault();
+      mainWindow.hide();
+    }
+  });
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -424,10 +704,9 @@ function createWindow() {
   void mainWindow.loadURL(appUrl);
 }
 
-app.on('second-instance', () => {
-  if (!mainWindow) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.focus();
+app.on('second-instance', () => showMainWindow());
+app.on('before-quit', () => {
+  isQuitting = true;
 });
 
 app.whenReady().then(async () => {
@@ -477,6 +756,7 @@ app.whenReady().then(async () => {
     await clearCachesAfterUpdate();
     appUrl = await startServer();
     remoteConfig = loadRemoteConfig();
+    remoteCtl()?.setProgressFile(path.join(app.getPath('userData'), 'media-progress.json'));
     if (remoteConfig.autoStart && remoteConfig.shares.length && remoteCtl()) {
       remoteCtl().enable({ shares: remoteConfig.shares.filter((s) => fs.existsSync(s.absPath)), stateFile: remoteDevicesFile() });
     }
@@ -485,7 +765,9 @@ app.whenReady().then(async () => {
     app.quit();
     return;
   }
+  createTray();
   createWindow();
+  scheduleAutoUpdateCheck();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -493,5 +775,6 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
+  if (loadAppSettings().closeToTray && tray && !isQuitting) return; // keeps running in the tray
   if (process.platform !== 'darwin') app.quit();
 });

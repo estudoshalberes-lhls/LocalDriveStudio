@@ -11,6 +11,55 @@ interface DesktopApi {
   showInFolder(absPath: string): Promise<{ ok: boolean }>;
   resolveFolder(name: string, sampleNames: string[], allowPrompt: boolean): Promise<string>;
   remote?: RemoteApi;
+  update?: UpdateApi;
+  desktop?: DesktopSettingsApi;
+  progress?: {
+    list(absRoot: string): Promise<Record<string, { position: number; duration: number; updatedAt: number }>>;
+    put(absPath: string, rec: { position: number; duration: number; updatedAt: number } | null): Promise<boolean>;
+  };
+}
+
+export interface DesktopSettings {
+  closeToTray: boolean;
+  openAtLogin: boolean;
+  canOpenAtLogin: boolean;
+}
+
+export interface DesktopSettingsApi {
+  settings(): Promise<DesktopSettings>;
+  setCloseToTray(on: boolean): Promise<DesktopSettings>;
+  setOpenAtLogin(on: boolean): Promise<DesktopSettings>;
+}
+
+export function getDesktopSettingsApi(): DesktopSettingsApi | null {
+  return api()?.desktop ?? null;
+}
+
+export interface UpdateState {
+  status: 'idle' | 'checking' | 'available' | 'none' | 'downloading' | 'ready' | 'error' | 'unsupported';
+  currentVersion: string;
+  version: string;
+  notes: string;
+  releaseDate: string;
+  progress: number;
+  error: string;
+  portable: boolean;
+  autoCheck: boolean;
+  lastChecked: number;
+}
+
+export interface UpdateApi {
+  state(): Promise<UpdateState>;
+  check(): Promise<UpdateState>;
+  download(): Promise<UpdateState>;
+  install(): Promise<UpdateState>;
+  setAutoCheck(on: boolean): Promise<UpdateState>;
+  onState(cb: (s: UpdateState) => void): () => void;
+}
+
+/** Update controls of the installed app (null in the browser). */
+export function getUpdateApi(): UpdateApi | null {
+  return api()?.update ?? null;
 }
 
 export interface RemoteStatus {
@@ -107,4 +156,39 @@ export async function openInSystem(
     const msg = err instanceof Error ? err.message.replace(/^.*Error: /, '') : String(err);
     return { result: 'error', message: msg };
   }
+}
+
+/**
+ * Brings the phone's watch progress into this folder's records (newest wins)
+ * and returns the records that changed, with paths relative to the folder.
+ */
+export async function pullSharedProgress(
+  rootHandle: ExtendedFileSystemDirectoryHandle
+): Promise<Array<{ path: string; position: number; duration: number; updatedAt: number }>> {
+  const bridge = api();
+  if (!bridge?.progress) return [];
+  const rootAbs = await getFolderAbsolutePath(rootHandle, false);
+  if (!rootAbs) return [];
+  const all = await bridge.progress.list(rootAbs);
+  const sep = rootAbs.includes('\\') ? '\\' : '/';
+  const prefix = rootAbs.endsWith(sep) ? rootAbs : rootAbs + sep;
+  const out = [];
+  for (const [abs, rec] of Object.entries(all)) {
+    if (!abs.toLowerCase().startsWith(prefix.toLowerCase())) continue;
+    out.push({ path: abs.slice(prefix.length).split(sep).join('/'), ...rec });
+  }
+  return out;
+}
+
+/** Sends a progress change made on the computer to the shared record. */
+export async function pushSharedProgress(
+  rootHandle: ExtendedFileSystemDirectoryHandle,
+  relPath: string,
+  rec: { position: number; duration: number; updatedAt: number } | null
+): Promise<void> {
+  const bridge = api();
+  if (!bridge?.progress) return;
+  const rootAbs = await getFolderAbsolutePath(rootHandle, false);
+  if (!rootAbs) return;
+  await bridge.progress.put(joinAbsolute(rootAbs, relPath), rec);
 }
