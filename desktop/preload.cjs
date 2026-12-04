@@ -44,6 +44,11 @@ contextBridge.exposeInMainWorld('localDriveDesktop', {
       return () => ipcRenderer.removeListener('ld:update:state', listener);
     },
   },
+  /** Watch progress shared with phones (absolute paths). */
+  progress: {
+    list: (absRoot) => ipcRenderer.invoke('ld:progress:list', String(absRoot)),
+    put: (absPath, rec) => ipcRenderer.invoke('ld:progress:put', String(absPath), rec ?? null),
+  },
   /** Tray / start with Windows. */
   desktop: {
     settings: () => ipcRenderer.invoke('ld:desktop:settings'),

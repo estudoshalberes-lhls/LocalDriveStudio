@@ -602,6 +602,20 @@ function createTray() {
   refreshTray();
 }
 
+// Watch progress shared with the phone ("continuar assistindo" on both).
+ipcMain.handle('ld:progress:list', (event, absRoot) => {
+  fromApp(event);
+  if (typeof absRoot !== 'string' || !path.isAbsolute(absRoot)) return {};
+  return remoteCtl()?.progressUnder(absRoot) ?? {};
+});
+ipcMain.handle('ld:progress:put', (event, absPath, rec) => {
+  fromApp(event);
+  if (typeof absPath !== 'string' || !path.isAbsolute(absPath)) return false;
+  const ok = rec && typeof rec === 'object' && Number.isFinite(Number(rec.position));
+  remoteCtl()?.putProgress(absPath, ok ? { position: Number(rec.position), duration: Number(rec.duration) || 0, updatedAt: Number(rec.updatedAt) || Date.now() } : null);
+  return true;
+});
+
 const settingsHandlers = {
   'ld:desktop:settings': () => desktopSettings(),
   'ld:desktop:set-close-to-tray': (on) => {
@@ -742,6 +756,7 @@ app.whenReady().then(async () => {
     await clearCachesAfterUpdate();
     appUrl = await startServer();
     remoteConfig = loadRemoteConfig();
+    remoteCtl()?.setProgressFile(path.join(app.getPath('userData'), 'media-progress.json'));
     if (remoteConfig.autoStart && remoteConfig.shares.length && remoteCtl()) {
       remoteCtl().enable({ shares: remoteConfig.shares.filter((s) => fs.existsSync(s.absPath)), stateFile: remoteDevicesFile() });
     }

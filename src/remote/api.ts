@@ -46,6 +46,10 @@ export const remoteApi = {
     ),
   fileUrl: (share: string, path: string, download = false) =>
     `/api/remote/file?${q({ share, path, ...(download ? { download: '1' } : {}) })}`,
+  thumbUrl: (share: string, path: string) => `/api/remote/thumb?${q({ share, path })}`,
+  probe: (share: string, path: string) => call<{ duration: number }>(`/api/remote/probe?${q({ share, path })}`),
+  serverProgress: (share: string) =>
+    call<{ progress: Record<string, RemoteProgress> }>(`/api/remote/progress?${q({ share })}`),
   streamUrl: (share: string, path: string, t = 0) =>
     `/api/remote/stream?${q({ share, path, t: String(Math.floor(t)) })}`,
   async getFile(share: string, path: string, name: string, lastModified: number): Promise<File> {
@@ -104,6 +108,7 @@ export function loadProgress(share: string): Record<string, RemoteProgress> {
     return {};
   }
 }
+/** Saves on the phone and on the computer (shared with the PC's "continuar assistindo"). */
 export function saveProgress(share: string, path: string, p: RemoteProgress | null) {
   try {
     const all = loadProgress(share);
@@ -113,4 +118,25 @@ export function saveProgress(share: string, path: string, p: RemoteProgress | nu
   } catch {
     // storage unavailable
   }
+  void fetch(`/api/remote/progress?${q({ share, path })}`, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { ...WRITE_HEADERS, 'Content-Type': 'application/json' },
+    body: JSON.stringify(p ?? { position: 0 }),
+  }).catch(() => {});
+}
+
+/** Merges the computer's progress into the phone's (newest wins). */
+export async function syncProgress(share: string): Promise<Record<string, RemoteProgress>> {
+  const local = loadProgress(share);
+  try {
+    const { progress } = await remoteApi.serverProgress(share);
+    for (const [p, rec] of Object.entries(progress)) {
+      if (!local[p] || local[p].updatedAt < rec.updatedAt) local[p] = rec;
+    }
+    localStorage.setItem(progressKey(share), JSON.stringify(local));
+  } catch {
+    // offline: keep the phone's own
+  }
+  return local;
 }

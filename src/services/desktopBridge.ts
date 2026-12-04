@@ -13,6 +13,10 @@ interface DesktopApi {
   remote?: RemoteApi;
   update?: UpdateApi;
   desktop?: DesktopSettingsApi;
+  progress?: {
+    list(absRoot: string): Promise<Record<string, { position: number; duration: number; updatedAt: number }>>;
+    put(absPath: string, rec: { position: number; duration: number; updatedAt: number } | null): Promise<boolean>;
+  };
 }
 
 export interface DesktopSettings {
@@ -152,4 +156,39 @@ export async function openInSystem(
     const msg = err instanceof Error ? err.message.replace(/^.*Error: /, '') : String(err);
     return { result: 'error', message: msg };
   }
+}
+
+/**
+ * Brings the phone's watch progress into this folder's records (newest wins)
+ * and returns the records that changed, with paths relative to the folder.
+ */
+export async function pullSharedProgress(
+  rootHandle: ExtendedFileSystemDirectoryHandle
+): Promise<Array<{ path: string; position: number; duration: number; updatedAt: number }>> {
+  const bridge = api();
+  if (!bridge?.progress) return [];
+  const rootAbs = await getFolderAbsolutePath(rootHandle, false);
+  if (!rootAbs) return [];
+  const all = await bridge.progress.list(rootAbs);
+  const sep = rootAbs.includes('\\') ? '\\' : '/';
+  const prefix = rootAbs.endsWith(sep) ? rootAbs : rootAbs + sep;
+  const out = [];
+  for (const [abs, rec] of Object.entries(all)) {
+    if (!abs.toLowerCase().startsWith(prefix.toLowerCase())) continue;
+    out.push({ path: abs.slice(prefix.length).split(sep).join('/'), ...rec });
+  }
+  return out;
+}
+
+/** Sends a progress change made on the computer to the shared record. */
+export async function pushSharedProgress(
+  rootHandle: ExtendedFileSystemDirectoryHandle,
+  relPath: string,
+  rec: { position: number; duration: number; updatedAt: number } | null
+): Promise<void> {
+  const bridge = api();
+  if (!bridge?.progress) return;
+  const rootAbs = await getFolderAbsolutePath(rootHandle, false);
+  if (!rootAbs) return;
+  await bridge.progress.put(joinAbsolute(rootAbs, relPath), rec);
 }

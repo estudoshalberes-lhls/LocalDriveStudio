@@ -1,4 +1,4 @@
-import { getUpdateApi, isDesktopApp, openInSystem } from './services/desktopBridge';
+import { getUpdateApi, isDesktopApp, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
@@ -1205,6 +1205,15 @@ export default function App() {
       void saveMediaResumePosition(workspaceKey, input).then((updated) => {
         setMediaResumeMap(updated);
       });
+      // Installed app: the phone sees the same "continuar assistindo".
+      const root = rootHandleRef.current;
+      if (root && isDesktopApp()) {
+        void pushSharedProgress(
+          root,
+          input.path,
+          'remove' in input ? null : { position: input.position, duration: input.duration, updatedAt: input.updatedAt }
+        ).catch(() => {});
+      }
     },
     [workspaceKey]
   );
@@ -5182,8 +5191,19 @@ export default function App() {
     void loadWorkspaceActivity(workspaceKey).then((map) => {
       if (!cancelled) setActivityMap(map);
     });
-    void loadMediaResumeMap(workspaceKey).then((map) => {
+    void loadMediaResumeMap(workspaceKey).then(async (map) => {
       if (!cancelled) setMediaResumeMap(map);
+      // Installed app: bring in what was watched on the phone (newest wins).
+      const root = rootHandleRef.current;
+      if (!root || !isDesktopApp()) return;
+      const shared = await pullSharedProgress(root).catch(() => []);
+      let merged = map;
+      for (const rec of shared) {
+        const local = merged[rec.path];
+        if (local && local.updatedAt >= rec.updatedAt) continue;
+        merged = await saveMediaResumePosition(workspaceKey, rec);
+      }
+      if (!cancelled && merged !== map) setMediaResumeMap(merged);
     });
     void loadPinnedFolders(workspaceKey).then((list) => {
       if (!cancelled) setPinnedFolders(list);

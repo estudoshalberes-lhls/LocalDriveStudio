@@ -2407,6 +2407,8 @@ async function createApp() {
   const desktopHooks = (globalThis as { __localDriveHooks?: { trashItem?: (p: string) => Promise<void> } }).__localDriveHooks;
   (globalThis as { __localDriveRemote?: unknown }).__localDriveRemote = registerRemoteAccess(app, {
     getFfmpeg: async () => (await detectCapabilities()).bins.ffmpeg,
+    getSharp: async () => (await loadSharp()) as never,
+    thumbCacheDir: path.join(THUMB_CACHE_ROOT, 'remote'),
     trashItem: desktopHooks?.trashItem,
     port: () => Number(PORT),
   });

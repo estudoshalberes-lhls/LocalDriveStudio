@@ -4,7 +4,7 @@ import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { Express as ExpressApp, NextFunction, Request, Response } from 'express';
+import express, { type Express as ExpressApp, type NextFunction, type Request, type Response } from 'express';
 import { isLocalNetworkPeer, listLanAddresses } from './lanUtils.ts';
 
 /**
@@ -45,6 +45,12 @@ export interface RemoteStatus {
   pairing: { url: string; urls: string[]; path: string; expiresAt: number } | null;
 }
 
+export interface ProgressRecord {
+  position: number;
+  duration: number;
+  updatedAt: number;
+}
+
 export interface RemoteController {
   enable(opts: { shares: RemoteShare[]; stateFile?: string }): RemoteStatus;
   disable(): RemoteStatus;
@@ -52,10 +58,17 @@ export interface RemoteController {
   newPairingCode(): RemoteStatus;
   revokeDevice(id: string): RemoteStatus;
   status(): RemoteStatus;
+  /** Watch progress shared by the computer and the phones, keyed by absolute path. */
+  setProgressFile(file: string): void;
+  progressUnder(absRoot: string): Record<string, ProgressRecord>;
+  putProgress(absPath: string, rec: ProgressRecord | null): void;
 }
 
 export interface RemoteAccessOptions {
   getFfmpeg?: () => Promise<string | null>;
+  /** sharp (image library), loaded lazily by the server. */
+  getSharp?: () => Promise<((input: Buffer | string) => { rotate(): { resize(w: number, h: number, o: object): { jpeg(o: object): { toBuffer(): Promise<Buffer> } } } }) | null>;
+  thumbCacheDir?: string;
   /** Moves a file to the OS recycle bin (provided by the desktop app). */
   trashItem?: (absPath: string) => Promise<void>;
   isAllowedPeer?: (address: string | undefined) => boolean;
@@ -167,6 +180,51 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
     }
   };
 
+  // ---- shared watch progress (computer + phones) ----
+  let progressFile = '';
+  let progress: Record<string, ProgressRecord & { abs: string }> = {};
+  const progressKey = (abs: string) => {
+    const r = path.resolve(abs);
+    return process.platform === 'win32' ? r.toLowerCase() : r;
+  };
+  let progressTimer: NodeJS.Timeout | null = null;
+  const saveProgressSoon = () => {
+    if (!progressFile || progressTimer) return;
+    progressTimer = setTimeout(() => {
+      progressTimer = null;
+      try {
+        fsSync.writeFileSync(progressFile, JSON.stringify(progress));
+      } catch {
+        // not critical
+      }
+    }, 1500);
+    progressTimer.unref?.();
+  };
+  const putProgress = (abs: string, rec: ProgressRecord | null) => {
+    const key = progressKey(abs);
+    if (!rec || !(rec.position > 0)) delete progress[key];
+    else {
+      const prev = progress[key];
+      if (prev && prev.updatedAt > rec.updatedAt) return; // keep the newest
+      progress[key] = { abs: path.resolve(abs), position: rec.position, duration: rec.duration || 0, updatedAt: rec.updatedAt || Date.now() };
+    }
+    const keys = Object.keys(progress);
+    if (keys.length > 5000) {
+      keys.sort((a, b) => progress[a].updatedAt - progress[b].updatedAt).slice(0, keys.length - 5000).forEach((k) => delete progress[k]);
+    }
+    saveProgressSoon();
+  };
+  const progressUnder = (absRoot: string) => {
+    const root = progressKey(absRoot);
+    const out: Record<string, ProgressRecord> = {};
+    for (const [key, rec] of Object.entries(progress)) {
+      if (key === root || key.startsWith(root + path.sep)) {
+        out[rec.abs] = { position: rec.position, duration: rec.duration, updatedAt: rec.updatedAt };
+      }
+    }
+    return out;
+  };
+
   const addresses = () => listLanAddresses(os.networkInterfaces()).map((a) => a.address);
   const currentPort = () => options.port?.() || port;
 
@@ -218,6 +276,17 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       return status();
     },
     status,
+    setProgressFile(file) {
+      progressFile = file;
+      try {
+        const data = JSON.parse(fsSync.readFileSync(file, 'utf8'));
+        if (data && typeof data === 'object') progress = data;
+      } catch {
+        progress = {};
+      }
+    },
+    progressUnder,
+    putProgress,
   };
 
   // ---------------------------------------------------------------- guards
@@ -270,6 +339,7 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
   };
 
   const relOf = (req: Request) => String(req.query.path || '');
+  const express_json = express.json({ limit: '4kb' });
 
   // ---------------------------------------------------------------- pairing
   app.get('/remoto/parear/:code', peerOnly, (req, res) => {
@@ -430,6 +500,171 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       if (!res.headersSent) res.status(500).end();
       else res.end();
     });
+  });
+
+  /** Progress of every video in the share (paths relative to it). */
+  app.get('/api/remote/progress', peerOnly, deviceOnly, async (req, res) => {
+    const share = shareFor(req, res);
+    if (!share) return;
+    const root = await resolveInside(share.absPath, '');
+    if (!root) {
+      res.status(404).json({ error: 'Pasta não encontrada.' });
+      return;
+    }
+    const out: Record<string, ProgressRecord> = {};
+    for (const [abs, rec] of Object.entries(progressUnder(root))) {
+      out[path.relative(root, abs).split(path.sep).join('/')] = rec;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ progress: out });
+  });
+
+  app.put('/api/remote/progress', peerOnly, deviceOnly, writeGuard, express_json, async (req, res) => {
+    const share = shareFor(req, res);
+    if (!share) return;
+    const file = await resolveInside(share.absPath, relOf(req));
+    const body = (req.body ?? {}) as Partial<ProgressRecord>;
+    if (!file) {
+      res.status(404).json({ error: 'Arquivo não encontrado.' });
+      return;
+    }
+    const position = Number(body.position);
+    putProgress(
+      file,
+      Number.isFinite(position) && position > 0
+        ? { position, duration: Number(body.duration) || 0, updatedAt: Number(body.updatedAt) || Date.now() }
+        : null
+    );
+    res.json({ ok: true });
+  });
+
+  /** Duration of a video (seconds), to seek inside converted streams. */
+  app.get('/api/remote/probe', peerOnly, deviceOnly, async (req, res) => {
+    const share = shareFor(req, res);
+    if (!share) return;
+    const file = await resolveInside(share.absPath, relOf(req));
+    const ffmpeg = await options.getFfmpeg?.();
+    if (!file || !ffmpeg) {
+      res.json({ duration: 0 });
+      return;
+    }
+    const proc = spawn(ffmpeg, ['-hide_banner', '-i', file], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    let err = '';
+    proc.stderr.on('data', (d: Buffer) => {
+      if (err.length < 20000) err += d.toString();
+    });
+    const timer = setTimeout(() => proc.kill('SIGKILL'), 10000);
+    proc.on('close', () => {
+      clearTimeout(timer);
+      const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(err);
+      res.json({ duration: m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : 0 });
+    });
+    proc.on('error', () => {
+      clearTimeout(timer);
+      if (!res.headersSent) res.json({ duration: 0 });
+    });
+  });
+
+  /**
+   * Small JPEG preview: photos (sharp), a frame of a video or the embedded
+   * cover of a song (ffmpeg). Cached on disk by path + modification time.
+   */
+  const thumbDir = options.thumbCacheDir ?? path.join(os.tmpdir(), 'localdrive-remote-thumbs');
+  const thumbJobs = new Map<string, Promise<Buffer | null>>();
+  const IMAGE_EXT = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif', 'tif', 'tiff', 'heic', 'heif']);
+  const runFrame = (ffmpeg: string, args: string[]) =>
+    new Promise<Buffer | null>((resolve) => {
+      const proc = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+      const chunks: Buffer[] = [];
+      proc.stdout.on('data', (d: Buffer) => chunks.push(d));
+      const timer = setTimeout(() => proc.kill('SIGKILL'), 15000);
+      proc.on('close', () => {
+        clearTimeout(timer);
+        const buf = Buffer.concat(chunks);
+        resolve(buf.length > 0 ? buf : null);
+      });
+      proc.on('error', () => {
+        clearTimeout(timer);
+        resolve(null);
+      });
+    });
+  app.get('/api/remote/thumb', peerOnly, deviceOnly, async (req, res) => {
+    const share = shareFor(req, res);
+    if (!share) return;
+    const file = await resolveInside(share.absPath, relOf(req));
+    const st = file ? await fs.stat(file).catch(() => null) : null;
+    if (!file || !st || !st.isFile()) {
+      res.status(404).end();
+      return;
+    }
+    const e = extOf(file);
+    const key = hash(`${file}|${st.mtimeMs}|${st.size}`);
+    const cached = path.join(thumbDir, `${key}.jpg`);
+    const send = (buf: Buffer) => {
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Cache-Control', 'private, max-age=604800');
+      res.end(buf);
+    };
+    const hit = await fs.readFile(cached).catch(() => null);
+    if (hit) {
+      send(hit);
+      return;
+    }
+    let job = thumbJobs.get(key);
+    if (!job) {
+      job = (async () => {
+        const sharp = await options.getSharp?.();
+        let source: Buffer | string | null = null;
+        if (IMAGE_EXT.has(e)) source = file;
+        else if (VIDEO_EXT.has(e) || AUDIO_EXT.has(e)) {
+          const ffmpeg = await options.getFfmpeg?.();
+          if (!ffmpeg) return null;
+          source = VIDEO_EXT.has(e)
+            ? (await runFrame(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-ss', '30', '-i', file, '-frames:v', '1', '-vf', 'scale=480:-2', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'])) ??
+              (await runFrame(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-i', file, '-frames:v', '1', '-vf', 'scale=480:-2', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1']))
+            : await runFrame(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-i', file, '-an', '-frames:v', '1', '-vf', 'scale=480:-2', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1']);
+        }
+        if (!source) return null;
+        let out: Buffer | null = null;
+        if (sharp) {
+          out = await sharp(source)
+            .rotate()
+            .resize(480, 480, { fit: 'inside', withoutEnlargement: true })
+            .jpeg({ quality: 72 })
+            .toBuffer()
+            .catch(() => null);
+        } else if (Buffer.isBuffer(source)) out = source;
+        if (out) {
+          await fs.mkdir(thumbDir, { recursive: true }).catch(() => {});
+          await fs.writeFile(cached, out).catch(() => {});
+        }
+        return out;
+      })().finally(() => thumbJobs.delete(key));
+      thumbJobs.set(key, job);
+    }
+    const buf = await job;
+    if (buf) send(buf);
+    else res.status(404).end();
+  });
+
+  /** Lets the phone install "LocalDrive" on the home screen, opening at /remoto. */
+  app.get('/remoto/manifest.webmanifest', (_req, res) => {
+    res.type('application/manifest+json').send(
+      JSON.stringify({
+        name: 'LocalDrive no celular',
+        short_name: 'LocalDrive',
+        start_url: '/remoto',
+        scope: '/remoto',
+        display: 'standalone',
+        background_color: '#111318',
+        theme_color: '#2f5bd3',
+        icons: [
+          { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+          { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+          { src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        ],
+      })
+    );
   });
 
   // ---------------------------------------------------------------- writing
