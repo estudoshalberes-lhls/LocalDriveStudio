@@ -104,7 +104,13 @@ test('organizador: escolhe a pasta, cria cartões e datas, salva e reabre', asyn
   // allow access again (one click, no new folder choice).
   const allow = again.getByRole('button', { name: /Permitir acesso a “MeuOrganizador”/ });
   const card = again.getByRole('button', { name: /Estudar para a prova/ }).first();
-  await expect(allow.or(card)).toBeVisible({ timeout: 15_000 });
+  await expect(allow.or(card))
+    .toBeVisible({ timeout: 15_000 })
+    .catch(async (err) => {
+      // Diagnostic for CI: what the organizer shows instead.
+      console.log('TELA AO REABRIR:', (await again.locator('body').innerText()).replace(/\s+/g, ' ').slice(0, 600));
+      throw err;
+    });
   if (await allow.isVisible()) await allow.click();
   await expect(card).toBeVisible();
 });
