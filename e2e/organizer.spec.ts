@@ -157,10 +157,11 @@ test('organizador: planejador cria cartão no quadro, arrastar e soltar, plantõ
   await page.getByLabel('Usar escala que se repete').check();
   await page.getByLabel('A semana 1 é a de').fill('2026-11-30');
   // Go to December 2026 to check the pattern
-  for (let i = 0; i < 24 && !(await page.getByRole('heading', { name: 'Dezembro de 2026' }).isVisible()); i += 1) {
-    const now = await page.getByRole('heading', { level: 2 }).filter({ hasText: / de \d{4}$/ }).first().innerText();
+  const boardArea = page.getByRole('region', { name: /^Quadro Meu quadro/ });
+  for (let i = 0; i < 24 && !(await boardArea.getByRole('heading', { name: 'Dezembro de 2026' }).isVisible()); i += 1) {
+    const now = await boardArea.getByRole('heading', { level: 2 }).filter({ hasText: / de \d{4}$/ }).first().innerText();
     const y = Number(now.slice(-4));
-    await page.getByRole('button', { name: y > 2026 || (y === 2026 && !now.startsWith('Dezembro')) ? (y > 2026 ? 'Anterior' : 'Próximo') : 'Próximo' }).first().click();
+    await boardArea.getByRole('button', { name: y > 2026 || (y === 2026 && !now.startsWith('Dezembro')) ? (y > 2026 ? 'Anterior' : 'Próximo') : 'Próximo' }).first().click();
   }
   await expect(page.getByRole('button', { name: /segunda-feira, 7 de dezembro de 2026: sem plantão/i })).toBeVisible();
   await expect(page.getByRole('button', { name: /terça-feira, 8 de dezembro de 2026: Plantão/i })).toBeVisible();
@@ -339,4 +340,47 @@ test('organizador: lembrete, modelo, automação, plantões com valor e troca, b
   await page.getByLabel('Senha do organizador').fill('segredo123');
   await page.getByRole('button', { name: 'Desbloquear' }).click();
   await expect(page.getByRole('region', { name: /^Quadro Meu quadro/ })).toBeVisible();
+});
+
+test('organizador: calendário em cima, integrado ao quadro', async ({ page, isMobile }) => {
+  await stubFolderPicker(page, 'OrgE');
+  await openOrganizer(page, isMobile);
+  const cal = page.getByRole('region', { name: /dezembro|janeiro|fevereiro|março|abril|maio|junho|julho|agosto|setembro|outubro|novembro/i }).filter({ has: page.getByRole('button', { name: 'Ocultar calendário' }) });
+  await expect(cal).toBeVisible();
+
+  // Add on today's date in the "Fazendo" list → appears on the board with the date
+  await cal.getByLabel('Adicionar item neste dia').fill('Reunião do plantão');
+  await cal.getByRole('combobox', { name: /Lista no quadro/ }).selectOption({ label: 'Fazendo' });
+  await cal.getByLabel('Horário (opcional)').fill('08:30');
+  await cal.getByRole('button', { name: 'Adicionar', exact: true }).click();
+  await expect(cal.getByRole('button', { name: /08:30 Reunião do plantão/ }).first()).toBeVisible();
+  const doing = page.getByRole('region', { name: /^Lista Fazendo/ });
+  await expect(doing.getByRole('button', { name: 'Abrir cartão Reunião do plantão' })).toBeVisible();
+
+  // A card made on the board, dragged onto a day of the calendar, gets that date
+  const todo = page.getByRole('region', { name: /^Lista A fazer/ });
+  await todo.getByRole('button', { name: 'Adicionar um cartão' }).click();
+  await page.getByLabel('Título do cartão').fill('Levar exames');
+  await page.getByLabel('Título do cartão').press('Enter');
+  await dragCard(page, 'Levar exames', `[data-day="${today()}"]`);
+  await expect(cal.getByRole('checkbox', { name: 'Marcar “Levar exames” como feito' })).toBeVisible();
+
+  // Marking an on-call day from the calendar
+  await cal.getByRole('button', { name: 'Marcar plantão' }).click();
+  await expect(cal.getByRole('button', { name: 'Desmarcar plantão' })).toBeVisible();
+
+  const a11y = await new AxeBuilder({ page }).include('[aria-labelledby="ld-org-cal-title"]').withTags(['wcag2a', 'wcag2aa']).analyze();
+  expect(a11y.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ').slice(0, 300)}`)).toEqual([]);
+
+  await page.waitForTimeout(1200);
+  const saved = await readSaved(page, 'OrgE');
+  const r = saved.data.cards.find((c: { title: string }) => c.title === 'Reunião do plantão');
+  const col = saved.data.boards[0].columns.find((c: { title: string }) => c.title === 'Fazendo');
+  expect(r).toMatchObject({ date: today(), time: '08:30', columnId: col.id });
+  expect(saved.data.cards.find((c: { title: string }) => c.title === 'Levar exames').date).toBe(today());
+  expect(saved.data.shifts.extra).toContain(today());
+
+  // Can be hidden (remembered)
+  await cal.getByRole('button', { name: 'Ocultar calendário' }).click();
+  await expect(page.getByRole('button', { name: 'Mostrar calendário' })).toBeVisible();
 });

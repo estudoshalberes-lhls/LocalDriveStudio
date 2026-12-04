@@ -15,6 +15,7 @@ import { EMPTY_FILTER, activeBoard, applyAutomations, filterActive, mergeOrganiz
 import { deriveLock, type OrgLock } from '../utils/organizerCrypto';
 import { OPEN_CARD_EVENT, takePendingCard, writeOrganizerCache } from '../services/organizerBackground';
 import { SettingsPanel } from './organizer/SettingsPanel';
+import { TopCalendar } from './organizer/TopCalendar';
 import { shareOrganizerWithPhone } from '../services/desktopBridge';
 import { BoardView } from './organizer/BoardView';
 import { CalendarView } from './organizer/CalendarView';
@@ -390,7 +391,12 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
   return (
     <FolderContext.Provider value={folder}>
     <div className="relative flex-1 min-h-0 min-w-0 flex flex-col bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-      <div className="flex-1 min-h-0 flex gap-3 p-2 sm:p-3 pb-16">
+      <div className="flex-1 min-h-0 overflow-y-auto">
+      {/* Calendar on top (as in the first version), wired to the boards below */}
+      <div className="p-2 sm:p-3 pb-0 sm:pb-0">
+        <TopCalendar data={data} visible={visible} labels={labels} today={today} update={update} onOpenCard={setOpenCard} />
+      </div>
+      <div className="h-[calc(100dvh-8rem)] min-h-[480px] flex gap-3 p-2 sm:p-3 pb-16">
         {shown.inbox && (
           <div className={`${wide ? 'w-72' : 'flex-1'} shrink-0 min-h-0`}>
             <InboxPanel data={data} labels={labels} today={today} update={update} onOpenCard={setOpenCard} />
@@ -461,6 +467,8 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
             )}
           </section>
         )}
+      </div>
+
       </div>
 
       {/* Bottom switcher, as in the board apps people already know */}
