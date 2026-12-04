@@ -106,6 +106,18 @@ function hexClass(hex: string, kind: 'solid' | 'cover' | 'soft' | 'bg'): string 
   }
   return name;
 }
+/** Approximate hex of each preset (Tailwind 600/500), to show it in color inputs. */
+export const PRESET_HEX: Record<PresetColor, `#${string}`> = {
+  blue: '#155dfc',
+  green: '#009966',
+  amber: '#fe9a00',
+  red: '#e7000b',
+  violet: '#7f22fe',
+  pink: '#e60076',
+  teal: '#009689',
+  slate: '#62748e',
+};
+export const hexOf = (c: LabelColor): `#${string}` => (isHexColor(c) ? c : PRESET_HEX[c] ?? '#3e5ec4');
 export const labelClass = (c: LabelColor) => (isHexColor(c) ? hexClass(c, 'solid') : LABEL_CLASS[c]);
 export const coverClass = (c: LabelColor) => (isHexColor(c) ? hexClass(c, 'cover') : COVER_CLASS[c]);
 export const softClass = (c: LabelColor) => (isHexColor(c) ? hexClass(c, 'soft') : SOFT_CLASS[c]);
@@ -127,7 +139,7 @@ export function ColorPicker({ value, onPick, label }: { value?: LabelColor; onPi
       <label className="mt-2 flex items-center gap-2 text-sm">
         <input
           type="color"
-          value={value && isHexColor(value) ? value : '#3e5ec4'}
+          value={value ? hexOf(value) : '#3e5ec4'}
           onChange={(e) => onPick(e.target.value.toLowerCase() as `#${string}`)}
           className="h-8 w-12 rounded border border-slate-300 dark:border-slate-600 bg-transparent cursor-pointer"
         />
@@ -185,25 +197,30 @@ export function Popover({
   className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  // Focus the first field once when it opens (callers pass a new onClose on every render).
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>('input, button:not([aria-label="Fechar"]), select')?.focus();
+  }, [title]);
   useEffect(() => {
     const onDown = (e: PointerEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+      if (ref.current && !ref.current.contains(e.target as Node)) closeRef.current();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopImmediatePropagation();
-        onClose();
+        closeRef.current();
       }
     };
     const t = window.setTimeout(() => document.addEventListener('pointerdown', onDown), 0);
     window.addEventListener('keydown', onKey, true);
-    ref.current?.querySelector<HTMLElement>('input, button:not([aria-label="Fechar"]), select')?.focus();
     return () => {
       window.clearTimeout(t);
       document.removeEventListener('pointerdown', onDown);
       window.removeEventListener('keydown', onKey, true);
     };
-  }, [onClose]);
+  }, []);
   return (
     <div
       ref={ref}
@@ -353,7 +370,7 @@ export function ColorSelect({ id, value, onChange, label, className = '' }: { id
         ))}
         <option value="custom">Personalizada</option>
       </select>
-      <input type="color" aria-label={`${label}: escolher outra cor`} value={custom ? value : '#3e5ec4'} onChange={(e) => onChange(e.target.value.toLowerCase() as LabelColor)} className="h-8 w-9 shrink-0 rounded border border-slate-300 dark:border-slate-600 bg-transparent cursor-pointer" />
+      <input type="color" aria-label={`${label}: escolher outra cor`} value={hexOf(value)} onChange={(e) => onChange(e.target.value.toLowerCase() as LabelColor)} className="h-8 w-9 shrink-0 rounded border border-slate-300 dark:border-slate-600 bg-transparent cursor-pointer" />
     </span>
   );
 }
