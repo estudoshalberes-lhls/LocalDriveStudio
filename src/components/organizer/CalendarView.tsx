@@ -288,6 +288,7 @@ function ShiftsPanel({ data, cursor, today, update }: { data: OrgData; cursor: s
   const sum = shiftSummary(s, monthFrom, monthTo);
   const brl = (n: number) => n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
   const [swap, setSwap] = useState({ gave: '', took: '', with: '', note: '' });
+  const [rateText, setRateText] = useState(() => (s.rate ? s.rate.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : ''));
   const download = (from: string, to: string, name: string) => {
     const url = URL.createObjectURL(new Blob([shiftsCsv(s, from, to)], { type: 'text/csv;charset=utf-8' }));
     const a = document.createElement('a');
@@ -344,21 +345,21 @@ function ShiftsPanel({ data, cursor, today, update }: { data: OrgData; cursor: s
         </div>
 
         <section aria-label={`Resumo de ${MONTHS[month].toLowerCase()}`} className="mt-3 rounded-xl border border-slate-200 dark:border-slate-700 p-3">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+          <div className="grid grid-cols-2 gap-3 text-center">
             <div>
-              <p className="text-xl font-bold">{sum.count}</p>
+              <p className="text-lg font-bold whitespace-nowrap">{sum.count}</p>
               <p className="text-xs text-slate-600 dark:text-slate-300">{sum.count === 1 ? 'plantão' : 'plantões'}</p>
             </div>
             <div>
-              <p className="text-xl font-bold">{sum.hours ? `${sum.hours.toLocaleString('pt-BR')} h` : '—'}</p>
+              <p className="text-lg font-bold whitespace-nowrap">{sum.hours ? `${sum.hours.toLocaleString('pt-BR')} h` : '—'}</p>
               <p className="text-xs text-slate-600 dark:text-slate-300">{sum.hours ? 'horas' : 'defina início e fim'}</p>
             </div>
             <div>
-              <p className="text-xl font-bold">{s.rate ? brl(sum.total) : '—'}</p>
+              <p className="text-lg font-bold whitespace-nowrap">{s.rate ? brl(sum.total) : '—'}</p>
               <p className="text-xs text-slate-600 dark:text-slate-300">{s.rate ? 'a receber' : 'defina o valor'}</p>
             </div>
             <div>
-              <p className="text-xl font-bold">{sum.swapsGiven + sum.swapsTaken}</p>
+              <p className="text-lg font-bold whitespace-nowrap">{sum.swapsGiven + sum.swapsTaken}</p>
               <p className="text-xs text-slate-600 dark:text-slate-300">{sum.swapsGiven + sum.swapsTaken === 1 ? 'troca' : 'trocas'}</p>
             </div>
           </div>
@@ -381,7 +382,7 @@ function ShiftsPanel({ data, cursor, today, update }: { data: OrgData; cursor: s
         <div className="grid grid-cols-2 gap-2">
           <label className="block">
             <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Nome</span>
-            <input value={s.name} onChange={(e) => set({ name: e.target.value.slice(0, 60) || 'Plantão' })} className={`${fieldClass} w-full`} />
+            <input value={s.name} onChange={(e) => set({ name: e.target.value.slice(0, 60) })} onBlur={() => !s.name.trim() && set({ name: 'Plantão' })} className={`${fieldClass} w-full`} />
           </label>
           <div className="block">
             <label htmlFor="ld-shift-color" className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Cor</label>
@@ -398,12 +399,17 @@ function ShiftsPanel({ data, cursor, today, update }: { data: OrgData; cursor: s
           <label className="block">
             <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Valor por plantão (R$)</span>
             <input
-              type="number"
+              type="text"
               inputMode="decimal"
-              min={0}
-              step="0.01"
-              value={s.rate ?? ''}
-              onChange={(e) => set({ rate: Number(e.target.value) > 0 ? Math.round(Number(e.target.value) * 100) / 100 : undefined })}
+              placeholder="0,00"
+              value={rateText}
+              onChange={(e) => {
+                const t = e.target.value.replace(/[^\d.,]/g, '').slice(0, 14);
+                setRateText(t);
+                const n = parseMoney(t);
+                set({ rate: n > 0 ? n : undefined });
+              }}
+              onBlur={() => setRateText(s.rate ? s.rate.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '')}
               className={`${fieldClass} w-full`}
             />
           </label>
@@ -551,4 +557,11 @@ function ShiftsPanel({ data, cursor, today, update }: { data: OrgData; cursor: s
       </div>
     </div>
   );
+}
+
+/** "1.250,50", "1250,5", "1250.50" → 1250.5 */
+export function parseMoney(t: string): number {
+  const clean = t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t;
+  const n = Number(clean);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
 }

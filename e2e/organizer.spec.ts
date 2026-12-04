@@ -264,6 +264,11 @@ test('organizador: lembrete, modelo, automação, plantões com valor e troca, b
   await dialog.getByLabel('Data', { exact: true }).fill(today());
   await dialog.getByLabel('Horário').fill('23:59');
   await dialog.getByLabel('Lembrete').selectOption({ label: '1 hora antes' });
+  const desc = dialog.locator('#ld-card-desc-text');
+  await desc.click();
+  await desc.pressSequentially('Levar exames');
+  await expect(desc).toBeFocused();
+  await expect(desc).toHaveValue('Levar exames');
   await dialog.getByRole('button', { name: 'Ações do cartão' }).click();
   await dialog.getByRole('button', { name: 'Salvar como modelo' }).click();
   await page.keyboard.press('Escape');
@@ -302,7 +307,11 @@ test('organizador: lembrete, modelo, automação, plantões com valor e troca, b
   await page.getByLabel('Usar escala que se repete').check();
   await page.getByLabel('Início (opcional)').fill('19:00');
   await page.getByLabel('Fim (opcional)').fill('07:00');
-  await page.getByLabel('Valor por plantão (R$)').fill('500');
+  await page.getByLabel('Valor por plantão (R$)').pressSequentially('1.250,50');
+  const shiftName = page.getByRole('region', { name: /^Quadro Meu quadro/ }).getByLabel('Nome', { exact: true });
+  await shiftName.fill('');
+  await shiftName.pressSequentially('UTI');
+  await expect(shiftName).toHaveValue('UTI');
   await expect(page.getByText('Cada plantão: 12 h (vira a noite).')).toBeVisible();
   await expect(page.getByRole('region', { name: /^Resumo de / })).toContainText('R$');
   await page.getByLabel('Peguei o dia').fill(today());
@@ -317,7 +326,7 @@ test('organizador: lembrete, modelo, automação, plantões com valor e troca, b
   expect(saved.data.templates).toHaveLength(1);
   expect(saved.data.cards.find((c: { reminder?: number }) => c.reminder === 60)).toBeTruthy();
   expect(saved.data.boards[0].automations.doneListId).toBeTruthy();
-  expect(saved.data.shifts).toMatchObject({ rate: 500, startTime: '19:00', endTime: '07:00' });
+  expect(saved.data.shifts).toMatchObject({ rate: 1250.5, name: 'UTI', startTime: '19:00', endTime: '07:00' });
   expect(saved.data.shifts.swaps[0]).toMatchObject({ took: today(), with: 'Ana' });
 
   // Password: file becomes unreadable without it; lock and unlock

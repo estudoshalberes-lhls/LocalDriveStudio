@@ -23,7 +23,6 @@ import type { ExtendedFileSystemDirectoryHandle } from '../../types/files';
 import { deleteAttachment, readAttachment, saveAttachment } from '../../services/organizerStore';
 import {
   INBOX,
-  LABEL_COLORS,
   REPEAT_LABEL,
   REMINDER_OPTIONS,
   templateFromCard,
@@ -40,7 +39,7 @@ import {
   type OrgData,
   type RepeatRule,
 } from '../../utils/organizer';
-import { ColorPicker, colorName, coverClass, fieldClass, labelClass, MenuItem, Popover, useFolderImage, type Notify, type Update } from './shared';
+import { ColorPicker, ColorSelect, coverClass, fieldClass, labelClass, MenuItem, Popover, useFolderImage, type Notify, type Update } from './shared';
 
 interface Props {
   card: OrgCard;
@@ -67,17 +66,22 @@ export function CardDialog({ card, data, folder, update, notify, onClose }: Prop
   const hasCover = Boolean(coverImg || card.cover);
   const listTitle = card.columnId === INBOX ? 'Caixa de entrada' : board?.columns.find((c) => c.id === card.columnId)?.title ?? '';
 
+  // Focus the title once when the card opens (not on every keystroke elsewhere).
   useEffect(() => {
     titleRef.current?.focus();
+  }, []);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !menu) {
         e.stopImmediatePropagation();
-        onClose();
+        closeRef.current();
       }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [menu, onClose]);
+  }, [menu]);
 
   const addFiles = async (files: FileList | File[]) => {
     const list = Array.from(files);
@@ -339,15 +343,7 @@ export function CardDialog({ card, data, folder, update, notify, onClose }: Prop
               <label htmlFor="ld-card-new-label-color" className="sr-only">
                 Cor da etiqueta
               </label>
-              <select id="ld-card-new-label-color" value={newLabel.color.startsWith('#') ? 'custom' : newLabel.color} onChange={(e) => e.target.value !== 'custom' && setNewLabel({ ...newLabel, color: e.target.value as LabelColor })} className={fieldClass}>
-                {LABEL_COLORS.map((c) => (
-                  <option key={c} value={c}>
-                    {colorName(c)}
-                  </option>
-                ))}
-                <option value="custom">Personalizada</option>
-              </select>
-              <input type="color" aria-label="Escolher outra cor para a etiqueta" value={newLabel.color.startsWith('#') ? newLabel.color : '#3e5ec4'} onChange={(e) => setNewLabel({ ...newLabel, color: e.target.value as LabelColor })} className="h-9 w-10 rounded border border-slate-300 dark:border-slate-600 bg-transparent cursor-pointer" />
+              <ColorSelect id="ld-card-new-label-color" label="Cor da etiqueta" className="w-44" value={newLabel.color} onChange={(c) => setNewLabel({ ...newLabel, color: c })} />
               <button type="submit" disabled={!newLabel.name.trim()} className="h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-600 text-sm disabled:opacity-40">
                 Criar
               </button>
