@@ -66,6 +66,10 @@ import {
   type PersistentMusicControls,
   type PersistentMusicState,
 } from './PersistentMediaPlayer';
+import {
+  MediaFolderPicker,
+  type MediaFolderOption,
+} from './MediaFolderPicker';
 
 type LibraryView = 'home' | 'songs' | 'artists' | 'albums' | 'genres' | 'playlists';
 
@@ -98,6 +102,15 @@ export interface MusicLibraryProps {
   }) => void;
   /** Opens the full-screen "Tocando agora" view. */
   onOpenNowPlaying?: () => void;
+  // Fixed folder picker props
+  pinnedFolderPath?: string;
+  dedicatedFolderName?: string | null;
+  folderOptions?: MediaFolderOption[];
+  totalHdAudioCount?: number;
+  rootName?: string | null;
+  onSelectPinnedFolder?: (folderPath: string) => void;
+  onPickDedicatedOsFolder?: () => void;
+  onClearDedicatedOsFolder?: () => void;
 }
 
 const NAV: { id: LibraryView; label: string; icon: typeof Music2 }[] = [
@@ -268,6 +281,14 @@ export function MusicLibrary({
   musicState,
   musicControls,
   onNotify,
+  pinnedFolderPath = '',
+  dedicatedFolderName = null,
+  folderOptions = [],
+  totalHdAudioCount,
+  rootName,
+  onSelectPinnedFolder,
+  onPickDedicatedOsFolder,
+  onClearDedicatedOsFolder,
 }: MusicLibraryProps) {
   const library = useMusicLibrary(entries, workspaceKey, open);
   const { state: playerState, controls: playerControls } =
@@ -1905,7 +1926,7 @@ export function MusicLibrary({
         {/* Right Main Content Panel */}
         <div className="flex-1 min-w-0 min-h-0 flex flex-col rounded-xl bg-[#121212] overflow-hidden">
           {/* Top Bar */}
-          <header className="shrink-0 flex flex-col bg-[#121212]/90 backdrop-blur-md border-b border-white/[0.06]">
+          <header className="relative z-30 shrink-0 flex flex-col bg-[#121212]/90 backdrop-blur-md border-b border-white/[0.06]">
             <div className="flex items-center gap-3 px-4 sm:px-6 h-14">
               <div className="flex md:hidden items-center gap-2 shrink-0">
                 <span className="w-7 h-7 rounded-full bg-[#1DB954] text-black flex items-center justify-center">
@@ -1940,11 +1961,28 @@ export function MusicLibrary({
                 </span>
               )}
 
+              {onSelectPinnedFolder && (
+                <div className="ml-auto flex items-center gap-2 shrink-0">
+                  <MediaFolderPicker
+                    kind="music"
+                    pinnedFolderPath={pinnedFolderPath}
+                    dedicatedFolderName={dedicatedFolderName}
+                    folderOptions={folderOptions}
+                    totalMediaCount={totalHdAudioCount ?? entries.length}
+                    rootName={rootName}
+                    onSelectSubfolder={onSelectPinnedFolder}
+                    onPickDedicatedOsFolder={onPickDedicatedOsFolder}
+                    onClearDedicatedOsFolder={onClearDedicatedOsFolder}
+                    accent="spotify"
+                  />
+                </div>
+              )}
+
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="Fechar biblioteca"
-                className="ml-auto w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+                className={`${onSelectPinnedFolder ? '' : 'ml-auto'} w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/10 transition-colors`}
               >
                 <X className="w-5 h-5" />
               </button>

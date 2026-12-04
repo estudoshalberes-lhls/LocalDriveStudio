@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -9,22 +10,33 @@ import {
   ArrowLeft,
   Check,
   CheckCheck,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clapperboard,
-  Clock,
   Film,
-  History,
+  FolderHeart,
   Info,
-  Layers,
   Play,
+  Plus,
   RotateCcw,
   Search,
-  Sparkles,
-  Tv,
+  ThumbsUp,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type { LocalEntry, MediaResumeRecord } from '../types/files';
+import { readEntryFile } from '../services/fileSystem';
+import {
+  loadVideoLiked,
+  loadVideoMyList,
+  loadVideoProfileId,
+  saveVideoLiked,
+  saveVideoMyList,
+  saveVideoProfileId,
+  VIDEO_PROFILES,
+} from '../services/mediaFolderPrefs';
 import {
   buildVideoCatalog,
   buildVideoItem,
@@ -39,11 +51,13 @@ import {
   type VideoKind,
 } from '../utils/videoLibrary';
 import { GridVideoThumbnail } from './FileExplorerItem';
+import {
+  MediaFolderPicker,
+  type MediaFolderOption,
+} from './MediaFolderPicker';
 import { StreamingVideoPlayer } from './StreamingVideoPlayer';
 
-type View = 'home' | 'series' | 'animes' | 'movies';
-type WatchFilter = 'all' | 'in-progress' | 'unwatched' | 'watched';
-type SortMode = 'alpha' | 'recent' | 'last-watched';
+type NavTab = 'home' | 'series' | 'animes' | 'movies' | 'mylist';
 
 export interface VideoLibraryProps {
   open: boolean;
@@ -58,17 +72,30 @@ export interface VideoLibraryProps {
   ) => void;
   onPlay?: (entry: LocalEntry) => void;
   onSetWatched: (path: string, watched: boolean) => void;
+  // Fixed folder picker props
+  pinnedFolderPath?: string;
+  dedicatedFolderName?: string | null;
+  folderOptions?: MediaFolderOption[];
+  totalHdVideoCount?: number;
+  rootName?: string | null;
+  onSelectPinnedFolder?: (folderPath: string) => void;
+  onPickDedicatedOsFolder?: () => void;
+  onClearDedicatedOsFolder?: () => void;
 }
 
-const PAGE = 120;
-const collator = new Intl.Collator('pt-BR', { sensitivity: 'base', numeric: true });
+const collator = new Intl.Collator('pt-BR', {
+  sensitivity: 'base',
+  numeric: true,
+});
 
 function formatRemaining(item: VideoItem): string {
   if (!item.duration || item.watched || item.progress <= 0) return '';
   const left = Math.max(0, item.duration - item.position);
   const m = Math.round(left / 60);
   if (m <= 0) return 'Quase no fim';
-  return m >= 60 ? `Faltam ${Math.floor(m / 60)}h ${m % 60}min` : `Faltam ${m} min`;
+  return m >= 60
+    ? `Faltam ${Math.floor(m / 60)}h ${m % 60}min`
+    : `Faltam ${m} min`;
 }
 
 function formatDurationShort(sec: number): string {
@@ -78,51 +105,115 @@ function formatDurationShort(sec: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}min`;
 }
 
-function kindBadgeClasses(kind: VideoKind): string {
-  if (kind === 'anime') {
-    return 'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-400/35';
+function buildShortSynopsis(
+  target: { type: 'show'; show: SeriesGroup; item: VideoItem } | { type: 'item'; item: VideoItem }
+): string {
+  if (target.type === 'show') {
+    const { show, item } = target;
+    const seasonsText =
+      show.seasons.length === 1
+        ? '1 temporada'
+        : `${show.seasons.length} temporadas`;
+    const epCount = `${show.episodes.length} ${
+      show.episodes.length === 1 ? 'episódio' : 'episódios'
+    }`;
+    const kindWord = show.kind === 'anime' ? 'Anime' : 'Série';
+    const nextCode = item.episode ? formatEpisodeCode(item.episode) : '';
+    const progressPart =
+      item.progress > 0.02 && !item.watched
+        ? `Continue de onde parou em ${nextCode}${
+            item.episode?.title ? ` — "${item.episode.title}"` : ''
+          }.`
+        : nextCode
+          ? `Próximo episódio pronto para assistir: ${nextCode}${
+              item.episode?.title ? ` — "${item.episode.title}"` : ''
+            }.`
+          : 'Disponível instantaneamente no seu armazenamento local.';
+    return `${kindWord} com ${seasonsText} e ${epCount} organizados por temporada. ${progressPart}`;
   }
-  if (kind === 'series') {
-    return 'bg-sky-500/20 text-sky-200 border-sky-400/35';
-  }
-  return 'bg-red-500/20 text-red-200 border-red-400/35';
+  const { item } = target;
+  const parts: string[] = [];
+  if (item.year) parts.push(`Lançamento de ${item.year}`);
+  if (item.quality) parts.push(`qualidade ${item.quality}`);
+  if (item.audio) parts.push(item.audio.toLowerCase());
+  const folder = item.path.split('/').slice(0, -1).pop();
+  const base =
+    parts.length > 0
+      ? `${formatVideoKindLabel(item.kind)} em ${parts.join(', ')}.`
+      : `${formatVideoKindLabel(item.kind)} pronto para reprodução direta do seu HD.`;
+  return item.progress > 0.02 && !item.watched
+    ? `${base} Retome exatamente do minuto em que você parou.`
+    : folder
+      ? `${base} Armazenado em "${folder}".`
+      : base;
 }
 
-function StreamingRow({
-  title,
-  icon,
-  count,
-  action,
-  children,
-}: {
+/** Lazily loads a local video ObjectURL only while active (hero or hovered card) and cleans up on unmount. */
+function useLocalVideoPreviewUrl(
+  entry: LocalEntry | null | undefined,
+  enabled: boolean
+): string | null {
+  const [url, setUrl] = useState<string | null>(null);
+  const entryRef = useRef<LocalEntry | null | undefined>(entry);
+  entryRef.current = entry;
+  const entryPath = entry?.path ?? null;
+
+  useEffect(() => {
+    const activeEntry = entryRef.current;
+    if (!enabled || !activeEntry || !entryPath) {
+      setUrl(null);
+      return;
+    }
+    let cancelled = false;
+    let objectUrl: string | null = null;
+
+    void readEntryFile(activeEntry)
+      .then((file) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(file);
+        setUrl(objectUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setUrl(null);
+      });
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+      setUrl(null);
+    };
+  }, [enabled, entryPath]);
+
+  return url;
+}
+
+interface SwimlaneProps {
   title: string;
-  icon: ReactNode;
-  count?: number;
-  action?: ReactNode;
+  subtitle?: string;
   children: ReactNode;
-}) {
+}
+
+function NetflixSwimlane({ title, subtitle, children }: SwimlaneProps) {
   const scrollerRef = useRef<HTMLDivElement>(null);
 
   const scrollByDir = (dir: -1 | 1) => {
     const el = scrollerRef.current;
     if (!el) return;
-    const step = Math.max(320, Math.round(el.clientWidth * 0.82));
+    const step = Math.max(360, Math.round(el.clientWidth * 0.85));
     el.scrollBy({ left: dir * step, behavior: 'smooth' });
   };
 
   return (
-    <section className="relative group/row">
-      <div className="flex items-center justify-between gap-2 mb-3 px-1">
-        <h2 className="inline-flex items-center gap-2 text-base sm:text-lg font-bold tracking-tight text-white">
-          <span className="text-red-500">{icon}</span>
-          <span>{title}</span>
-          {typeof count === 'number' && count > 0 && (
-            <span className="text-xs font-medium text-zinc-400 tabular-nums">
-              ({count})
-            </span>
-          )}
+    <section className="relative group/lane">
+      <div className="flex items-baseline gap-2.5 px-4 sm:px-10 md:px-14 mb-2.5">
+        <h2 className="text-base sm:text-xl font-bold tracking-tight text-[#E5E5E5] group-hover/lane:text-white transition-colors">
+          {title}
         </h2>
-        {action}
+        {subtitle && (
+          <span className="text-xs font-medium text-zinc-400">{subtitle}</span>
+        )}
       </div>
 
       <div className="relative">
@@ -130,14 +221,15 @@ function StreamingRow({
           type="button"
           onClick={() => scrollByDir(-1)}
           aria-label={`Rolar ${title} para a esquerda`}
-          className="hidden sm:flex absolute left-0 top-0 bottom-6 z-20 w-10 items-center justify-center rounded-r-xl bg-gradient-to-r from-[#0b0c10]/95 to-transparent text-white/80 hover:text-white opacity-0 group-hover/row:opacity-100 transition-opacity"
+          className="hidden sm:flex absolute left-0 top-10 bottom-10 z-30 w-12 items-center justify-center bg-gradient-to-r from-[#141414]/95 via-[#141414]/65 to-transparent text-white/80 hover:text-white opacity-0 group-hover/lane:opacity-100 transition-opacity"
         >
-          <ChevronLeft className="w-6 h-6" />
+          <ChevronLeft className="w-8 h-8" />
         </button>
 
+        {/* Generous vertical padding inside scroll container so hovered cards expand smoothly without clipping */}
         <div
           ref={scrollerRef}
-          className="flex gap-3 sm:gap-4 overflow-x-auto no-scrollbar scroll-smooth pb-2 px-1 snap-x"
+          className="flex gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar scroll-smooth px-4 sm:px-10 md:px-14 py-10 -my-10 snap-x"
         >
           {children}
         </div>
@@ -146,12 +238,314 @@ function StreamingRow({
           type="button"
           onClick={() => scrollByDir(1)}
           aria-label={`Rolar ${title} para a direita`}
-          className="hidden sm:flex absolute right-0 top-0 bottom-6 z-20 w-10 items-center justify-center rounded-l-xl bg-gradient-to-l from-[#0b0c10]/95 to-transparent text-white/80 hover:text-white opacity-0 group-hover/row:opacity-100 transition-opacity"
+          className="hidden sm:flex absolute right-0 top-10 bottom-10 z-30 w-12 items-center justify-center bg-gradient-to-l from-[#141414]/95 via-[#141414]/65 to-transparent text-white/80 hover:text-white opacity-0 group-hover/lane:opacity-100 transition-opacity"
         >
-          <ChevronRight className="w-6 h-6" />
+          <ChevronRight className="w-8 h-8" />
         </button>
       </div>
     </section>
+  );
+}
+
+interface NetflixCardProps {
+  id: string;
+  title: string;
+  subtitle: string;
+  kind: VideoKind;
+  quality?: string;
+  audio?: string;
+  year?: string;
+  durationLabel?: string;
+  progress?: number;
+  watched?: boolean;
+  entry: LocalEntry | undefined;
+  workspaceKey: string;
+  inMyList: boolean;
+  isLiked: boolean;
+  isContinueCard?: boolean;
+  compactGrid?: boolean;
+  suspendPreview?: boolean;
+  onPlay: () => void;
+  onExpandDetails: () => void;
+  onToggleMyList: () => void;
+  onToggleLike: () => void;
+}
+
+function NetflixVideoCard({
+  title,
+  subtitle,
+  kind,
+  quality,
+  audio,
+  year,
+  durationLabel,
+  progress = 0,
+  watched = false,
+  entry,
+  workspaceKey,
+  inMyList,
+  isLiked,
+  isContinueCard = false,
+  compactGrid = false,
+  suspendPreview = false,
+  onPlay,
+  onExpandDetails,
+  onToggleMyList,
+  onToggleLike,
+}: NetflixCardProps) {
+  const [hovered, setHovered] = useState(false);
+  const [previewReady, setPreviewReady] = useState(false);
+  const hoverTimerRef = useRef<number | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const effectiveHovered = hovered && !suspendPreview;
+  const previewUrl = useLocalVideoPreviewUrl(entry, effectiveHovered);
+
+  useEffect(() => {
+    if (suspendPreview) {
+      if (hoverTimerRef.current) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+      setHovered(false);
+      setPreviewReady(false);
+    }
+  }, [suspendPreview]);
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+    };
+  }, []);
+
+  const handleMouseEnter = () => {
+    if (suspendPreview) return;
+    if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+    hoverTimerRef.current = window.setTimeout(() => {
+      setHovered(true);
+    }, 260);
+  };
+
+  const handleMouseLeave = () => {
+    if (hoverTimerRef.current) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHovered(false);
+    setPreviewReady(false);
+  };
+
+  const pct = watched ? 100 : Math.round(Math.min(1, Math.max(0, progress)) * 100);
+
+  return (
+    <div
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+      className={`relative shrink-0 snap-start transition-all duration-300 ease-out origin-center ${
+        compactGrid ? 'w-full' : 'w-[215px] sm:w-[255px] md:w-[275px]'
+      } ${effectiveHovered ? 'z-30 scale-[1.18]' : 'z-10 scale-100'}`}
+    >
+      <div
+        className={`rounded-md overflow-hidden bg-[#181818] transition-shadow duration-300 ${
+          effectiveHovered
+            ? 'shadow-[0_14px_40px_rgba(0,0,0,0.92)] ring-1 ring-white/15'
+            : 'shadow-md shadow-black/50'
+        }`}
+      >
+        {/* 16:9 Media Viewport */}
+        <button
+          type="button"
+          onClick={() => {
+            handleMouseLeave();
+            onPlay();
+          }}
+          className="relative block w-full aspect-video bg-[#1f1f1f] overflow-hidden text-left focus:outline-none"
+        >
+          {entry ? (
+            <GridVideoThumbnail
+              entry={entry}
+              workspaceKey={workspaceKey}
+              compact={false}
+              className="w-full h-full"
+            />
+          ) : (
+            <div className="w-full h-full flex items-center justify-center text-zinc-600">
+              <Film className="w-9 h-9" />
+            </div>
+          )}
+
+          {/* Live silent video preview on hover */}
+          {effectiveHovered && previewUrl && (
+            <video
+              ref={videoRef}
+              src={previewUrl}
+              muted
+              autoPlay
+              loop
+              playsInline
+              preload="metadata"
+              onLoadedMetadata={(e) => {
+                const v = e.currentTarget;
+                if (Number.isFinite(v.duration) && v.duration > 15) {
+                  try {
+                    v.currentTime = Math.min(v.duration * 0.12, 90);
+                  } catch {
+                    // ignore seek errors
+                  }
+                }
+              }}
+              onCanPlay={() => setPreviewReady(true)}
+              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
+                previewReady ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          )}
+
+          {/* Subtle cinematic bottom vignette */}
+          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent pointer-events-none" />
+
+          {/* Top-left minimal kind marker */}
+          <div className="absolute top-2 left-2 flex items-center gap-1.5 pointer-events-none">
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs bg-black/70 backdrop-blur-xs text-[10px] font-bold uppercase tracking-wider text-white">
+              <span className="w-1 h-2.5 rounded-full bg-[#E50914]" />
+              {formatVideoKindLabel(kind)}
+            </span>
+          </div>
+
+          {quality && (
+            <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-xs bg-black/70 text-[10px] font-semibold text-zinc-200 border border-white/15 pointer-events-none">
+              {quality}
+            </span>
+          )}
+
+          {/* Title overlay when NOT hovered */}
+          {!effectiveHovered && (
+            <div className="absolute left-2.5 right-2.5 bottom-2.5 pointer-events-none">
+              <p className="text-sm font-bold text-white truncate drop-shadow">
+                {title}
+              </p>
+              <p className="text-[11px] text-zinc-300 truncate mt-0.5">
+                {subtitle}
+              </p>
+            </div>
+          )}
+
+          {/* Netflix thin red progress bar at the very bottom of the thumbnail */}
+          {(pct > 0 || isContinueCard) && (
+            <div className="absolute left-0 right-0 bottom-0 h-[3px] bg-white/25">
+              <div
+                className="h-full bg-[#E50914] transition-all"
+                style={{ width: `${Math.max(pct, isContinueCard ? 4 : 0)}%` }}
+              />
+            </div>
+          )}
+        </button>
+
+        {/* Hover Micro-Interaction Action Tray */}
+        {effectiveHovered && (
+          <div className="p-3 bg-[#181818] space-y-2 animate-[fadeIn_160ms_ease-out]">
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleMouseLeave();
+                    onPlay();
+                  }}
+                  title="Assistir"
+                  aria-label={`Assistir ${title}`}
+                  className="w-8 h-8 rounded-full bg-white hover:bg-zinc-200 text-black flex items-center justify-center transition-colors"
+                >
+                  <Play className="w-4 h-4 fill-current ml-0.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleMyList();
+                  }}
+                  title={
+                    inMyList ? 'Remover da Minha Lista' : 'Adicionar à Minha Lista'
+                  }
+                  aria-label={
+                    inMyList ? 'Remover da Minha Lista' : 'Adicionar à Minha Lista'
+                  }
+                  className={`w-8 h-8 rounded-full border flex items-center justify-center transition-colors ${
+                    inMyList
+                      ? 'border-white bg-white/15 text-white'
+                      : 'border-zinc-500 hover:border-white text-zinc-200 hover:text-white bg-[#232323]'
+                  }`}
+                >
+                  {inMyList ? (
+                    <Check className="w-4 h-4" />
+                  ) : (
+                    <Plus className="w-4 h-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleLike();
+                  }}
+                  title={isLiked ? 'Remover curtida' : 'Curtir'}
+                  aria-label={isLiked ? 'Remover curtida' : 'Curtir'}
+                  className={`w-8 h-8 rounded-full border flex items-center justify-center transition-colors ${
+                    isLiked
+                      ? 'border-[#E50914] bg-[#E50914]/20 text-[#E50914]'
+                      : 'border-zinc-500 hover:border-white text-zinc-200 hover:text-white bg-[#232323]'
+                  }`}
+                >
+                  <ThumbsUp
+                    className={`w-3.5 h-3.5 ${isLiked ? 'fill-current' : ''}`}
+                  />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onExpandDetails();
+                }}
+                title="Mais informações e episódios"
+                aria-label={`Mais informações de ${title}`}
+                className="w-8 h-8 rounded-full border border-zinc-500 hover:border-white text-zinc-200 hover:text-white bg-[#232323] flex items-center justify-center transition-colors"
+              >
+                <ChevronDown className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <p className="text-xs font-bold text-white truncate">{title}</p>
+              <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px]">
+                <span className="font-semibold text-emerald-400">
+                  {watched
+                    ? 'Assistido'
+                    : pct > 0
+                      ? `${pct}% assistido`
+                      : 'Disponível'}
+                </span>
+                {year && <span className="text-zinc-400">{year}</span>}
+                {durationLabel && (
+                  <span className="text-zinc-300">{durationLabel}</span>
+                )}
+                {quality && (
+                  <span className="px-1 rounded-xs border border-zinc-600 text-zinc-300 text-[9px] font-semibold">
+                    {quality}
+                  </span>
+                )}
+              </div>
+              <p className="text-[10px] text-zinc-400 truncate mt-1">
+                {subtitle}
+                {audio ? ` · ${audio}` : ''}
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -165,1257 +559,1465 @@ export function VideoLibrary({
   watched,
   onSaveMediaResume,
   onSetWatched,
+  pinnedFolderPath = '',
+  dedicatedFolderName = null,
+  folderOptions = [],
+  totalHdVideoCount,
+  rootName,
+  onSelectPinnedFolder,
+  onPickDedicatedOsFolder,
+  onClearDedicatedOsFolder,
 }: VideoLibraryProps) {
-  const [view, setView] = useState<View>('home');
+  const [navTab, setNavTab] = useState<NavTab>('home');
   const [query, setQuery] = useState('');
-  const [searchKindFilter, setSearchKindFilter] = useState<'all' | VideoKind>('all');
-  const [watchFilter, setWatchFilter] = useState<WatchFilter>('all');
-  const [sortMode, setSortMode] = useState<SortMode>('alpha');
-  const [seriesOpen, setSeriesOpen] = useState<string | null>(null);
-  const [season, setSeason] = useState<number | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
+  const [heroMuted, setHeroMuted] = useState(true);
+  const [heroVideoReady, setHeroVideoReady] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+
+  const [detailTarget, setDetailTarget] = useState<
+    | { type: 'show'; showKey: string }
+    | { type: 'item'; path: string }
+    | null
+  >(null);
+  const [selectedSeason, setSelectedSeason] = useState<number | null>(null);
   const [playingPath, setPlayingPath] = useState<string | null>(null);
-  const [limit, setLimit] = useState(PAGE);
+  const [playingStartFromZero, setPlayingStartFromZero] = useState(false);
+
+  const [myList, setMyList] = useState<string[]>(() =>
+    loadVideoMyList(workspaceKey)
+  );
+  const [likedIds, setLikedIds] = useState<string[]>(() =>
+    loadVideoLiked(workspaceKey)
+  );
+  const [activeProfileId, setActiveProfileId] = useState<string>(() =>
+    loadVideoProfileId(workspaceKey)
+  );
+
   const searchRef = useRef<HTMLInputElement>(null);
-  const mainRef = useRef<HTMLElement>(null);
-
-  const entryByPath = useMemo(
-    () => new Map(entries.map((e) => [e.path, e])),
-    [entries]
-  );
-
-  const items = useMemo(
-    () =>
-      entries.map((e) => buildVideoItem(e, resumeMap[e.path], watched[e.path])),
-    [entries, resumeMap, watched]
-  );
-
-  const catalog = useMemo(() => buildVideoCatalog(items), [items]);
-  const showByKey = useMemo(
-    () => new Map(catalog.allShows.map((g) => [g.key, g])),
-    [catalog.allShows]
-  );
-
-  const openSeries = seriesOpen ? (showByKey.get(seriesOpen) ?? null) : null;
-
-  const searchResults = useMemo(() => {
-    if (!query.trim()) return { shows: [] as SeriesGroup[], items: [] as VideoItem[] };
-    const matchedItems = searchVideos(items, query).filter(
-      (i) => searchKindFilter === 'all' || i.kind === searchKindFilter
-    );
-    const matchedShowKeys = new Set<string>();
-    for (const it of matchedItems) {
-      if (it.episode) matchedShowKeys.add(seriesKey(it.episode.series));
-    }
-    const matchedShows = catalog.allShows.filter(
-      (g) =>
-        matchedShowKeys.has(g.key) &&
-        (searchKindFilter === 'all' || g.kind === searchKindFilter)
-    );
-    return { shows: matchedShows, items: matchedItems };
-  }, [catalog.allShows, items, query, searchKindFilter]);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
+  const heroVideoRef = useRef<HTMLVideoElement>(null);
 
   useEffect(() => {
-    setLimit(PAGE);
-    mainRef.current?.scrollTo({ top: 0 });
-  }, [view, seriesOpen, query, watchFilter, sortMode]);
+    setMyList(loadVideoMyList(workspaceKey));
+    setLikedIds(loadVideoLiked(workspaceKey));
+    setActiveProfileId(loadVideoProfileId(workspaceKey));
+  }, [workspaceKey]);
 
+  const myListSet = useMemo(() => new Set(myList), [myList]);
+  const likedSet = useMemo(() => new Set(likedIds), [likedIds]);
+  const activeProfile =
+    VIDEO_PROFILES.find((p) => p.id === activeProfileId) ?? VIDEO_PROFILES[0];
+
+  const toggleMyList = useCallback(
+    (id: string) => {
+      setMyList((prev) => {
+        const next = prev.includes(id)
+          ? prev.filter((x) => x !== id)
+          : [id, ...prev];
+        saveVideoMyList(workspaceKey, next);
+        return next;
+      });
+    },
+    [workspaceKey]
+  );
+
+  const toggleLiked = useCallback(
+    (id: string) => {
+      setLikedIds((prev) => {
+        const next = prev.includes(id)
+          ? prev.filter((x) => x !== id)
+          : [id, ...prev];
+        saveVideoLiked(workspaceKey, next);
+        return next;
+      });
+    },
+    [workspaceKey]
+  );
+
+  // Close profile menu on outside click
+  useEffect(() => {
+    if (!profileMenuOpen) return;
+    const onPointer = (e: PointerEvent) => {
+      if (!profileMenuRef.current?.contains(e.target as Node)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointer);
+    return () => document.removeEventListener('pointerdown', onPointer);
+  }, [profileMenuOpen]);
+
+  // Escape key hierarchy: player -> detail modal -> search -> close library
   useEffect(() => {
     if (!open || playingPath) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (seriesOpen) setSeriesOpen(null);
-        else if (query) setQuery('');
-        else onClose();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        if (detailTarget) setDetailTarget(null);
+        else if (query || searchOpen) {
+          setQuery('');
+          setSearchOpen(false);
+        } else {
+          onClose();
+        }
+      } else if (
+        e.key === '/' &&
+        document.activeElement?.tagName !== 'INPUT'
+      ) {
         e.preventDefault();
-        searchRef.current?.focus();
+        setSearchOpen(true);
+        window.setTimeout(() => searchRef.current?.focus(), 20);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, open, playingPath, query, seriesOpen]);
+  }, [detailTarget, onClose, open, playingPath, query, searchOpen]);
+
+  // Build catalog from currently scoped entries (pinned folder or whole HD)
+  const entryByPath = useMemo(() => {
+    const map = new Map<string, LocalEntry>();
+    for (const e of entries) map.set(e.path, e);
+    return map;
+  }, [entries]);
+
+  const items = useMemo(
+    () => entries.map((e) => buildVideoItem(e, resumeMap[e.path], watched[e.path] ?? 0)),
+    [entries, resumeMap, watched]
+  );
+
+  const catalog = useMemo(() => buildVideoCatalog(items), [items]);
+
+  const showByKey = useMemo(() => {
+    const map = new Map<string, SeriesGroup>();
+    for (const s of catalog.allShows) map.set(s.key, s);
+    return map;
+  }, [catalog.allShows]);
+
+  const itemByPath = useMemo(() => {
+    const map = new Map<string, VideoItem>();
+    for (const i of items) map.set(i.path, i);
+    return map;
+  }, [items]);
+
+  // Featured hero item adapts to active nav tab
+  const heroTarget = useMemo(() => {
+    if (navTab === 'animes') {
+      if (catalog.animes.length > 0) {
+        const s = catalog.animes[0];
+        return { type: 'show' as const, show: s, item: s.upNext ?? s.episodes[0] };
+      }
+      if (catalog.animeMovies.length > 0) {
+        return { type: 'item' as const, item: catalog.animeMovies[0] };
+      }
+      return null;
+    }
+    if (navTab === 'series') {
+      if (catalog.series.length > 0) {
+        const s = catalog.series[0];
+        return { type: 'show' as const, show: s, item: s.upNext ?? s.episodes[0] };
+      }
+      return null;
+    }
+    if (navTab === 'movies') {
+      if (catalog.movies.length > 0) {
+        return { type: 'item' as const, item: catalog.movies[0] };
+      }
+      if (catalog.animeMovies.length > 0) {
+        return { type: 'item' as const, item: catalog.animeMovies[0] };
+      }
+      return null;
+    }
+    return catalog.featured;
+  }, [catalog, navTab]);
+
+  const heroEntry = heroTarget ? entryByPath.get(heroTarget.item.path) : undefined;
+  const heroShouldPlay =
+    open &&
+    !playingPath &&
+    !detailTarget &&
+    !query.trim() &&
+    !scrolled &&
+    navTab !== 'mylist';
+  const heroVideoUrl = useLocalVideoPreviewUrl(heroEntry, heroShouldPlay);
+
+  useEffect(() => {
+    setHeroVideoReady(false);
+  }, [heroVideoUrl]);
+
+  // Thematic folder swimlanes (groups shows & movies by meaningful parent folder names)
+  const folderSwimlanes = useMemo(() => {
+    const GENERIC = new Set([
+      '',
+      'videos',
+      'vídeos',
+      'filmes',
+      'movies',
+      'series',
+      'séries',
+      'animes',
+      'anime',
+      'downloads',
+      'midia',
+      'mídia',
+    ]);
+    const buckets = new Map<
+      string,
+      Array<{ type: 'show'; show: SeriesGroup } | { type: 'item'; item: VideoItem }>
+    >();
+    const addToBucket = (
+      folderName: string,
+      entry:
+        | { type: 'show'; show: SeriesGroup }
+        | { type: 'item'; item: VideoItem }
+    ) => {
+      const clean = folderName.trim();
+      if (!clean || GENERIC.has(clean.toLowerCase())) return;
+      if (/^(?:temporada|season|s\d+|t\d+|ova|especiais)/i.test(clean)) return;
+      const list = buckets.get(clean) ?? [];
+      list.push(entry);
+      buckets.set(clean, list);
+    };
+
+    for (const s of catalog.allShows) {
+      const firstPath = s.episodes[0]?.path ?? '';
+      const segs = firstPath.split('/').filter(Boolean);
+      // Look 2 levels up for a thematic category folder (e.g. "Ação/Show/Ep01.mkv")
+      if (segs.length >= 3) {
+        addToBucket(segs[segs.length - 3], { type: 'show', show: s });
+      }
+    }
+    for (const m of catalog.movies) {
+      const segs = m.path.split('/').filter(Boolean);
+      if (segs.length >= 2) {
+        addToBucket(segs[segs.length - 2], { type: 'item', item: m });
+      }
+    }
+
+    return Array.from(buckets.entries())
+      .filter(([, list]) => list.length >= 2)
+      .sort((a, b) => b[1].length - a[1].length)
+      .slice(0, 4);
+  }, [catalog.allShows, catalog.movies]);
+
+  // "Minha Lista" resolved entries
+  const myListItems = useMemo(() => {
+    const out: Array<
+      { type: 'show'; show: SeriesGroup } | { type: 'item'; item: VideoItem }
+    > = [];
+    for (const id of myList) {
+      if (id.startsWith('show:')) {
+        const show = showByKey.get(id.slice(5));
+        if (show) out.push({ type: 'show', show });
+      } else {
+        const item = itemByPath.get(id);
+        if (item) out.push({ type: 'item', item });
+      }
+    }
+    return out;
+  }, [itemByPath, myList, showByKey]);
+
+  // "Em alta no seu HD" — recent distinct shows & movies
+  const trendingEntries = useMemo(() => {
+    const seen = new Set<string>();
+    const out: Array<
+      { type: 'show'; show: SeriesGroup } | { type: 'item'; item: VideoItem }
+    > = [];
+    for (const item of catalog.recent) {
+      if (item.episode) {
+        const key = seriesKey(item.episode.series);
+        if (seen.has(`show:${key}`)) continue;
+        const show = showByKey.get(key);
+        if (show) {
+          seen.add(`show:${key}`);
+          out.push({ type: 'show', show });
+        }
+      } else {
+        if (seen.has(item.path)) continue;
+        seen.add(item.path);
+        out.push({ type: 'item', item });
+      }
+      if (out.length >= 24) break;
+    }
+    return out;
+  }, [catalog.recent, showByKey]);
+
+  // Search results
+  const searchResults = useMemo(() => {
+    const q = query.trim();
+    if (!q) return null;
+    const matchedItems = searchVideos(items, q);
+    const matchedShows = new Map<string, SeriesGroup>();
+    const standalone: VideoItem[] = [];
+    for (const item of matchedItems) {
+      if (item.episode) {
+        const k = seriesKey(item.episode.series);
+        const s = showByKey.get(k);
+        if (s && !matchedShows.has(k)) matchedShows.set(k, s);
+      } else {
+        standalone.push(item);
+      }
+    }
+    return {
+      shows: Array.from(matchedShows.values()),
+      movies: standalone,
+      total: matchedItems.length,
+    };
+  }, [items, query, showByKey]);
+
+  // Active player state
+  const playingItem = playingPath ? (itemByPath.get(playingPath) ?? null) : null;
+  const playingEntry = playingPath ? (entryByPath.get(playingPath) ?? null) : null;
+  const playingShow = useMemo(() => {
+    if (!playingItem?.episode) return null;
+    return showByKey.get(seriesKey(playingItem.episode.series)) ?? null;
+  }, [playingItem, showByKey]);
+  const playingNextEpisode = useMemo(
+    () => (playingPath ? findNextEpisode(items, playingPath) : null),
+    [items, playingPath]
+  );
+
+  // Active detail modal data
+  const detailShowKey = detailTarget?.type === 'show' ? detailTarget.showKey : null;
+  const activeDetailShow = detailShowKey
+    ? (showByKey.get(detailShowKey) ?? null)
+    : null;
+  const activeDetailMovie =
+    detailTarget?.type === 'item'
+      ? (itemByPath.get(detailTarget.path) ?? null)
+      : null;
+
+  const activeDetailShowRef = useRef<SeriesGroup | null>(activeDetailShow);
+  activeDetailShowRef.current = activeDetailShow;
+
+  // Reset selectedSeason ONLY when opening a different show (never when marking episodes watched!)
+  useEffect(() => {
+    const show = activeDetailShowRef.current;
+    if (!detailShowKey || !show) return;
+    const defaultSeason =
+      show.upNext?.episode?.season ?? show.seasons[0]?.season ?? 1;
+    setSelectedSeason(defaultSeason);
+  }, [detailShowKey]);
 
   if (!open) return null;
 
-  const play = (item: VideoItem) => {
-    if (entryByPath.has(item.path)) {
-      setPlayingPath(item.path);
-    }
+  const suspendCardPreviews = Boolean(playingPath || detailTarget);
+
+  const openShowDetails = (show: SeriesGroup) => {
+    setDetailTarget({ type: 'show', showKey: show.key });
   };
 
-  const playingItem = playingPath
-    ? (items.find((i) => i.path === playingPath) ?? null)
-    : null;
-  const playingEntry = playingPath ? (entryByPath.get(playingPath) ?? null) : null;
-  const playingShow = playingItem?.episode
-    ? (showByKey.get(seriesKey(playingItem.episode.series)) ?? null)
-    : null;
-  const playingNextEpisode = playingItem
-    ? findNextEpisode(items, playingItem.path)
-    : null;
+  const openMovieDetails = (item: VideoItem) => {
+    setDetailTarget({ type: 'item', path: item.path });
+  };
 
-  const openShowDetail = (g: SeriesGroup, preferredSeason?: number) => {
-    setSeriesOpen(g.key);
-    setSeason(
-      preferredSeason ??
-        g.upNext?.episode?.season ??
-        g.seasons[0]?.season ??
-        null
+  const playVideoItem = (item: VideoItem, fromBeginning = false) => {
+    setPlayingStartFromZero(fromBeginning);
+    setPlayingPath(item.path);
+  };
+
+  const renderShowCard = (show: SeriesGroup, compactGrid = false) => {
+    const leadItem = show.upNext ?? show.episodes[0];
+    const leadEntry = leadItem ? entryByPath.get(leadItem.path) : undefined;
+    const listId = `show:${show.key}`;
+    const seasonsLabel =
+      show.seasons.length === 1
+        ? '1 temporada'
+        : `${show.seasons.length} temporadas`;
+    const epSub = leadItem?.episode
+      ? `${formatEpisodeCode(leadItem.episode)} · ${seasonsLabel}`
+      : `${seasonsLabel} · ${show.episodes.length} eps`;
+
+    return (
+      <NetflixVideoCard
+        key={listId}
+        id={listId}
+        title={show.name}
+        subtitle={epSub}
+        kind={show.kind}
+        quality={show.quality}
+        audio={show.audio}
+        year={show.year}
+        durationLabel={`${show.episodes.length} eps`}
+        progress={
+          show.episodes.length > 0
+            ? show.watchedCount / show.episodes.length
+            : 0
+        }
+        watched={
+          show.episodes.length > 0 && show.watchedCount >= show.episodes.length
+        }
+        entry={leadEntry}
+        workspaceKey={workspaceKey}
+        inMyList={myListSet.has(listId)}
+        isLiked={likedSet.has(listId)}
+        compactGrid={compactGrid}
+        suspendPreview={suspendCardPreviews}
+        onPlay={() => leadItem && playVideoItem(leadItem)}
+        onExpandDetails={() => openShowDetails(show)}
+        onToggleMyList={() => toggleMyList(listId)}
+        onToggleLike={() => toggleLiked(listId)}
+      />
     );
   };
 
-  const filterAndSortShows = (list: SeriesGroup[]) => {
-    const filtered = list.filter((g) => {
-      if (watchFilter === 'in-progress') {
-        return g.watchedCount > 0 && g.watchedCount < g.episodes.length ||
-          g.episodes.some((e) => !e.watched && e.progress > 0.01);
-      }
-      if (watchFilter === 'watched') {
-        return g.episodes.length > 0 && g.watchedCount === g.episodes.length;
-      }
-      if (watchFilter === 'unwatched') {
-        return g.watchedCount < g.episodes.length;
-      }
-      return true;
-    });
-    return [...filtered].sort((a, b) => {
-      if (sortMode === 'recent') return b.lastModified - a.lastModified;
-      if (sortMode === 'last-watched') return b.lastWatchedAt - a.lastWatchedAt;
-      return collator.compare(a.name, b.name);
-    });
-  };
-
-  const filterAndSortVideos = (list: VideoItem[]) => {
-    const filtered = list.filter((i) => {
-      if (watchFilter === 'in-progress') return !i.watched && i.progress > 0.01;
-      if (watchFilter === 'watched') return i.watched;
-      if (watchFilter === 'unwatched') return !i.watched;
-      return true;
-    });
-    return [...filtered].sort((a, b) => {
-      if (sortMode === 'recent') return b.lastModified - a.lastModified;
-      if (sortMode === 'last-watched') return b.lastWatchedAt - a.lastWatchedAt;
-      return collator.compare(a.title, b.title);
-    });
-  };
-
-  const renderVideoCard = (
+  const renderMovieCard = (
     item: VideoItem,
-    opts: { showSeries?: boolean; carousel?: boolean; showKindBadge?: boolean } = {}
+    opts: { isContinue?: boolean; compactGrid?: boolean } = {}
   ) => {
     const entry = entryByPath.get(item.path);
-    if (!entry) return null;
-    const heading =
-      item.episode && opts.showSeries ? item.episode.series : item.title;
-    const subParts: string[] = [];
-    if (item.episode) {
-      subParts.push(formatEpisodeCode(item.episode));
-      if (opts.showSeries && item.episode.title) {
-        subParts.push(item.episode.title);
-      }
-    } else if (item.year) {
-      subParts.push(item.year);
-    }
-    const rem = formatRemaining(item);
-    if (rem) subParts.push(rem);
-    else if (!item.episode && item.quality) subParts.push(item.quality);
-
     const parentShow = item.episode
       ? showByKey.get(seriesKey(item.episode.series))
       : null;
+    const listId = parentShow ? `show:${parentShow.key}` : item.path;
+    const displayTitle = parentShow ? parentShow.name : item.title;
+    const rem = formatRemaining(item);
+    const epTag = item.episode ? formatEpisodeCode(item.episode) : '';
+    const sub = opts.isContinue
+      ? [epTag, rem || formatDurationShort(item.duration)]
+          .filter(Boolean)
+          .join(' · ') || 'Continuar'
+      : [item.year, formatDurationShort(item.duration), item.audio]
+          .filter(Boolean)
+          .join(' · ') || formatVideoKindLabel(item.kind);
 
     return (
-      <div
-        key={item.path}
-        className={`group relative rounded-xl bg-[#14161d] border border-white/[0.07] hover:border-white/25 overflow-hidden transition-all duration-200 hover:-translate-y-0.5 hover:shadow-xl hover:shadow-black/60 ${
-          opts.carousel ? 'w-56 sm:w-64 shrink-0 snap-start' : 'w-full'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => play(item)}
-          className="w-full text-left block focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
-          aria-label={`Assistir ${heading}${subParts.length ? `, ${subParts.join(', ')}` : ''}`}
-        >
-          <div className="relative overflow-hidden bg-zinc-900">
-            <GridVideoThumbnail
-              entry={entry}
-              workspaceKey={workspaceKey}
-              compact={false}
-              className="aspect-video group-hover:scale-[1.03] transition-transform duration-300"
-              progress={{ ratio: item.progress, watched: item.watched }}
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/10 to-transparent pointer-events-none" />
-
-            {/* Top badges */}
-            <div className="absolute top-2 left-2 right-2 flex items-center justify-between gap-1 pointer-events-none">
-              {opts.showKindBadge !== false ? (
-                <span
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border backdrop-blur-sm ${kindBadgeClasses(item.kind)}`}
-                >
-                  {formatVideoKindLabel(item.kind)}
-                </span>
-              ) : (
-                <span />
-              )}
-              {item.quality && (
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-black/70 text-zinc-200 border border-white/15">
-                  {item.quality}
-                </span>
-              )}
-            </div>
-
-            {/* Play hover button */}
-            <span className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-              <span className="w-12 h-12 rounded-full bg-white text-black shadow-lg flex items-center justify-center">
-                <Play className="w-5 h-5 fill-current ml-0.5" />
-              </span>
-            </span>
-
-            {/* Netflix red progress bar */}
-            {item.progress > 0.01 && !item.watched && (
-              <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/20">
-                <div
-                  className="h-full bg-red-600"
-                  style={{ width: `${Math.min(100, Math.round(item.progress * 100))}%` }}
-                />
-              </div>
-            )}
-          </div>
-
-          <div className="p-2.5 sm:p-3">
-            <p className="truncate text-sm font-semibold text-white group-hover:text-red-400 transition-colors">
-              {heading}
-            </p>
-            <p className="mt-0.5 truncate text-xs text-zinc-400">
-              {subParts.join(' · ') || item.audio || '\u00a0'}
-            </p>
-          </div>
-        </button>
-
-        {/* Quick-open episodes button on Continue Watching / Recent series cards */}
-        {parentShow && opts.showSeries && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              openShowDetail(parentShow, item.episode?.season);
-            }}
-            title="Ver temporadas e episódios"
-            aria-label={`Ver temporadas de ${parentShow.name}`}
-            className="absolute bottom-2.5 right-2.5 w-7 h-7 rounded-full bg-white/10 hover:bg-white/25 text-zinc-200 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-          >
-            <Layers className="w-3.5 h-3.5" />
-          </button>
-        )}
-      </div>
-    );
-  };
-
-  const renderShowCard = (g: SeriesGroup, opts: { carousel?: boolean } = {}) => {
-    const cover = g.upNext ?? g.episodes[0];
-    const entry = cover ? entryByPath.get(cover.path) : null;
-    if (!entry) return null;
-    const pct =
-      g.episodes.length > 0
-        ? Math.round((g.watchedCount / g.episodes.length) * 100)
-        : 0;
-    const regularSeasons = g.seasons.filter((s) => s.season > 0).length;
-    const hasSpecials = g.seasons.some((s) => s.season === 0);
-    const seasonText =
-      regularSeasons > 0
-        ? `${regularSeasons} ${regularSeasons === 1 ? 'temporada' : 'temporadas'}${hasSpecials ? ' + Esp.' : ''}`
-        : 'Especiais / OVAs';
-
-    return (
-      <div
-        key={g.key}
-        className={`group relative rounded-xl bg-[#14161d] border border-white/[0.07] hover:border-white/25 overflow-hidden transition-all duration-200 hover:-translate-y-0.5 hover:shadow-xl hover:shadow-black/60 ${
-          opts.carousel ? 'w-56 sm:w-64 shrink-0 snap-start' : 'w-full'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => openShowDetail(g)}
-          className="w-full text-left block focus:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
-          aria-label={`Abrir ${formatVideoKindLabel(g.kind)} ${g.name}, ${seasonText}`}
-        >
-          <div className="relative overflow-hidden bg-zinc-900">
-            <GridVideoThumbnail
-              entry={entry}
-              workspaceKey={workspaceKey}
-              compact={false}
-              className="aspect-video group-hover:scale-[1.04] transition-transform duration-300"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/15 to-transparent pointer-events-none" />
-
-            <div className="absolute top-2 left-2 right-2 flex items-center justify-between gap-1 pointer-events-none">
-              <span
-                className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border backdrop-blur-sm ${kindBadgeClasses(g.kind)}`}
-              >
-                {formatVideoKindLabel(g.kind)}
-              </span>
-              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-black/75 text-zinc-100 border border-white/15">
-                {seasonText}
-              </span>
-            </div>
-
-            <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between gap-2 pointer-events-none">
-              <span className="text-[11px] font-medium text-zinc-200 drop-shadow">
-                {g.episodes.length}{' '}
-                {g.episodes.length === 1 ? 'episódio' : 'episódios'}
-              </span>
-              {g.quality && (
-                <span className="text-[10px] font-semibold text-zinc-300 bg-black/60 px-1.5 py-0.5 rounded">
-                  {g.quality}
-                </span>
-              )}
-            </div>
-
-            {pct > 0 && (
-              <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/15">
-                <div
-                  className={`h-full ${pct >= 100 ? 'bg-emerald-500' : 'bg-red-600'}`}
-                  style={{ width: `${pct}%` }}
-                />
-              </div>
-            )}
-          </div>
-
-          <div className="p-2.5 sm:p-3">
-            <p className="truncate text-sm font-semibold text-white group-hover:text-red-400 transition-colors">
-              {g.name}
-            </p>
-            <p className="mt-0.5 truncate text-xs text-zinc-400">
-              {g.watchedCount}/{g.episodes.length} assistidos
-              {g.upNext?.episode ? ` · Próx: ${formatEpisodeCode(g.upNext.episode)}` : ''}
-            </p>
-          </div>
-        </button>
-
-        {/* Quick-play upNext episode button */}
-        {g.upNext && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              play(g.upNext!);
-            }}
-            title={`Assistir ${formatEpisodeCode(g.upNext.episode!)}`}
-            aria-label={`Assistir ${g.name} ${formatEpisodeCode(g.upNext.episode!)}`}
-            className="absolute top-[30%] left-1/2 -translate-x-1/2 -translate-y-1/2 w-11 h-11 rounded-full bg-white text-black shadow-lg flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity hover:scale-105"
-          >
-            <Play className="w-5 h-5 fill-current ml-0.5" />
-          </button>
-        )}
-      </div>
-    );
-  };
-
-  const renderHero = () => {
-    const feat = catalog.featured;
-    if (!feat) return null;
-    const item = feat.item;
-    const entry = entryByPath.get(item.path);
-    if (!entry) return null;
-
-    const show = feat.type === 'show' ? feat.show : null;
-    const kind: VideoKind = show ? show.kind : item.kind;
-    const title = show ? show.name : item.title;
-    const isResuming = !item.watched && item.progress > 0.01;
-    const metaParts: string[] = [];
-    if (show?.year || item.year) metaParts.push(show?.year || item.year);
-    if (show) {
-      const reg = show.seasons.filter((s) => s.season > 0).length;
-      metaParts.push(
-        reg > 0
-          ? `${reg} ${reg === 1 ? 'temporada' : 'temporadas'}`
-          : 'Especiais'
-      );
-      metaParts.push(`${show.episodes.length} episódios`);
-    } else if (item.duration > 0) {
-      metaParts.push(formatDurationShort(item.duration));
-    }
-    const quality = show?.quality || item.quality;
-    const audio = show?.audio || item.audio;
-
-    return (
-      <section className="relative rounded-2xl overflow-hidden border border-white/10 bg-[#14161d] min-h-[260px] sm:min-h-[340px] flex items-end shadow-2xl shadow-black/50">
-        {/* Backdrop thumbnail */}
-        <div className="absolute inset-0 overflow-hidden pointer-events-none select-none">
-          <div className="w-full h-full scale-105 opacity-55">
-            <GridVideoThumbnail
-              entry={entry}
-              workspaceKey={workspaceKey}
-              compact={false}
-              className="w-full h-full object-cover"
-            />
-          </div>
-          <div className="absolute inset-0 bg-gradient-to-r from-[#0b0c10] via-[#0b0c10]/80 to-[#0b0c10]/20" />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#0b0c10] via-transparent to-black/30" />
-        </div>
-
-        <div className="relative z-10 w-full max-w-2xl p-5 sm:p-8">
-          <div className="flex flex-wrap items-center gap-2 mb-3">
-            <span
-              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider border ${kindBadgeClasses(kind)}`}
-            >
-              {kind === 'anime' && <Sparkles className="w-3 h-3" />}
-              {kind === 'series' && <Tv className="w-3 h-3" />}
-              {kind === 'movie' && <Film className="w-3 h-3" />}
-              {formatVideoKindLabel(kind)}
-            </span>
-            {quality && (
-              <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-white/10 text-zinc-100 border border-white/15">
-                {quality}
-              </span>
-            )}
-            {audio && (
-              <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-white/10 text-zinc-200 border border-white/15">
-                {audio}
-              </span>
-            )}
-            {metaParts.length > 0 && (
-              <span className="text-xs font-medium text-zinc-300">
-                {metaParts.join(' · ')}
-              </span>
-            )}
-          </div>
-
-          <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-white drop-shadow">
-            {title}
-          </h2>
-
-          <p className="mt-2 text-sm text-zinc-300 line-clamp-2">
-            {item.episode
-              ? `${isResuming ? 'Continuar' : 'Próximo'}: ${formatEpisodeCode(item.episode)}${item.episode.title ? ` — ${item.episode.title}` : ''}${formatRemaining(item) ? ` · ${formatRemaining(item)}` : ''}`
-              : isResuming
-                ? `Continuar de onde parou · ${formatRemaining(item)}`
-                : item.name}
-          </p>
-
-          {isResuming && (
-            <div className="mt-3 max-w-xs h-1.5 rounded-full bg-white/20 overflow-hidden">
-              <div
-                className="h-full bg-red-600 rounded-full"
-                style={{ width: `${Math.min(100, Math.round(item.progress * 100))}%` }}
-              />
-            </div>
-          )}
-
-          <div className="mt-5 flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => play(item)}
-              className="inline-flex items-center gap-2 h-11 px-6 rounded-lg bg-white hover:bg-zinc-200 text-black text-sm font-bold shadow-lg transition-colors"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              {isResuming ? 'Continuar' : 'Assistir'}
-              {item.episode ? ` ${formatEpisodeCode(item.episode)}` : ''}
-            </button>
-
-            {show && (
-              <button
-                type="button"
-                onClick={() => openShowDetail(show, item.episode?.season)}
-                className="inline-flex items-center gap-2 h-11 px-5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-sm font-semibold backdrop-blur-sm border border-white/15 transition-colors"
-              >
-                <Info className="w-4 h-4" />
-                Temporadas e episódios
-              </button>
-            )}
-          </div>
-        </div>
-      </section>
-    );
-  };
-
-  const renderShowDetail = (g: SeriesGroup) => {
-    const currentSeason =
-      g.seasons.find((s) => s.season === season) ?? g.seasons[0];
-    const cover = g.upNext ?? g.episodes[0];
-    const coverEntry = cover ? entryByPath.get(cover.path) : null;
-    const totalPct =
-      g.episodes.length > 0
-        ? Math.round((g.watchedCount / g.episodes.length) * 100)
-        : 0;
-    const seasonAllWatched =
-      currentSeason &&
-      currentSeason.episodes.length > 0 &&
-      currentSeason.watchedCount === currentSeason.episodes.length;
-
-    const toggleEntireSeasonWatched = () => {
-      if (!currentSeason) return;
-      const targetWatched = !seasonAllWatched;
-      for (const ep of currentSeason.episodes) {
-        if (ep.watched !== targetWatched) {
-          onSetWatched(ep.path, targetWatched);
+      <NetflixVideoCard
+        key={opts.isContinue ? `cont:${item.path}` : item.path}
+        id={listId}
+        title={displayTitle}
+        subtitle={sub}
+        kind={item.kind}
+        quality={item.quality}
+        audio={item.audio}
+        year={item.year}
+        durationLabel={formatDurationShort(item.duration)}
+        progress={item.progress}
+        watched={item.watched}
+        entry={entry}
+        workspaceKey={workspaceKey}
+        inMyList={myListSet.has(listId)}
+        isLiked={likedSet.has(listId)}
+        isContinueCard={opts.isContinue}
+        compactGrid={opts.compactGrid}
+        suspendPreview={suspendCardPreviews}
+        onPlay={() => playVideoItem(item)}
+        onExpandDetails={() =>
+          parentShow ? openShowDetails(parentShow) : openMovieDetails(item)
         }
-      }
-    };
-
-    return (
-      <div className="max-w-6xl mx-auto">
-        <button
-          type="button"
-          onClick={() => setSeriesOpen(null)}
-          className="inline-flex items-center gap-1.5 mb-4 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-sm font-medium text-zinc-200 transition-colors"
-        >
-          <ArrowLeft className="w-4 h-4" /> Voltar ao catálogo
-        </button>
-
-        {/* Show Hero Banner */}
-        <div className="relative rounded-2xl overflow-hidden border border-white/10 bg-[#14161d] min-h-[220px] sm:min-h-[270px] flex items-end mb-6">
-          {coverEntry && (
-            <div className="absolute inset-0 overflow-hidden pointer-events-none select-none">
-              <div className="w-full h-full scale-105 opacity-45">
-                <GridVideoThumbnail
-                  entry={coverEntry}
-                  workspaceKey={workspaceKey}
-                  compact={false}
-                  className="w-full h-full object-cover"
-                />
-              </div>
-              <div className="absolute inset-0 bg-gradient-to-r from-[#0b0c10] via-[#0b0c10]/85 to-[#0b0c10]/30" />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#0b0c10] via-transparent to-black/25" />
-            </div>
-          )}
-
-          <div className="relative z-10 w-full p-5 sm:p-7 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-            <div className="max-w-2xl">
-              <div className="flex flex-wrap items-center gap-2 mb-2">
-                <span
-                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider border ${kindBadgeClasses(g.kind)}`}
-                >
-                  {g.kind === 'anime' ? (
-                    <Sparkles className="w-3 h-3" />
-                  ) : (
-                    <Tv className="w-3 h-3" />
-                  )}
-                  {formatVideoKindLabel(g.kind)}
-                </span>
-                {g.year && (
-                  <span className="text-xs font-medium text-zinc-300">
-                    {g.year}
-                  </span>
-                )}
-                {g.quality && (
-                  <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-white/10 text-zinc-100 border border-white/15">
-                    {g.quality}
-                  </span>
-                )}
-                {g.audio && (
-                  <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-white/10 text-zinc-200 border border-white/15">
-                    {g.audio}
-                  </span>
-                )}
-              </div>
-
-              <h2 className="text-2xl sm:text-4xl font-extrabold tracking-tight text-white">
-                {g.name}
-              </h2>
-
-              <p className="mt-1.5 text-sm text-zinc-300">
-                {g.seasons.length}{' '}
-                {g.seasons.length === 1 ? 'temporada' : 'temporadas'} ·{' '}
-                {g.episodes.length}{' '}
-                {g.episodes.length === 1 ? 'episódio' : 'episódios'} ·{' '}
-                {g.watchedCount} assistidos ({totalPct}%)
-              </p>
-
-              <div className="mt-3 max-w-sm h-1.5 rounded-full bg-white/15 overflow-hidden">
-                <div
-                  className={`h-full rounded-full ${totalPct >= 100 ? 'bg-emerald-500' : 'bg-red-600'}`}
-                  style={{ width: `${totalPct}%` }}
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {g.upNext && (
-                <button
-                  type="button"
-                  onClick={() => play(g.upNext!)}
-                  className="inline-flex items-center gap-2 h-11 px-6 rounded-lg bg-white hover:bg-zinc-200 text-black text-sm font-bold shadow-lg transition-colors"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  {g.upNext.progress > 0 ? 'Continuar' : 'Assistir'}{' '}
-                  {formatEpisodeCode(g.upNext.episode!)}
-                </button>
-              )}
-              {g.episodes[0] && g.upNext && g.upNext.path !== g.episodes[0].path && (
-                <button
-                  type="button"
-                  onClick={() => play(g.episodes[0])}
-                  className="inline-flex items-center gap-1.5 h-11 px-4 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 text-sm font-medium border border-white/15 transition-colors"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                  Do início
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Season Selector Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-lg font-bold text-white mr-1">Episódios</h3>
-            {g.seasons.length > 1 && g.seasons.length <= 6 && (
-              <div
-                role="tablist"
-                aria-label="Temporadas"
-                className="flex gap-1.5 flex-wrap"
-              >
-                {g.seasons.map((s) => {
-                  const active = currentSeason.season === s.season;
-                  return (
-                    <button
-                      key={s.season}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setSeason(s.season)}
-                      className={`h-9 px-3.5 rounded-lg text-sm font-semibold border transition-colors ${
-                        active
-                          ? 'bg-red-600 border-red-500 text-white shadow'
-                          : 'bg-[#181b24] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white'
-                      }`}
-                    >
-                      {formatSeasonLabel(s.season)}
-                      <span className="ml-1.5 text-xs opacity-80 tabular-nums">
-                        ({s.episodes.length})
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {g.seasons.length > 6 && (
-              <select
-                aria-label="Selecionar temporada"
-                value={currentSeason.season}
-                onChange={(e) => setSeason(Number(e.target.value))}
-                className="h-10 px-3.5 rounded-lg bg-[#181b24] border border-white/15 text-sm font-semibold text-white focus:outline-none focus:border-red-500"
-              >
-                {g.seasons.map((s) => (
-                  <option key={s.season} value={s.season} className="bg-[#181b24]">
-                    {formatSeasonLabel(s.season)} ({s.watchedCount}/
-                    {s.episodes.length} assistidos)
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-
-          {currentSeason && (
-            <button
-              type="button"
-              onClick={toggleEntireSeasonWatched}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-xs font-medium text-zinc-200 transition-colors"
-            >
-              <CheckCheck className="w-4 h-4 text-emerald-400" />
-              {seasonAllWatched
-                ? 'Desmarcar temporada'
-                : 'Marcar temporada como assistida'}
-            </button>
-          )}
-        </div>
-
-        {/* Episode List */}
-        {currentSeason && (
-          <ol className="flex flex-col gap-2">
-            {currentSeason.episodes.map((ep, idx) => {
-              const entry = entryByPath.get(ep.path);
-              if (!entry) return null;
-              const isUpNext = g.upNext?.path === ep.path;
-              return (
-                <li
-                  key={ep.path}
-                  className={`group flex items-center gap-3 sm:gap-4 p-2.5 sm:p-3 rounded-xl border transition-colors ${
-                    isUpNext
-                      ? 'bg-white/[0.08] border-red-500/40'
-                      : 'bg-[#14161d] border-white/[0.06] hover:bg-white/[0.06] hover:border-white/15'
-                  }`}
-                >
-                  <span className="hidden sm:flex w-8 shrink-0 items-center justify-center text-lg font-bold tabular-nums text-zinc-500 group-hover:text-zinc-200">
-                    {ep.episode?.episode ?? idx + 1}
-                  </span>
-
-                  <button
-                    type="button"
-                    onClick={() => play(ep)}
-                    className="flex items-center gap-3 sm:gap-4 flex-1 min-w-0 text-left"
-                    aria-label={`Assistir ${formatEpisodeCode(ep.episode!)} ${ep.title}`}
-                  >
-                    <span className="relative w-32 sm:w-48 shrink-0 rounded-lg overflow-hidden bg-zinc-900">
-                      <GridVideoThumbnail
-                        entry={entry}
-                        workspaceKey={workspaceKey}
-                        compact={false}
-                        className="aspect-video group-hover:scale-[1.03] transition-transform duration-200"
-                        progress={{ ratio: ep.progress, watched: ep.watched }}
-                      />
-                      <span className="absolute inset-0 flex items-center justify-center bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <span className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center shadow">
-                          <Play className="w-4 h-4 fill-current ml-0.5" />
-                        </span>
-                      </span>
-                      {ep.progress > 0.01 && !ep.watched && (
-                        <span className="absolute bottom-0 left-0 right-0 h-1 bg-white/20">
-                          <span
-                            className="block h-full bg-red-600"
-                            style={{
-                              width: `${Math.min(100, Math.round(ep.progress * 100))}%`,
-                            }}
-                          />
-                        </span>
-                      )}
-                    </span>
-
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center flex-wrap gap-1.5">
-                        <span className="text-xs font-bold text-zinc-400">
-                          {formatEpisodeCode(ep.episode!)}
-                        </span>
-                        {isUpNext && (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-red-600 text-white">
-                            {ep.progress > 0 ? 'Continuar' : 'A seguir'}
-                          </span>
-                        )}
-                        {ep.quality && (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-white/10 text-zinc-300">
-                            {ep.quality}
-                          </span>
-                        )}
-                        {ep.audio && (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-white/10 text-zinc-300">
-                            {ep.audio}
-                          </span>
-                        )}
-                      </span>
-                      <span className="block mt-1 truncate text-sm sm:text-base font-semibold text-white group-hover:text-red-400 transition-colors">
-                        {ep.title}
-                      </span>
-                      <span className="block mt-0.5 truncate text-xs text-zinc-400">
-                        {formatRemaining(ep) ||
-                          (ep.watched ? 'Assistido' : ep.name)}
-                      </span>
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onSetWatched(ep.path, !ep.watched)}
-                    aria-pressed={ep.watched}
-                    aria-label={
-                      ep.watched
-                        ? `Marcar ${formatEpisodeCode(ep.episode!)} como não assistido`
-                        : `Marcar ${formatEpisodeCode(ep.episode!)} como assistido`
-                    }
-                    title={
-                      ep.watched
-                        ? 'Marcar como não assistido'
-                        : 'Marcar como assistido'
-                    }
-                    className={`w-9 h-9 shrink-0 rounded-full flex items-center justify-center border transition-colors ${
-                      ep.watched
-                        ? 'bg-emerald-600 border-emerald-500 text-white'
-                        : 'border-white/15 bg-white/5 text-zinc-400 hover:bg-white/15 hover:text-white'
-                    }`}
-                  >
-                    <Check className="w-4 h-4" />
-                  </button>
-                </li>
-              );
-            })}
-          </ol>
-        )}
-      </div>
+        onToggleMyList={() => toggleMyList(listId)}
+        onToggleLike={() => toggleLiked(listId)}
+      />
     );
   };
 
-  const renderFilterToolbar = (title: string, icon: ReactNode, total: number) => (
-    <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-      <div className="flex items-center gap-2.5">
-        <span className="text-red-500">{icon}</span>
-        <h2 className="text-xl sm:text-2xl font-extrabold text-white">
-          {title}
-        </h2>
-        <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-white/10 text-zinc-300 tabular-nums">
-          {total}
-        </span>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex rounded-lg bg-[#14161d] border border-white/10 p-0.5">
-          {(
-            [
-              ['all', 'Todos'],
-              ['in-progress', 'Em andamento'],
-              ['unwatched', 'Não assistidos'],
-              ['watched', 'Assistidos'],
-            ] as [WatchFilter, string][]
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setWatchFilter(id)}
-              className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
-                watchFilter === id
-                  ? 'bg-red-600 text-white'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        <select
-          aria-label="Ordenar"
-          value={sortMode}
-          onChange={(e) => setSortMode(e.target.value as SortMode)}
-          className="h-8 px-2.5 rounded-lg bg-[#14161d] border border-white/10 text-xs font-medium text-zinc-200 focus:outline-none focus:border-red-500"
-        >
-          <option value="alpha" className="bg-[#14161d]">
-            Ordem A–Z
-          </option>
-          <option value="recent" className="bg-[#14161d]">
-            Mais recentes
-          </option>
-          <option value="last-watched" className="bg-[#14161d]">
-            Últimos assistidos
-          </option>
-        </select>
-      </div>
-    </div>
-  );
-
-  const renderHome = () => (
-    <div className="flex flex-col gap-8">
-      {renderHero()}
-
-      {catalog.continueWatching.length > 0 && (
-        <StreamingRow
-          title="Continuar assistindo"
-          icon={<History className="w-5 h-5" />}
-          count={catalog.continueWatching.length}
-        >
-          {catalog.continueWatching.map((item) =>
-            renderVideoCard(item, { showSeries: true, carousel: true })
-          )}
-        </StreamingRow>
-      )}
-
-      {catalog.series.length > 0 && (
-        <StreamingRow
-          title="Séries"
-          icon={<Tv className="w-5 h-5" />}
-          count={catalog.series.length}
-          action={
-            <button
-              type="button"
-              onClick={() => setView('series')}
-              className="text-xs sm:text-sm font-semibold text-zinc-300 hover:text-white transition-colors"
-            >
-              Ver todas →
-            </button>
-          }
-        >
-          {catalog.series
-            .slice(0, 20)
-            .map((g) => renderShowCard(g, { carousel: true }))}
-        </StreamingRow>
-      )}
-
-      {(catalog.animes.length > 0 || catalog.animeMovies.length > 0) && (
-        <StreamingRow
-          title="Animes"
-          icon={<Sparkles className="w-5 h-5" />}
-          count={catalog.animes.length + catalog.animeMovies.length}
-          action={
-            <button
-              type="button"
-              onClick={() => setView('animes')}
-              className="text-xs sm:text-sm font-semibold text-zinc-300 hover:text-white transition-colors"
-            >
-              Ver todos →
-            </button>
-          }
-        >
-          {catalog.animes
-            .slice(0, 18)
-            .map((g) => renderShowCard(g, { carousel: true }))}
-          {catalog.animeMovies
-            .slice(0, 8)
-            .map((m) => renderVideoCard(m, { carousel: true }))}
-        </StreamingRow>
-      )}
-
-      {catalog.movies.length > 0 && (
-        <StreamingRow
-          title="Filmes"
-          icon={<Film className="w-5 h-5" />}
-          count={catalog.movies.length}
-          action={
-            <button
-              type="button"
-              onClick={() => setView('movies')}
-              className="text-xs sm:text-sm font-semibold text-zinc-300 hover:text-white transition-colors"
-            >
-              Ver todos →
-            </button>
-          }
-        >
-          {catalog.movies
-            .slice(0, 20)
-            .map((m) => renderVideoCard(m, { carousel: true }))}
-        </StreamingRow>
-      )}
-
-      {catalog.recent.length > 0 && (
-        <StreamingRow
-          title="Adicionados recentemente"
-          icon={<Clock className="w-5 h-5" />}
-          count={catalog.recent.length}
-        >
-          {catalog.recent.map((item) =>
-            renderVideoCard(item, { showSeries: true, carousel: true })
-          )}
-        </StreamingRow>
-      )}
-    </div>
-  );
-
-  const renderCategoryView = () => {
-    if (view === 'series') {
-      const list = filterAndSortShows(catalog.series);
-      return (
-        <div>
-          {renderFilterToolbar('Séries', <Tv className="w-5 h-5" />, list.length)}
-          {list.length === 0 ? (
-            <p className="py-16 text-center text-sm text-zinc-400">
-              Nenhuma série encontrada com este filtro.
-            </p>
-          ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
-              {list.slice(0, limit).map((g) => renderShowCard(g))}
-            </div>
-          )}
-        </div>
-      );
-    }
-
-    if (view === 'animes') {
-      const shows = filterAndSortShows(catalog.animes);
-      const animeFilms = filterAndSortVideos(catalog.animeMovies);
-      return (
-        <div className="flex flex-col gap-8">
-          <div>
-            {renderFilterToolbar(
-              'Animes',
-              <Sparkles className="w-5 h-5" />,
-              shows.length + animeFilms.length
-            )}
-            {shows.length === 0 && animeFilms.length === 0 ? (
-              <p className="py-16 text-center text-sm text-zinc-400">
-                Nenhum anime encontrado com este filtro.
-              </p>
-            ) : (
-              <>
-                {shows.length > 0 && (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
-                    {shows.slice(0, limit).map((g) => renderShowCard(g))}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-
-          {animeFilms.length > 0 && (
-            <section>
-              <h3 className="text-base sm:text-lg font-bold text-white mb-3">
-                Filmes de Anime &amp; OVAs ({animeFilms.length})
-              </h3>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
-                {animeFilms.slice(0, limit).map((m) => renderVideoCard(m))}
-              </div>
-            </section>
-          )}
-        </div>
-      );
-    }
-
-    // Movies view
-    const list = filterAndSortVideos(catalog.movies);
-    return (
-      <div>
-        {renderFilterToolbar('Filmes', <Film className="w-5 h-5" />, list.length)}
-        {list.length === 0 ? (
-          <p className="py-16 text-center text-sm text-zinc-400">
-            Nenhum filme encontrado com este filtro.
-          </p>
-        ) : (
-          <>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
-              {list.slice(0, limit).map((m) => renderVideoCard(m))}
-            </div>
-            {list.length > limit && (
-              <button
-                type="button"
-                onClick={() => setLimit((l) => l + PAGE)}
-                className="mt-6 mx-auto block px-5 py-2.5 rounded-full text-sm font-semibold text-white bg-white/10 hover:bg-white/20"
-              >
-                Mostrar mais ({list.length - limit})
-              </button>
-            )}
-          </>
-        )}
-      </div>
-    );
-  };
-
-  const renderSearch = () => (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-bold text-white">
-          Resultados para “{query.trim()}” ({searchResults.items.length})
-        </h2>
-        <div className="inline-flex rounded-lg bg-[#14161d] border border-white/10 p-0.5">
-          {(
-            [
-              ['all', 'Todos'],
-              ['series', 'Séries'],
-              ['anime', 'Animes'],
-              ['movie', 'Filmes'],
-            ] as ['all' | VideoKind, string][]
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setSearchKindFilter(id)}
-              className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
-                searchKindFilter === id
-                  ? 'bg-red-600 text-white'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {searchResults.shows.length === 0 && searchResults.items.length === 0 ? (
-        <p className="py-16 text-center text-sm text-zinc-400">
-          Nenhum vídeo encontrado com “{query.trim()}”.
-        </p>
-      ) : (
-        <>
-          {searchResults.shows.length > 0 && (
-            <section>
-              <h3 className="text-sm font-bold uppercase tracking-wider text-zinc-400 mb-3">
-                Séries e Animes ({searchResults.shows.length})
-              </h3>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
-                {searchResults.shows.map((g) => renderShowCard(g))}
-              </div>
-            </section>
-          )}
-
-          {searchResults.items.length > 0 && (
-            <section>
-              <h3 className="text-sm font-bold uppercase tracking-wider text-zinc-400 mb-3">
-                Episódios e Filmes ({searchResults.items.length})
-              </h3>
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
-                {searchResults.items
-                  .slice(0, limit)
-                  .map((i) => renderVideoCard(i, { showSeries: true }))}
-              </div>
-            </section>
-          )}
-        </>
-      )}
-    </div>
-  );
-
-  const renderBody = () => {
-    if (entries.length === 0) {
-      return (
-        <div className="max-w-md mx-auto py-20 text-center">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-red-600/15 border border-red-500/30 text-red-400 flex items-center justify-center">
-            <Clapperboard className="w-7 h-7" />
-          </div>
-          <p className="mt-4 text-base font-bold text-white">
-            Nenhum vídeo na pasta conectada
-          </p>
-          <p className="mt-1.5 text-sm text-zinc-400">
-            Conecte uma pasta com filmes, séries ou animes em MP4, MKV, WebM,
-            MOV ou AVI para organizar tudo automaticamente em estilo streaming.
-          </p>
-        </div>
-      );
-    }
-    if (openSeries) return renderShowDetail(openSeries);
-    if (query.trim()) return renderSearch();
-    if (view === 'home') return renderHome();
-    return renderCategoryView();
-  };
-
-  const animeTotalCount = catalog.animes.length + catalog.animeMovies.length;
-
-  const navItems: {
-    id: View;
-    label: string;
-    icon: typeof Film;
-    count?: number;
-  }[] = [
-    { id: 'home', label: 'Início', icon: Clapperboard },
-    { id: 'series', label: 'Séries', icon: Tv, count: catalog.series.length },
-    { id: 'animes', label: 'Animes', icon: Sparkles, count: animeTotalCount },
-    { id: 'movies', label: 'Filmes', icon: Film, count: catalog.movies.length },
+  const navTabs: Array<{ id: NavTab; label: string }> = [
+    { id: 'home', label: 'Início' },
+    { id: 'series', label: 'Séries' },
+    { id: 'animes', label: 'Animes' },
+    { id: 'movies', label: 'Filmes' },
+    { id: 'mylist', label: 'Minha Lista' },
   ];
+
+  const isEmpty = items.length === 0;
+  const hasPinnedScope = Boolean(dedicatedFolderName || pinnedFolderPath);
 
   return (
     <div
+      className="fixed inset-0 z-40 bg-[#141414] text-white flex flex-col overflow-hidden select-none"
       role="dialog"
       aria-modal="true"
-      aria-label="Biblioteca de vídeos"
-      className="fixed inset-0 z-[70] flex flex-col bg-[#0b0c10] text-zinc-100"
+      aria-label="Biblioteca de Vídeos Cinema"
     >
-      {/* Top Streaming Navbar */}
-      <header className="shrink-0 bg-[#0b0c10]/95 backdrop-blur-md border-b border-white/10">
-        <div className="flex items-center gap-3 px-4 sm:px-6 h-16">
+      {/* Minimalist Translucent Topbar (melts into Hero Banner, darkens on scroll) */}
+      <header
+        className={`fixed top-0 left-0 right-0 z-40 h-16 px-4 sm:px-10 md:px-14 flex items-center justify-between gap-4 transition-all duration-300 ${
+          scrolled || query.trim() || navTab === 'mylist' || isEmpty || !heroTarget
+            ? 'bg-[#141414]/95 backdrop-blur-md shadow-lg shadow-black/50'
+            : 'bg-gradient-to-b from-black/85 via-black/45 to-transparent'
+        }`}
+      >
+        {/* Brand + Minimal Navigation Links */}
+        <div className="flex items-center gap-5 sm:gap-8 min-w-0">
           <button
             type="button"
             onClick={() => {
-              setView('home');
-              setSeriesOpen(null);
+              setNavTab('home');
               setQuery('');
+              setSearchOpen(false);
+              scrollerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="inline-flex items-center gap-2 shrink-0 focus:outline-none"
+            className="flex items-center gap-1.5 shrink-0 focus:outline-none group"
           >
-            <span className="w-8 h-8 rounded-lg bg-red-600 text-white flex items-center justify-center shadow-md shadow-red-900/40">
-              <Play className="w-4 h-4 fill-current ml-0.5" />
+            <span className="text-lg sm:text-xl font-black tracking-tighter text-[#E50914] group-hover:brightness-110 transition">
+              LOCALDRIVE
             </span>
-            <span className="hidden sm:inline text-base font-extrabold tracking-tight text-white">
-              LocalDrive{' '}
-              <span className="text-red-500 font-black">STREAM</span>
+            <span className="hidden sm:inline text-[10px] font-bold uppercase tracking-[0.22em] text-zinc-300 mt-0.5">
+              CINEMA
             </span>
           </button>
 
-          {/* Desktop horizontal tabs */}
           <nav
-            aria-label="Categorias de vídeo"
-            className="hidden md:flex items-center gap-1 ml-3"
+            aria-label="Navegação de vídeos"
+            className="hidden md:flex items-center gap-5 text-sm"
           >
-            {navItems.map((n) => {
-              const Icon = n.icon;
-              const active = view === n.id && !seriesOpen && !query.trim();
+            {navTabs.map((t) => {
+              const active = navTab === t.id && !query.trim();
               return (
                 <button
-                  key={n.id}
+                  key={t.id}
                   type="button"
                   onClick={() => {
-                    setView(n.id);
-                    setSeriesOpen(null);
+                    setNavTab(t.id);
                     setQuery('');
-                    setWatchFilter('all');
+                    scrollerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
                   }}
-                  aria-current={active ? 'page' : undefined}
-                  className={`inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg text-sm font-semibold transition-colors ${
+                  className={`transition-colors whitespace-nowrap ${
                     active
-                      ? 'bg-white/12 text-white'
-                      : 'text-zinc-400 hover:text-white hover:bg-white/5'
+                      ? 'text-white font-semibold'
+                      : 'text-zinc-300 hover:text-white'
                   }`}
                 >
-                  <Icon className="w-4 h-4" />
-                  <span>{n.label}</span>
-                  {typeof n.count === 'number' && n.count > 0 && (
-                    <span className="text-[11px] tabular-nums text-zinc-400">
-                      {n.count}
-                    </span>
-                  )}
+                  {t.label}
                 </button>
               );
             })}
           </nav>
+        </div>
 
-          {/* Search input */}
-          <div className="relative flex-1 max-w-md ml-auto">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
-            <input
-              ref={searchRef}
-              type="search"
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setSeriesOpen(null);
-              }}
-              placeholder="Buscar filme, série, anime ou temporada..."
-              aria-label="Buscar vídeos"
-              className="w-full h-9 pl-9 pr-3 rounded-full bg-white/10 border border-white/10 focus:border-red-500 focus:bg-white/15 focus:outline-none text-sm text-white placeholder:text-zinc-400"
+        {/* Right Actions: Expandable Search + Pinned Folder + Profile + Close */}
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          {/* Expand-on-click Search */}
+          <div className="relative flex items-center">
+            {searchOpen || query ? (
+              <div className="flex items-center h-8 px-2.5 rounded-xs bg-black/85 border border-white/70 transition-all w-44 sm:w-64">
+                <Search className="w-4 h-4 text-white shrink-0" />
+                <input
+                  ref={searchRef}
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onBlur={() => {
+                    if (!query.trim()) setSearchOpen(false);
+                  }}
+                  placeholder="Títulos, séries, animes..."
+                  aria-label="Buscar vídeos"
+                  className="w-full bg-transparent px-2 text-xs text-white placeholder:text-zinc-400 focus:outline-none"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuery('');
+                      searchRef.current?.focus();
+                    }}
+                    className="text-zinc-400 hover:text-white"
+                    aria-label="Limpar busca"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchOpen(true);
+                  window.setTimeout(() => searchRef.current?.focus(), 20);
+                }}
+                aria-label="Buscar"
+                title="Buscar (/)"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-white/90 hover:text-white hover:bg-white/10 transition-colors"
+              >
+                <Search className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          {/* Fixed Folder Picker */}
+          {onSelectPinnedFolder && (
+            <MediaFolderPicker
+              kind="video"
+              pinnedFolderPath={pinnedFolderPath}
+              dedicatedFolderName={dedicatedFolderName}
+              folderOptions={folderOptions}
+              totalMediaCount={totalHdVideoCount ?? entries.length}
+              rootName={rootName}
+              onSelectSubfolder={onSelectPinnedFolder}
+              onPickDedicatedOsFolder={onPickDedicatedOsFolder}
+              onClearDedicatedOsFolder={onClearDedicatedOsFolder}
+              accent="netflix"
+              compact
             />
+          )}
+
+          {/* Profile Selector */}
+          <div ref={profileMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setProfileMenuOpen((v) => !v)}
+              className="flex items-center gap-1.5 group focus:outline-none"
+              title={`Perfil: ${activeProfile.name}`}
+              aria-label="Selecionar perfil"
+            >
+              <span
+                className="w-7 h-7 rounded-xs flex items-center justify-center text-[11px] font-bold text-white shadow-sm"
+                style={{ backgroundColor: activeProfile.color }}
+              >
+                {activeProfile.initials}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-zinc-300 transition-transform ${
+                  profileMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {profileMenuOpen && (
+              <div className="absolute right-0 mt-2 w-48 rounded-md bg-[#181818]/98 border border-white/15 shadow-2xl py-1.5 z-50">
+                <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                  Perfis locais
+                </p>
+                {VIDEO_PROFILES.map((prof) => (
+                  <button
+                    key={prof.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveProfileId(prof.id);
+                      saveVideoProfileId(workspaceKey, prof.id);
+                      if (prof.id === 'animes') setNavTab('animes');
+                      else if (prof.id === 'cinema') setNavTab('movies');
+                      else setNavTab('home');
+                      setProfileMenuOpen(false);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs text-zinc-200 hover:bg-white/10 transition-colors"
+                  >
+                    <span className="flex items-center gap-2">
+                      <span
+                        className="w-6 h-6 rounded-xs flex items-center justify-center text-[10px] font-bold text-white"
+                        style={{ backgroundColor: prof.color }}
+                      >
+                        {prof.initials}
+                      </span>
+                      <span>{prof.name}</span>
+                    </span>
+                    {prof.id === activeProfile.id && (
+                      <Check className="w-3.5 h-3.5 text-[#E50914]" />
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <button
             type="button"
             onClick={onClose}
-            aria-label="Fechar biblioteca de vídeos"
-            className="w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/10 transition-colors"
+            title="Voltar ao LocalDrive"
+            aria-label="Voltar ao LocalDrive"
+            className="h-8 px-2.5 rounded-md bg-white/10 hover:bg-white/20 text-xs font-medium text-zinc-100 inline-flex items-center gap-1.5 transition-colors"
           >
-            <X className="w-5 h-5" />
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Sair</span>
           </button>
         </div>
-
-        {/* Compact tabs on narrower screens */}
-        <nav
-          aria-label="Categorias de vídeo (compacto)"
-          className="flex md:hidden items-center gap-1.5 px-3 pb-2.5 overflow-x-auto no-scrollbar"
-        >
-          {navItems.map((n) => {
-            const Icon = n.icon;
-            const active = view === n.id && !seriesOpen && !query.trim();
-            return (
-              <button
-                key={n.id}
-                type="button"
-                onClick={() => {
-                  setView(n.id);
-                  setSeriesOpen(null);
-                  setQuery('');
-                  setWatchFilter('all');
-                }}
-                aria-current={active ? 'page' : undefined}
-                className={`shrink-0 inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-xs font-semibold transition-colors ${
-                  active
-                    ? 'bg-red-600 text-white'
-                    : 'bg-white/8 text-zinc-300 hover:text-white'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{n.label}</span>
-                {typeof n.count === 'number' && n.count > 0 && (
-                  <span className="opacity-80 tabular-nums">({n.count})</span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
       </header>
 
-      <main
-        ref={mainRef}
-        tabIndex={-1}
-        className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-8 py-6 pb-12"
-      >
-        {renderBody()}
-      </main>
+      {/* Mobile Compact Nav */}
+      <div className="md:hidden fixed top-16 left-0 right-0 z-30 flex items-center gap-2 px-4 py-2 bg-[#141414]/90 backdrop-blur-md overflow-x-auto no-scrollbar border-b border-white/5">
+        {navTabs.map((t) => {
+          const active = navTab === t.id && !query.trim();
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => {
+                setNavTab(t.id);
+                setQuery('');
+              }}
+              className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${
+                active
+                  ? 'bg-white text-black font-semibold'
+                  : 'bg-white/10 text-zinc-300'
+              }`}
+            >
+              {t.label}
+            </button>
+          );
+        })}
+      </div>
 
-      {/* Dedicated Netflix-style Streaming Video Player (isolated inside VideoLibrary) */}
+      {/* Main Scrollable Cinema Viewport */}
+      <div
+        ref={scrollerRef}
+        onScroll={(e) => {
+          const top = e.currentTarget.scrollTop;
+          setScrolled(top > 24);
+        }}
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden scroll-smooth"
+      >
+        {isEmpty ? (
+          /* Empty State */
+          <div className="min-h-full flex flex-col items-center justify-center px-6 pt-24 pb-12 text-center">
+            <div className="w-16 h-16 rounded-full bg-[#E50914]/15 text-[#E50914] flex items-center justify-center mb-4">
+              <Clapperboard className="w-8 h-8" />
+            </div>
+            <h2 className="text-xl font-bold text-white">
+              {hasPinnedScope
+                ? 'Nenhum vídeo nesta pasta fixa'
+                : 'Nenhum vídeo encontrado no HD'}
+            </h2>
+            <p className="text-sm text-zinc-400 max-w-md mt-2">
+              {hasPinnedScope
+                ? `A pasta "${dedicatedFolderName || `/${pinnedFolderPath}`}" não contém arquivos de vídeo (.mp4, .mkv, .webm, .mov).`
+                : 'Conecte uma pasta ou selecione uma pasta fixa de vídeos no botão superior para montar seu catálogo estilo cinema.'}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3 mt-6">
+              {hasPinnedScope && onSelectPinnedFolder && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearDedicatedOsFolder?.();
+                    onSelectPinnedFolder('');
+                  }}
+                  className="px-5 py-2.5 rounded-md bg-white hover:bg-zinc-200 text-black text-sm font-bold transition-colors"
+                >
+                  Ler todo o HD
+                </button>
+              )}
+              {onPickDedicatedOsFolder && (
+                <button
+                  type="button"
+                  onClick={onPickDedicatedOsFolder}
+                  className="px-5 py-2.5 rounded-md bg-white/15 hover:bg-white/25 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+                >
+                  <FolderHeart className="w-4 h-4 text-[#E50914]" />
+                  <span>Escolher pasta de vídeos no PC</span>
+                </button>
+              )}
+            </div>
+          </div>
+        ) : searchResults ? (
+          /* Search Results View */
+          <div className="pt-24 pb-20 px-4 sm:px-10 md:px-14 space-y-8">
+            <div className="flex items-baseline justify-between gap-3">
+              <h2 className="text-lg sm:text-2xl font-bold text-white">
+                Resultados para "{query}"
+              </h2>
+              <span className="text-xs text-zinc-400 tabular-nums">
+                {searchResults.shows.length + searchResults.movies.length} título(s)
+              </span>
+            </div>
+
+            {searchResults.shows.length === 0 &&
+            searchResults.movies.length === 0 ? (
+              <div className="py-20 text-center text-zinc-400 text-sm">
+                Nenhum título corresponde à sua busca.
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
+                {searchResults.shows.map((s) => renderShowCard(s, true))}
+                {searchResults.movies.map((m) =>
+                  renderMovieCard(m, { compactGrid: true })
+                )}
+              </div>
+            )}
+          </div>
+        ) : navTab === 'mylist' ? (
+          /* Minha Lista View */
+          <div className="pt-24 pb-20 px-4 sm:px-10 md:px-14 space-y-6">
+            <div className="flex items-baseline gap-3">
+              <h1 className="text-2xl sm:text-3xl font-bold text-white">
+                Minha Lista
+              </h1>
+              <span className="text-xs text-zinc-400 tabular-nums">
+                {myListItems.length}{' '}
+                {myListItems.length === 1 ? 'título' : 'títulos'}
+              </span>
+            </div>
+
+            {myListItems.length === 0 ? (
+              <div className="py-20 text-center text-zinc-400 text-sm">
+                Sua lista está vazia. Passe o mouse sobre qualquer título e
+                clique em <strong className="text-white">+</strong> para salvar
+                aqui.
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
+                {myListItems.map((entry) =>
+                  entry.type === 'show'
+                    ? renderShowCard(entry.show, true)
+                    : renderMovieCard(entry.item, { compactGrid: true })
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          /* Cinema Hero Banner + Horizontal Swimlanes */
+          <div className="pb-20">
+            {/* Full-Bleed Hero Banner */}
+            {heroTarget && (
+              <section className="relative w-full h-[72vh] sm:h-[78vh] min-h-[460px] max-h-[780px] overflow-hidden bg-black">
+                {/* Poster / Fallback Thumbnail */}
+                <div className="absolute inset-0">
+                  {heroEntry ? (
+                    <GridVideoThumbnail
+                      entry={heroEntry}
+                      workspaceKey={workspaceKey}
+                      compact={false}
+                      className="w-full h-full"
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-gradient-to-br from-zinc-900 to-[#141414]" />
+                  )}
+                </div>
+
+                {/* Live Silent Autoplay Background Video */}
+                {heroVideoUrl && (
+                  <video
+                    ref={heroVideoRef}
+                    src={heroVideoUrl}
+                    autoPlay
+                    muted={heroMuted}
+                    loop
+                    playsInline
+                    preload="metadata"
+                    onLoadedMetadata={(e) => {
+                      const v = e.currentTarget;
+                      if (Number.isFinite(v.duration) && v.duration > 20) {
+                        try {
+                          v.currentTime = Math.min(v.duration * 0.14, 120);
+                        } catch {
+                          // ignore
+                        }
+                      }
+                    }}
+                    onCanPlay={() => setHeroVideoReady(true)}
+                    className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-700 ${
+                      heroVideoReady ? 'opacity-100' : 'opacity-0'
+                    }`}
+                  />
+                )}
+
+                {/* Cinematic Gradients fusing seamlessly into #141414 */}
+                <div className="absolute inset-0 bg-gradient-to-r from-[#141414] via-[#141414]/60 to-transparent" />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#141414] via-[#141414]/25 to-transparent" />
+
+                {/* Hero Content Overlay */}
+                <div className="relative z-10 h-full flex flex-col justify-end pb-24 sm:pb-28 px-4 sm:px-10 md:px-14 max-w-2xl">
+                  <div className="inline-flex items-center gap-2 mb-2.5">
+                    <span className="w-1 h-4 bg-[#E50914] rounded-full" />
+                    <span className="text-xs font-extrabold uppercase tracking-[0.25em] text-zinc-200">
+                      {heroTarget.type === 'show'
+                        ? formatVideoKindLabel(heroTarget.show.kind)
+                        : formatVideoKindLabel(heroTarget.item.kind)}
+                    </span>
+                    {heroTarget.item.year && (
+                      <span className="text-xs text-zinc-300 font-medium">
+                        · {heroTarget.item.year}
+                      </span>
+                    )}
+                    {heroTarget.item.quality && (
+                      <span className="px-1.5 py-0.5 rounded-xs border border-white/30 bg-black/40 text-[10px] font-bold text-white">
+                        {heroTarget.item.quality}
+                      </span>
+                    )}
+                  </div>
+
+                  <h1 className="text-3xl sm:text-5xl lg:text-6xl font-black tracking-tight text-white leading-[1.04] drop-shadow-[0_4px_20px_rgba(0,0,0,0.85)] line-clamp-2">
+                    {heroTarget.type === 'show'
+                      ? heroTarget.show.name
+                      : heroTarget.item.title}
+                  </h1>
+
+                  <p className="mt-3 sm:mt-4 text-sm sm:text-base text-zinc-200/95 leading-relaxed line-clamp-3 drop-shadow-[0_2px_8px_rgba(0,0,0,0.8)] max-w-xl">
+                    {buildShortSynopsis(heroTarget)}
+                  </p>
+
+                  {/* Exactly Two Primary Netflix CTA Buttons */}
+                  <div className="flex flex-wrap items-center gap-3 mt-5 sm:mt-6">
+                    <button
+                      type="button"
+                      onClick={() => playVideoItem(heroTarget.item)}
+                      className="inline-flex items-center gap-2.5 px-6 sm:px-7 py-2.5 sm:py-3 rounded-md bg-white hover:bg-white/85 text-black text-sm sm:text-base font-bold shadow-xl transition-colors"
+                    >
+                      <Play className="w-5 h-5 fill-current" />
+                      <span>
+                        {heroTarget.item.progress > 0.02 &&
+                        !heroTarget.item.watched
+                          ? 'Continuar'
+                          : 'Assistir'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        heroTarget.type === 'show'
+                          ? openShowDetails(heroTarget.show)
+                          : openMovieDetails(heroTarget.item)
+                      }
+                      className="inline-flex items-center gap-2 px-5 sm:px-6 py-2.5 sm:py-3 rounded-md bg-neutral-500/50 hover:bg-neutral-500/35 text-white text-sm sm:text-base font-semibold backdrop-blur-sm transition-colors"
+                    >
+                      <Info className="w-5 h-5" />
+                      <span>Mais informações</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Bottom-Right Mute Toggle + Quality Maturity Pill */}
+                <div className="absolute right-0 bottom-24 sm:bottom-28 z-10 flex items-center gap-3">
+                  {heroVideoUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setHeroMuted((m) => {
+                          const next = !m;
+                          if (heroVideoRef.current) {
+                            heroVideoRef.current.muted = next;
+                          }
+                          return next;
+                        })
+                      }
+                      title={heroMuted ? 'Ativar som da prévia' : 'Silenciar prévia'}
+                      aria-label={heroMuted ? 'Ativar som' : 'Silenciar'}
+                      className="w-10 h-10 rounded-full border border-white/60 bg-black/40 hover:bg-black/70 text-white flex items-center justify-center backdrop-blur-xs transition-colors"
+                    >
+                      {heroMuted ? (
+                        <VolumeX className="w-4 h-4" />
+                      ) : (
+                        <Volume2 className="w-4 h-4" />
+                      )}
+                    </button>
+                  )}
+                  <div className="pl-3 pr-5 py-1.5 bg-zinc-900/75 border-l-2 border-white/80 text-xs font-semibold text-zinc-200 backdrop-blur-xs">
+                    {heroTarget.item.quality || 'HD'}
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {/* Horizontal Swimlanes (overlapping Hero bottom smoothly) */}
+            <div
+              className={`relative z-20 space-y-9 sm:space-y-11 ${
+                heroTarget ? '-mt-14 sm:-mt-20' : 'pt-24'
+              }`}
+            >
+              {/* 1. Continuar assistindo (always right at the top!) */}
+              {catalog.continueWatching.length > 0 &&
+                (navTab === 'home' ||
+                  catalog.continueWatching.some(
+                    (c) =>
+                      (navTab === 'animes' && c.kind === 'anime') ||
+                      (navTab === 'series' && c.kind === 'series') ||
+                      (navTab === 'movies' && c.kind === 'movie')
+                  )) && (
+                  <NetflixSwimlane
+                    title="Continuar assistindo"
+                    subtitle={`para ${activeProfile.name}`}
+                  >
+                    {catalog.continueWatching
+                      .filter((c) => {
+                        if (navTab === 'animes') return c.kind === 'anime';
+                        if (navTab === 'series') return c.kind === 'series';
+                        if (navTab === 'movies') return c.kind === 'movie';
+                        return true;
+                      })
+                      .map((item) =>
+                        renderMovieCard(item, { isContinue: true })
+                      )}
+                  </NetflixSwimlane>
+                )}
+
+              {/* 2. Em alta no seu HD */}
+              {navTab === 'home' && trendingEntries.length > 0 && (
+                <NetflixSwimlane title="Em alta no seu HD">
+                  {trendingEntries.map((entry) =>
+                    entry.type === 'show'
+                      ? renderShowCard(entry.show)
+                      : renderMovieCard(entry.item)
+                  )}
+                </NetflixSwimlane>
+              )}
+
+              {/* 3. Minha Lista (when non-empty on home) */}
+              {navTab === 'home' && myListItems.length > 0 && (
+                <NetflixSwimlane title="Minha Lista">
+                  {myListItems.map((entry) =>
+                    entry.type === 'show'
+                      ? renderShowCard(entry.show)
+                      : renderMovieCard(entry.item)
+                  )}
+                </NetflixSwimlane>
+              )}
+
+              {/* 4. Animes */}
+              {(navTab === 'home' || navTab === 'animes') &&
+                catalog.animes.length > 0 && (
+                  <NetflixSwimlane
+                    title="Animes"
+                    subtitle={`${catalog.animes.length} título(s)`}
+                  >
+                    {catalog.animes.map((show) => renderShowCard(show))}
+                  </NetflixSwimlane>
+                )}
+
+              {/* 5. Séries */}
+              {(navTab === 'home' || navTab === 'series') &&
+                catalog.series.length > 0 && (
+                  <NetflixSwimlane
+                    title="Séries"
+                    subtitle={`${catalog.series.length} título(s)`}
+                  >
+                    {catalog.series.map((show) => renderShowCard(show))}
+                  </NetflixSwimlane>
+                )}
+
+              {/* 6. Filmes */}
+              {(navTab === 'home' || navTab === 'movies') &&
+                catalog.movies.length > 0 && (
+                  <NetflixSwimlane
+                    title="Filmes"
+                    subtitle={`${catalog.movies.length} título(s)`}
+                  >
+                    {catalog.movies.map((movie) => renderMovieCard(movie))}
+                  </NetflixSwimlane>
+                )}
+
+              {/* 7. Filmes de Anime */}
+              {(navTab === 'home' ||
+                navTab === 'animes' ||
+                navTab === 'movies') &&
+                catalog.animeMovies.length > 0 && (
+                  <NetflixSwimlane
+                    title="Filmes de Anime"
+                    subtitle={`${catalog.animeMovies.length} título(s)`}
+                  >
+                    {catalog.animeMovies.map((movie) => renderMovieCard(movie))}
+                  </NetflixSwimlane>
+                )}
+
+              {/* 8. Thematic Folder Swimlanes */}
+              {navTab === 'home' &&
+                folderSwimlanes.map(([folderLabel, list]) => (
+                  <NetflixSwimlane
+                    key={folderLabel}
+                    title={folderLabel}
+                    subtitle="Coleção local"
+                  >
+                    {list.map((entry) =>
+                      entry.type === 'show'
+                        ? renderShowCard(entry.show)
+                        : renderMovieCard(entry.item)
+                    )}
+                  </NetflixSwimlane>
+                ))}
+
+              {/* Category-specific full catalog grid below swimlanes when user picks a specific tab */}
+              {navTab !== 'home' && (() => {
+                const tabCount =
+                  navTab === 'animes'
+                    ? catalog.animes.length + catalog.animeMovies.length
+                    : navTab === 'series'
+                      ? catalog.series.length
+                      : catalog.movies.length + catalog.animeMovies.length;
+                const tabLabel =
+                  navTab === 'animes'
+                    ? 'Animes'
+                    : navTab === 'series'
+                      ? 'Séries'
+                      : 'Filmes';
+                if (tabCount === 0) {
+                  return (
+                    <div className="py-24 px-4 text-center space-y-3">
+                      <p className="text-lg font-bold text-white">
+                        Nenhum título em {tabLabel}
+                      </p>
+                      <p className="text-sm text-zinc-400">
+                        Não encontramos arquivos classificados como {tabLabel.toLowerCase()} na pasta atual.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setNavTab('home')}
+                        className="mt-2 px-5 py-2 rounded-md bg-white hover:bg-zinc-200 text-black text-sm font-bold transition-colors"
+                      >
+                        Voltar para o Início
+                      </button>
+                    </div>
+                  );
+                }
+                return (
+                  <section className="px-4 sm:px-10 md:px-14 pt-4 space-y-4">
+                    <h2 className="text-lg font-bold text-[#E5E5E5]">
+                      Catálogo completo — {tabLabel}
+                    </h2>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 sm:gap-4">
+                      {navTab === 'animes' && (
+                        <>
+                          {[...catalog.animes]
+                            .sort((a, b) => collator.compare(a.name, b.name))
+                            .map((s) => renderShowCard(s, true))}
+                          {[...catalog.animeMovies]
+                            .sort((a, b) => collator.compare(a.title, b.title))
+                            .map((m) => renderMovieCard(m, { compactGrid: true }))}
+                        </>
+                      )}
+                      {navTab === 'series' &&
+                        [...catalog.series]
+                          .sort((a, b) => collator.compare(a.name, b.name))
+                          .map((s) => renderShowCard(s, true))}
+                      {navTab === 'movies' &&
+                        [...catalog.movies, ...catalog.animeMovies]
+                          .sort((a, b) => collator.compare(a.title, b.title))
+                          .map((m) => renderMovieCard(m, { compactGrid: true }))}
+                    </div>
+                  </section>
+                );
+              })()}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Netflix-Style Detail Modal (Shows/Animes with Season Selector & Episodes, or Movie Details) */}
+      {(activeDetailShow || activeDetailMovie) && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-start justify-center overflow-y-auto p-3 sm:p-6 pt-10"
+          onClick={() => setDetailTarget(null)}
+        >
+          <div
+            className="w-full max-w-4xl rounded-xl overflow-hidden bg-[#181818] border border-white/10 shadow-2xl shadow-black mb-10"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {(() => {
+              const leadItem = activeDetailShow
+                ? (activeDetailShow.upNext ?? activeDetailShow.episodes[0])
+                : activeDetailMovie!;
+              const leadEntry = entryByPath.get(leadItem.path);
+              const listId = activeDetailShow
+                ? `show:${activeDetailShow.key}`
+                : leadItem.path;
+              const inList = myListSet.has(listId);
+              const isLiked = likedSet.has(listId);
+              const title = activeDetailShow
+                ? activeDetailShow.name
+                : leadItem.title;
+              const activeSeasonGroup = activeDetailShow
+                ? (activeDetailShow.seasons.find(
+                    (s) => s.season === selectedSeason
+                  ) ?? activeDetailShow.seasons[0])
+                : null;
+
+              return (
+                <>
+                  {/* Modal Hero Header */}
+                  <div className="relative h-64 sm:h-80 bg-black overflow-hidden">
+                    {leadEntry && (
+                      <GridVideoThumbnail
+                        entry={leadEntry}
+                        workspaceKey={workspaceKey}
+                        compact={false}
+                        className="w-full h-full"
+                      />
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-[#181818] via-[#181818]/40 to-transparent" />
+                    <button
+                      type="button"
+                      onClick={() => setDetailTarget(null)}
+                      aria-label="Fechar detalhes"
+                      className="absolute top-4 right-4 w-9 h-9 rounded-full bg-[#181818]/85 hover:bg-[#181818] text-white flex items-center justify-center transition-colors"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+
+                    <div className="absolute left-6 right-6 bottom-6">
+                      <div className="inline-flex items-center gap-2 mb-1.5">
+                        <span className="w-1 h-3.5 bg-[#E50914] rounded-full" />
+                        <span className="text-[11px] font-bold uppercase tracking-[0.2em] text-zinc-200">
+                          {formatVideoKindLabel(
+                            activeDetailShow
+                              ? activeDetailShow.kind
+                              : leadItem.kind
+                          )}
+                        </span>
+                      </div>
+                      <h2 className="text-2xl sm:text-4xl font-black text-white drop-shadow">
+                        {title}
+                      </h2>
+
+                      <div className="flex flex-wrap items-center gap-2.5 mt-4">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDetailTarget(null);
+                            playVideoItem(leadItem);
+                          }}
+                          className="inline-flex items-center gap-2 px-6 py-2 rounded-md bg-white hover:bg-zinc-200 text-black text-sm font-bold transition-colors"
+                        >
+                          <Play className="w-4 h-4 fill-current" />
+                          <span>
+                            {leadItem.progress > 0.02 && !leadItem.watched
+                              ? 'Continuar'
+                              : 'Assistir'}
+                          </span>
+                        </button>
+
+                        {leadItem.progress > 0.02 && !leadItem.watched && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSaveMediaResume?.({
+                                path: leadItem.path,
+                                remove: true,
+                              });
+                              setDetailTarget(null);
+                              playVideoItem(leadItem, true);
+                            }}
+                            title="Assistir desde o começo (0:00)"
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-white/15 hover:bg-white/25 text-white text-sm font-semibold transition-colors"
+                          >
+                            <RotateCcw className="w-4 h-4" />
+                            <span>Do início</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => toggleMyList(listId)}
+                          title={
+                            inList
+                              ? 'Remover da Minha Lista'
+                              : 'Adicionar à Minha Lista'
+                          }
+                          className={`w-10 h-10 rounded-full border flex items-center justify-center transition-colors ${
+                            inList
+                              ? 'border-white bg-white/15 text-white'
+                              : 'border-zinc-400 hover:border-white text-zinc-200'
+                          }`}
+                        >
+                          {inList ? (
+                            <Check className="w-4 h-4" />
+                          ) : (
+                            <Plus className="w-4 h-4" />
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => toggleLiked(listId)}
+                          title={isLiked ? 'Remover curtida' : 'Curtir'}
+                          className={`w-10 h-10 rounded-full border flex items-center justify-center transition-colors ${
+                            isLiked
+                              ? 'border-[#E50914] bg-[#E50914]/20 text-[#E50914]'
+                              : 'border-zinc-400 hover:border-white text-zinc-200'
+                          }`}
+                        >
+                          <ThumbsUp
+                            className={`w-4 h-4 ${isLiked ? 'fill-current' : ''}`}
+                          />
+                        </button>
+
+                        {!activeDetailShow && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSetWatched(leadItem.path, !leadItem.watched)
+                            }
+                            className="ml-auto px-3 py-1.5 rounded-md border border-white/15 bg-white/5 hover:bg-white/15 text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5"
+                          >
+                            {leadItem.watched ? (
+                              <>
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>Marcar não assistido</span>
+                              </>
+                            ) : (
+                              <>
+                                <CheckCheck className="w-3.5 h-3.5" />
+                                <span>Marcar assistido</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Metadata & Synopsis */}
+                  <div className="px-6 py-5 space-y-5">
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-zinc-300">
+                      {leadItem.year && (
+                        <span className="font-semibold text-white">
+                          {leadItem.year}
+                        </span>
+                      )}
+                      {activeDetailShow && (
+                        <span>
+                          {activeDetailShow.seasons.length}{' '}
+                          {activeDetailShow.seasons.length === 1
+                            ? 'temporada'
+                            : 'temporadas'}{' '}
+                          · {activeDetailShow.episodes.length} episódios
+                        </span>
+                      )}
+                      {!activeDetailShow && leadItem.duration > 0 && (
+                        <span>{formatDurationShort(leadItem.duration)}</span>
+                      )}
+                      {leadItem.quality && (
+                        <span className="px-1.5 py-0.5 rounded-xs border border-zinc-600 text-[11px] font-semibold">
+                          {leadItem.quality}
+                        </span>
+                      )}
+                      {leadItem.audio && (
+                        <span className="text-zinc-400">{leadItem.audio}</span>
+                      )}
+                    </div>
+
+                    <p className="text-sm text-zinc-300 leading-relaxed">
+                      {buildShortSynopsis(
+                        activeDetailShow
+                          ? { type: 'show', show: activeDetailShow, item: leadItem }
+                          : { type: 'item', item: leadItem }
+                      )}
+                    </p>
+
+                    {/* Episodes list with Season Selector */}
+                    {activeDetailShow && activeSeasonGroup && (
+                      <div className="pt-2 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+                          <h3 className="text-lg font-bold text-white">
+                            Episódios
+                          </h3>
+                          {activeDetailShow.seasons.length > 1 ? (
+                            <select
+                              value={activeSeasonGroup.season}
+                              onChange={(e) =>
+                                setSelectedSeason(Number(e.target.value))
+                              }
+                              aria-label="Selecionar temporada"
+                              className="h-9 px-3 rounded-md bg-[#242424] border border-white/20 text-sm font-semibold text-white focus:outline-none focus:border-white"
+                            >
+                              {activeDetailShow.seasons.map((sg) => (
+                                <option key={sg.season} value={sg.season}>
+                                  {formatSeasonLabel(sg.season)} (
+                                  {sg.episodes.length} eps)
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span className="text-sm font-semibold text-zinc-400">
+                              {formatSeasonLabel(activeSeasonGroup.season)}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="divide-y divide-white/10">
+                          {activeSeasonGroup.episodes.map((ep, idx) => {
+                            const epEntry = entryByPath.get(ep.path);
+                            const epPct = ep.watched
+                              ? 100
+                              : Math.round(
+                                  Math.min(1, Math.max(0, ep.progress)) * 100
+                                );
+                            return (
+                              <div
+                                key={ep.path}
+                                className="group/ep flex items-center gap-3 sm:gap-4 py-3.5 px-2 rounded-md hover:bg-white/[0.06] transition-colors"
+                              >
+                                <span className="w-6 text-center text-base font-bold text-zinc-400 tabular-nums shrink-0">
+                                  {ep.episode?.episode ?? idx + 1}
+                                </span>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDetailTarget(null);
+                                    playVideoItem(ep);
+                                  }}
+                                  className="relative w-28 sm:w-36 aspect-video rounded-xs overflow-hidden bg-zinc-900 shrink-0"
+                                >
+                                  {epEntry && (
+                                    <GridVideoThumbnail
+                                      entry={epEntry}
+                                      workspaceKey={workspaceKey}
+                                      compact
+                                      className="w-full h-full"
+                                    />
+                                  )}
+                                  <span className="absolute inset-0 flex items-center justify-center bg-black/35 opacity-0 group-hover/ep:opacity-100 transition-opacity">
+                                    <span className="w-9 h-9 rounded-full border-2 border-white bg-black/60 flex items-center justify-center text-white">
+                                      <Play className="w-4 h-4 fill-current ml-0.5" />
+                                    </span>
+                                  </span>
+                                  {epPct > 0 && (
+                                    <div className="absolute left-0 right-0 bottom-0 h-[3px] bg-white/25">
+                                      <div
+                                        className="h-full bg-[#E50914]"
+                                        style={{ width: `${epPct}%` }}
+                                      />
+                                    </div>
+                                  )}
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDetailTarget(null);
+                                    playVideoItem(ep);
+                                  }}
+                                  className="flex-1 min-w-0 text-left"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <p className="text-sm font-semibold text-white truncate">
+                                      {ep.episode?.title || ep.title}
+                                    </p>
+                                    {ep.duration > 0 && (
+                                      <span className="text-xs text-zinc-400 shrink-0 tabular-nums">
+                                        {formatDurationShort(ep.duration)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-xs text-zinc-400 truncate mt-1">
+                                    {ep.episode
+                                      ? formatEpisodeCode(ep.episode)
+                                      : ''}{' '}
+                                    {ep.quality ? `· ${ep.quality}` : ''}{' '}
+                                    {ep.audio ? `· ${ep.audio}` : ''}
+                                  </p>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onSetWatched(ep.path, !ep.watched)
+                                  }
+                                  title={
+                                    ep.watched
+                                      ? 'Marcar como não assistido'
+                                      : 'Marcar como assistido'
+                                  }
+                                  className={`p-2 rounded-full transition-colors shrink-0 ${
+                                    ep.watched
+                                      ? 'text-emerald-400 bg-emerald-500/15'
+                                      : 'text-zinc-500 hover:text-white hover:bg-white/10'
+                                  }`}
+                                >
+                                  <Check className="w-4 h-4" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* Dedicated Isolated Netflix-style Streaming Video Player */}
       {playingItem && playingEntry && (
         <StreamingVideoPlayer
           item={playingItem}
@@ -1426,10 +2028,17 @@ export function VideoLibrary({
           allWorkspaceFiles={allWorkspaceFiles ?? entries}
           entryByPath={entryByPath}
           resumeRecord={resumeMap[playingEntry.path]}
-          onSelectVideo={(next) => setPlayingPath(next.path)}
+          startFromBeginning={playingStartFromZero}
+          onSelectVideo={(next) => {
+            setPlayingStartFromZero(false);
+            setPlayingPath(next.path);
+          }}
           onSaveMediaResume={(payload) => onSaveMediaResume?.(payload)}
           onSetWatched={onSetWatched}
-          onBack={() => setPlayingPath(null)}
+          onBack={() => {
+            setPlayingStartFromZero(false);
+            setPlayingPath(null);
+          }}
         />
       )}
     </div>

@@ -21,6 +21,13 @@ import {
   validateEntryName,
 } from '../utils/fileHelpers';
 import { detectFileSignature } from '../utils/magicBytes';
+import {
+  createTransferProgressTracker,
+  DirectoryNameReservation,
+  runAdaptiveTransferPool,
+  runConcurrentPool,
+  writeBlobFast,
+} from './transferEngine';
 
 export const TRASH_DIR_NAME = '.localdrive_trash';
 const TRASH_META_FILENAME = '.ld_meta.json';
@@ -54,77 +61,13 @@ export interface FileTransferProgress {
   currentItemName: string;
 }
 
-const STREAM_CHUNK_BYTES = 512 * 1024;
-
 async function streamBlobToWritable(
   source: Blob,
   writable: FileSystemWritableFileStream,
   onBytesDelta?: (delta: number) => void,
   signal?: AbortSignal
 ): Promise<void> {
-  if (signal?.aborted) {
-    throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
-  }
-
-  if (typeof source.stream === 'function') {
-    const reader = source.stream().getReader();
-    try {
-      while (true) {
-        if (signal?.aborted) {
-          await reader.cancel().catch(() => {});
-          throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
-        }
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value && value.byteLength > 0) {
-          for (
-            let offset = 0;
-            offset < value.byteLength;
-            offset += STREAM_CHUNK_BYTES
-          ) {
-            if (signal?.aborted) {
-              await reader.cancel().catch(() => {});
-              throw new DOMException(
-                'Operação cancelada pelo usuário.',
-                'AbortError'
-              );
-            }
-            const slice = value.subarray(
-              offset,
-              Math.min(offset + STREAM_CHUNK_BYTES, value.byteLength)
-            );
-            await writable.write(slice as unknown as FileSystemWriteChunkType);
-            onBytesDelta?.(slice.byteLength);
-          }
-        }
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    return;
-  }
-
-  if (source.size === 0) {
-    const buffer = await source.arrayBuffer();
-    if (buffer.byteLength > 0) {
-      await writable.write(buffer);
-      onBytesDelta?.(buffer.byteLength);
-    }
-    return;
-  }
-
-  for (let offset = 0; offset < source.size; offset += STREAM_CHUNK_BYTES) {
-    if (signal?.aborted) {
-      throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
-    }
-    const chunk = source.slice(
-      offset,
-      Math.min(offset + STREAM_CHUNK_BYTES, source.size)
-    );
-    const buffer = await chunk.arrayBuffer();
-    await writable.write(buffer);
-    onBytesDelta?.(buffer.byteLength);
-  }
+  await writeBlobFast(source, writable, onBytesDelta, signal);
 }
 
 export function isFileSystemAccessSupported(): boolean {
@@ -303,6 +246,44 @@ function readFileWithTimeout(
   });
 }
 
+const SKIP_MAGIC_SNIFF_EXTS = new Set([
+  'ldenc',
+  'zip',
+  'rar',
+  '7z',
+  'tar',
+  'gz',
+  'bz2',
+  'xz',
+  'tgz',
+  'iso',
+  'exe',
+  'dll',
+  'msi',
+  'msix',
+  'apk',
+  'dmg',
+  'pkg',
+  'deb',
+  'rpm',
+  'lnk',
+  'cab',
+  'sys',
+  'pdb',
+  'torrent',
+  'srt',
+  'vtt',
+  'ass',
+  'ssa',
+  'lrc',
+  'sub',
+  'idx',
+  'nfo',
+  'sfv',
+  'crdownload',
+  'part',
+]);
+
 async function buildEntryFromHandle(
   handle: ExtendedFileSystemFileHandle | ExtendedFileSystemDirectoryHandle,
   parentPath: string
@@ -339,11 +320,13 @@ async function buildEntryFromHandle(
     if (file.type) {
       mimeType = file.type;
     }
-    // Inspect magic bytes (first 512B) when extension is missing or unsupported
+    // Inspect magic bytes (first 512B) only when extension is missing or ambiguous,
+    // avoiding slow disk opens / AV scans on known binary archives & executables.
     if (
-      (!extension || resolvedEditorKind === 'unsupported') &&
       size > 0 &&
-      extension !== 'ldenc'
+      (!extension ||
+        (resolvedEditorKind === 'unsupported' &&
+          !SKIP_MAGIC_SNIFF_EXTS.has(extension.toLowerCase())))
     ) {
       try {
         const headSlice = await file.slice(0, Math.min(size, 512)).arrayBuffer();
@@ -381,10 +364,8 @@ export async function listDirectoryEntries(
   dirHandle: ExtendedFileSystemDirectoryHandle,
   currentPath: string
 ): Promise<LocalEntry[]> {
-  const handles: (
-    | ExtendedFileSystemFileHandle
-    | ExtendedFileSystemDirectoryHandle
-  )[] = [];
+  const entries: LocalEntry[] = [];
+  const fileHandles: ExtendedFileSystemFileHandle[] = [];
 
   for await (const rawHandle of dirHandle.values()) {
     const handle = rawHandle as
@@ -394,20 +375,34 @@ export async function listDirectoryEntries(
     if (isIgnoredSystemEntry(lowerName)) {
       continue;
     }
-    handles.push(handle);
+    if (handle.kind === 'directory') {
+      const path = currentPath ? `${currentPath}/${handle.name}` : handle.name;
+      entries.push({
+        path,
+        parentPath: currentPath,
+        name: handle.name,
+        kind: 'directory',
+        extension: '',
+        category: 'folder',
+        editorKind: 'unsupported',
+        size: 0,
+        lastModified: 0,
+        mimeType: '',
+        handle,
+      });
+    } else {
+      fileHandles.push(handle as ExtendedFileSystemFileHandle);
+    }
   }
 
-  const entries: LocalEntry[] = [];
-  const BATCH_SIZE = 24;
-  for (let i = 0; i < handles.length; i += BATCH_SIZE) {
-    const batch = handles.slice(i, i + BATCH_SIZE);
-    const results = await Promise.allSettled(
-      batch.map((handle) => buildEntryFromHandle(handle, currentPath))
-    );
-    for (const res of results) {
-      if (res.status === 'fulfilled') {
-        entries.push(res.value);
-      }
+  const results = await runConcurrentPool(
+    fileHandles,
+    64,
+    (fh) => buildEntryFromHandle(fh, currentPath)
+  );
+  for (const res of results) {
+    if (res.status === 'fulfilled') {
+      entries.push(res.value);
     }
   }
 
@@ -435,7 +430,7 @@ export async function indexDirectoryRecursive(
       const fileHandles: ExtendedFileSystemFileHandle[] = [];
 
       for await (const rawHandle of dirHandle.values()) {
-        if (collected.length + fileHandles.length + subDirs.length >= maxEntries) {
+        if (collected.length + fileHandles.length >= maxEntries) {
           break;
         }
         const handle = rawHandle as
@@ -449,12 +444,24 @@ export async function indexDirectoryRecursive(
           if (IGNORED_RECURSIVE_DIRS.has(lowerName)) {
             continue;
           }
-          const dirEntry = await buildEntryFromHandle(handle, parentPath);
-          collected.push(dirEntry);
+          const dirPath = parentPath ? `${parentPath}/${handle.name}` : handle.name;
+          collected.push({
+            path: dirPath,
+            parentPath,
+            name: handle.name,
+            kind: 'directory',
+            extension: '',
+            category: 'folder',
+            editorKind: 'unsupported',
+            size: 0,
+            lastModified: 0,
+            mimeType: '',
+            handle,
+          });
           if (depth < maxDepth) {
             subDirs.push({
               handle: handle as ExtendedFileSystemDirectoryHandle,
-              path: dirEntry.path,
+              path: dirPath,
             });
           }
         } else {
@@ -462,12 +469,13 @@ export async function indexDirectoryRecursive(
         }
       }
 
-      const BATCH_SIZE = 24;
-      for (let i = 0; i < fileHandles.length; i += BATCH_SIZE) {
-        if (collected.length >= maxEntries) break;
-        const batch = fileHandles.slice(i, i + BATCH_SIZE);
-        const results = await Promise.allSettled(
-          batch.map((fh) => buildEntryFromHandle(fh, parentPath))
+      if (fileHandles.length > 0 && collected.length < maxEntries) {
+        const remaining = maxEntries - collected.length;
+        const targetFiles = fileHandles.slice(0, remaining);
+        const results = await runConcurrentPool(
+          targetFiles,
+          48,
+          (fh) => buildEntryFromHandle(fh, parentPath)
         );
         for (const res of results) {
           if (res.status === 'fulfilled' && collected.length < maxEntries) {
@@ -476,9 +484,10 @@ export async function indexDirectoryRecursive(
         }
       }
 
-      for (const sub of subDirs) {
-        if (collected.length >= maxEntries) break;
-        await walk(sub.handle, sub.path, depth + 1);
+      if (subDirs.length > 0 && collected.length < maxEntries) {
+        await runConcurrentPool(subDirs, 8, (sub) =>
+          walk(sub.handle, sub.path, depth + 1)
+        );
       }
     } catch {
       // Skip unreadable subdirectories gracefully
@@ -1096,6 +1105,70 @@ async function resolveUniqueCopyName(
   throw new Error('Não foi possível gerar um nome único para a cópia.');
 }
 
+function isStaleHandleStateError(err: unknown): boolean {
+  if (err instanceof DOMException) {
+    if (err.name === 'InvalidStateError') return true;
+    if (err.message?.toLowerCase().includes('state cached in an interface object')) {
+      return true;
+    }
+  }
+  if (err instanceof Error) {
+    return err.message.toLowerCase().includes('state cached in an interface object');
+  }
+  return false;
+}
+
+function wrapTransferStepError(step: string, itemName: string, err: unknown): Error {
+  if (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    err instanceof FileSystemWriteError
+  ) {
+    return err as Error;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg.includes('[')) {
+    return err instanceof Error ? err : new Error(msg);
+  }
+  return new Error(`[${step}: ${itemName}] ${msg}`);
+}
+
+async function removeEntryWithRetry(
+  parentDir: ExtendedFileSystemDirectoryHandle,
+  name: string,
+  recursive: boolean,
+  refreshParent?: () => Promise<ExtendedFileSystemDirectoryHandle>
+): Promise<void> {
+  let activeParent = parentDir;
+  const delays = [150, 350, 700];
+  for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    try {
+      await activeParent.removeEntry(name, { recursive });
+      return;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'NotFoundError') {
+        return;
+      }
+      const isRetryable =
+        isStaleHandleStateError(err) ||
+        (err instanceof DOMException &&
+          (err.name === 'NoModificationAllowedError' ||
+            err.name === 'InvalidModificationError'));
+      if (isRetryable && attempt < delays.length) {
+        await new Promise((r) => setTimeout(r, delays[attempt]));
+        if (refreshParent) {
+          try {
+            activeParent = await refreshParent();
+          } catch {
+            // keep current handle if refresh fails
+          }
+        }
+        continue;
+      }
+      throw wrapTransferStepError('remover origem', name, err);
+    }
+  }
+}
+
 async function copyFileHandleToDirectory(
   sourceFileHandle: ExtendedFileSystemFileHandle,
   targetDir: ExtendedFileSystemDirectoryHandle,
@@ -1103,34 +1176,89 @@ async function copyFileHandleToDirectory(
   options?: {
     signal?: AbortSignal;
     onBytesDelta?: (delta: number, fileName: string) => void;
+    sourceParentDir?: ExtendedFileSystemDirectoryHandle;
+    sourceFileName?: string;
+    refreshSourceParent?: () => Promise<ExtendedFileSystemDirectoryHandle>;
+    refreshTargetDir?: () => Promise<ExtendedFileSystemDirectoryHandle>;
   }
 ): Promise<ExtendedFileSystemFileHandle> {
   if (options?.signal?.aborted) {
     throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
   }
-  const file = await sourceFileHandle.getFile();
-  const destHandle = await targetDir.getFileHandle(targetName, { create: true });
-  const writable = await destHandle.createWritable();
-  try {
-    await streamBlobToWritable(
-      file,
-      writable,
-      (delta) => options?.onBytesDelta?.(delta, targetName),
-      options?.signal
-    );
-    await writable.close();
-  } catch (err) {
+
+  const MAX_RETRIES = 2;
+  let activeSourceHandle = sourceFileHandle;
+  let activeTargetDir = targetDir;
+
+  for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
+    if (options?.signal?.aborted) {
+      throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+    }
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, 150 * attempt));
+      if (options?.sourceFileName) {
+        const freshParent = options.refreshSourceParent
+          ? await options.refreshSourceParent().catch(() => options.sourceParentDir)
+          : options.sourceParentDir;
+        if (freshParent) {
+          activeSourceHandle = await freshParent.getFileHandle(
+            options.sourceFileName
+          );
+        }
+      }
+      if (options?.refreshTargetDir) {
+        activeTargetDir = await options
+          .refreshTargetDir()
+          .catch(() => activeTargetDir);
+      }
+    }
+
+    let reportedBytes = 0;
+    let writable: FileSystemWritableFileStream | null = null;
+
     try {
-      await writable.abort();
-    } catch {
-      // ignore abort error
+      const file = await activeSourceHandle.getFile();
+      const destHandle = await activeTargetDir.getFileHandle(targetName, {
+        create: true,
+      });
+      writable = await destHandle.createWritable();
+      await writeBlobFast(
+        file,
+        writable,
+        (delta) => {
+          reportedBytes += delta;
+          options?.onBytesDelta?.(delta, targetName);
+        },
+        options?.signal,
+        attempt > 0 // On retry after InvalidStateError, use 4 MB sliced ArrayBuffer writes
+      );
+      await writable.close();
+      writable = null;
+      return destHandle;
+    } catch (err) {
+      if (writable) {
+        try {
+          await writable.abort();
+        } catch {
+          // ignore abort error
+        }
+      }
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        await activeTargetDir.removeEntry(targetName).catch(() => {});
+        throw err;
+      }
+      if (isStaleHandleStateError(err) && attempt < MAX_RETRIES) {
+        if (reportedBytes > 0) {
+          options?.onBytesDelta?.(-reportedBytes, targetName);
+        }
+        await activeTargetDir.removeEntry(targetName).catch(() => {});
+        continue;
+      }
+      throw wrapTransferStepError('copiar arquivo', targetName, err);
     }
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      await targetDir.removeEntry(targetName).catch(() => {});
-    }
-    throw err;
   }
-  return destHandle;
+
+  throw new Error(`Falha ao copiar "${targetName}" após tentativas de recuperação.`);
 }
 
 async function copyDirectoryHandleRecursive(
@@ -1149,26 +1277,64 @@ async function copyDirectoryHandleRecursive(
     create: true,
   });
 
+  const childFiles: Array<{
+    handle: ExtendedFileSystemFileHandle;
+    size: number;
+  }> = [];
+  const childDirs: ExtendedFileSystemDirectoryHandle[] = [];
+
   for await (const childHandle of sourceDirHandle.values()) {
     if (options?.signal?.aborted) {
       throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
     }
-    try {
-      if (childHandle.kind === 'file') {
-        await copyFileHandleToDirectory(
-          childHandle as ExtendedFileSystemFileHandle,
-          destDir,
-          childHandle.name,
-          options
-        );
-      } else {
-        await copyDirectoryHandleRecursive(
-          childHandle as ExtendedFileSystemDirectoryHandle,
-          destDir,
-          childHandle.name,
-          options
-        );
+    if (childHandle.kind === 'file') {
+      const fh = childHandle as ExtendedFileSystemFileHandle;
+      let sz = 0;
+      try {
+        sz = (await fh.getFile()).size;
+      } catch {
+        // best-effort size hint for adaptive scheduler
       }
+      childFiles.push({ handle: fh, size: sz });
+    } else {
+      childDirs.push(childHandle as ExtendedFileSystemDirectoryHandle);
+    }
+  }
+
+  // Copy direct files concurrently with adaptive weight budgeting
+  if (childFiles.length > 0) {
+    await runAdaptiveTransferPool(
+      childFiles,
+      (item) => item.size,
+      async (item) => {
+        try {
+          await copyFileHandleToDirectory(
+            item.handle,
+            destDir,
+            item.handle.name,
+            {
+              ...options,
+              sourceParentDir: sourceDirHandle,
+              sourceFileName: item.handle.name,
+            }
+          );
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'NotFoundError') {
+            return;
+          }
+          throw err;
+        }
+      },
+      { maxSlots: 6, signal: options?.signal }
+    );
+  }
+
+  for (const subDir of childDirs) {
+    if (options?.signal?.aborted) {
+      throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+    }
+    try {
+      await copyDirectoryHandleRecursive(subDir, destDir, subDir.name, options);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'NotFoundError') {
         continue;
@@ -1178,6 +1344,285 @@ async function copyDirectoryHandleRecursive(
   }
 
   return destDir;
+}
+
+/**
+ * Fast same-drive directory move when Chromium doesn't support `dirHandle.move()`:
+ * recreates the folder tree and calls native O(1) `fileHandle.move(destDir, name)` on
+ * every child file (zero byte-copy on NTFS/APFS/ext4), falling back to streaming copy
+ * only for files where native move fails (e.g. cross-volume).
+ */
+async function moveDirectoryHandleFast(
+  sourceDirHandle: ExtendedFileSystemDirectoryHandle,
+  targetParentDir: ExtendedFileSystemDirectoryHandle,
+  targetName: string,
+  options?: {
+    signal?: AbortSignal;
+    onBytesDelta?: (delta: number, fileName: string) => void;
+    refreshSourceDir?: () => Promise<ExtendedFileSystemDirectoryHandle>;
+    refreshDestParentDir?: () => Promise<ExtendedFileSystemDirectoryHandle>;
+    skipTopLevelNativeMove?: boolean;
+  }
+): Promise<ExtendedFileSystemDirectoryHandle> {
+  if (options?.signal?.aborted) {
+    throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+  }
+
+  // Try native O(1) directory move first (unless caller already attempted it)
+  if (!options?.skipTopLevelNativeMove && typeof sourceDirHandle.move === 'function') {
+    try {
+      await sourceDirHandle.move(targetParentDir, targetName);
+      return await targetParentDir.getDirectoryHandle(targetName);
+    } catch (err) {
+      if (
+        err instanceof DOMException &&
+        err.name === 'NoModificationAllowedError'
+      ) {
+        throw new FileSystemWriteError(
+          'A pasta ou um arquivo interno está bloqueado por outro programa e não pôde ser movido.',
+          'locked-or-io'
+        );
+      }
+      // Re-acquire fresh source dir handle if move() invalidated cached handle state
+      if (options?.refreshSourceDir) {
+        try {
+          sourceDirHandle = await options.refreshSourceDir();
+        } catch {
+          // keep current handle
+        }
+      }
+    }
+  }
+
+  const activeTargetParent = options?.refreshDestParentDir
+    ? await options.refreshDestParentDir().catch(() => targetParentDir)
+    : targetParentDir;
+
+  let destDir: ExtendedFileSystemDirectoryHandle;
+  try {
+    destDir = await activeTargetParent.getDirectoryHandle(targetName, {
+      create: true,
+    });
+  } catch (err) {
+    throw wrapTransferStepError('criar pasta destino', targetName, err);
+  }
+
+  const refreshThisSourceDir = async (): Promise<ExtendedFileSystemDirectoryHandle> => {
+    if (options?.refreshSourceDir) {
+      return await options.refreshSourceDir();
+    }
+    return sourceDirHandle;
+  };
+  const refreshThisDestDir = async (): Promise<ExtendedFileSystemDirectoryHandle> => {
+    const parent = options?.refreshDestParentDir
+      ? await options.refreshDestParentDir().catch(() => activeTargetParent)
+      : activeTargetParent;
+    return await parent.getDirectoryHandle(targetName, { create: true });
+  };
+
+  const childFileNames: string[] = [];
+  const childDirNames: string[] = [];
+
+  try {
+    for await (const childHandle of sourceDirHandle.values()) {
+      if (options?.signal?.aborted) {
+        throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+      }
+      if (childHandle.kind === 'file') {
+        childFileNames.push(childHandle.name);
+      } else {
+        childDirNames.push(childHandle.name);
+      }
+    }
+  } catch (err) {
+    if (isStaleHandleStateError(err) && options?.refreshSourceDir) {
+      sourceDirHandle = await options.refreshSourceDir();
+      childFileNames.length = 0;
+      childDirNames.length = 0;
+      for await (const childHandle of sourceDirHandle.values()) {
+        if (childHandle.kind === 'file') {
+          childFileNames.push(childHandle.name);
+        } else {
+          childDirNames.push(childHandle.name);
+        }
+      }
+    } else {
+      throw wrapTransferStepError('listar subitens', targetName, err);
+    }
+  }
+
+  // Phase A: Probe native O(1) fileHandle.move() on the first file.
+  // If same-volume native move works, run the rest with controlled concurrency (4);
+  // if cross-volume / unsupported, immediately fall through to Phase B without firing 8 failing move() calls!
+  const copyFallbackNames: string[] = [];
+
+  if (childFileNames.length > 0) {
+    let nativeMoveSupported = true;
+    const probeName = childFileNames[0];
+    try {
+      const probeFh = await sourceDirHandle.getFileHandle(probeName);
+      if (typeof probeFh.move === 'function') {
+        await probeFh.move(destDir, probeName);
+        if (options?.onBytesDelta) {
+          try {
+            const movedFh = await destDir.getFileHandle(probeName);
+            const movedSize = (await movedFh.getFile()).size;
+            if (movedSize > 0) options.onBytesDelta(movedSize, probeName);
+          } catch {
+            // ignore stat error
+          }
+        }
+      } else {
+        nativeMoveSupported = false;
+        copyFallbackNames.push(probeName);
+      }
+    } catch (probeErr) {
+      if (
+        probeErr instanceof DOMException &&
+        probeErr.name === 'NoModificationAllowedError'
+      ) {
+        throw new FileSystemWriteError(
+          `O arquivo "${probeName}" está bloqueado por outro programa e não pôde ser movido.`,
+          'locked-or-io'
+        );
+      }
+      nativeMoveSupported = false;
+      copyFallbackNames.push(probeName);
+    }
+
+    const remainingNames = childFileNames.slice(1);
+    if (!nativeMoveSupported) {
+      copyFallbackNames.push(...remainingNames);
+    } else if (remainingNames.length > 0) {
+      const moveResults = await runConcurrentPool(
+        remainingNames,
+        4,
+        async (fileName) => {
+          if (options?.signal?.aborted) {
+            throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+          }
+          try {
+            const fh = await sourceDirHandle.getFileHandle(fileName);
+            if (typeof fh.move !== 'function') {
+              copyFallbackNames.push(fileName);
+              return;
+            }
+            await fh.move(destDir, fileName);
+            if (options?.onBytesDelta) {
+              try {
+                const movedFh = await destDir.getFileHandle(fileName);
+                const movedSize = (await movedFh.getFile()).size;
+                if (movedSize > 0) options.onBytesDelta(movedSize, fileName);
+              } catch {
+                // ignore stat error
+              }
+            }
+            return;
+          } catch (moveErr) {
+            if (
+              moveErr instanceof DOMException &&
+              moveErr.name === 'NoModificationAllowedError'
+            ) {
+              throw new FileSystemWriteError(
+                `O arquivo "${fileName}" está bloqueado por outro programa e não pôde ser movido.`,
+                'locked-or-io'
+              );
+            }
+            copyFallbackNames.push(fileName);
+          }
+        },
+        options?.signal
+      );
+
+      for (const r of moveResults) {
+        if (r.status === 'rejected') {
+          throw r.reason;
+        }
+      }
+    }
+  }
+
+  // Phase B: Re-fetch fresh handles from a fresh source directory handle and copy via adaptive weighted pool
+  if (copyFallbackNames.length > 0) {
+    sourceDirHandle = await refreshThisSourceDir().catch(() => sourceDirHandle);
+    destDir = await refreshThisDestDir().catch(() => destDir);
+
+    const fallbackItems: Array<{
+      name: string;
+      handle: ExtendedFileSystemFileHandle;
+      size: number;
+    }> = [];
+
+    for (const name of copyFallbackNames) {
+      if (options?.signal?.aborted) {
+        throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+      }
+      try {
+        const freshFh = await sourceDirHandle.getFileHandle(name);
+        let size = 0;
+        try {
+          size = (await freshFh.getFile()).size;
+        } catch {
+          size = 0;
+        }
+        fallbackItems.push({ name, handle: freshFh, size });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'NotFoundError') {
+          continue;
+        }
+        throw wrapTransferStepError('abrir arquivo origem', name, err);
+      }
+    }
+
+    await runAdaptiveTransferPool(
+      fallbackItems,
+      (item) => item.size,
+      async (item) => {
+        await copyFileHandleToDirectory(item.handle, destDir, item.name, {
+          ...options,
+          sourceParentDir: sourceDirHandle,
+          sourceFileName: item.name,
+          refreshSourceParent: refreshThisSourceDir,
+          refreshTargetDir: refreshThisDestDir,
+        });
+        await removeEntryWithRetry(
+          sourceDirHandle,
+          item.name,
+          false,
+          refreshThisSourceDir
+        );
+      },
+      { maxSlots: 6, signal: options?.signal }
+    );
+  }
+
+  // Phase C: Recurse into subdirectories using fresh handles and retryable cleanup
+  for (const subName of childDirNames) {
+    if (options?.signal?.aborted) {
+      throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+    }
+    const freshParentForSub = await refreshThisSourceDir().catch(
+      () => sourceDirHandle
+    );
+    const freshSubDir = await freshParentForSub.getDirectoryHandle(subName);
+    await moveDirectoryHandleFast(freshSubDir, destDir, subName, {
+      ...options,
+      skipTopLevelNativeMove: false,
+      refreshSourceDir: async () => {
+        const p = await refreshThisSourceDir();
+        return await p.getDirectoryHandle(subName);
+      },
+      refreshDestParentDir: refreshThisDestDir,
+    });
+    await removeEntryWithRetry(
+      freshParentForSub,
+      subName,
+      true,
+      refreshThisSourceDir
+    );
+  }
+
+  return await refreshThisDestDir().catch(() => destDir);
 }
 
 async function sumDirectoryHandleBytes(
@@ -1227,6 +1672,9 @@ export async function moveOrCopyEntryToDirectory(
     signal?: AbortSignal;
     onBytesDelta?: (delta: number, fileName: string) => void;
     conflictResolution?: 'replace' | 'keep-both';
+    sourceParentDirHandle?: ExtendedFileSystemDirectoryHandle;
+    targetDirHandle?: ExtendedFileSystemDirectoryHandle;
+    skipPermissionCheck?: boolean;
   }
 ): Promise<LocalEntry> {
   const normalizedTarget = targetDirPath.replace(/^\/+|\/+$/g, '');
@@ -1245,19 +1693,24 @@ export async function moveOrCopyEntryToDirectory(
     );
   }
 
-  const perm = await requestHandlePermission(rootHandle, 'readwrite');
-  if (perm !== 'granted') {
-    throw new FileSystemWriteError(
-      'Permissão de leitura e escrita necessária para mover ou copiar itens no HD local.',
-      'permission-denied'
-    );
+  if (!options?.skipPermissionCheck) {
+    const perm = await requestHandlePermission(rootHandle, 'readwrite');
+    if (perm !== 'granted') {
+      throw new FileSystemWriteError(
+        'Permissão de leitura e escrita necessária para mover ou copiar itens no HD local.',
+        'permission-denied'
+      );
+    }
   }
 
-  const sourceParentDir = await resolveDirectoryByPath(
-    rootHandle,
-    entry.parentPath
-  );
-  const targetDir = await resolveDirectoryByPath(rootHandle, normalizedTarget);
+  const [sourceParentDir, targetDir] = await Promise.all([
+    options?.sourceParentDirHandle
+      ? Promise.resolve(options.sourceParentDirHandle)
+      : resolveDirectoryByPath(rootHandle, entry.parentPath),
+    options?.targetDirHandle
+      ? Promise.resolve(options.targetDirHandle)
+      : resolveDirectoryByPath(rootHandle, normalizedTarget),
+  ]);
 
   // Always resolve fresh handle from disk to avoid stale cached handles
   const sourceHandle = await resolveLiveEntryHandle(sourceParentDir, entry);
@@ -1311,9 +1764,13 @@ export async function moveOrCopyEntryToDirectory(
       if (entry.kind === 'file') {
         options?.onBytesDelta?.(entry.size, targetName);
       }
-      return await buildEntryFromHandle(sourceHandle, normalizedTarget);
+      const freshMovedHandle =
+        entry.kind === 'directory'
+          ? await targetDir.getDirectoryHandle(targetName)
+          : await targetDir.getFileHandle(targetName);
+      return await buildEntryFromHandle(freshMovedHandle, normalizedTarget);
     } catch (nativeErr) {
-      // Fall back to copy-then-delete if the browser doesn't support cross-dir move (e.g. directories)
+      // Fall back to fast recursive file-move or copy-then-delete if dir move isn't supported
       if (
         nativeErr instanceof DOMException &&
         nativeErr.name === 'NoModificationAllowedError'
@@ -1326,25 +1783,64 @@ export async function moveOrCopyEntryToDirectory(
     }
   }
 
-  // Safe copy-then-remove fallback using real handles
-  const copiedHandle =
-    entry.kind === 'file'
-      ? await copyFileHandleToDirectory(
-          sourceHandle as ExtendedFileSystemFileHandle,
-          targetDir,
-          targetName,
-          options
-        )
-      : await copyDirectoryHandleRecursive(
-          sourceHandle as ExtendedFileSystemDirectoryHandle,
-          targetDir,
-          targetName,
-          options
-        );
+  const refreshSourceParent = () =>
+    resolveDirectoryByPath(rootHandle, entry.parentPath);
+  const refreshTargetDir = () =>
+    resolveDirectoryByPath(rootHandle, normalizedTarget);
 
-  await sourceParentDir.removeEntry(entry.name, {
-    recursive: entry.kind === 'directory',
-  });
+  // Re-resolve a fresh handle from disk before falling back (avoids Chromium InvalidStateError after a failed move())
+  const freshSourceParent = await refreshSourceParent();
+  const freshTargetDir = await refreshTargetDir();
+  const freshSourceHandle = await resolveLiveEntryHandle(
+    freshSourceParent,
+    entry
+  );
+
+  // For directories, use fast recursive native fileHandle.move() before byte-copying!
+  if (entry.kind === 'directory') {
+    const movedDirHandle = await moveDirectoryHandleFast(
+      freshSourceHandle as ExtendedFileSystemDirectoryHandle,
+      freshTargetDir,
+      targetName,
+      {
+        ...options,
+        skipTopLevelNativeMove: true,
+        refreshSourceDir: async () => {
+          const p = await refreshSourceParent();
+          return await p.getDirectoryHandle(entry.name);
+        },
+        refreshDestParentDir: refreshTargetDir,
+      }
+    );
+    await removeEntryWithRetry(
+      freshSourceParent,
+      entry.name,
+      true,
+      refreshSourceParent
+    );
+    return await buildEntryFromHandle(movedDirHandle, normalizedTarget);
+  }
+
+  // Safe copy-then-remove fallback for files
+  const copiedHandle = await copyFileHandleToDirectory(
+    freshSourceHandle as ExtendedFileSystemFileHandle,
+    freshTargetDir,
+    targetName,
+    {
+      ...options,
+      sourceParentDir: freshSourceParent,
+      sourceFileName: entry.name,
+      refreshSourceParent,
+      refreshTargetDir,
+    }
+  );
+
+  await removeEntryWithRetry(
+    freshSourceParent,
+    entry.name,
+    false,
+    refreshSourceParent
+  );
 
   return await buildEntryFromHandle(copiedHandle, normalizedTarget);
 }
@@ -1363,6 +1859,9 @@ export async function moveOrCopyEntryBetweenRoots(
     signal?: AbortSignal;
     onBytesDelta?: (delta: number, fileName: string) => void;
     conflictResolution?: 'replace' | 'keep-both';
+    sourceParentDirHandle?: ExtendedFileSystemDirectoryHandle;
+    targetDirHandle?: ExtendedFileSystemDirectoryHandle;
+    skipPermissionCheck?: boolean;
   }
 ): Promise<LocalEntry> {
   let isSameRoot = false;
@@ -1384,33 +1883,35 @@ export async function moveOrCopyEntryBetweenRoots(
 
   const normalizedTarget = targetDirPath.replace(/^\/+|\/+$/g, '');
 
-  const destPerm = await requestHandlePermission(destRootHandle, 'readwrite');
-  if (destPerm !== 'granted') {
-    throw new FileSystemWriteError(
-      `Permissão de escrita necessária na pasta de destino "${destRootHandle.name}".`,
-      'permission-denied'
+  if (!options?.skipPermissionCheck) {
+    const destPerm = await requestHandlePermission(destRootHandle, 'readwrite');
+    if (destPerm !== 'granted') {
+      throw new FileSystemWriteError(
+        `Permissão de escrita necessária na pasta de destino "${destRootHandle.name}".`,
+        'permission-denied'
+      );
+    }
+
+    const srcPerm = await requestHandlePermission(
+      sourceRootHandle,
+      operation === 'move' ? 'readwrite' : 'read'
     );
+    if (srcPerm !== 'granted') {
+      throw new FileSystemWriteError(
+        `Permissão necessária na pasta de origem "${sourceRootHandle.name}".`,
+        'permission-denied'
+      );
+    }
   }
 
-  const srcPerm = await requestHandlePermission(
-    sourceRootHandle,
-    operation === 'move' ? 'readwrite' : 'read'
-  );
-  if (srcPerm !== 'granted') {
-    throw new FileSystemWriteError(
-      `Permissão necessária na pasta de origem "${sourceRootHandle.name}".`,
-      'permission-denied'
-    );
-  }
-
-  const sourceParentDir = await resolveDirectoryByPath(
-    sourceRootHandle,
-    entry.parentPath
-  );
-  const targetDir = await resolveDirectoryByPath(
-    destRootHandle,
-    normalizedTarget
-  );
+  const [sourceParentDir, targetDir] = await Promise.all([
+    options?.sourceParentDirHandle
+      ? Promise.resolve(options.sourceParentDirHandle)
+      : resolveDirectoryByPath(sourceRootHandle, entry.parentPath),
+    options?.targetDirHandle
+      ? Promise.resolve(options.targetDirHandle)
+      : resolveDirectoryByPath(destRootHandle, normalizedTarget),
+  ]);
   const sourceHandle = await resolveLiveEntryHandle(sourceParentDir, entry);
 
   // Guard against copying/moving a directory into itself if one workspace is nested inside the other
@@ -1486,24 +1987,88 @@ export async function moveOrCopyEntryBetweenRoots(
     }
   }
 
-  const copiedHandle =
-    entry.kind === 'file'
-      ? await copyFileHandleToDirectory(
-          sourceHandle as ExtendedFileSystemFileHandle,
-          targetDir,
-          targetName,
-          options
-        )
-      : await copyDirectoryHandleRecursive(
-          sourceHandle as ExtendedFileSystemDirectoryHandle,
-          targetDir,
-          targetName,
-          options
+  // Try instant native O(1) move first (succeeds when both workspaces live on the same volume!)
+  if (typeof sourceHandle.move === 'function') {
+    try {
+      await sourceHandle.move(targetDir, targetName);
+      if (entry.kind === 'file') {
+        options?.onBytesDelta?.(entry.size, targetName);
+      }
+      const freshMovedHandle =
+        entry.kind === 'directory'
+          ? await targetDir.getDirectoryHandle(targetName)
+          : await targetDir.getFileHandle(targetName);
+      return await buildEntryFromHandle(freshMovedHandle, normalizedTarget);
+    } catch (nativeErr) {
+      if (
+        nativeErr instanceof DOMException &&
+        nativeErr.name === 'NoModificationAllowedError'
+      ) {
+        throw new FileSystemWriteError(
+          'O arquivo está bloqueado por outro programa no sistema operacional e não pôde ser movido.',
+          'locked-or-io'
         );
+      }
+      // Different volumes or dir move unsupported — fall through cleanly
+    }
+  }
 
-  await sourceParentDir.removeEntry(entry.name, {
-    recursive: entry.kind === 'directory',
-  });
+  const refreshSourceParent = () =>
+    resolveDirectoryByPath(sourceRootHandle, entry.parentPath);
+  const refreshTargetDir = () =>
+    resolveDirectoryByPath(destRootHandle, normalizedTarget);
+
+  // Re-resolve fresh handles from root after a failed move() to prevent Chromium InvalidStateError
+  const freshSourceParent = await refreshSourceParent();
+  const freshTargetDir = await refreshTargetDir();
+  const freshSourceHandle = await resolveLiveEntryHandle(
+    freshSourceParent,
+    entry
+  );
+
+  if (entry.kind === 'directory') {
+    const movedDirHandle = await moveDirectoryHandleFast(
+      freshSourceHandle as ExtendedFileSystemDirectoryHandle,
+      freshTargetDir,
+      targetName,
+      {
+        ...options,
+        skipTopLevelNativeMove: true,
+        refreshSourceDir: async () => {
+          const p = await refreshSourceParent();
+          return await p.getDirectoryHandle(entry.name);
+        },
+        refreshDestParentDir: refreshTargetDir,
+      }
+    );
+    await removeEntryWithRetry(
+      freshSourceParent,
+      entry.name,
+      true,
+      refreshSourceParent
+    );
+    return await buildEntryFromHandle(movedDirHandle, normalizedTarget);
+  }
+
+  const copiedHandle = await copyFileHandleToDirectory(
+    freshSourceHandle as ExtendedFileSystemFileHandle,
+    freshTargetDir,
+    targetName,
+    {
+      ...options,
+      sourceParentDir: freshSourceParent,
+      sourceFileName: entry.name,
+      refreshSourceParent,
+      refreshTargetDir,
+    }
+  );
+
+  await removeEntryWithRetry(
+    freshSourceParent,
+    entry.name,
+    false,
+    refreshSourceParent
+  );
 
   return await buildEntryFromHandle(copiedHandle, normalizedTarget);
 }
@@ -1552,84 +2117,77 @@ export async function importExternalFilesToDirectory(
   const failed: { name: string; error: string }[] = [];
   const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
   const totalItems = files.length;
-  const startedAt = performance.now();
-  let bytesTransferred = 0;
-  let completedItems = 0;
-  let aborted = false;
 
-  const emitProgress = (currentItemName: string) => {
-    const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
-    options?.onProgress?.({
-      bytesTransferred,
-      totalBytes,
-      speedBps: bytesTransferred / elapsedSec,
-      completedItems,
-      totalItems,
-      currentItemName,
-    });
-  };
-
-  for (const file of files) {
-    if (options?.signal?.aborted) {
-      aborted = true;
-      break;
-    }
-    emitProgress(file.name);
-    let createdUniqueName: string | null = null;
-    try {
-      const sanitized = file.name.replace(/[<>:"/\\|?*]/g, '_').trim();
-      if (!sanitized || sanitized === '.' || sanitized === '..') {
-        throw new Error('Nome de arquivo inválido.');
-      }
-      const uniqueName = await resolveUniqueCopyName(dirHandle, sanitized, 'file');
-      createdUniqueName = uniqueName;
-      const fileHandle = await dirHandle.getFileHandle(uniqueName, {
-        create: true,
-      });
-      const writable = await fileHandle.createWritable();
-      try {
-        await streamBlobToWritable(
-          file,
-          writable,
-          (delta) => {
-            bytesTransferred += delta;
-            emitProgress(file.name);
-          },
-          options?.signal
-        );
-        await writable.close();
-      } catch (innerErr) {
-        try {
-          await writable.abort();
-        } catch {
-          // ignore
-        }
-        if (
-          innerErr instanceof DOMException &&
-          innerErr.name === 'AbortError' &&
-          createdUniqueName
-        ) {
-          await dirHandle.removeEntry(createdUniqueName).catch(() => {});
-        }
-        throw innerErr;
-      }
-      const entry = await buildEntryFromHandle(fileHandle, parentPath);
-      imported.push(entry);
-      completedItems += 1;
-      emitProgress(file.name);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        aborted = true;
-        break;
-      }
-      completedItems += 1;
-      failed.push({
-        name: file.name,
-        error: err instanceof Error ? err.message : 'Erro ao gravar arquivo.',
-      });
-      emitProgress(file.name);
-    }
+  // Single directory scan upfront eliminates per-file NotFoundError IPC storms & prevents parallel name races
+  const nameReservation = await DirectoryNameReservation.fromDirectory(dirHandle);
+  const tracker = createTransferProgressTracker(
+    totalItems,
+    totalBytes,
+    options?.onProgress,
+    80
+  );
+  if (files.length > 0) {
+    tracker.emitNow(files[0].name);
   }
+
+  const { aborted } = await runAdaptiveTransferPool(
+    files,
+    (f) => f.size,
+    async (file) => {
+      if (options?.signal?.aborted) {
+        throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+      }
+      let createdUniqueName: string | null = null;
+      try {
+        const sanitized = file.name.replace(/[<>:"/\\|?*]/g, '_').trim();
+        if (!sanitized || sanitized === '.' || sanitized === '..') {
+          throw new Error('Nome de arquivo inválido.');
+        }
+        const uniqueName = nameReservation.reserveUnique(sanitized, 'file');
+        createdUniqueName = uniqueName;
+        const fileHandle = await dirHandle.getFileHandle(uniqueName, {
+          create: true,
+        });
+        const writable = await fileHandle.createWritable();
+        try {
+          await writeBlobFast(
+            file,
+            writable,
+            (delta) => tracker.addBytes(delta, file.name),
+            options?.signal
+          );
+          await writable.close();
+        } catch (innerErr) {
+          try {
+            await writable.abort();
+          } catch {
+            // ignore
+          }
+          if (
+            innerErr instanceof DOMException &&
+            innerErr.name === 'AbortError' &&
+            createdUniqueName
+          ) {
+            await dirHandle.removeEntry(createdUniqueName).catch(() => {});
+          }
+          throw innerErr;
+        }
+        const entry = await buildEntryFromHandle(fileHandle, parentPath);
+        imported.push(entry);
+        tracker.completeItem(file.name);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          throw err;
+        }
+        failed.push({
+          name: file.name,
+          error: err instanceof Error ? err.message : 'Erro ao gravar arquivo.',
+        });
+        tracker.completeItem(file.name);
+      }
+    },
+    { maxSlots: 6, signal: options?.signal }
+  );
 
   return { imported, failed, aborted };
 }
@@ -1662,110 +2220,138 @@ export async function importExternalFolderToDirectory(
   let importedCount = 0;
   let rootFolderName = 'Pasta importada';
   const failed: { name: string; error: string }[] = [];
-  const dirCache = new Map<string, ExtendedFileSystemDirectoryHandle>();
-  dirCache.set('', dirHandle);
 
-  const totalBytes = validFiles.reduce((sum, f) => sum + f.size, 0);
-  const totalItems = validFiles.length;
-  const startedAt = performance.now();
-  let bytesTransferred = 0;
-  let completedItems = 0;
-  let aborted = false;
+  // Deduplicated promise caches so concurrent workers never race creating the same subfolder or scanning names
+  const dirPromiseCache = new Map<
+    string,
+    Promise<ExtendedFileSystemDirectoryHandle>
+  >();
+  dirPromiseCache.set('', Promise.resolve(dirHandle));
 
-  const emitProgress = (currentItemName: string) => {
-    const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
-    options?.onProgress?.({
-      bytesTransferred,
-      totalBytes,
-      speedBps: bytesTransferred / elapsedSec,
-      completedItems,
-      totalItems,
-      currentItemName,
-    });
+  const reservationPromiseCache = new Map<
+    string,
+    Promise<DirectoryNameReservation>
+  >();
+
+  const getReservationForDir = (
+    dirKey: string,
+    targetDir: ExtendedFileSystemDirectoryHandle
+  ): Promise<DirectoryNameReservation> => {
+    let p = reservationPromiseCache.get(dirKey);
+    if (!p) {
+      p = DirectoryNameReservation.fromDirectory(targetDir);
+      reservationPromiseCache.set(dirKey, p);
+    }
+    return p;
   };
 
   const ensureSubDir = async (
     segments: string[]
-  ): Promise<ExtendedFileSystemDirectoryHandle> => {
+  ): Promise<{ handle: ExtendedFileSystemDirectoryHandle; key: string }> => {
     let runningKey = '';
-    let current = dirHandle;
+    let currentPromise = dirPromiseCache.get('')!;
     for (const rawSeg of segments) {
       const seg = rawSeg.replace(/[<>:"/\\|?*]/g, '_').trim();
       if (!seg || seg === '.' || seg === '..') continue;
-      runningKey = runningKey ? `${runningKey}/${seg}` : seg;
-      const cached = dirCache.get(runningKey);
-      if (cached) {
-        current = cached;
-      } else {
-        current = await current.getDirectoryHandle(seg, { create: true });
-        dirCache.set(runningKey, current);
+      const nextKey = runningKey ? `${runningKey}/${seg}` : seg;
+      let nextPromise = dirPromiseCache.get(nextKey);
+      if (!nextPromise) {
+        const parentPromise = currentPromise;
+        nextPromise = parentPromise.then((parentDir) =>
+          parentDir.getDirectoryHandle(seg, { create: true })
+        );
+        dirPromiseCache.set(nextKey, nextPromise);
       }
+      currentPromise = nextPromise;
+      runningKey = nextKey;
     }
-    return current;
+    return { handle: await currentPromise, key: runningKey };
   };
 
-  for (const file of validFiles) {
-    if (options?.signal?.aborted) {
-      aborted = true;
-      break;
+  const totalBytes = validFiles.reduce((sum, f) => sum + f.size, 0);
+  const totalItems = validFiles.length;
+  const tracker = createTransferProgressTracker(
+    totalItems,
+    totalBytes,
+    options?.onProgress,
+    80
+  );
+  if (validFiles.length > 0) {
+    const firstRel =
+      (validFiles[0] as File & { webkitRelativePath?: string })
+        .webkitRelativePath || validFiles[0].name;
+    const firstParts = firstRel.split('/').filter(Boolean);
+    if (firstParts.length > 1) {
+      rootFolderName = firstParts[0];
     }
-    emitProgress(file.name);
-    try {
+    tracker.emitNow(validFiles[0].name);
+  }
+
+  const { aborted } = await runAdaptiveTransferPool(
+    validFiles,
+    (f) => f.size,
+    async (file) => {
+      if (options?.signal?.aborted) {
+        throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+      }
       const rel =
         (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
         file.name;
-      const parts = rel.split('/').filter(Boolean);
-      if (parts.length > 1 && rootFolderName === 'Pasta importada') {
-        rootFolderName = parts[0];
-      }
-      const rawFileName = parts.pop() || file.name;
-      const sanitizedName = rawFileName.replace(/[<>:"/\\|?*]/g, '_').trim();
-      if (!sanitizedName || sanitizedName === '.' || sanitizedName === '..') {
-        throw new Error('Nome de arquivo inválido.');
-      }
-
-      const targetDir = await ensureSubDir(parts);
-      const uniqueName = await resolveUniqueCopyName(targetDir, sanitizedName, 'file');
-      const fileHandle = await targetDir.getFileHandle(uniqueName, { create: true });
-      const writable = await fileHandle.createWritable();
       try {
-        await streamBlobToWritable(
-          file,
-          writable,
-          (delta) => {
-            bytesTransferred += delta;
-            emitProgress(rel);
-          },
-          options?.signal
-        );
-        await writable.close();
-      } catch (innerErr) {
+        const parts = rel.split('/').filter(Boolean);
+        if (parts.length > 1 && rootFolderName === 'Pasta importada') {
+          rootFolderName = parts[0];
+        }
+        const rawFileName = parts.pop() || file.name;
+        const sanitizedName = rawFileName.replace(/[<>:"/\\|?*]/g, '_').trim();
+        if (!sanitizedName || sanitizedName === '.' || sanitizedName === '..') {
+          throw new Error('Nome de arquivo inválido.');
+        }
+
+        const { handle: targetDir, key: dirKey } = await ensureSubDir(parts);
+        const reservation = await getReservationForDir(dirKey, targetDir);
+        const uniqueName = reservation.reserveUnique(sanitizedName, 'file');
+        const fileHandle = await targetDir.getFileHandle(uniqueName, {
+          create: true,
+        });
+        const writable = await fileHandle.createWritable();
         try {
-          await writable.abort();
-        } catch {
-          // ignore
+          await writeBlobFast(
+            file,
+            writable,
+            (delta) => tracker.addBytes(delta, rel),
+            options?.signal
+          );
+          await writable.close();
+        } catch (innerErr) {
+          try {
+            await writable.abort();
+          } catch {
+            // ignore
+          }
+          if (
+            innerErr instanceof DOMException &&
+            innerErr.name === 'AbortError'
+          ) {
+            await targetDir.removeEntry(uniqueName).catch(() => {});
+          }
+          throw innerErr;
         }
-        if (innerErr instanceof DOMException && innerErr.name === 'AbortError') {
-          await targetDir.removeEntry(uniqueName).catch(() => {});
+        importedCount += 1;
+        tracker.completeItem(rel);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          throw err;
         }
-        throw innerErr;
+        failed.push({
+          name: file.name,
+          error: err instanceof Error ? err.message : 'Erro ao gravar arquivo.',
+        });
+        tracker.completeItem(file.name);
       }
-      importedCount += 1;
-      completedItems += 1;
-      emitProgress(rel);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        aborted = true;
-        break;
-      }
-      completedItems += 1;
-      failed.push({
-        name: file.name,
-        error: err instanceof Error ? err.message : 'Erro ao gravar arquivo.',
-      });
-      emitProgress(file.name);
-    }
-  }
+    },
+    { maxSlots: 6, signal: options?.signal }
+  );
 
   void parentPath;
   return { importedCount, folderName: rootFolderName, failed, aborted };

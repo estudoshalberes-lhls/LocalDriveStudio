@@ -292,4 +292,47 @@ describe('fileSystem operations on handles', () => {
       /dentro dela mesma/
     );
   });
+
+  it('moves folders cleanly via recursive fileHandle.move when dirHandle.move throws InvalidStateError', async () => {
+    const { rootHandle } = createMemoryFsRoot('MeuHD');
+    await createFolderInDirectory(rootHandle, '', 'Animes');
+    await createFolderInDirectory(rootHandle, '', 'Boruto');
+    const borutoDir = await rootHandle.getDirectoryHandle('Boruto');
+    const ep1 = await borutoDir.getFileHandle('Ep01.mkv', { create: true });
+    const w1 = await ep1.createWritable();
+    await w1.write(new Uint8Array([1, 2, 3, 4]));
+    await w1.close();
+
+    // Simulate Chromium rejecting directory.move() with InvalidStateError
+    const origGetDir = rootHandle.getDirectoryHandle.bind(rootHandle);
+    (rootHandle as unknown as { getDirectoryHandle: typeof origGetDir }).getDirectoryHandle =
+      async (name, opts) => {
+        const h = await origGetDir(name, opts);
+        if (name === 'Boruto') {
+          (h as unknown as { move: () => Promise<void> }).move = async () => {
+            throw new DOMException(
+              'An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.',
+              'InvalidStateError'
+            );
+          };
+        }
+        return h;
+      };
+
+    const entries = await listDirectoryEntries(rootHandle, '');
+    const borutoEntry = entries.find((e) => e.name === 'Boruto')!;
+    const moved = await moveOrCopyEntryToDirectory(
+      rootHandle,
+      borutoEntry,
+      'Animes',
+      'move'
+    );
+
+    assert.equal(moved.path, 'Animes/Boruto');
+    assert.equal(await entryExistsInDirectory(rootHandle, 'Boruto'), false);
+    const animesDir = await rootHandle.getDirectoryHandle('Animes');
+    assert.equal(await entryExistsInDirectory(animesDir, 'Boruto'), true);
+    const movedBoruto = await animesDir.getDirectoryHandle('Boruto');
+    assert.equal(await entryExistsInDirectory(movedBoruto, 'Ep01.mkv'), true);
+  });
 });
