@@ -16,6 +16,7 @@ import type SharpModule from 'sharp';
 import * as XLSX from 'xlsx';
 import { registerLanTransfer } from './server/lanTransfer.ts';
 import { registerRemoteAccess } from './server/remoteAccess.ts';
+import { registerSubtitles } from './server/subtitles.ts';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -2402,6 +2403,9 @@ async function createApp() {
   // Explicit JSON 404 handler for any unmatched /api/* route so it never falls through to HTML SPA
   // Send/receive files with a phone on the same Wi-Fi (QR code, no cloud)
   registerLanTransfer(app);
+
+  // "Baixar legenda" in the video player (OpenSubtitles, user's own key)
+  registerSubtitles(app);
 
   // Phone access to shared folders (turned on only by the desktop app)
   const desktopHooks = (globalThis as { __localDriveHooks?: { trashItem?: (p: string) => Promise<void> } }).__localDriveHooks;

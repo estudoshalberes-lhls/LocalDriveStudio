@@ -1,5 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CalendarDays,
+  ShieldCheck,
   ArrowLeft,
   CheckCircle2,
   ChevronRight,
@@ -23,6 +25,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { RemoteOrganizer } from './RemoteOrganizer';
 import { FileTypeIcon } from '../components/FileTypeIcon';
 import { VideoCategoryFolders } from '../components/VideoCategoryFolders';
 import type { EditorHandle } from '../components/editors/types';
@@ -59,7 +62,7 @@ const joinPath = (a: string, b: string) => (a ? `${a}/${b}` : b);
 const parentOf = (p: string) => p.split('/').slice(0, -1).join('/');
 const baseName = (p: string) => p.split('/').pop() || p;
 
-type Tab = 'files' | 'videos' | 'music';
+type Tab = 'files' | 'videos' | 'music' | 'organizer';
 type Opened =
   | { type: 'video'; path: string; queue: string[] }
   | { type: 'image'; path: string; siblings: string[] }
@@ -84,6 +87,16 @@ function toLocalEntry(parent: string, e: RemoteListEntry): LocalEntry {
 // ============================================================================
 export function RemoteApp() {
   const [computer, setComputer] = useState('');
+  const [hasOrganizer, setHasOrganizer] = useState(false);
+  const [secure, setSecure] = useState<{ port: number; active: boolean } | null>(null);
+  const [secureHelp, setSecureHelp] = useState(false);
+  const [secureHidden, setSecureHidden] = useState(() => {
+    try {
+      return localStorage.getItem('ld-remote-secure-hidden') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [shares, setShares] = useState<RemoteShareInfo[] | null>(null);
   const [shareId, setShareId] = useState<string>(() => localStorage.getItem('ld-remote-share') || '');
   const [fatal, setFatal] = useState<{ status: number; message: string } | null>(null);
@@ -122,6 +135,8 @@ export function RemoteApp() {
     try {
       const s = await remoteApi.session();
       setComputer(s.computer);
+      setHasOrganizer(Boolean(s.organizer));
+      setSecure(s.secure ?? null);
       setShares(s.shares);
       setShareId((cur) => (s.shares.some((x) => x.id === cur) ? cur : s.shares[0]?.id ?? ''));
     } catch (err) {
@@ -213,8 +228,35 @@ export function RemoteApp() {
         </div>
       </header>
 
+      {secure && !secure.active && !secureHidden && (
+        <div className="shrink-0 flex items-center gap-2 px-4 py-2 bg-amber-50 dark:bg-amber-500/10 border-b border-amber-200 dark:border-amber-500/30 text-sm text-amber-900 dark:text-amber-200">
+          <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span className="flex-1">Ative a conexão segura para usar offline, instalar como app e abrir o organizador com senha.</span>
+          <button type="button" onClick={() => setSecureHelp(true)} className="font-semibold underline">
+            Ativar
+          </button>
+          <button
+            type="button"
+            aria-label="Agora não"
+            onClick={() => {
+              setSecureHidden(true);
+              try {
+                localStorage.setItem('ld-remote-secure-hidden', '1');
+              } catch {
+                // ignore
+              }
+            }}
+            className="p-1"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       <main className="flex-1 min-h-0 overflow-y-auto">
-        {!share ? (
+        {tab === 'organizer' && hasOrganizer ? (
+          <RemoteOrganizer notify={notify} />
+        ) : !share ? (
           <p className="p-6 text-sm text-slate-600 dark:text-slate-300">Nenhuma pasta foi liberada no computador.</p>
         ) : tab === 'files' ? (
           <FilesView key={share.id} share={share} notify={notify} onOpen={setOpened} onPlayAudio={(queue, index) => setNowPlaying({ queue, index })} />
@@ -229,12 +271,13 @@ export function RemoteApp() {
         <MiniPlayer share={share} queue={nowPlaying.queue} index={nowPlaying.index} onIndex={(i) => setNowPlaying((n) => (n ? { ...n, index: i } : n))} onClose={() => setNowPlaying(null)} />
       )}
 
-      <nav aria-label="Seções" className="shrink-0 grid grid-cols-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pb-[env(safe-area-inset-bottom)]">
+      <nav aria-label="Seções" className={`shrink-0 grid ${hasOrganizer ? 'grid-cols-4' : 'grid-cols-3'} border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pb-[env(safe-area-inset-bottom)]`}>
         {(
           [
             ['files', 'Arquivos', Folder],
             ['videos', 'Vídeos', Clapperboard],
             ['music', 'Músicas', Music2],
+            ...(hasOrganizer ? ([['organizer', 'Agenda', CalendarDays]] as const) : []),
           ] as const
         ).map(([id, label, Icon]) => (
           <button
@@ -258,6 +301,34 @@ export function RemoteApp() {
       )}
       {share && opened?.type === 'editor' && (
         <RemoteEditor share={share} entry={opened.entry} notify={notify} onClose={() => setOpened(null)} />
+      )}
+
+      {secureHelp && secure && (
+        <Sheet title="Conexão segura" onClose={() => setSecureHelp(false)}>
+          <div className="px-3 pb-3" onClick={(e) => e.stopPropagation()}>
+          <ol className="list-decimal pl-5 space-y-3 text-sm text-slate-700 dark:text-slate-200">
+            <li>
+              <a href="/remoto/certificado" download="LocalDrive-Studio.crt" className="font-semibold text-blue-700 dark:text-blue-300 underline">
+                Baixe o certificado deste computador
+              </a>
+              .
+            </li>
+            <li>
+              <strong>Android:</strong> Configurações › Segurança (ou Biometria e segurança) › Mais configurações › Criptografia e credenciais › Instalar certificado › <em>Certificado CA</em> › escolha o arquivo baixado.
+            </li>
+            <li>
+              <strong>iPhone:</strong> abra o arquivo baixado e permita o perfil; depois Ajustes › Geral › VPN e Gerenciamento de Dispositivos › instale; e Ajustes › Geral › Sobre › Ajustes de Confiança de Certificados › ative “LocalDrive Studio”.
+            </li>
+            <li>
+              <a href={`https://${location.hostname}:${secure.port}/remoto`} className="font-semibold text-blue-700 dark:text-blue-300 underline">
+                Abra o endereço seguro
+              </a>{' '}
+              e, se quiser, adicione à tela inicial.
+            </li>
+          </ol>
+          <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">O certificado vale só para este computador na sua rede. Faça isso uma vez por celular.</p>
+          </div>
+        </Sheet>
       )}
 
       {toast && (

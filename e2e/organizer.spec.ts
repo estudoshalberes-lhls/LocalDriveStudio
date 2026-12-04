@@ -248,3 +248,95 @@ test('organizador: fundo com cor livre e foto, capa de cartão com imagem', asyn
   expect(card.coverImage).toMatch(/^anexos\/.+\/foto\.png$/);
   await expect(todo.getByRole('button', { name: 'Abrir cartão Viagem' }).locator('xpath=..').locator('img')).toBeVisible();
 });
+
+test('organizador: lembrete, modelo, automação, plantões com valor e troca, busca global e senha', async ({ page, isMobile }) => {
+  await stubFolderPicker(page, 'OrgD');
+  await openOrganizer(page, isMobile);
+  const todo = page.getByRole('region', { name: /^Lista A fazer/ });
+
+  // Card with a reminder, saved as a template
+  await todo.getByRole('button', { name: 'Adicionar um cartão' }).click();
+  await page.getByLabel('Título do cartão').fill('Consulta');
+  await page.getByLabel('Título do cartão').press('Enter');
+  await todo.getByRole('button', { name: 'Abrir cartão Consulta' }).click();
+  const dialog = page.locator('[aria-labelledby="ld-card-title"]');
+  await dialog.getByLabel('Data', { exact: true }).fill(today());
+  await dialog.getByLabel('Horário').fill('23:59');
+  await dialog.getByLabel('Lembrete').selectOption({ label: '1 hora antes' });
+  await dialog.getByRole('button', { name: 'Ações do cartão' }).click();
+  await dialog.getByRole('button', { name: 'Salvar como modelo' }).click();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+
+  // New card from the template
+  if (await todo.getByRole('button', { name: 'Cancelar' }).isVisible()) await todo.getByRole('button', { name: 'Cancelar' }).click();
+  await todo.getByRole('button', { name: 'Usar modelo' }).click();
+  await todo.getByRole('list', { name: 'Modelos de cartão' }).getByRole('button', { name: 'Consulta' }).click();
+  await expect(todo.getByRole('button', { name: 'Abrir cartão Consulta' })).toHaveCount(2);
+
+  // Settings: reminders listed, automation on
+  await page.getByRole('button', { name: 'Lembretes, modelos, automações e senha' }).click();
+  const settings = page.getByRole('dialog', { name: 'Organizador' });
+  await settings.getByRole('button', { name: /Lembretes/ }).click();
+  await expect(page.getByRole('dialog', { name: 'Lembretes' }).getByText('Consulta')).toBeVisible();
+  const a11y = await new AxeBuilder({ page }).include('[role="dialog"][aria-label="Lembretes"]').withTags(['wcag2a', 'wcag2aa']).analyze();
+  expect(a11y.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ').slice(0, 300)}`)).toEqual([]);
+  await page.getByRole('button', { name: 'Voltar' }).click();
+  await page.getByRole('button', { name: /Automações do quadro/ }).click();
+  await page.getByLabel('Ao mover um cartão para a lista…').selectOption({ label: 'Feito → marcar como concluído' });
+  await page.keyboard.press('Escape');
+
+  // Main search (Ctrl+K) finds organizer cards
+  await page.keyboard.press('Control+k');
+  await page.getByPlaceholder('Ir para arquivo, pasta, operação em lote ou comando...').fill('consulta');
+  await page.getByRole('button', { name: /^Consulta .*Meu quadro › A fazer/ }).first().click();
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Plantões: hours, pay and a swap
+  await page.getByRole('button', { name: 'Visualizações' }).click();
+  await page.getByRole('button', { name: /Calendário e plantões/ }).click();
+  await page.getByRole('tab', { name: 'Plantões' }).click();
+  await page.getByLabel('Usar escala que se repete').check();
+  await page.getByLabel('Início (opcional)').fill('19:00');
+  await page.getByLabel('Fim (opcional)').fill('07:00');
+  await page.getByLabel('Valor por plantão (R$)').fill('500');
+  await expect(page.getByText('Cada plantão: 12 h (vira a noite).')).toBeVisible();
+  await expect(page.getByRole('region', { name: /^Resumo de / })).toContainText('R$');
+  await page.getByLabel('Peguei o dia').fill(today());
+  await page.getByLabel('Com quem').fill('Ana');
+  await page.getByRole('button', { name: 'Registrar troca' }).click();
+  await expect(page.getByText('Com Ana')).toBeVisible();
+  const shiftsA11y = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
+  expect(shiftsA11y.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ').slice(0, 300)}`)).toEqual([]);
+
+  await page.waitForTimeout(1200);
+  let saved = await readSaved(page, 'OrgD');
+  expect(saved.data.templates).toHaveLength(1);
+  expect(saved.data.cards.find((c: { reminder?: number }) => c.reminder === 60)).toBeTruthy();
+  expect(saved.data.boards[0].automations.doneListId).toBeTruthy();
+  expect(saved.data.shifts).toMatchObject({ rate: 500, startTime: '19:00', endTime: '07:00' });
+  expect(saved.data.shifts.swaps[0]).toMatchObject({ took: today(), with: 'Ana' });
+
+  // Password: file becomes unreadable without it; lock and unlock
+  await page.getByRole('button', { name: 'Lembretes, modelos, automações e senha' }).click();
+  await page.getByRole('button', { name: /^Senha/ }).click();
+  const pwDialog = page.getByRole('dialog', { name: 'Senha' });
+  await pwDialog.locator('input[type="password"]').nth(0).fill('segredo123');
+  await pwDialog.getByLabel('Repita a senha').fill('segredo123');
+  await page.getByRole('button', { name: 'Proteger com senha' }).click();
+  await expect(page.getByRole('button', { name: 'Bloquear agora' })).toBeVisible();
+  await page.waitForTimeout(800);
+  saved = await readSaved(page, 'OrgD');
+  expect(saved.data.format).toBe('localdrive-organizador-protegido');
+  expect(JSON.stringify(saved.data)).not.toContain('Consulta');
+  expect(saved.names).not.toContain('calendario.ics');
+  await page.getByRole('button', { name: 'Bloquear agora' }).click();
+  await page.getByLabel('Senha do organizador').fill('errada');
+  await page.getByRole('button', { name: 'Desbloquear' }).click();
+  await expect(page.getByRole('alert')).toContainText('Senha incorreta');
+  await page.getByLabel('Senha do organizador').fill('segredo123');
+  await page.getByRole('button', { name: 'Desbloquear' }).click();
+  await expect(page.getByRole('region', { name: /^Quadro Meu quadro/ })).toBeVisible();
+});

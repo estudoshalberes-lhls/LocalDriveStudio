@@ -1,10 +1,17 @@
 import { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Star } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Star, Trash2 } from 'lucide-react';
 import {
   MONTHS,
+  REMINDER_OPTIONS,
   WEEKDAY_SHORT,
   activeBoard,
   addDays,
+  addSwap,
+  formatShortDate,
+  removeSwap,
+  shiftHours,
+  shiftSummary,
+  shiftsCsv,
   cardsByDay,
   formatLongDate,
   fromIsoDate,
@@ -275,6 +282,20 @@ function ShiftsPanel({ data, cursor, today, update }: { data: OrgData; cursor: s
   const grid = monthGrid(fromIsoDate(cursor).getFullYear(), fromIsoDate(cursor).getMonth());
   const month = fromIsoDate(cursor).getMonth();
   const inMonth = grid.filter((d) => fromIsoDate(d).getMonth() === month && isShiftDay(s, d)).length;
+  const year = fromIsoDate(cursor).getFullYear();
+  const monthFrom = toIsoDate(new Date(year, month, 1));
+  const monthTo = toIsoDate(new Date(year, month + 1, 0));
+  const sum = shiftSummary(s, monthFrom, monthTo);
+  const brl = (n: number) => n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  const [swap, setSwap] = useState({ gave: '', took: '', with: '', note: '' });
+  const download = (from: string, to: string, name: string) => {
+    const url = URL.createObjectURL(new Blob([shiftsCsv(s, from, to)], { type: 'text/csv;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = name;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
   const cycleWeekOf = (iso: string) => {
     const a = fromIsoDate(addDays(iso, -fromIsoDate(iso).getDay())).getTime();
     const b = fromIsoDate(addDays(s.cycleStart, -fromIsoDate(s.cycleStart).getDay())).getTime();
@@ -300,24 +321,56 @@ function ShiftsPanel({ data, cursor, today, update }: { data: OrgData; cursor: s
             const on = isShiftDay(s, d);
             const isExtra = s.extra.includes(d);
             const isSkip = s.skip.includes(d);
+            const swapGave = s.swaps.find((w) => w.gave === d);
+            const swapTook = s.swaps.find((w) => w.took === d);
             const other = fromIsoDate(d).getMonth() !== month;
             return (
               <button
                 key={d}
                 type="button"
                 aria-pressed={on}
-                aria-label={`${formatLongDate(d)}: ${on ? s.name : 'sem plantão'}${isExtra ? ' (marcado à mão)' : ''}${isSkip ? ' (folga)' : ''}`}
+                aria-label={`${formatLongDate(d)}: ${on ? s.name : 'sem plantão'}${isExtra ? ' (marcado à mão)' : ''}${isSkip ? ' (folga)' : ''}${swapGave ? ` (trocado com ${swapGave.with})` : ''}${swapTook ? ` (troca com ${swapTook.with})` : ''}`}
                 onClick={() => update((x) => ({ ...x, updatedAt: Date.now(), shifts: toggleShiftDay(x.shifts, d) }))}
                 className={`relative h-14 rounded-lg border text-sm font-medium ${on ? `${coverClass(s.color)} text-white border-transparent` : 'border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'} ${other ? 'opacity-50' : ''} ${d === today ? 'ring-2 ring-blue-500 ring-offset-1 dark:ring-offset-slate-900' : ''}`}
               >
                 {fromIsoDate(d).getDate()}
                 {isSkip && <span className="absolute bottom-0.5 left-0 right-0 text-[9px] text-slate-500 dark:text-slate-400">folga</span>}
-                {isExtra && <span className="absolute bottom-0.5 left-0 right-0 text-[9px]">extra</span>}
+                {isExtra && !swapTook && <span className="absolute bottom-0.5 left-0 right-0 text-[9px]">extra</span>}
+                {(swapGave || swapTook) && <span className={`absolute bottom-0.5 left-0 right-0 text-[9px] ${swapGave ? 'text-slate-500 dark:text-slate-400' : ''}`}>troca</span>}
                 {on && s.weeks.length > 1 && !isExtra && <span className="absolute top-0.5 right-1 text-[9px] font-semibold">S{cycleWeekOf(d) + 1}</span>}
               </button>
             );
           })}
         </div>
+
+        <section aria-label={`Resumo de ${MONTHS[month].toLowerCase()}`} className="mt-3 rounded-xl border border-slate-200 dark:border-slate-700 p-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+            <div>
+              <p className="text-xl font-bold">{sum.count}</p>
+              <p className="text-xs text-slate-600 dark:text-slate-300">{sum.count === 1 ? 'plantão' : 'plantões'}</p>
+            </div>
+            <div>
+              <p className="text-xl font-bold">{sum.hours ? `${sum.hours.toLocaleString('pt-BR')} h` : '—'}</p>
+              <p className="text-xs text-slate-600 dark:text-slate-300">{sum.hours ? 'horas' : 'defina início e fim'}</p>
+            </div>
+            <div>
+              <p className="text-xl font-bold">{s.rate ? brl(sum.total) : '—'}</p>
+              <p className="text-xs text-slate-600 dark:text-slate-300">{s.rate ? 'a receber' : 'defina o valor'}</p>
+            </div>
+            <div>
+              <p className="text-xl font-bold">{sum.swapsGiven + sum.swapsTaken}</p>
+              <p className="text-xs text-slate-600 dark:text-slate-300">{sum.swapsGiven + sum.swapsTaken === 1 ? 'troca' : 'trocas'}</p>
+            </div>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" onClick={() => download(monthFrom, monthTo, `plantoes-${monthFrom.slice(0, 7)}.csv`)} className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700 text-xs hover:bg-slate-100 dark:hover:bg-slate-800">
+              Exportar o mês (planilha)
+            </button>
+            <button type="button" onClick={() => download(`${year}-01-01`, `${year}-12-31`, `plantoes-${year}.csv`)} className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700 text-xs hover:bg-slate-100 dark:hover:bg-slate-800">
+              Exportar o ano de {year}
+            </button>
+          </div>
+        </section>
       </div>
 
       <div className="space-y-3 text-sm">
@@ -342,7 +395,31 @@ function ShiftsPanel({ data, cursor, today, update }: { data: OrgData; cursor: s
             <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Fim (opcional)</span>
             <input type="time" value={s.endTime ?? ''} onChange={(e) => set({ endTime: e.target.value || undefined })} className={`${fieldClass} w-full`} />
           </label>
+          <label className="block">
+            <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Valor por plantão (R$)</span>
+            <input
+              type="number"
+              inputMode="decimal"
+              min={0}
+              step="0.01"
+              value={s.rate ?? ''}
+              onChange={(e) => set({ rate: Number(e.target.value) > 0 ? Math.round(Number(e.target.value) * 100) / 100 : undefined })}
+              className={`${fieldClass} w-full`}
+            />
+          </label>
+          <label className="block">
+            <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Lembrete</span>
+            <select value={s.reminder ?? ''} onChange={(e) => set({ reminder: e.target.value === '' ? undefined : Number(e.target.value) })} className={`${fieldClass} w-full`}>
+              <option value="">Sem lembrete</option>
+              {REMINDER_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
+        {sum.hours > 0 && <p className="text-xs text-slate-500 dark:text-slate-400">Cada plantão: {shiftHours(s).toLocaleString('pt-BR')} h{s.startTime && s.endTime && s.endTime <= s.startTime ? ' (vira a noite)' : ''}.</p>}
 
         <fieldset disabled={!s.enabled} className="space-y-2 disabled:opacity-50">
           <legend className="text-xs font-semibold text-slate-600 dark:text-slate-300">Escala</legend>
@@ -418,6 +495,58 @@ function ShiftsPanel({ data, cursor, today, update }: { data: OrgData; cursor: s
             </button>
           </div>
         )}
+        <section aria-labelledby="ld-swaps" className="space-y-2">
+          <h3 id="ld-swaps" className="text-xs font-semibold text-slate-600 dark:text-slate-300">Trocas de plantão</h3>
+          <form
+            className="grid grid-cols-2 gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!swap.gave && !swap.took) return;
+              update((d) => ({ ...d, updatedAt: Date.now(), shifts: addSwap(d.shifts, { ...(swap.gave ? { gave: swap.gave } : {}), ...(swap.took ? { took: swap.took } : {}), with: swap.with.trim(), ...(swap.note.trim() ? { note: swap.note.trim() } : {}) }) }));
+              setSwap({ gave: '', took: '', with: '', note: '' });
+            }}
+          >
+            <label className="block">
+              <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Passei o dia</span>
+              <input type="date" value={swap.gave} onChange={(e) => setSwap({ ...swap, gave: e.target.value })} className={`${fieldClass} w-full`} />
+            </label>
+            <label className="block">
+              <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Peguei o dia</span>
+              <input type="date" value={swap.took} onChange={(e) => setSwap({ ...swap, took: e.target.value })} className={`${fieldClass} w-full`} />
+            </label>
+            <label className="block">
+              <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Com quem</span>
+              <input value={swap.with} onChange={(e) => setSwap({ ...swap, with: e.target.value.slice(0, 80) })} className={`${fieldClass} w-full`} />
+            </label>
+            <label className="block">
+              <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Observação</span>
+              <input value={swap.note} onChange={(e) => setSwap({ ...swap, note: e.target.value.slice(0, 300) })} className={`${fieldClass} w-full`} />
+            </label>
+            <button type="submit" disabled={!swap.gave && !swap.took} className="col-span-2 h-8 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium disabled:opacity-50">
+              Registrar troca
+            </button>
+          </form>
+          {s.swaps.length > 0 && (
+            <ul className="space-y-1 max-h-48 overflow-y-auto">
+              {[...s.swaps].sort((a, b) => (b.gave ?? b.took ?? '').localeCompare(a.gave ?? a.took ?? '')).map((w) => (
+                <li key={w.id} className="flex items-start gap-2 rounded-lg px-2 py-1.5 bg-slate-50 dark:bg-slate-800/60 text-xs">
+                  <span className="flex-1 min-w-0">
+                    <span className="block font-medium">{w.with ? `Com ${w.with}` : 'Troca'}</span>
+                    <span className="block text-slate-600 dark:text-slate-300">
+                      {w.gave && `Passei ${formatShortDate(w.gave)}`}
+                      {w.gave && w.took && ' · '}
+                      {w.took && `Peguei ${formatShortDate(w.took)}`}
+                    </span>
+                    {w.note && <span className="block text-slate-500 dark:text-slate-400 truncate">{w.note}</span>}
+                  </span>
+                  <button type="button" aria-label={`Desfazer troca${w.with ? ` com ${w.with}` : ''}`} onClick={() => update((d) => ({ ...d, updatedAt: Date.now(), shifts: removeSwap(d.shifts, w.id) }))} className="p-1 rounded text-slate-500 hover:text-red-600">
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
         <p className="text-xs text-slate-500 dark:text-slate-400">Os plantões aparecem no planejador, no calendário e no arquivo calendario.ics.</p>
       </div>
     </div>

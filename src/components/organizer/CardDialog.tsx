@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Archive,
+  Bell,
+  FileStack,
   ArchiveRestore,
   CalendarDays,
   Check,
@@ -23,6 +25,8 @@ import {
   INBOX,
   LABEL_COLORS,
   REPEAT_LABEL,
+  REMINDER_OPTIONS,
+  templateFromCard,
   copyCard,
   formatShortDate,
   moveCard,
@@ -184,6 +188,16 @@ export function CardDialog({ card, data, folder, update, notify, onClose }: Prop
             <Popover title="Ações" onClose={() => setMenu(null)} className="right-3 top-12">
               <MenuItem icon={<Copy className="w-4 h-4" />} onClick={() => { update((d) => copyCard(d, card.id)); setMenu(null); notify({ type: 'success', title: 'Cartão copiado' }); }}>
                 Copiar
+              </MenuItem>
+              <MenuItem
+                icon={<FileStack className="w-4 h-4" />}
+                onClick={() => {
+                  update((d) => ({ ...d, updatedAt: Date.now(), templates: [...d.templates, templateFromCard(card)] }));
+                  setMenu(null);
+                  notify({ type: 'success', title: 'Modelo salvo', description: `“${card.title}” aparece em “Usar modelo” ao adicionar cartões.` });
+                }}
+              >
+                Salvar como modelo
               </MenuItem>
               <MenuItem icon={<MoveRight className="w-4 h-4" />} onClick={() => setMenu('move')}>
                 Mover…
@@ -376,6 +390,19 @@ export function CardDialog({ card, data, folder, update, notify, onClose }: Prop
                 </select>
               </label>
             </div>
+            <label className="mt-3 flex items-center gap-2 text-sm">
+              <Bell className="w-4 h-4 text-slate-500" aria-hidden="true" />
+              <span className="text-xs text-slate-600 dark:text-slate-300" aria-hidden="true">Lembrete</span>
+              <select aria-label="Lembrete" value={card.reminder ?? ''} disabled={!card.date} onChange={(e) => patch({ reminder: e.target.value === '' ? undefined : Number(e.target.value) })} className={`${fieldClass} flex-1 sm:flex-none sm:w-56 disabled:opacity-50`}>
+                <option value="">Sem lembrete</option>
+                {REMINDER_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                    {!card.time && o.value < 1440 ? ' (das 9h)' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
             {card.date && card.columnId === INBOX && <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Está na caixa de entrada; use ⋯ › Mover para levar ao quadro.</p>}
           </section>
 

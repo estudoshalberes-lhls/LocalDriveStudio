@@ -185,6 +185,7 @@ import { useVideoTouchGestures } from '../../hooks/useVideoTouchGestures';
 import { loadSeriesPrefs, saveSeriesPrefs, setVideoWatched } from '../../services/videoWatched';
 import { formatEpisodeCode, parseEpisodeInfo, seriesKey } from '../../utils/videoLibrary';
 import { decodeSubtitleBytes, languageLabel, matchSubtitlesForVideo } from '../../utils/subtitles';
+import { SubtitleSearchDialog } from './SubtitleSearchDialog';
 import {
   describeUnsupportedCodec,
   extractSubtitleStream,
@@ -442,6 +443,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     }>(() => getOpfsVideoCacheStats());
     const [showSubtitleMenu, setShowSubtitleMenu] = useState(false);
     const subtitleInputRef = useRef<HTMLInputElement>(null);
+    const [subtitleSearchOpen, setSubtitleSearchOpen] = useState(false);
     const [resumedVideoFromSec, setResumedVideoFromSec] = useState<number | null>(
       null
     );
@@ -1068,6 +1070,8 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         );
       }
     };
+
+    const getVideoFileForHash = useCallback(() => readEntryFile(entry).catch(() => null), [entry]);
 
     const handleUploadSubtitleFile = async (file: File) => {
       try {
@@ -4793,6 +4797,27 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   </div>
                 )}
 
+                {subtitleSearchOpen && (
+                  <SubtitleSearchDialog
+                    videoName={entry.name}
+                    getVideoFile={getVideoFileForHash}
+                    onClose={() => setSubtitleSearchOpen(false)}
+                    onLoaded={async (file) => {
+                      await handleUploadSubtitleFile(file);
+                      if (onSaveCompanionFile && canMutate) {
+                        try {
+                          await onSaveCompanionFile(file.name, file, 'application/x-subrip');
+                          flashVideoOsd('Legenda salva ao lado do vídeo');
+                        } catch {
+                          flashVideoOsd('Legenda carregada (não foi possível salvar na pasta)');
+                        }
+                      } else {
+                        flashVideoOsd('Legenda carregada');
+                      }
+                    }}
+                  />
+                )}
+
                 {/* Hidden local subtitle file input */}
                 <input
                   ref={subtitleInputRef}
@@ -5107,6 +5132,17 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     >
                       <Upload className="w-3.5 h-3.5" />
                       <span>Abrir legenda (.srt, .vtt, .ass)… ou arraste sobre o vídeo</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSubtitleMenu(false);
+                        setSubtitleSearchOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-blue-300 hover:bg-white/10 text-left"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                      <span>Baixar legenda da internet…</span>
                     </button>
 
                     {(embeddedProbe?.streams.filter((st) => st.kind === 'audio').length ?? 0) > 1 && (

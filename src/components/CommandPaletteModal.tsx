@@ -52,6 +52,8 @@ import {
 } from '../utils/appShortcuts';
 import { formatBytes } from '../utils/fileHelpers';
 import { FileTypeIcon } from './FileTypeIcon';
+import { readOrganizerIndex } from '../services/organizerBackground';
+import { formatShortDate, searchOrganizer } from '../utils/organizer';
 
 interface CommandItem {
   id: string;
@@ -59,7 +61,8 @@ interface CommandItem {
     | 'Operações em lote'
     | 'Ações rápidas'
     | 'Espaços de trabalho'
-    | 'Arquivos e pastas';
+    | 'Arquivos e pastas'
+    | 'Organizador';
   label: string;
   subtitle?: string;
   /** Extra search terms (e.g. English names) that are not shown. */
@@ -78,6 +81,8 @@ interface CommandPaletteModalProps {
   viewMode: ViewMode;
   onClose: () => void;
   onOpenEntry: (entry: LocalEntry) => void;
+  /** Opens a card of the Organizador (found in its cached index). */
+  onOpenOrganizerCard?: (cardId: string) => void;
   onSelectWorkspace: (ws: WorkspaceRecord) => void;
   onConnectFolder: () => void;
   onCreateFolder: () => void;
@@ -146,6 +151,7 @@ export function CommandPaletteModal({
   onOpenOcr,
   onOpenWhiteboard,
   onOpenCalendarTimeline,
+  onOpenOrganizerCard,
   onOpenSpatialBoard,
   onOpenToolsHub,
   onSendToDevice,
@@ -662,8 +668,23 @@ export function CommandPaletteModal({
       });
     }
 
+    if (q && onOpenOrganizerCard) {
+      for (const c of searchOrganizer(readOrganizerIndex(), q, 8)) {
+        list.push({
+          id: `org-${c.id}`,
+          group: 'Organizador',
+          label: c.title,
+          subtitle: `${c.date ? `${formatShortDate(c.date)} · ` : ''}${c.where}${c.done ? ' · concluído' : ''}`,
+          keywords: c.text,
+          icon: <Calendar className="w-4 h-4" />,
+          onRun: () => onOpenOrganizerCard(c.id),
+        });
+      }
+    }
+
     return list;
   }, [
+    onOpenOrganizerCard,
     activeWorkspaceId,
     canMutate,
     entries,

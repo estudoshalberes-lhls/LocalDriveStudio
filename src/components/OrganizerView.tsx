@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarDays, ChevronDown, Columns3, FolderOpen, Inbox, KanbanSquare, ListFilter, Loader2, MoreHorizontal, Repeat2, Table2 } from 'lucide-react';
+import { CalendarDays, ChevronDown, Columns3, FolderOpen, Inbox, KanbanSquare, ListFilter, Loader2, Lock, MoreHorizontal, Repeat2, Settings2, Table2 } from 'lucide-react';
 import type { ExtendedFileSystemDirectoryHandle } from '../types/files';
 import {
   folderPermission,
@@ -11,7 +11,11 @@ import {
   saveOrganizerFolder,
   writeOrganizer,
 } from '../services/organizerStore';
-import { EMPTY_FILTER, activeBoard, filterActive, matchesFilter, toIsoDate, type CardFilter, type OrgCard, type OrgData } from '../utils/organizer';
+import { EMPTY_FILTER, activeBoard, applyAutomations, filterActive, mergeOrganizer, matchesFilter, toIsoDate, type CardFilter, type OrgCard, type OrgData } from '../utils/organizer';
+import { deriveLock, type OrgLock } from '../utils/organizerCrypto';
+import { OPEN_CARD_EVENT, takePendingCard, writeOrganizerCache } from '../services/organizerBackground';
+import { SettingsPanel } from './organizer/SettingsPanel';
+import { shareOrganizerWithPhone } from '../services/desktopBridge';
 import { BoardView } from './organizer/BoardView';
 import { CalendarView } from './organizer/CalendarView';
 import { CardDialog } from './organizer/CardDialog';
@@ -36,12 +40,19 @@ function loadPanels(): Panels {
 export function OrganizerView({ onNotify }: { onNotify: Notify }) {
   const supported = organizerFolderSupported();
   const [folder, setFolder] = useState<ExtendedFileSystemDirectoryHandle | null>(null);
-  const [phase, setPhase] = useState<'loading' | 'no-folder' | 'needs-permission' | 'ready' | 'error'>('loading');
+  const [phase, setPhase] = useState<'loading' | 'no-folder' | 'needs-permission' | 'locked' | 'ready' | 'error'>('loading');
+  const [lock, setLock] = useState<OrgLock | null>(null);
+  const lockRef = useRef<OrgLock | null>(null);
+  lockRef.current = lock;
+  const [password, setPassword] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
   const [error, setError] = useState('');
   const [data, setData] = useState<OrgData | null>(null);
   const [saveState, setSaveState] = useState<{ kind: 'idle' | 'saving' | 'saved' | 'error'; at?: number; msg?: string }>({ kind: 'idle' });
   const dirty = useRef(false);
   const lastWrite = useRef(0);
+  /** updatedAt of the version last read from / written to the folder (base for merges). */
+  const syncBase = useRef(0);
   const saveTimer = useRef<number | null>(null);
   const dataRef = useRef<OrgData | null>(null);
   dataRef.current = data;
@@ -50,7 +61,7 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
   const [panels, setPanels] = useState<Panels>(loadPanels);
   const [wide, setWide] = useState(() => typeof window === 'undefined' || window.matchMedia('(min-width: 1024px)').matches);
   const [tab, setTab] = useState<BoardTab>('board');
-  const [popover, setPopover] = useState<'views' | 'filter' | 'menu' | 'boards' | null>(null);
+  const [popover, setPopover] = useState<'views' | 'filter' | 'menu' | 'boards' | 'settings' | null>(null);
   const [filter, setFilter] = useState<CardFilter>(EMPTY_FILTER);
   const [openCard, setOpenCard] = useState<string | null>(null);
 
@@ -78,12 +89,14 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
 
   // ---------------------------------------------------------------- folder
   const openFolder = useCallback(
-    async (handle: ExtendedFileSystemDirectoryHandle) => {
+    async (handle: ExtendedFileSystemDirectoryHandle, secret?: OrgLock | string | null) => {
       setPhase('loading');
       try {
-        const res = await readOrganizer(handle);
+        const res = await readOrganizer(handle, secret);
         setFolder(handle);
-        setData(res.data);
+        setLock(res.lock);
+        setData(applyAutomations(res.data));
+        syncBase.current = res.data.updatedAt;
         lastWrite.current = res.lastModified;
         dirty.current = false;
         setSaveState({ kind: 'saved', at: Date.now() });
@@ -93,6 +106,12 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
           onNotify({ type: 'warning', title: 'Arquivo do organizador estava danificado', description: `Restaurado da cópia ${res.restoredFromBackup}. A versão danificada foi guardada na pasta.` });
         }
       } catch (err) {
+        if (err instanceof Error && (err.name === 'OrganizerLockedError' || err.name === 'WrongPasswordError')) {
+          setFolder(handle);
+          setError(err.name === 'WrongPasswordError' ? 'Senha incorreta.' : '');
+          setPhase('locked');
+          return;
+        }
         setError(err instanceof Error ? err.message : 'Não foi possível ler a pasta.');
         setPhase('error');
       }
@@ -124,7 +143,19 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
     dirty.current = false;
     setSaveState({ kind: 'saving' });
     try {
-      lastWrite.current = await writeOrganizer(dir, current);
+      let toWrite = current;
+      // Changed meanwhile on the phone (or another PC)? Merge instead of overwriting.
+      const mod = await organizerLastModified(dir);
+      if (mod && mod > lastWrite.current + 1000) {
+        const external = await readOrganizer(dir, lockRef.current).catch(() => null);
+        if (external) {
+          toWrite = mergeOrganizer(current, external.data, syncBase.current);
+          dataRef.current = toWrite;
+          setData(toWrite);
+        }
+      }
+      lastWrite.current = await writeOrganizer(dir, toWrite, lockRef.current);
+      syncBase.current = toWrite.updatedAt;
       setSaveState({ kind: 'saved', at: Date.now() });
     } catch (err) {
       dirty.current = true;
@@ -144,7 +175,7 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
     (fn: (d: OrgData) => OrgData) => {
       setData((d) => {
         if (!d) return d;
-        const next = fn(d);
+        const next = applyAutomations(fn(d));
         dataRef.current = next;
         return next;
       });
@@ -177,18 +208,88 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
       const mod = await organizerLastModified(folder);
       if (mod && mod > lastWrite.current + 1000) {
         try {
-          const res = await readOrganizer(folder);
+          const res = await readOrganizer(folder, lockRef.current);
           setData(res.data);
+          syncBase.current = res.data.updatedAt;
           lastWrite.current = res.lastModified;
           onNotify({ type: 'info', title: 'Organizador atualizado', description: 'Carregadas as mudanças feitas fora deste programa.' });
-        } catch {
-          // keep current
+        } catch (err) {
+          // Password changed on another device: ask for it again.
+          if (err instanceof Error && (err.name === 'WrongPasswordError' || err.name === 'OrganizerLockedError')) {
+            setData(null);
+            setLock(null);
+            setError(err.name === 'WrongPasswordError' ? 'A senha foi trocada em outro aparelho.' : '');
+            setPhase('locked');
+          }
         }
       }
     };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    // Also every 20 s: changes made on the phone show up without clicking here.
+    const timer = window.setInterval(() => void onFocus(), 20000);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      window.clearInterval(timer);
+    };
   }, [folder, onNotify, phase]);
+
+  // Rules that depend on time (archive after N days, overdue cards) run every minute.
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    const timer = window.setInterval(() => {
+      const cur = dataRef.current;
+      if (cur && applyAutomations(cur) !== cur) update((d) => d);
+    }, 60000);
+    return () => window.clearInterval(timer);
+  }, [phase, update]);
+
+  // Reminders and the main search read this cache, also when the organizer is closed.
+  useEffect(() => {
+    if (!data) return;
+    const t = window.setTimeout(() => writeOrganizerCache(data, Boolean(lock)), 500);
+    return () => window.clearTimeout(t);
+  }, [data, lock]);
+
+  // Installed app: tell the phone server where this organizer lives.
+  useEffect(() => {
+    if (phase !== 'ready' || !folder) return;
+    void shareOrganizerWithPhone(folder);
+  }, [folder, phase]);
+
+  // "Open this card" from a reminder or the main search.
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    const pending = takePendingCard();
+    if (pending) setOpenCard(pending);
+    const on = (e: Event) => {
+      takePendingCard();
+      setOpenCard((e as CustomEvent<string>).detail);
+    };
+    window.addEventListener(OPEN_CARD_EVENT, on);
+    return () => window.removeEventListener(OPEN_CARD_EVENT, on);
+  }, [phase]);
+
+  const setOrganizerPassword = useCallback(
+    async (pw: string | null) => {
+      const next = pw ? await deriveLock(pw) : null;
+      setLock(next);
+      lockRef.current = next;
+      update((d) => ({ ...d }));
+      await flushSave();
+      onNotify({ type: 'success', title: pw ? 'Organizador protegido por senha' : 'Senha removida', description: pw ? 'Guarde a senha: sem ela não é possível abrir o organizador.' : undefined });
+    },
+    [flushSave, onNotify, update]
+  );
+
+  const lockNow = useCallback(async () => {
+    await flushSave();
+    setData(null);
+    setOpenCard(null);
+    setPopover(null);
+    setLock(null);
+    setError('');
+    setPhase('locked');
+  }, [flushSave]);
 
   const chooseFolder = async () => {
     try {
@@ -229,12 +330,34 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
             ) : (
               <>
                 <p className="text-sm text-slate-600 dark:text-slate-300 max-w-md">Planejador, calendário com plantões e quadros de tarefas, salvos numa pasta só para isso. Escolha a pasta uma vez; da próxima vez o organizador abre direto dela.</p>
-                {phase === 'error' && (
+                {(phase === 'error' || (phase === 'locked' && error)) && (
                   <p role="alert" className="text-sm text-red-600 dark:text-red-400 max-w-md">
                     {error}
                   </p>
                 )}
-                {phase === 'needs-permission' && folder ? (
+                {phase === 'locked' && folder ? (
+                  <form
+                    className="flex flex-col items-center gap-2 w-full max-w-xs"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!password) return;
+                      setUnlocking(true);
+                      void openFolder(folder, password).finally(() => {
+                        setUnlocking(false);
+                        setPassword('');
+                      });
+                    }}
+                  >
+                    <Lock className="w-5 h-5 text-slate-500" aria-hidden="true" />
+                    <label htmlFor="ld-org-password" className="text-sm font-medium">
+                      Senha do organizador
+                    </label>
+                    <input id="ld-org-password" type="password" autoComplete="current-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} className="h-10 w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 text-sm" />
+                    <button type="submit" disabled={unlocking || !password} className="h-10 w-full rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium disabled:opacity-60">
+                      {unlocking ? 'Abrindo…' : 'Desbloquear'}
+                    </button>
+                  </form>
+                ) : phase === 'needs-permission' && folder ? (
                   <>
                     <button type="button" onClick={() => void (async () => { if ((await folderPermission(folder, true)) === 'granted') await openFolder(folder); })()} className="h-10 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium">
                       Permitir acesso a “{folder.name}”
@@ -293,13 +416,16 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
               <button type="button" onClick={() => void chooseFolder()} title="Trocar a pasta do organizador" className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2 rounded-md hover:bg-white/20 text-xs">
                 <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" /> {folder.name}
               </button>
-              <span className="text-xs text-white/90" role="status" aria-live="polite">
+              <span className={`text-xs ${lightBoard ? "text-slate-700" : "text-white/90"}`} role="status" aria-live="polite">
                 {savedLabel}
               </span>
               <span className="flex-1" />
               <button type="button" onClick={() => setPopover(popover === 'filter' ? null : 'filter')} aria-label="Filtrar cartões" aria-expanded={popover === 'filter'} className={`h-8 px-2 rounded-md inline-flex items-center gap-1 ${filterActive(filter) ? 'bg-white text-slate-900' : 'hover:bg-white/20'}`}>
                 <ListFilter className="w-4 h-4" aria-hidden="true" />
                 {filterActive(filter) && <span className="text-xs font-semibold">Filtro ativo</span>}
+              </button>
+              <button type="button" onClick={() => setPopover(popover === 'settings' ? null : 'settings')} aria-label="Lembretes, modelos, automações e senha" title="Lembretes, modelos, automações e senha" aria-expanded={popover === 'settings'} className="h-8 w-8 rounded-md hover:bg-white/20 flex items-center justify-center">
+                <Settings2 className="w-4 h-4" />
               </button>
               <button type="button" onClick={() => setPopover(popover === 'menu' ? null : 'menu')} aria-label="Menu do quadro" aria-expanded={popover === 'menu'} className="h-8 w-8 rounded-md hover:bg-white/20 flex items-center justify-center">
                 <MoreHorizontal className="w-4 h-4" />
@@ -319,6 +445,9 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
                     </MenuItem>
                   ))}
                 </Popover>
+              )}
+              {popover === 'settings' && (
+                <SettingsPanel data={data} board={board} update={update} locked={Boolean(lock)} onSetPassword={setOrganizerPassword} onLockNow={() => void lockNow()} onOpenCard={(id) => { setPopover(null); setOpenCard(id); }} onClose={() => setPopover(null)} />
               )}
               {popover === 'filter' && <FilterPanel filter={filter} onChange={setFilter} labels={data.labels} onClose={() => setPopover(null)} />}
               {popover === 'menu' && <BoardMenu data={data} board={board} update={update} onClose={() => setPopover(null)} onOpenCard={(id) => { setPopover(null); setOpenCard(id); }} />}

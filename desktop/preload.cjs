@@ -30,6 +30,8 @@ contextBridge.exposeInMainWorld('localDriveDesktop', {
     newCode: () => ipcRenderer.invoke('ld:remote:new-code'),
     revoke: (id) => ipcRenderer.invoke('ld:remote:revoke', String(id)),
     setAutoStart: (on) => ipcRenderer.invoke('ld:remote:set-autostart', Boolean(on)),
+    setOrganizer: (absPath) => ipcRenderer.invoke('ld:remote:set-organizer', String(absPath)),
+    setOrganizerOnPhone: (on) => ipcRenderer.invoke('ld:remote:set-organizer-on-phone', Boolean(on)),
   },
   /** Updates: check, download in the background and install on restart. */
   update: {
@@ -54,6 +56,7 @@ contextBridge.exposeInMainWorld('localDriveDesktop', {
     settings: () => ipcRenderer.invoke('ld:desktop:settings'),
     setCloseToTray: (on) => ipcRenderer.invoke('ld:desktop:set-close-to-tray', Boolean(on)),
     setOpenAtLogin: (on) => ipcRenderer.invoke('ld:desktop:set-open-at-login', Boolean(on)),
+    focus: () => ipcRenderer.invoke('ld:desktop:focus'),
   },
   /** Shows the item selected in Explorer / Finder / the file manager. */
   showInFolder: (absPath) => ipcRenderer.invoke('ld:show-in-folder', String(absPath)),

@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Archive, ChevronsLeftRight, ChevronsRightLeft, MoreHorizontal, Palette, Plus, X } from 'lucide-react';
+import { Archive, ChevronsLeftRight, ChevronsRightLeft, FileStack, MoreHorizontal, Palette, Plus, X } from 'lucide-react';
 import {
+  cardFromTemplate,
   cardsInColumn,
   moveCard,
   moveColumn,
@@ -14,6 +15,7 @@ import {
   type OrgCard,
   type OrgData,
   type OrgLabel,
+  type OrgTemplate,
 } from '../../utils/organizer';
 import { CardTile, ColorPicker, boardIsLight, coverClass, DND_CARD, DND_LIST, fieldClass, hasType, MenuItem, Popover, type Update } from './shared';
 
@@ -140,7 +142,7 @@ export function BoardView({ data, board, visible, labels, today, update, onOpenC
               ))}
               {dropCard?.col === col.id && dropCard.index === cards.length && <li className="h-10 rounded-lg bg-slate-300/70 dark:bg-slate-700" aria-hidden="true" />}
             </ol>
-            <AddCard onAdd={(title) => update((d) => upsertCard(d, newCard(board.id, col.id, { title })))} />
+            <AddCard onAdd={(title) => update((d) => upsertCard(d, newCard(board.id, col.id, { title })))} templates={data.templates} onTemplate={(t) => update((d) => upsertCard(d, cardFromTemplate(t, board.id, col.id)))} />
           </section>
         );
       })}
@@ -314,14 +316,35 @@ function ListHeader({ board, colId, count, over, update }: { board: OrgBoard; co
   );
 }
 
-export function AddCard({ onAdd, label = 'Adicionar um cartão' }: { onAdd: (title: string) => void; label?: string }) {
+export function AddCard({ onAdd, label = 'Adicionar um cartão', templates = [], onTemplate }: { onAdd: (title: string) => void; label?: string; templates?: OrgTemplate[]; onTemplate?: (t: OrgTemplate) => void }) {
   const [open, setOpen] = useState(false);
+  const [picking, setPicking] = useState(false);
   const [text, setText] = useState('');
   if (!open) {
     return (
-      <button type="button" onClick={() => setOpen(true)} className="m-2 mt-1 flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800">
-        <Plus className="w-4 h-4" aria-hidden="true" /> {label}
-      </button>
+      <div className="m-2 mt-1">
+        <div className="flex items-center gap-1">
+          <button type="button" onClick={() => setOpen(true)} className="flex-1 flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800">
+            <Plus className="w-4 h-4" aria-hidden="true" /> {label}
+          </button>
+          {onTemplate && templates.length > 0 && (
+            <button type="button" onClick={() => setPicking((p) => !p)} aria-expanded={picking} aria-label="Usar modelo" title="Usar modelo" className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800">
+              <FileStack className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+        {picking && onTemplate && (
+          <ul aria-label="Modelos de cartão" className="mt-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1 shadow">
+            {templates.map((t) => (
+              <li key={t.id}>
+                <button type="button" onClick={() => { onTemplate(t); setPicking(false); }} className="w-full text-left px-2 py-1.5 rounded-md text-sm hover:bg-slate-100 dark:hover:bg-slate-800 truncate">
+                  {t.name}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     );
   }
   return (

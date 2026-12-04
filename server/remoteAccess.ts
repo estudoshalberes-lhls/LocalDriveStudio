@@ -2,10 +2,12 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import express, { type Express as ExpressApp, type NextFunction, type Request, type Response } from 'express';
 import { isLocalNetworkPeer, listLanAddresses } from './lanUtils.ts';
+import { certificateNames, ensureTls, fingerprint, type TlsMaterial } from './remoteTls.ts';
 
 /**
  * "Acesso pelo celular": a phone on the same Wi-Fi browses, streams and edits
@@ -43,6 +45,8 @@ export interface RemoteStatus {
   shares: RemoteShare[];
   devices: Array<Omit<Device, 'keyHash'>>;
   pairing: { url: string; urls: string[]; path: string; expiresAt: number } | null;
+  /** HTTPS address for phones that installed this computer's certificate. */
+  secure: { port: number; fingerprint: string } | null;
 }
 
 export interface ProgressRecord {
@@ -62,6 +66,8 @@ export interface RemoteController {
   setProgressFile(file: string): void;
   progressUnder(absRoot: string): Record<string, ProgressRecord>;
   putProgress(absPath: string, rec: ProgressRecord | null): void;
+  /** Folder of the Organizador ('' = not shared with phones). */
+  setOrganizerDir(absPath: string): void;
 }
 
 export interface RemoteAccessOptions {
@@ -159,6 +165,48 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
   let stateFile = '';
   let pairing: { codeHash: string; code: string; expiresAt: number } | null = null;
   let port = 0;
+  let organizerDir = '';
+  // ---- HTTPS (own certificate authority, see remoteTls.ts) ----
+  let tls: TlsMaterial | null = null;
+  let httpsServer: https.Server | null = null;
+  let httpsPort = 0;
+  const tlsDir = () => (stateFile ? path.join(path.dirname(stateFile), 'remote-tls') : '');
+  const refreshTls = () => {
+    if (!httpsServer || !tlsDir()) return;
+    const names = certificateNames(addresses());
+    if (tls && JSON.stringify(tls.names) === JSON.stringify(names)) return;
+    try {
+      tls = ensureTls(tlsDir(), names);
+      httpsServer.setSecureContext({ key: tls.key, cert: tls.cert });
+    } catch {
+      // keep the previous certificate
+    }
+  };
+  const startHttps = () => {
+    if (httpsServer || !tlsDir()) return;
+    try {
+      tls = ensureTls(tlsDir(), certificateNames(addresses()));
+    } catch {
+      tls = null;
+      return;
+    }
+    const server = https.createServer({ key: tls.key, cert: tls.cert }, app);
+    const listen = (p: number) => server.listen(p, '0.0.0.0');
+    server.on('listening', () => {
+      httpsPort = (server.address() as { port: number }).port;
+    });
+    server.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EADDRINUSE' && httpsPort === 0) listen(0);
+    });
+    httpsServer = server;
+    const base = currentPort();
+    listen(base ? base + 1 : 0);
+  };
+  const stopHttps = () => {
+    httpsServer?.close();
+    httpsServer = null;
+    httpsPort = 0;
+  };
 
   const save = () => {
     if (!stateFile) return;
@@ -229,6 +277,7 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
   const currentPort = () => options.port?.() || port;
 
   const status = (): RemoteStatus => {
+    refreshTls();
     const addrs = addresses();
     const p = currentPort();
     const live = pairing && pairing.expiresAt > Date.now() ? pairing : null;
@@ -240,6 +289,7 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       shares: shares.map((s) => ({ ...s })),
       devices: devices.map(({ keyHash: _k, ...d }) => d),
       pairing: live ? { url: urls[0] ?? '', urls, path: `/remoto/parear/${live.code}`, expiresAt: live.expiresAt } : null,
+      secure: httpsPort && tls ? { port: httpsPort, fingerprint: fingerprint(tls.caDer) } : null,
     };
   };
 
@@ -255,11 +305,13 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       shares = opts.shares;
       enabled = true;
       newPairing();
+      startHttps();
       return status();
     },
     disable() {
       enabled = false;
       pairing = null;
+      stopHttps();
       return status();
     },
     setShares(next) {
@@ -287,6 +339,9 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
     },
     progressUnder,
     putProgress,
+    setOrganizerDir(absPath) {
+      organizerDir = absPath ? path.resolve(absPath) : '';
+    },
   };
 
   // ---------------------------------------------------------------- guards
@@ -371,12 +426,82 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
   });
 
   // ---------------------------------------------------------------- reading
-  app.get('/api/remote/session', peerOnly, deviceOnly, (_req, res) => {
+  app.get('/api/remote/session', peerOnly, deviceOnly, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       computer: os.hostname(),
       shares: shares.map((s) => ({ id: s.id, name: s.name, writable: s.writable })),
+      organizer: Boolean(organizerDir),
+      secure: httpsPort ? { port: httpsPort, active: req.secure } : null,
     });
+  });
+
+  /** This computer's certificate, for the phone to install once (then https works). */
+  app.get('/remoto/certificado', peerOnly, (_req, res) => {
+    if (!tls) {
+      res.status(404).json({ error: 'Conexão segura indisponível.' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/x-x509-ca-cert');
+    res.setHeader('Content-Disposition', 'attachment; filename="LocalDrive-Studio.crt"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.end(tls.caDer);
+  });
+
+  // ---------------------------------------------------------------- organizer
+  // The phone reads and writes organizador.json as text (it may be password
+  // protected: then it is decrypted on the phone, never here). Writes carry the
+  // modification time they started from; a newer file answers 409.
+  const organizerFile = () => (organizerDir ? path.join(organizerDir, 'organizador.json') : '');
+  const organizerJson = express.json({ limit: '8mb' });
+
+  app.get('/api/remote/organizer', peerOnly, deviceOnly, async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const file = organizerFile();
+    if (!file) {
+      res.status(404).json({ error: 'O organizador não está liberado para o celular.' });
+      return;
+    }
+    try {
+      const [text, st] = await Promise.all([fs.readFile(file, 'utf8'), fs.stat(file)]);
+      res.json({ text, mtime: st.mtimeMs });
+    } catch {
+      res.status(404).json({ error: 'Abra o organizador uma vez no computador.' });
+    }
+  });
+
+  app.put('/api/remote/organizer', peerOnly, deviceOnly, writeGuard, organizerJson, async (req, res) => {
+    const file = organizerFile();
+    if (!file) {
+      res.status(404).json({ error: 'O organizador não está liberado para o celular.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { text?: unknown; baseMtime?: unknown };
+    const text = typeof body.text === 'string' ? body.text : '';
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+    const ok = Boolean(parsed) && typeof parsed === 'object' && (Array.isArray((parsed as { boards?: unknown }).boards) || (parsed as { format?: unknown }).format === 'localdrive-organizador-protegido');
+    if (!ok) {
+      res.status(400).json({ error: 'Conteúdo inválido.' });
+      return;
+    }
+    try {
+      const st = await fs.stat(file).catch(() => null);
+      if (st && Math.abs(st.mtimeMs - Number(body.baseMtime)) > 1) {
+        res.status(409).json({ error: 'O organizador mudou no computador.', text: await fs.readFile(file, 'utf8'), mtime: st.mtimeMs });
+        return;
+      }
+      const tmp = `${file}.celular-${process.pid}.tmp`;
+      await fs.writeFile(tmp, text, 'utf8');
+      await fs.rename(tmp, file);
+      res.json({ ok: true, mtime: (await fs.stat(file)).mtimeMs });
+    } catch {
+      res.status(500).json({ error: 'Não foi possível salvar no computador.' });
+    }
   });
 
   app.get('/api/remote/list', peerOnly, deviceOnly, async (req, res) => {
