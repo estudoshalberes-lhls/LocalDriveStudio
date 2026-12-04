@@ -21,7 +21,8 @@ async function expectAccessible(page: Page) {
 }
 
 async function expectNoHorizontalScroll(page: Page) {
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  // Device width, not innerWidth (a wide page also widens innerWidth on phones).
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - (window.visualViewport?.width ?? window.innerWidth));
   expect(overflow).toBeLessThanOrEqual(1);
 }
 
@@ -56,8 +57,13 @@ test('abre documento, planilha e texto nos editores', async ({ page, isMobile })
   test.skip(isMobile, 'coberto no computador');
   await openFixture(page);
   await page.locator('[data-entry-path="Resumo.md"]').first().dblclick();
-  await expect(page.getByRole('dialog').first()).toBeVisible();
-  await page.keyboard.press('Escape');
+  const editor = page.getByRole('dialog', { name: /Editor de Resumo\.md/ });
+  await expect(editor).toBeVisible();
+  // Esc right after opening can arrive before the editor is ready: repeat until it closes.
+  await expect(async () => {
+    await page.keyboard.press('Escape');
+    await expect(editor).toBeHidden({ timeout: 1000 });
+  }).toPass({ timeout: 15_000 });
   await page.locator('[data-entry-path="Matematica"]').first().dblclick();
   await page.locator('[data-entry-path="Matematica/notas.csv"]').first().dblclick();
   await expect(page.getByRole('dialog').first()).toBeVisible();

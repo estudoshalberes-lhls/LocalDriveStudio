@@ -1301,10 +1301,11 @@ export const FileExplorer = memo(function FileExplorer({
       const sectionOrder: Record<SidebarSection, number> = {
         dashboard: 0,
         drive: 1,
-        notes: 2,
-        recent: 3,
-        favorites: 4,
-        trash: 5,
+        organizer: 2,
+        notes: 3,
+        recent: 4,
+        favorites: 5,
+        trash: 6,
       };
       nextDir =
         sectionOrder[activeSection] > sectionOrder[prev.section] ? 1 : -1;
