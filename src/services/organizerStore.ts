@@ -174,3 +174,51 @@ export async function organizerLastModified(dir: ExtendedFileSystemDirectoryHand
     return 0;
   }
 }
+
+// ---------------------------------------------------------------- attachments
+const safeName = (n: string) => n.replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_').replace(/[. ]+$/, '').slice(0, 180) || 'arquivo';
+
+/** Copies a file into anexos/<card>/ and returns its path inside the organizer folder. */
+export async function saveAttachment(dir: ExtendedFileSystemDirectoryHandle, cardId: string, file: File): Promise<string> {
+  const anexos = await dir.getDirectoryHandle('anexos', { create: true });
+  const cardDir = await anexos.getDirectoryHandle(safeName(cardId), { create: true });
+  let name = safeName(file.name);
+  const dot = name.lastIndexOf('.');
+  const base = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : '';
+  for (let i = 2; ; i += 1) {
+    try {
+      await cardDir.getFileHandle(name);
+      name = `${base} (${i})${ext}`;
+    } catch {
+      break;
+    }
+  }
+  const fh = await cardDir.getFileHandle(name, { create: true });
+  const w = await fh.createWritable();
+  await w.write(file);
+  await w.close();
+  return `anexos/${safeName(cardId)}/${name}`;
+}
+
+async function resolvePath(dir: ExtendedFileSystemDirectoryHandle, path: string) {
+  const parts = path.split('/').filter(Boolean);
+  if (parts.some((p) => p === '..')) throw new Error('Caminho inválido.');
+  let cur = dir;
+  for (const p of parts.slice(0, -1)) cur = await cur.getDirectoryHandle(p);
+  return { parent: cur, name: parts[parts.length - 1] };
+}
+
+export async function readAttachment(dir: ExtendedFileSystemDirectoryHandle, path: string): Promise<File> {
+  const { parent, name } = await resolvePath(dir, path);
+  return await (await parent.getFileHandle(name)).getFile();
+}
+
+export async function deleteAttachment(dir: ExtendedFileSystemDirectoryHandle, path: string): Promise<void> {
+  try {
+    const { parent, name } = await resolvePath(dir, path);
+    await parent.removeEntry(name);
+  } catch {
+    // already gone
+  }
+}

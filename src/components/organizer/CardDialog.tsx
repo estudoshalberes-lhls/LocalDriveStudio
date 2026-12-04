@@ -1,0 +1,512 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Archive,
+  ArchiveRestore,
+  CalendarDays,
+  Check,
+  CheckSquare,
+  Copy,
+  ExternalLink,
+  Image as ImageIcon,
+  MoreHorizontal,
+  MoveRight,
+  Paperclip,
+  Share2,
+  Star,
+  Tag,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { ExtendedFileSystemDirectoryHandle } from '../../types/files';
+import { deleteAttachment, readAttachment, saveAttachment } from '../../services/organizerStore';
+import {
+  INBOX,
+  LABEL_COLORS,
+  REPEAT_LABEL,
+  copyCard,
+  formatShortDate,
+  moveCard,
+  newId,
+  removeCard,
+  sortedColumns,
+  upsertCard,
+  cardsInColumn,
+  type LabelColor,
+  type OrgCard,
+  type OrgData,
+  type RepeatRule,
+} from '../../utils/organizer';
+import { COLOR_NAME, COVER_CLASS, LABEL_CLASS, MenuItem, Popover, fieldClass, type Notify, type Update } from './shared';
+
+interface Props {
+  card: OrgCard;
+  data: OrgData;
+  folder: ExtendedFileSystemDirectoryHandle;
+  update: Update;
+  notify: Notify;
+  onClose: () => void;
+}
+
+export function CardDialog({ card, data, folder, update, notify, onClose }: Props) {
+  const [menu, setMenu] = useState<'main' | 'move' | 'cover' | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [item, setItem] = useState('');
+  const [newLabel, setNewLabel] = useState<{ name: string; color: LabelColor }>({ name: '', color: 'violet' });
+  const [moveTo, setMoveTo] = useState({ board: card.boardId || data.activeBoardId, col: card.columnId });
+  const [dragOver, setDragOver] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const titleRef = useRef<HTMLTextAreaElement>(null);
+  const patch = (p: Partial<OrgCard>) => update((d) => upsertCard(d, { ...card, ...p }));
+
+  const board = data.boards.find((b) => b.id === card.boardId);
+  const listTitle = card.columnId === INBOX ? 'Caixa de entrada' : board?.columns.find((c) => c.id === card.columnId)?.title ?? '';
+
+  useEffect(() => {
+    titleRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !menu) {
+        e.stopImmediatePropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [menu, onClose]);
+
+  const addFiles = async (files: FileList | File[]) => {
+    const list = Array.from(files);
+    if (!list.length) return;
+    try {
+      const added: OrgCard['attachments'] = [];
+      for (const f of list) {
+        const path = await saveAttachment(folder, card.id, f);
+        added.push({ id: newId(), name: path.split('/').pop() || f.name, path, size: f.size, type: f.type, addedAt: Date.now() });
+      }
+      update((d) => {
+        const cur = d.cards.find((c) => c.id === card.id);
+        return cur ? upsertCard(d, { ...cur, attachments: [...cur.attachments, ...added] }) : d;
+      });
+    } catch (err) {
+      notify({ type: 'error', title: 'Não foi possível anexar', description: err instanceof Error ? err.message : undefined });
+    }
+  };
+
+  const openAttachment = async (path: string) => {
+    try {
+      const file = await readAttachment(folder, path);
+      const url = URL.createObjectURL(file);
+      window.open(url, '_blank', 'noopener');
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch {
+      notify({ type: 'error', title: 'Anexo não encontrado na pasta do organizador' });
+    }
+  };
+
+  const share = async () => {
+    const lines = [
+      card.title,
+      card.date ? `Data: ${formatShortDate(card.date)}${card.time ? ` ${card.time}` : ''}` : '',
+      card.description,
+      ...card.checklist.map((i) => `${i.done ? '☑' : '☐'} ${i.text}`),
+    ].filter(Boolean);
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      notify({ type: 'success', title: 'Cartão copiado como texto', description: 'Cole onde quiser compartilhar.' });
+    } catch {
+      notify({ type: 'error', title: 'Não foi possível copiar' });
+    }
+    setMenu(null);
+  };
+
+  const lbl = 'flex items-center gap-2 text-sm font-semibold text-slate-800 dark:text-slate-100 mb-2';
+  const checked = card.checklist.filter((i) => i.done).length;
+
+  return (
+    <div className="fixed inset-0 z-[70] flex items-start justify-center p-0 sm:p-6 overflow-y-auto">
+      <div className="fixed inset-0 bg-slate-950/60" onClick={onClose} aria-hidden="true" />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ld-card-title"
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('Files')) {
+            e.preventDefault();
+            setDragOver(true);
+          }
+        }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => {
+          if (!e.dataTransfer.files.length) return;
+          e.preventDefault();
+          setDragOver(false);
+          void addFiles(e.dataTransfer.files);
+        }}
+        className={`relative w-full sm:max-w-3xl min-h-full sm:min-h-0 bg-white dark:bg-slate-900 sm:rounded-2xl shadow-2xl overflow-visible ${dragOver ? 'ring-4 ring-blue-500' : ''}`}
+      >
+        <div className={`relative ${card.cover ? `h-24 ${COVER_CLASS[card.cover]}` : 'h-14 bg-slate-100 dark:bg-slate-800'} sm:rounded-t-2xl`}>
+          <span className={`absolute left-4 top-4 text-xs font-semibold px-2 py-1 rounded ${card.cover ? 'bg-black/30 text-white' : 'bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-100'}`}>{listTitle}</span>
+          <div className="absolute right-3 top-3 flex items-center gap-1">
+            <button type="button" onClick={() => setMenu(menu === 'cover' ? null : 'cover')} aria-label="Capa do cartão" aria-expanded={menu === 'cover'} className={`p-2 rounded-full ${card.cover ? 'text-white hover:bg-black/20' : 'hover:bg-slate-200 dark:hover:bg-slate-700'}`}>
+              <ImageIcon className="w-4 h-4" />
+            </button>
+            <button type="button" onClick={() => setMenu(menu === 'main' ? null : 'main')} aria-label="Ações do cartão" aria-expanded={menu === 'main'} className={`p-2 rounded-full ${card.cover ? 'text-white hover:bg-black/20' : 'hover:bg-slate-200 dark:hover:bg-slate-700'}`}>
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+            <button type="button" onClick={onClose} aria-label="Fechar" className={`p-2 rounded-full ${card.cover ? 'text-white hover:bg-black/20' : 'hover:bg-slate-200 dark:hover:bg-slate-700'}`}>
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          {menu === 'cover' && (
+            <Popover title="Capa" onClose={() => setMenu(null)} className="right-3 top-12">
+              <div className="grid grid-cols-4 gap-2">
+                {LABEL_COLORS.map((c) => (
+                  <button key={c} type="button" aria-label={COLOR_NAME[c]} aria-pressed={card.cover === c} onClick={() => { patch({ cover: c }); setMenu(null); }} className={`h-10 rounded-md ${COVER_CLASS[c]} ${card.cover === c ? 'ring-2 ring-offset-2 ring-blue-500 dark:ring-offset-slate-900' : ''}`} />
+                ))}
+              </div>
+              <button type="button" onClick={() => { patch({ cover: undefined }); setMenu(null); }} className="mt-2 w-full h-8 rounded-md text-sm hover:bg-slate-100 dark:hover:bg-slate-800">
+                Remover capa
+              </button>
+            </Popover>
+          )}
+          {menu === 'main' && (
+            <Popover title="Ações" onClose={() => setMenu(null)} className="right-3 top-12">
+              <MenuItem icon={<Copy className="w-4 h-4" />} onClick={() => { update((d) => copyCard(d, card.id)); setMenu(null); notify({ type: 'success', title: 'Cartão copiado' }); }}>
+                Copiar
+              </MenuItem>
+              <MenuItem icon={<MoveRight className="w-4 h-4" />} onClick={() => setMenu('move')}>
+                Mover…
+              </MenuItem>
+              <MenuItem icon={<Share2 className="w-4 h-4" />} onClick={() => void share()}>
+                Compartilhar (copiar texto)
+              </MenuItem>
+              <hr className="my-1 border-slate-200 dark:border-slate-700" />
+              {card.archived ? (
+                <MenuItem icon={<ArchiveRestore className="w-4 h-4" />} onClick={() => { patch({ archived: false }); setMenu(null); }}>
+                  Restaurar para o quadro
+                </MenuItem>
+              ) : (
+                <MenuItem icon={<Archive className="w-4 h-4" />} onClick={() => { patch({ archived: true }); setMenu(null); onClose(); }}>
+                  Arquivar
+                </MenuItem>
+              )}
+              <MenuItem icon={<Trash2 className="w-4 h-4" />} danger onClick={() => { setMenu(null); setConfirmDelete(true); }}>
+                Excluir…
+              </MenuItem>
+            </Popover>
+          )}
+          {menu === 'move' && (
+            <Popover title="Mover cartão" onClose={() => setMenu(null)} className="right-3 top-12">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  update((d) => moveCard(d, card.id, moveTo.col === INBOX ? '' : moveTo.board, moveTo.col, cardsInColumn(d, moveTo.board, moveTo.col).length));
+                  setMenu(null);
+                }}
+                className="space-y-2"
+              >
+                <label className="block text-xs">
+                  Quadro
+                  <select
+                    value={moveTo.col === INBOX ? INBOX : moveTo.board}
+                    onChange={(e) => {
+                      if (e.target.value === INBOX) setMoveTo({ board: '', col: INBOX });
+                      else {
+                        const b = data.boards.find((x) => x.id === e.target.value)!;
+                        setMoveTo({ board: b.id, col: sortedColumns(b)[0].id });
+                      }
+                    }}
+                    className={`${fieldClass} w-full mt-1`}
+                  >
+                    {data.boards.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                    <option value={INBOX}>Caixa de entrada</option>
+                  </select>
+                </label>
+                {moveTo.col !== INBOX && (
+                  <label className="block text-xs">
+                    Lista
+                    <select value={moveTo.col} onChange={(e) => setMoveTo({ ...moveTo, col: e.target.value })} className={`${fieldClass} w-full mt-1`}>
+                      {sortedColumns(data.boards.find((b) => b.id === moveTo.board) ?? data.boards[0]).map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.title}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <button type="submit" className="h-8 px-3 rounded-md bg-blue-600 text-white text-sm font-medium">
+                  Mover
+                </button>
+              </form>
+            </Popover>
+          )}
+        </div>
+
+        <div className="p-4 sm:p-6 space-y-5">
+          {card.archived && (
+            <p className="rounded-lg bg-amber-100 text-amber-950 dark:bg-amber-500/20 dark:text-amber-100 px-3 py-2 text-sm">Este cartão está arquivado. Use ⋯ › Restaurar para devolvê-lo ao quadro.</p>
+          )}
+          <div className="flex items-start gap-3">
+            <button
+              type="button"
+              onClick={() => patch({ done: !card.done })}
+              aria-pressed={card.done}
+              aria-label={card.done ? 'Marcar como não concluído' : 'Marcar como concluído'}
+              className={`mt-1.5 w-6 h-6 shrink-0 rounded-full border-2 flex items-center justify-center ${card.done ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-slate-400'}`}
+            >
+              {card.done && <Check className="w-4 h-4" />}
+            </button>
+            <label htmlFor="ld-card-title" className="sr-only">
+              Título do cartão
+            </label>
+            <textarea
+              id="ld-card-title"
+              ref={titleRef}
+              rows={1}
+              value={card.title}
+              onChange={(e) => patch({ title: e.target.value.replace(/\n/g, ' ') })}
+              className="flex-1 min-w-0 resize-none bg-transparent text-xl font-semibold text-slate-900 dark:text-slate-50 rounded-md px-1 focus:outline-2 focus:outline-blue-500"
+            />
+            <button type="button" onClick={() => patch({ important: !card.important })} aria-pressed={card.important} aria-label="Data importante" title="Data importante" className={`p-1.5 rounded-lg ${card.important ? 'text-amber-500' : 'text-slate-400 hover:text-amber-500'}`}>
+              <Star className={`w-5 h-5 ${card.important ? 'fill-amber-500' : ''}`} />
+            </button>
+          </div>
+
+          <section aria-labelledby="ld-card-labels">
+            <h3 id="ld-card-labels" className={lbl}>
+              <Tag className="w-4 h-4" aria-hidden="true" /> Etiquetas
+            </h3>
+            <div className="flex flex-wrap gap-1.5">
+              {data.labels.map((l) => {
+                const on = card.labelIds.includes(l.id);
+                return (
+                  <button
+                    key={l.id}
+                    type="button"
+                    aria-pressed={on}
+                    onClick={() => patch({ labelIds: on ? card.labelIds.filter((x) => x !== l.id) : [...card.labelIds, l.id] })}
+                    className={`h-8 px-3 rounded-md text-sm font-semibold ${LABEL_CLASS[l.color]} ${on ? 'ring-2 ring-offset-2 ring-blue-500 dark:ring-offset-slate-900' : 'hover:brightness-110'}`}
+                  >
+                    {on && <Check className="inline w-3.5 h-3.5 mr-1" aria-hidden="true" />}
+                    {l.name}
+                  </button>
+                );
+              })}
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!newLabel.name.trim()) return;
+                const id = newId();
+                update((d) => upsertCard({ ...d, labels: [...d.labels, { id, name: newLabel.name.trim(), color: newLabel.color }] }, { ...card, labelIds: [...card.labelIds, id] }));
+                setNewLabel({ ...newLabel, name: '' });
+              }}
+              className="mt-2 flex flex-wrap gap-2"
+            >
+              <label htmlFor="ld-card-new-label" className="sr-only">
+                Nova etiqueta
+              </label>
+              <input id="ld-card-new-label" value={newLabel.name} onChange={(e) => setNewLabel({ ...newLabel, name: e.target.value })} placeholder="Nova etiqueta" className={`${fieldClass} w-40`} />
+              <label htmlFor="ld-card-new-label-color" className="sr-only">
+                Cor da etiqueta
+              </label>
+              <select id="ld-card-new-label-color" value={newLabel.color} onChange={(e) => setNewLabel({ ...newLabel, color: e.target.value as LabelColor })} className={fieldClass}>
+                {LABEL_COLORS.map((c) => (
+                  <option key={c} value={c}>
+                    {COLOR_NAME[c]}
+                  </option>
+                ))}
+              </select>
+              <button type="submit" disabled={!newLabel.name.trim()} className="h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-600 text-sm disabled:opacity-40">
+                Criar
+              </button>
+            </form>
+          </section>
+
+          <section aria-labelledby="ld-card-dates">
+            <h3 id="ld-card-dates" className={lbl}>
+              <CalendarDays className="w-4 h-4" aria-hidden="true" /> Datas
+            </h3>
+            <div className="grid gap-3 sm:grid-cols-4">
+              <label className="block sm:col-span-1">
+                <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Data</span>
+                <input
+                  type="date"
+                  value={card.date ?? ''}
+                  onChange={(e) => {
+                    const v = e.target.value || undefined;
+                    patch(v ? { date: v, ...(card.endDate && card.endDate <= v ? { endDate: undefined } : {}) } : { date: undefined, time: undefined, endDate: undefined, repeat: 'none' });
+                  }}
+                  className={`${fieldClass} w-full`}
+                />
+              </label>
+              <label className="block">
+                <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Horário</span>
+                <input type="time" value={card.time ?? ''} disabled={!card.date} onChange={(e) => patch({ time: e.target.value || undefined })} className={`${fieldClass} w-full disabled:opacity-50`} />
+              </label>
+              <label className="block">
+                <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Até (vários dias)</span>
+                <input type="date" min={card.date} value={card.endDate ?? ''} disabled={!card.date} onChange={(e) => patch({ endDate: e.target.value && e.target.value > (card.date ?? '') ? e.target.value : undefined })} className={`${fieldClass} w-full disabled:opacity-50`} />
+              </label>
+              <label className="block">
+                <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Repetir</span>
+                <select value={card.repeat} disabled={!card.date} onChange={(e) => patch({ repeat: e.target.value as RepeatRule })} className={`${fieldClass} w-full disabled:opacity-50`}>
+                  {(Object.keys(REPEAT_LABEL) as RepeatRule[]).map((r) => (
+                    <option key={r} value={r}>
+                      {REPEAT_LABEL[r]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {card.date && card.columnId === INBOX && <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Está na caixa de entrada; use ⋯ › Mover para levar ao quadro.</p>}
+          </section>
+
+          <section aria-labelledby="ld-card-desc">
+            <h3 id="ld-card-desc" className={lbl}>
+              Descrição
+            </h3>
+            <label htmlFor="ld-card-desc-text" className="sr-only">
+              Descrição
+            </label>
+            <textarea id="ld-card-desc-text" rows={4} value={card.description} onChange={(e) => patch({ description: e.target.value })} placeholder="Adicione uma descrição mais detalhada…" className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-950 p-3 text-sm text-slate-900 dark:text-slate-100" />
+          </section>
+
+          <section aria-labelledby="ld-card-check">
+            <h3 id="ld-card-check" className={lbl}>
+              <CheckSquare className="w-4 h-4" aria-hidden="true" /> Checklist {card.checklist.length > 0 && <span className="font-normal text-slate-500">({checked}/{card.checklist.length})</span>}
+            </h3>
+            {card.checklist.length > 0 && (
+              <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 mb-2" aria-hidden="true">
+                <div className={`h-1.5 rounded-full ${checked === card.checklist.length ? 'bg-emerald-600' : 'bg-blue-600'}`} style={{ width: `${(checked / card.checklist.length) * 100}%` }} />
+              </div>
+            )}
+            <ul className="space-y-1">
+              {card.checklist.map((it) => (
+                <li key={it.id} className="flex items-center gap-2">
+                  <input type="checkbox" checked={it.done} aria-label={it.text} onChange={() => patch({ checklist: card.checklist.map((x) => (x.id === it.id ? { ...x, done: !x.done } : x)) })} className="accent-blue-600 w-4 h-4" />
+                  <span className={`flex-1 text-sm ${it.done ? 'line-through text-slate-500' : 'text-slate-800 dark:text-slate-100'}`}>{it.text}</span>
+                  <button type="button" onClick={() => patch({ checklist: card.checklist.filter((x) => x.id !== it.id) })} aria-label={`Remover ${it.text}`} className="p-1 text-slate-400 hover:text-red-600">
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!item.trim()) return;
+                patch({ checklist: [...card.checklist, { id: newId(), text: item.trim(), done: false }] });
+                setItem('');
+              }}
+              className="mt-2 flex gap-2"
+            >
+              <label htmlFor="ld-card-check-new" className="sr-only">
+                Novo item da checklist
+              </label>
+              <input id="ld-card-check-new" value={item} onChange={(e) => setItem(e.target.value)} placeholder="Adicionar um item" className={`${fieldClass} min-w-0 flex-1`} />
+              <button type="submit" disabled={!item.trim()} className="h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-600 text-sm disabled:opacity-40">
+                Adicionar
+              </button>
+            </form>
+          </section>
+
+          <section aria-labelledby="ld-card-files">
+            <h3 id="ld-card-files" className={lbl}>
+              <Paperclip className="w-4 h-4" aria-hidden="true" /> Anexos
+            </h3>
+            {card.attachments.length > 0 && (
+              <ul className="space-y-2 mb-2">
+                {card.attachments.map((a) => (
+                  <li key={a.id} className="flex items-center gap-3">
+                    <AttachmentThumb folder={folder} path={a.path} type={a.type} />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium truncate">{a.name}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">Adicionado em {new Date(a.addedAt).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</p>
+                    </div>
+                    <button type="button" onClick={() => void openAttachment(a.path)} aria-label={`Abrir ${a.name}`} className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
+                      <ExternalLink className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        update((d) => {
+                          const cur = d.cards.find((c) => c.id === card.id);
+                          return cur ? upsertCard(d, { ...cur, attachments: cur.attachments.filter((x) => x.id !== a.id) }) : d;
+                        });
+                        void deleteAttachment(folder, a.path);
+                      }}
+                      aria-label={`Remover ${a.name}`}
+                      className="p-2 rounded-lg text-slate-500 hover:text-red-600 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <button type="button" onClick={() => fileInput.current?.click()} className="h-9 px-3 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sm">
+              Anexar arquivo
+            </button>
+            <span className="ml-2 text-xs text-slate-500 dark:text-slate-400">ou arraste arquivos para cá</span>
+            <input ref={fileInput} type="file" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files)} />
+          </section>
+
+          <div className="flex items-center gap-2 pt-3 border-t border-slate-200 dark:border-slate-700">
+            {confirmDelete ? (
+              <>
+                <span className="text-sm">Excluir este cartão de vez?</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    for (const a of card.attachments) void deleteAttachment(folder, a.path);
+                    update((d) => removeCard(d, card.id));
+                    onClose();
+                  }}
+                  className="h-9 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-sm font-medium"
+                >
+                  Excluir
+                </button>
+                <button type="button" onClick={() => setConfirmDelete(false)} className="h-9 px-3 rounded-lg text-sm">
+                  Cancelar
+                </button>
+              </>
+            ) : (
+              <span className="text-xs text-slate-500 dark:text-slate-400">As alterações são salvas automaticamente.</span>
+            )}
+            <button type="button" onClick={onClose} className="ml-auto h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium">
+              Concluir
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AttachmentThumb({ folder, path, type }: { folder: ExtendedFileSystemDirectoryHandle; path: string; type: string }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    if (!type.startsWith('image/')) return;
+    let u = '';
+    void readAttachment(folder, path)
+      .then((f) => {
+        u = URL.createObjectURL(f);
+        setUrl(u);
+      })
+      .catch(() => {});
+    return () => {
+      if (u) URL.revokeObjectURL(u);
+    };
+  }, [folder, path, type]);
+  return url ? (
+    <img src={url} alt="" className="w-16 h-12 rounded-md object-cover bg-slate-200 dark:bg-slate-700" />
+  ) : (
+    <span className="w-16 h-12 rounded-md bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-[10px] font-semibold uppercase text-slate-600 dark:text-slate-300">
+      {path.split('.').pop()?.slice(0, 4)}
+    </span>
+  );
+}
