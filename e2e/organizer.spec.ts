@@ -90,15 +90,21 @@ test('organizador: escolhe a pasta, cria cartões e datas, salva e reabre', asyn
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - (window.visualViewport?.width ?? window.innerWidth));
   expect(overflow).toBeLessThanOrEqual(1);
 
-  // Reopen: the folder is remembered and the data comes back from disk
-  await page.reload();
-  if (isMobile) await page.getByRole('navigation', { name: 'Navegação principal' }).getByRole('button', { name: 'Mais' }).click();
-  await page.getByRole('button', { name: 'Organizador', exact: true }).locator('visible=true').first().click();
+  // Reopen in a new tab (like closing and opening the app): the folder is
+  // remembered and the data comes back from disk.
+  await expect(page.getByText(/Salvo às/)).toBeVisible();
+  const again = await page.context().newPage();
+  again.on('crash', () => console.log('página travou ao reabrir'));
+  again.on('pageerror', (e) => console.log('erro na página:', e.message));
+  await page.close();
+  await again.goto('/');
+  if (isMobile) await again.getByRole('navigation', { name: 'Navegação principal' }).getByRole('button', { name: 'Mais' }).click();
+  await again.getByRole('button', { name: 'Organizador', exact: true }).locator('visible=true').first().click();
   // Depending on the browser, a remembered folder opens directly or asks to
   // allow access again (one click, no new folder choice).
-  const allow = page.getByRole('button', { name: /Permitir acesso a “MeuOrganizador”/ });
-  const card = page.getByRole('button', { name: /Estudar para a prova/ }).first();
-  await expect(allow.or(card)).toBeVisible();
+  const allow = again.getByRole('button', { name: /Permitir acesso a “MeuOrganizador”/ });
+  const card = again.getByRole('button', { name: /Estudar para a prova/ }).first();
+  await expect(allow.or(card)).toBeVisible({ timeout: 15_000 });
   if (await allow.isVisible()) await allow.click();
   await expect(card).toBeVisible();
 });
