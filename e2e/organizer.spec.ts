@@ -24,6 +24,15 @@ async function readSaved(page: Page, name: string) {
   }, name);
 }
 
+async function openOrganizerTab(page: Page, isMobile: boolean, label: string) {
+  if (isMobile) {
+    await page.getByRole('button', { name: 'Visualizações' }).click();
+    await page.getByRole('dialog', { name: 'Seções do organizador' }).getByRole('button', { name: new RegExp(`^${label}`) }).click();
+  } else {
+    await page.getByRole('tablist', { name: 'Seções do organizador' }).getByRole('tab', { name: label, exact: true }).click();
+  }
+}
+
 async function openOrganizer(page: Page, isMobile: boolean) {
   await page.goto('/');
   if (isMobile) await page.getByRole('navigation', { name: 'Navegação principal' }).getByRole('button', { name: 'Mais' }).click();
@@ -151,33 +160,33 @@ test('organizador: planejador cria cartão no quadro, arrastar e soltar, plantõ
   await page.keyboard.press('Escape');
 
   // Plantões: alternating weeks Mon/Wed/Fri + Tue/Thu
-  await page.getByRole('button', { name: 'Visualizações' }).click();
-  await page.getByRole('button', { name: /Calendário e plantões/ }).click();
-  await page.getByRole('tab', { name: 'Plantões' }).click();
-  await page.getByLabel('Usar escala que se repete').check();
-  await page.getByLabel('A semana 1 é a de').fill('2026-11-30');
+  await openOrganizerTab(page, false, 'Plantões');
+  await page.getByLabel('Usar escala cíclica que se repete').check();
+  await page.getByLabel('Semana 1 inicia em').fill('2026-11-30');
   // Go to December 2026 to check the pattern
   const boardArea = page.getByRole('region', { name: /^Quadro Meu quadro/ });
-  for (let i = 0; i < 24 && !(await boardArea.getByRole('heading', { name: 'Dezembro de 2026' }).isVisible()); i += 1) {
-    const now = await boardArea.getByRole('heading', { level: 2 }).filter({ hasText: / de \d{4}$/ }).first().innerText();
+  for (let i = 0; i < 24 && !(await boardArea.getByText('Dezembro de 2026', { exact: true }).isVisible()); i += 1) {
+    const now = await boardArea
+      .locator('span')
+      .filter({ hasText: /^(Janeiro|Fevereiro|Março|Abril|Maio|Junho|Julho|Agosto|Setembro|Outubro|Novembro|Dezembro) de \d{4}$/ })
+      .first()
+      .innerText();
     const y = Number(now.slice(-4));
-    await boardArea.getByRole('button', { name: y > 2026 || (y === 2026 && !now.startsWith('Dezembro')) ? (y > 2026 ? 'Anterior' : 'Próximo') : 'Próximo' }).first().click();
+    await boardArea.getByRole('button', { name: y > 2026 ? 'Mês anterior' : 'Próximo mês' }).first().click();
   }
-  await expect(page.getByRole('button', { name: /segunda-feira, 7 de dezembro de 2026: sem plantão/i })).toBeVisible();
+  await expect(page.getByRole('button', { name: /segunda-feira, 7 de dezembro de 2026: livre/i })).toBeVisible();
   await expect(page.getByRole('button', { name: /terça-feira, 8 de dezembro de 2026: Plantão/i })).toBeVisible();
   await expect(page.getByRole('button', { name: /segunda-feira, 14 de dezembro de 2026: Plantão/i })).toBeVisible();
   // Mark a single day by hand
-  await page.getByRole('button', { name: /domingo, 13 de dezembro de 2026: sem plantão/i }).click();
-  await expect(page.getByRole('button', { name: /domingo, 13 de dezembro de 2026: Plantão \(marcado à mão\)/i })).toBeVisible();
+  await page.getByRole('button', { name: /domingo, 13 de dezembro de 2026: livre/i }).click();
+  await expect(page.getByRole('button', { name: /domingo, 13 de dezembro de 2026: Plantão \(extra\)/i })).toBeVisible();
   const shiftsA11y = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
   expect(shiftsA11y.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ').slice(0, 300)}`)).toEqual([]);
 
   // Table view
-  await page.getByRole('button', { name: 'Visualizações' }).click();
-  await page.getByRole('button', { name: 'Tabela' }).click();
+  await openOrganizerTab(page, false, 'Tabela');
   await expect(page.getByRole('table')).toContainText('Dentista');
-  await page.getByRole('button', { name: 'Visualizações' }).click();
-  await page.getByRole('dialog', { name: 'Visualizações' }).getByRole('button', { name: 'Quadro', exact: true }).click();
+  await openOrganizerTab(page, false, 'Quadro');
 
   // Inbox → board
   await page.getByRole('navigation', { name: 'Painéis do organizador' }).getByRole('button', { name: /Caixa de entrada/ }).click();
@@ -250,7 +259,7 @@ test('organizador: fundo com cor livre e foto, capa de cartão com imagem', asyn
   await expect(todo.getByRole('button', { name: 'Abrir cartão Viagem' }).locator('xpath=..').locator('img')).toBeVisible();
 });
 
-test('organizador: lembrete, modelo, automação, plantões com valor e troca, busca global e senha', async ({ page, isMobile }) => {
+test('organizador: lembrete, modelo, automação, plantões com horas e troca, busca global e senha', async ({ page, isMobile }) => {
   await stubFolderPicker(page, 'OrgD');
   await openOrganizer(page, isMobile);
   const todo = page.getByRole('region', { name: /^Lista A fazer/ });
@@ -300,20 +309,17 @@ test('organizador: lembrete, modelo, automação, plantões com valor e troca, b
   await expect(dialog).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // Plantões: hours, pay and a swap
-  await page.getByRole('button', { name: 'Visualizações' }).click();
-  await page.getByRole('button', { name: /Calendário e plantões/ }).click();
-  await page.getByRole('tab', { name: 'Plantões' }).click();
-  await page.getByLabel('Usar escala que se repete').check();
-  await page.getByLabel('Início (opcional)').fill('19:00');
-  await page.getByLabel('Fim (opcional)').fill('07:00');
-  await page.getByLabel('Valor por plantão (R$)').pressSequentially('1.250,50');
-  const shiftName = page.getByRole('region', { name: /^Quadro Meu quadro/ }).getByLabel('Nome', { exact: true });
+  // Plantões: hours and a swap
+  await openOrganizerTab(page, isMobile, 'Plantões');
+  await page.getByLabel('Usar escala cíclica que se repete').check();
+  await page.getByLabel('Início', { exact: true }).fill('19:00');
+  await page.getByLabel('Fim', { exact: true }).fill('07:00');
+  const shiftName = page.getByRole('region', { name: /^Quadro Meu quadro/ }).getByLabel('Nome da escala', { exact: true });
   await shiftName.fill('');
   await shiftName.pressSequentially('UTI');
   await expect(shiftName).toHaveValue('UTI');
-  await expect(page.getByText('Cada plantão: 12 h (vira a noite).')).toBeVisible();
-  await expect(page.getByRole('region', { name: /^Resumo de / })).toContainText('R$');
+  await expect(page.getByText('Duração: 12 h (vira a noite).')).toBeVisible();
+  await expect(page.getByRole('region', { name: /^Resumo de / })).toContainText('h');
   await page.getByLabel('Peguei o dia').fill(today());
   await page.getByLabel('Com quem').fill('Ana');
   await page.getByRole('button', { name: 'Registrar troca' }).click();
@@ -326,7 +332,7 @@ test('organizador: lembrete, modelo, automação, plantões com valor e troca, b
   expect(saved.data.templates).toHaveLength(1);
   expect(saved.data.cards.find((c: { reminder?: number }) => c.reminder === 60)).toBeTruthy();
   expect(saved.data.boards[0].automations.doneListId).toBeTruthy();
-  expect(saved.data.shifts).toMatchObject({ rate: 1250.5, name: 'UTI', startTime: '19:00', endTime: '07:00' });
+  expect(saved.data.shifts).toMatchObject({ name: 'UTI', startTime: '19:00', endTime: '07:00' });
   expect(saved.data.shifts.swaps[0]).toMatchObject({ took: today(), with: 'Ana' });
 
   // Password: file becomes unreadable without it; lock and unlock

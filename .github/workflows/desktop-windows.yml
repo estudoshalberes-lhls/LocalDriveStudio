@@ -31,6 +31,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: desktop-windows-${{ github.ref }}
@@ -66,10 +67,21 @@ jobs:
       - name: Gerar instalador e versão portátil
         run: npx electron-builder --win --x64 --publish never
 
+      - name: Limpar artefatos antigos do Windows
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ids=$(gh api "repos/${{ github.repository }}/actions/artifacts?name=LocalDrive-Studio-Windows&per_page=100" --jq '.artifacts[] | select(.expired == false) | .id')
+          for id in $ids; do
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" || true
+          done
+
       - name: Guardar os .exe
         uses: actions/upload-artifact@v4
         with:
           name: LocalDrive-Studio-Windows
+          retention-days: 3
           path: |
             release/*.exe
             release/*.blockmap
