@@ -217,6 +217,7 @@ function MonthGrid({
         time?: string;
         location?: string;
         kind: EditalDateKind;
+        boletoPaid?: boolean;
       }>
     >();
     for (const ed of data.editais ?? []) {
@@ -231,6 +232,7 @@ function MonthGrid({
           ...(item.time ? { time: item.time } : {}),
           ...(item.location ? { location: item.location } : {}),
           kind: item.kind,
+          ...(item.kind === 'pagamento' ? { boletoPaid: ed.boletoStatus === 'pago' } : {}),
         });
         m.set(item.date, list);
       }
@@ -372,7 +374,9 @@ function MonthGrid({
                 {dayEditalEvents.map((ev) => {
                   const styleByKind: Record<EditalDateKind, string> = {
                     prova: 'bg-amber-100 text-amber-950 dark:bg-amber-500/25 dark:text-amber-100',
-                    pagamento: 'bg-rose-100 text-rose-950 dark:bg-rose-500/25 dark:text-rose-100',
+                    pagamento: ev.boletoPaid
+                      ? 'bg-emerald-100 text-emerald-950 dark:bg-emerald-500/25 dark:text-emerald-100'
+                      : 'bg-rose-100 text-rose-950 dark:bg-rose-500/25 dark:text-rose-100',
                     inscricao: 'bg-sky-100 text-sky-950 dark:bg-sky-500/25 dark:text-sky-100',
                     gabarito: 'bg-indigo-100 text-indigo-950 dark:bg-indigo-500/25 dark:text-indigo-100',
                     resultado: 'bg-emerald-100 text-emerald-950 dark:bg-emerald-500/25 dark:text-emerald-100',
@@ -380,7 +384,7 @@ function MonthGrid({
                   };
                   const prefixByKind: Record<EditalDateKind, string> = {
                     prova: ev.time ? `${ev.time} ` : '',
-                    pagamento: 'Boleto · ',
+                    pagamento: ev.boletoPaid ? 'Boleto pago ✓ · ' : 'Boleto · ',
                     inscricao: 'Abertura · ',
                     gabarito: 'Gabarito · ',
                     resultado: 'Resultado · ',
@@ -399,7 +403,7 @@ function MonthGrid({
                   return (
                     <li key={ev.id}>
                       <div
-                        title={`${EDITAL_DATE_KIND_LABEL[ev.kind]}: ${ev.label} — ${ev.editalTitle}${ev.time ? ` às ${ev.time}` : ''}${ev.location ? ` · ${ev.location}` : ''}`}
+                        title={`${EDITAL_DATE_KIND_LABEL[ev.kind]}${ev.kind === 'pagamento' ? ` (${ev.boletoPaid ? 'Pago' : 'Pendente'})` : ''}: ${ev.label} — ${ev.editalTitle}${ev.time ? ` às ${ev.time}` : ''}${ev.location ? ` · ${ev.location}` : ''}`}
                         className={`w-full truncate rounded px-1 py-0.5 text-[11px] font-semibold leading-tight flex items-center gap-1 ${styleByKind[ev.kind]}`}
                       >
                         <Icon className="w-3 h-3 shrink-0" aria-hidden="true" />

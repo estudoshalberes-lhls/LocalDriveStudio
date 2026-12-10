@@ -726,7 +726,79 @@ DIREITO CONSTITUCIONAL:
     };
     assert.equal(upcomingReminders(concludedData, now, 3).length, 0);
   });
+
+  it('preserva pontos de edital mesmo com título temporariamente vazio e mantém examNotes da aba Provas', () => {
+    const base = createDefaultData(1000);
+    const parsed = parseOrganizerData({
+      ...base,
+      editais: [
+        {
+          id: 'ed-draft',
+          title: '',
+          institution: 'PM-AL',
+          status: 'previsto',
+          color: 'blue',
+          examDate: '2027-01-17',
+          examNotes: 'Revisar Direito Penal Militar e Estatuto da PMAL.',
+          dates: [],
+          points: [
+            { id: 'pt-1', subject: 'Direito Penal', title: 'Aplicação da lei penal', mastery: 'estudado' },
+          ],
+          createdAt: 1000,
+          updatedAt: 2000,
+        },
+      ],
+    });
+    assert.equal(parsed.editais?.length, 1);
+    assert.equal(parsed.editais?.[0].title, 'Edital sem título');
+    assert.equal(parsed.editais?.[0].points.length, 1);
+    assert.equal(parsed.editais?.[0].points[0].title, 'Aplicação da lei penal');
+    assert.equal(parsed.editais?.[0].examNotes, 'Revisar Direito Penal Militar e Estatuto da PMAL.');
+  });
+
+  it('persiste vagas, salário, taxa de inscrição e status do boleto (pago/pendente) sincronizando lembretes e ICS', () => {
+    const base = createDefaultData(1000);
+    const editalComBoleto: OrgEdital = {
+      id: 'ed-boleto',
+      title: 'Polícia Militar de Alagoas',
+      institution: 'PM-AL',
+      board: 'Cebraspe',
+      role: 'Soldado',
+      vacancies: '1.000 + CR',
+      salary: 'R$ 5.200,00',
+      registrationFee: 'R$ 110,00',
+      status: 'inscrito',
+      color: 'blue',
+      boletoDueDate: '2026-12-10',
+      boletoStatus: 'pendente',
+      examDate: '2027-01-17',
+      dates: [],
+      points: [],
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+
+    const parsedPending = parseOrganizerData(
+      JSON.parse(JSON.stringify({ ...base, editais: [editalComBoleto] }))
+    );
+    const loaded = parsedPending.editais?.[0];
+    assert.equal(loaded?.vacancies, '1.000 + CR');
+    assert.equal(loaded?.salary, 'R$ 5.200,00');
+    assert.equal(loaded?.registrationFee, 'R$ 110,00');
+    assert.equal(loaded?.boletoStatus, 'pendente');
+
+    const now = new Date(2026, 11, 8, 10, 0).getTime();
+    assert.ok(upcomingReminders(parsedPending, now, 3).some((r) => r.title.startsWith('Vencimento do Boleto:')));
+
+    // Quando marcado como pago, não dispara mais lembrete de pagamento e anota [Pago] no .ics
+    const parsedPaid = parseOrganizerData(
+      JSON.parse(JSON.stringify({ ...base, editais: [{ ...editalComBoleto, boletoStatus: 'pago' }] }))
+    );
+    assert.equal(parsedPaid.editais?.[0].boletoStatus, 'pago');
+    assert.ok(!upcomingReminders(parsedPaid, now, 3).some((r) => r.title.startsWith('Vencimento do Boleto:')));
+
+    const icsPaid = toIcs(parsedPaid, new Date('2026-12-01T12:00:00Z'));
+    assert.match(icsPaid, /SUMMARY:Vencimento do Boleto \[Pago\]: Polícia Militar de Alagoas/);
+    assert.match(icsPaid, /DESCRIPTION:Taxa de inscrição: R\$ 110\\,00 \(Pago\)/);
+  });
 });
-
-
-

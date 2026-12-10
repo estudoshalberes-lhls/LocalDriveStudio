@@ -580,7 +580,8 @@ export async function fetchDriveAbout(token: string): Promise<DriveAbout> {
 }
 
 export async function listSharedDrives(
-  token: string
+  token: string,
+  opts?: { signal?: AbortSignal }
 ): Promise<SharedDriveInfo[]> {
   const params = new URLSearchParams({
     pageSize: '50',
@@ -588,7 +589,8 @@ export async function listSharedDrives(
   });
   const data = await driveFetchJson<{ drives?: SharedDriveInfo[] }>(
     token,
-    `${DRIVE_API_BASE}/drives?${params.toString()}`
+    `${DRIVE_API_BASE}/drives?${params.toString()}`,
+    { signal: opts?.signal }
   );
   return data.drives ?? [];
 }
@@ -621,6 +623,7 @@ export async function listDriveFiles(
     sort?: DriveSortOption;
     pageSize?: number;
     pageToken?: string;
+    signal?: AbortSignal;
   }
 ): Promise<DriveListResult> {
   const q = buildDriveListQuery({
@@ -655,7 +658,9 @@ export async function listDriveFiles(
   const data = await driveFetchJson<{
     files?: DriveFile[];
     nextPageToken?: string;
-  }>(token, `${DRIVE_API_BASE}/files?${params.toString()}`);
+  }>(token, `${DRIVE_API_BASE}/files?${params.toString()}`, {
+    signal: opts.signal,
+  });
 
   return {
     files: data.files ?? [],

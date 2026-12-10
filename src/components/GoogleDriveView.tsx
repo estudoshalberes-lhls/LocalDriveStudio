@@ -482,7 +482,13 @@ export function GoogleDriveView({
     driveRefreshTick,
     sessionExpiringSoon,
     sessionMinutesLeft,
+    setCurrentDriveFolder: syncSessionDriveFolder,
+    handleAuthExpired: sessionHandleAuthExpired,
   } = gdrive;
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
+  const handleAuthExpiredRef = useRef(sessionHandleAuthExpired);
+  handleAuthExpiredRef.current = sessionHandleAuthExpired;
   const [copiedDomain, setCopiedDomain] = useState(false);
 
   // Navigation & View preferences
@@ -494,14 +500,21 @@ export function GoogleDriveView({
   const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbItem[]>([
     { id: 'root', name: 'Meu Drive' },
   ]);
-  const [navHistory, setNavHistory] = useState<DriveNavSnapshot[]>([
+  const initialNavSnapshot: DriveNavSnapshot[] = [
     {
       section: 'my-drive',
       breadcrumbs: [{ id: 'root', name: 'Meu Drive' }],
       driveId: null,
     },
-  ]);
+  ];
+  const [navHistory, setNavHistory] = useState<DriveNavSnapshot[]>(initialNavSnapshot);
   const [navHistoryIdx, setNavHistoryIdx] = useState(0);
+  const navHistoryRef = useRef<DriveNavSnapshot[]>(navHistory);
+  navHistoryRef.current = navHistory;
+  const navHistoryIdxRef = useRef<number>(navHistoryIdx);
+  navHistoryIdxRef.current = navHistoryIdx;
+  const filesAbortRef = useRef<AbortController | null>(null);
+  const filesRequestSeqRef = useRef(0);
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -621,21 +634,21 @@ export function GoogleDriveView({
       setActiveDriveId(nextDriveId);
       setSelectedIds(new Set());
       setFocusedFileId(null);
-      setNavHistory((prev) => {
-        const sliced = prev.slice(0, navHistoryIdx + 1);
-        const next = [
-          ...sliced,
-          {
-            section: nextSection,
-            breadcrumbs: nextBreadcrumbs,
-            driveId: nextDriveId,
-          },
-        ].slice(-30);
-        setNavHistoryIdx(next.length - 1);
-        return next;
-      });
+      const sliced = navHistoryRef.current.slice(0, navHistoryIdxRef.current + 1);
+      const next = [
+        ...sliced,
+        {
+          section: nextSection,
+          breadcrumbs: nextBreadcrumbs,
+          driveId: nextDriveId,
+        },
+      ].slice(-30);
+      navHistoryRef.current = next;
+      navHistoryIdxRef.current = next.length - 1;
+      setNavHistory(next);
+      setNavHistoryIdx(next.length - 1);
     },
-    [navHistoryIdx]
+    []
   );
 
   const canGoBack = navHistoryIdx > 0;
@@ -649,6 +662,7 @@ export function GoogleDriveView({
     const targetIdx = navHistoryIdx - 1;
     const snap = navHistory[targetIdx];
     if (!snap) return;
+    navHistoryIdxRef.current = targetIdx;
     setNavHistoryIdx(targetIdx);
     setSection(snap.section);
     setBreadcrumbs(snap.breadcrumbs);
@@ -662,6 +676,7 @@ export function GoogleDriveView({
     const targetIdx = navHistoryIdx + 1;
     const snap = navHistory[targetIdx];
     if (!snap) return;
+    navHistoryIdxRef.current = targetIdx;
     setNavHistoryIdx(targetIdx);
     setSection(snap.section);
     setBreadcrumbs(snap.breadcrumbs);
@@ -679,12 +694,12 @@ export function GoogleDriveView({
   };
 
   useEffect(() => {
-    gdrive.setCurrentDriveFolder(
+    syncSessionDriveFolder(
       section === 'my-drive' || (section === 'shared-drives' && Boolean(activeDriveId))
         ? currentFolder
         : { id: 'root', name: 'Meu Drive' }
     );
-  }, [activeDriveId, currentFolder, gdrive, section]);
+  }, [activeDriveId, currentFolder.id, currentFolder.name, section, syncSessionDriveFolder]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -757,6 +772,8 @@ export function GoogleDriveView({
 
   useEffect(() => {
     return () => {
+      filesRequestSeqRef.current += 1;
+      filesAbortRef.current?.abort();
       previewRequestSeqRef.current += 1;
       if (previewObjectUrlRef.current) {
         URL.revokeObjectURL(previewObjectUrlRef.current);
@@ -768,20 +785,20 @@ export function GoogleDriveView({
   const handleDriveError = useCallback(
     (err: unknown, fallbackMessage: string) => {
       if (err instanceof DriveAuthError) {
-        gdrive.handleAuthExpired(err.message);
+        handleAuthExpiredRef.current(err.message);
         return;
       }
       const message =
         err instanceof DriveApiError || err instanceof Error
           ? err.message
           : fallbackMessage;
-      onNotify({
+      onNotifyRef.current({
         type: 'error',
         title: fallbackMessage,
         description: message,
       });
     },
-    [gdrive, onNotify]
+    []
   );
 
   const loadAbout = useCallback(
@@ -803,16 +820,38 @@ export function GoogleDriveView({
     async (opts?: { append?: boolean; pageToken?: string }) => {
       if (!accessToken) return;
 
+      const isAppend = Boolean(opts?.append && opts?.pageToken);
+      const seq = ++filesRequestSeqRef.current;
+      if (!isAppend) {
+        filesAbortRef.current?.abort();
+      }
+      const controller = new AbortController();
+      filesAbortRef.current = controller;
+
       // Root of "Drives de Equipe" lists Shared Drives instead of files
       if (section === 'shared-drives' && !activeDriveId && !debouncedSearch) {
         setSharedDrivesLoading(true);
+        setLoading(false);
+        setLoadingMore(false);
         setListError(null);
         setFiles([]);
         setNextPageToken(undefined);
+        setSelectedIds(new Set());
         try {
-          const drives = await listSharedDrives(accessToken);
+          const drives = await listSharedDrives(accessToken, {
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted || seq !== filesRequestSeqRef.current) return;
           setSharedDrives(drives);
         } catch (err) {
+          if (
+            controller.signal.aborted ||
+            seq !== filesRequestSeqRef.current ||
+            (err instanceof DOMException && err.name === 'AbortError') ||
+            (err instanceof Error && err.name === 'AbortError')
+          ) {
+            return;
+          }
           if (err instanceof DriveAuthError) {
             handleDriveError(err, 'Sessão expirada');
           } else {
@@ -823,17 +862,24 @@ export function GoogleDriveView({
             );
           }
         } finally {
-          setSharedDrivesLoading(false);
+          if (seq === filesRequestSeqRef.current) {
+            setSharedDrivesLoading(false);
+          }
         }
         return;
       }
 
-      const isAppend = Boolean(opts?.append && opts?.pageToken);
       if (isAppend) {
         setLoadingMore(true);
       } else {
+        setSharedDrivesLoading(false);
         setLoading(true);
+        setLoadingMore(false);
         setListError(null);
+        setFiles([]);
+        setNextPageToken(undefined);
+        setSelectedIds(new Set());
+        setFocusedFileId(null);
       }
 
       try {
@@ -849,14 +895,23 @@ export function GoogleDriveView({
           sort: sortOption,
           pageSize: 60,
           pageToken: isAppend ? opts?.pageToken : undefined,
+          signal: controller.signal,
         });
 
+        if (controller.signal.aborted || seq !== filesRequestSeqRef.current) {
+          return;
+        }
         setFiles((prev) => (isAppend ? [...prev, ...result.files] : result.files));
         setNextPageToken(result.nextPageToken);
-        if (!isAppend) {
-          setSelectedIds(new Set());
-        }
       } catch (err) {
+        if (
+          controller.signal.aborted ||
+          seq !== filesRequestSeqRef.current ||
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          (err instanceof Error && err.name === 'AbortError')
+        ) {
+          return;
+        }
         if (err instanceof DriveAuthError) {
           handleDriveError(err, 'Sessão expirada');
         } else {
@@ -867,8 +922,10 @@ export function GoogleDriveView({
           setListError(msg);
         }
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        if (seq === filesRequestSeqRef.current) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
     [
@@ -888,6 +945,8 @@ export function GoogleDriveView({
 
   useEffect(() => {
     if (!accessToken) {
+      filesRequestSeqRef.current += 1;
+      filesAbortRef.current?.abort();
       setAbout(null);
       setFiles([]);
       setNextPageToken(undefined);
@@ -984,17 +1043,22 @@ export function GoogleDriveView({
     setLastOrganizeUndo(null);
     setBreadcrumbs([{ id: 'root', name: 'Meu Drive' }]);
     setSection('my-drive');
-    setNavHistory([
+    const initialHistory: DriveNavSnapshot[] = [
       {
         section: 'my-drive',
         breadcrumbs: [{ id: 'root', name: 'Meu Drive' }],
         driveId: null,
       },
-    ]);
+    ];
+    navHistoryRef.current = initialHistory;
+    navHistoryIdxRef.current = 0;
+    setNavHistory(initialHistory);
     setNavHistoryIdx(0);
   };
 
   const handleSwitchSection = (next: DriveSection) => {
+    setSearchInput('');
+    setDebouncedSearch('');
     if (next === 'my-drive') {
       navigateTo('my-drive', [{ id: 'root', name: 'Meu Drive' }], null);
       return;
@@ -1007,7 +1071,13 @@ export function GoogleDriveView({
       );
       return;
     }
-    navigateTo(next, breadcrumbs, null);
+    const labelMap: Record<Exclude<DriveSection, 'my-drive' | 'shared-drives'>, string> = {
+      shared: 'Compartilhados comigo',
+      starred: 'Com estrela',
+      recent: 'Recentes',
+      trash: 'Lixeira',
+    };
+    navigateTo(next, [{ id: next, name: labelMap[next] }], null);
   };
 
   const handleOpenSharedDrive = (drive: SharedDriveInfo) => {
@@ -2611,9 +2681,8 @@ export function GoogleDriveView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [closePreview, handleStepPreview, preview]);
 
-  // Explorer-style keyboard shortcuts on the Drive file list
-  useEffect(() => {
-    if (!accessToken) return;
+  const explorerKeyDownRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  explorerKeyDownRef.current = (e: KeyboardEvent) => {
     const hasBlockingOverlay = Boolean(
       contextMenu ||
         newMenuOpen ||
@@ -2633,133 +2702,134 @@ export function GoogleDriveView({
         preview
     );
     if (hasBlockingOverlay) return;
+    if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+    const target = e.target as HTMLElement | null;
+    const tag = target?.tagName;
+    if (
+      tag === 'INPUT' ||
+      tag === 'TEXTAREA' ||
+      tag === 'SELECT' ||
+      target?.isContentEditable
+    ) {
+      return;
+    }
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName;
-      if (
-        tag === 'INPUT' ||
-        tag === 'TEXTAREA' ||
-        tag === 'SELECT' ||
-        target?.isContentEditable
-      ) {
-        return;
+    const mod = e.ctrlKey || e.metaKey;
+    const activeTargets =
+      selectedFiles.length > 0
+        ? selectedFiles
+        : focusedFile
+          ? [focusedFile]
+          : [];
+
+    if (mod && e.key.toLowerCase() === 'a') {
+      if (visibleFiles.length === 0) return;
+      e.preventDefault();
+      setSelectedIds(new Set(visibleFiles.map((f) => f.id)));
+      return;
+    }
+
+    if (mod && e.key.toLowerCase() === 'c') {
+      const copyable = activeTargets.filter((f) => !isDriveFolder(f));
+      if (section === 'trash' || copyable.length === 0) return;
+      e.preventDefault();
+      setClipboard({ mode: 'copy', files: copyable });
+      onNotify({
+        type: 'info',
+        title: `${copyable.length} item(ns) copiado(s)`,
+        description: 'Abra a pasta destino e pressione Ctrl+V ou "Colar aqui".',
+      });
+      return;
+    }
+
+    if (mod && e.key.toLowerCase() === 'x') {
+      if (section === 'trash' || activeTargets.length === 0) return;
+      e.preventDefault();
+      setClipboard({ mode: 'cut', files: activeTargets });
+      onNotify({
+        type: 'info',
+        title: `${activeTargets.length} item(ns) recortado(s)`,
+        description: 'Abra a pasta destino e pressione Ctrl+V ou "Colar aqui".',
+      });
+      return;
+    }
+
+    if (mod && e.key.toLowerCase() === 'v') {
+      const canPasteHere = Boolean(clipboard) && inWritableDriveFolder;
+      if (!canPasteHere || !clipboard) return;
+      e.preventDefault();
+      setConfirmAction({
+        kind: 'paste',
+        clipboard,
+        targetFolder: currentFolder,
+      });
+      return;
+    }
+
+    if (e.key === 'F2') {
+      if (section === 'trash' || activeTargets.length !== 1) return;
+      e.preventDefault();
+      setRenameTarget(activeTargets[0]);
+      setRenameValue(activeTargets[0].name);
+      return;
+    }
+
+    if (e.key === 'Delete') {
+      if (activeTargets.length === 0) return;
+      e.preventDefault();
+      setConfirmAction({
+        kind: section === 'trash' ? 'delete-permanent' : 'trash',
+        files: activeTargets,
+      });
+      return;
+    }
+
+    if (e.key === ' ' && focusedFile && section !== 'trash') {
+      if (tag === 'BUTTON' || tag === 'A') return;
+      e.preventDefault();
+      if (isDriveFolder(focusedFile)) {
+        setDetailsOpen(true);
+      } else {
+        void handleOpenPreview(focusedFile);
       }
+      return;
+    }
 
-      const mod = e.ctrlKey || e.metaKey;
-      const activeTargets =
-        selectedFiles.length > 0
-          ? selectedFiles
-          : focusedFile
-            ? [focusedFile]
-            : [];
+    if (e.key === 'Enter' && focusedFile && section !== 'trash') {
+      if (tag === 'BUTTON' || tag === 'A') return;
+      e.preventDefault();
+      handleActivateDriveFile(focusedFile);
+      return;
+    }
 
-      if (mod && e.key.toLowerCase() === 'a') {
-        if (visibleFiles.length === 0) return;
-        e.preventDefault();
-        setSelectedIds(new Set(visibleFiles.map((f) => f.id)));
-        return;
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && visibleFiles.length > 0) {
+      e.preventDefault();
+      const currentIdx = focusedFile
+        ? visibleFiles.findIndex((f) => f.id === focusedFile.id)
+        : -1;
+      const nextIdx =
+        e.key === 'ArrowDown'
+          ? currentIdx < 0
+            ? 0
+            : Math.min(visibleFiles.length - 1, currentIdx + 1)
+          : currentIdx < 0
+            ? 0
+            : Math.max(0, currentIdx - 1);
+      const nextFile = visibleFiles[nextIdx];
+      if (nextFile) {
+        setFocusedFileId(nextFile.id);
+        setSelectedIds(new Set([nextFile.id]));
       }
+    }
+  };
 
-      if (mod && e.key.toLowerCase() === 'c') {
-        const copyable = activeTargets.filter((f) => !isDriveFolder(f));
-        if (section === 'trash' || copyable.length === 0) return;
-        e.preventDefault();
-        setClipboard({ mode: 'copy', files: copyable });
-        onNotify({
-          type: 'info',
-          title: `${copyable.length} item(ns) copiado(s)`,
-          description: 'Abra a pasta destino e pressione Ctrl+V ou "Colar aqui".',
-        });
-        return;
-      }
-
-      if (mod && e.key.toLowerCase() === 'x') {
-        if (section === 'trash' || activeTargets.length === 0) return;
-        e.preventDefault();
-        setClipboard({ mode: 'cut', files: activeTargets });
-        onNotify({
-          type: 'info',
-          title: `${activeTargets.length} item(ns) recortado(s)`,
-          description: 'Abra a pasta destino e pressione Ctrl+V ou "Colar aqui".',
-        });
-        return;
-      }
-
-      if (mod && e.key.toLowerCase() === 'v') {
-        const canPasteHere = Boolean(clipboard) && inWritableDriveFolder;
-        if (!canPasteHere || !clipboard) return;
-        e.preventDefault();
-        setConfirmAction({
-          kind: 'paste',
-          clipboard,
-          targetFolder: currentFolder,
-        });
-        return;
-      }
-
-      if (e.key === 'F2') {
-        if (section === 'trash' || activeTargets.length !== 1) return;
-        e.preventDefault();
-        setRenameTarget(activeTargets[0]);
-        setRenameValue(activeTargets[0].name);
-        return;
-      }
-
-      if (e.key === 'Delete') {
-        if (activeTargets.length === 0) return;
-        e.preventDefault();
-        setConfirmAction({
-          kind: section === 'trash' ? 'delete-permanent' : 'trash',
-          files: activeTargets,
-        });
-        return;
-      }
-
-      if (e.key === ' ' && focusedFile && section !== 'trash') {
-        if (tag === 'BUTTON' || tag === 'A') return;
-        e.preventDefault();
-        if (isDriveFolder(focusedFile)) {
-          setDetailsOpen(true);
-        } else {
-          void handleOpenPreview(focusedFile);
-        }
-        return;
-      }
-
-      if (e.key === 'Enter' && focusedFile && section !== 'trash') {
-        // Only trigger when not already pressing a focused button/link
-        if (tag === 'BUTTON' || tag === 'A') return;
-        e.preventDefault();
-        handleActivateDriveFile(focusedFile);
-        return;
-      }
-
-      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && visibleFiles.length > 0) {
-        e.preventDefault();
-        const currentIdx = focusedFile
-          ? visibleFiles.findIndex((f) => f.id === focusedFile.id)
-          : -1;
-        const nextIdx =
-          e.key === 'ArrowDown'
-            ? currentIdx < 0
-              ? 0
-              : Math.min(visibleFiles.length - 1, currentIdx + 1)
-            : currentIdx < 0
-              ? 0
-              : Math.max(0, currentIdx - 1);
-        const nextFile = visibleFiles[nextIdx];
-        if (nextFile) {
-          setFocusedFileId(nextFile.id);
-          setSelectedIds(new Set([nextFile.id]));
-        }
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  // Explorer-style keyboard shortcuts on the Drive file list
+  useEffect(() => {
+    if (!accessToken) return;
+    const listener = (e: KeyboardEvent) => explorerKeyDownRef.current(e);
+    window.addEventListener('keydown', listener);
+    return () => window.removeEventListener('keydown', listener);
+  }, [accessToken]);
 
   // Unauthenticated / Reconnect screen
   if (!authReady) {

@@ -8,6 +8,8 @@
  * Version 1 files are converted on read.
  */
 import {
+  BOLETO_STATUS_LABEL,
+  BOLETO_STATUS_ORDER,
   EDITAL_DATE_KIND_LABEL,
   EDITAL_DATE_KIND_ORDER,
   EDITAL_STATUS_LABEL,
@@ -38,6 +40,7 @@ import {
   suggestWeeklyStudyBlocks,
   weeklyMinutesBySubject,
   weeklyStudyMinutes,
+  type BoletoStatus,
   type EditalDateEntry,
   type EditalDateKind,
   type EditalExamDate,
@@ -65,6 +68,8 @@ import {
 } from './organizerAcademic';
 
 export {
+  BOLETO_STATUS_LABEL,
+  BOLETO_STATUS_ORDER,
   EDITAL_DATE_KIND_LABEL,
   EDITAL_DATE_KIND_ORDER,
   EDITAL_STATUS_LABEL,
@@ -95,6 +100,7 @@ export {
   suggestWeeklyStudyBlocks,
   weeklyMinutesBySubject,
   weeklyStudyMinutes,
+  type BoletoStatus,
   type EditalDateEntry,
   type EditalDateKind,
   type EditalExamDate,
@@ -542,7 +548,7 @@ function parseEditais(raw: unknown): OrgEdital[] {
   const priorities: SubjectPriority[] = ['alta', 'media', 'baixa'];
   return raw
     .filter(isObj)
-    .filter((e) => typeof e.id === 'string' && str(e.title, 200))
+    .filter((e) => typeof e.id === 'string' && e.id.trim().length > 0)
     .map((e) => {
       const dates: EditalExamDate[] = Array.isArray(e.dates)
         ? e.dates
@@ -576,14 +582,20 @@ function parseEditais(raw: unknown): OrgEdital[] {
         : [];
       return {
         id: String(e.id),
-        title: str(e.title, 200),
+        title: str(e.title, 200) || 'Edital sem título',
         institution: str(e.institution, 120) || 'Concurso',
         ...(str(e.board, 80) ? { board: str(e.board, 80) } : {}),
         ...(str(e.role, 120) ? { role: str(e.role, 120) } : {}),
+        ...(str(e.vacancies, 60) ? { vacancies: str(e.vacancies, 60) } : {}),
+        ...(str(e.salary, 60) ? { salary: str(e.salary, 60) } : {}),
+        ...(str(e.registrationFee, 60) ? { registrationFee: str(e.registrationFee, 60) } : {}),
         status: EDITAL_STATUS_ORDER.includes(e.status as EditalStatus) ? (e.status as EditalStatus) : 'aberto',
         color: color(e.color, 'blue'),
         ...(DATE_RE.test(str(e.openingDate)) ? { openingDate: str(e.openingDate) } : {}),
         ...(DATE_RE.test(str(e.boletoDueDate)) ? { boletoDueDate: str(e.boletoDueDate) } : {}),
+        ...(BOLETO_STATUS_ORDER.includes(e.boletoStatus as BoletoStatus)
+          ? { boletoStatus: e.boletoStatus as BoletoStatus }
+          : {}),
         ...(DATE_RE.test(str(e.examDate)) ? { examDate: str(e.examDate) } : {}),
         ...(TIME_RE.test(str(e.examTime)) ? { examTime: str(e.examTime) } : {}),
         ...(str(e.location, 140) ? { location: str(e.location, 140) } : {}),
@@ -592,6 +604,7 @@ function parseEditais(raw: unknown): OrgEdital[] {
         dates,
         points,
         ...(str(e.notes, 4000) ? { notes: str(e.notes, 4000) } : {}),
+        ...(str(e.examNotes, 8000) ? { examNotes: str(e.examNotes, 8000) } : {}),
         createdAt: Number(e.createdAt) || Date.now(),
         updatedAt: Number(e.updatedAt) || Date.now(),
       };
@@ -1182,7 +1195,11 @@ export function toIcs(data: OrgData, now = new Date()): string {
       } else {
         lines.push(`DTSTART;VALUE=DATE:${d}`, `DTEND;VALUE=DATE:${addDays(item.date, 1).replace(/-/g, '')}`);
       }
-      lines.push(`SUMMARY:${icsEscape(`${item.label}: ${edital.title}`)}`);
+      const paidTag = item.kind === 'pagamento' && edital.boletoStatus === 'pago' ? ' [Pago]' : '';
+      lines.push(`SUMMARY:${icsEscape(`${item.label}${paidTag}: ${edital.title}`)}`);
+      if (item.kind === 'pagamento' && edital.registrationFee) {
+        lines.push(`DESCRIPTION:${icsEscape(`Taxa de inscrição: ${edital.registrationFee} (${edital.boletoStatus === 'pago' ? 'Pago' : 'Pendente'})`)}`);
+      }
       if (item.location) lines.push(`LOCATION:${icsEscape(item.location)}`);
       lines.push('END:VEVENT');
     }
@@ -1370,6 +1387,9 @@ export function upcomingReminders(data: OrgData, now = Date.now(), horizonDays =
       ) {
         continue;
       }
+      if (item.kind === 'pagamento' && edital.boletoStatus === 'pago') {
+        continue;
+      }
       // Default 1 day before reminder for key concurso milestone dates
       const when = at(item.date, item.time ?? '08:00') - 1440 * 60000;
       if (when < min || when > max) continue;
@@ -1469,7 +1489,15 @@ export function organizerSearchIndex(data: OrgData): OrgSearchEntry[] {
     return {
       id: `edital:${ed.id}`,
       title: ed.title,
-      text: [ed.institution, ed.board ?? '', ed.role ?? '', ...ed.points.slice(0, 25).map((p) => `${p.subject} ${p.title}`)]
+      text: [
+        ed.institution,
+        ed.board ?? '',
+        ed.role ?? '',
+        ed.vacancies ?? '',
+        ed.salary ?? '',
+        ed.registrationFee ?? '',
+        ...ed.points.slice(0, 25).map((p) => `${p.subject} ${p.title}`),
+      ]
         .join(' ')
         .slice(0, 600),
       ...(firstDate ? { date: firstDate } : {}),

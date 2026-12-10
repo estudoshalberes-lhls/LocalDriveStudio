@@ -632,6 +632,14 @@ export function SplitPaneExplorer({
   const [driveConfirmText, setDriveConfirmText] = useState('');
   const [driveConfirmBusy, setDriveConfirmBusy] = useState(false);
   const [busyDriveFileId, setBusyDriveFileId] = useState<string | null>(null);
+  const driveAbortRef = useRef<AbortController | null>(null);
+  const driveRequestSeqRef = useRef(0);
+  const driveHistoryRef = useRef(driveHistory);
+  driveHistoryRef.current = driveHistory;
+  const driveHistoryIdxRef = useRef(driveHistoryIdx);
+  driveHistoryIdxRef.current = driveHistoryIdx;
+  const gdriveAuthExpiredRef = useRef(gdrive.handleAuthExpired);
+  gdriveAuthExpiredRef.current = gdrive.handleAuthExpired;
 
   const currentDriveFolder =
     driveBreadcrumbs[driveBreadcrumbs.length - 1] ?? {
@@ -658,17 +666,17 @@ export function SplitPaneExplorer({
       setSelectedDriveIds(new Set());
       setFocusedDriveId(null);
       lastSelectedDriveIndexRef.current = null;
-      setDriveHistory((prev) => {
-        const sliced = prev.slice(0, driveHistoryIdx + 1);
-        const next = [
-          ...sliced,
-          { section: nextSection, breadcrumbs: nextCrumbs, driveId: nextDriveId },
-        ].slice(-40);
-        setDriveHistoryIdx(next.length - 1);
-        return next;
-      });
+      const sliced = driveHistoryRef.current.slice(0, driveHistoryIdxRef.current + 1);
+      const next = [
+        ...sliced,
+        { section: nextSection, breadcrumbs: nextCrumbs, driveId: nextDriveId },
+      ].slice(-40);
+      driveHistoryRef.current = next;
+      driveHistoryIdxRef.current = next.length - 1;
+      setDriveHistory(next);
+      setDriveHistoryIdx(next.length - 1);
     },
-    [driveHistoryIdx]
+    []
   );
 
   const canDriveBack = driveHistoryIdx > 0;
@@ -682,6 +690,7 @@ export function SplitPaneExplorer({
     const idx = driveHistoryIdx - 1;
     const snap = driveHistory[idx];
     if (!snap) return;
+    driveHistoryIdxRef.current = idx;
     setDriveHistoryIdx(idx);
     setDriveSection(snap.section);
     setDriveBreadcrumbs(snap.breadcrumbs);
@@ -695,6 +704,7 @@ export function SplitPaneExplorer({
     const idx = driveHistoryIdx + 1;
     const snap = driveHistory[idx];
     if (!snap) return;
+    driveHistoryIdxRef.current = idx;
     setDriveHistoryIdx(idx);
     setDriveSection(snap.section);
     setDriveBreadcrumbs(snap.breadcrumbs);
@@ -716,21 +726,42 @@ export function SplitPaneExplorer({
   const loadDrivePaneFiles = useCallback(
     async (opts?: { append?: boolean; pageToken?: string }) => {
       if (!gdrive.accessToken) return;
+      const isAppend = Boolean(opts?.append && opts?.pageToken);
+      const seq = ++driveRequestSeqRef.current;
+      if (!isAppend) {
+        driveAbortRef.current?.abort();
+      }
+      const controller = new AbortController();
+      driveAbortRef.current = controller;
+
       if (
         driveSection === 'shared-drives' &&
         !driveActiveDriveId &&
         !driveDebouncedSearch
       ) {
         setDriveLoading(true);
+        setDriveLoadingMore(false);
         setDriveError(null);
         setDriveFiles([]);
         setDriveNextPageToken(undefined);
+        setSelectedDriveIds(new Set());
         try {
-          const drives = await listSharedDrives(gdrive.accessToken);
+          const drives = await listSharedDrives(gdrive.accessToken, {
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted || seq !== driveRequestSeqRef.current) return;
           setDriveSharedDrives(drives);
         } catch (err) {
+          if (
+            controller.signal.aborted ||
+            seq !== driveRequestSeqRef.current ||
+            (err instanceof DOMException && err.name === 'AbortError') ||
+            (err instanceof Error && err.name === 'AbortError')
+          ) {
+            return;
+          }
           if (err instanceof DriveAuthError) {
-            gdrive.handleAuthExpired(err.message);
+            gdriveAuthExpiredRef.current(err.message);
           } else {
             setDriveError(
               err instanceof DriveApiError || err instanceof Error
@@ -739,16 +770,21 @@ export function SplitPaneExplorer({
             );
           }
         } finally {
-          setDriveLoading(false);
+          if (seq === driveRequestSeqRef.current) {
+            setDriveLoading(false);
+          }
         }
         return;
       }
 
-      const isAppend = Boolean(opts?.append && opts?.pageToken);
       if (isAppend) setDriveLoadingMore(true);
       else {
         setDriveLoading(true);
+        setDriveLoadingMore(false);
         setDriveError(null);
+        setDriveFiles([]);
+        setDriveNextPageToken(undefined);
+        setSelectedDriveIds(new Set());
       }
       try {
         const res = await listDriveFiles(gdrive.accessToken, {
@@ -760,15 +796,22 @@ export function SplitPaneExplorer({
           sort: driveSort,
           pageSize: 60,
           pageToken: isAppend ? opts?.pageToken : undefined,
+          signal: controller.signal,
         });
+        if (controller.signal.aborted || seq !== driveRequestSeqRef.current) return;
         setDriveFiles((prev) => (isAppend ? [...prev, ...res.files] : res.files));
         setDriveNextPageToken(res.nextPageToken);
-        if (!isAppend) {
-          setSelectedDriveIds(new Set());
-        }
       } catch (err) {
+        if (
+          controller.signal.aborted ||
+          seq !== driveRequestSeqRef.current ||
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          (err instanceof Error && err.name === 'AbortError')
+        ) {
+          return;
+        }
         if (err instanceof DriveAuthError) {
-          gdrive.handleAuthExpired(err.message);
+          gdriveAuthExpiredRef.current(err.message);
         } else {
           setDriveError(
             err instanceof DriveApiError || err instanceof Error
@@ -777,8 +820,10 @@ export function SplitPaneExplorer({
           );
         }
       } finally {
-        setDriveLoading(false);
-        setDriveLoadingMore(false);
+        if (seq === driveRequestSeqRef.current) {
+          setDriveLoading(false);
+          setDriveLoadingMore(false);
+        }
       }
     },
     [
@@ -788,13 +833,22 @@ export function SplitPaneExplorer({
       driveSearchMode,
       driveSection,
       driveSort,
-      gdrive,
+      gdrive.accessToken,
     ]
   );
 
   useEffect(() => {
+    return () => {
+      driveRequestSeqRef.current += 1;
+      driveAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
     if (source !== 'google-drive') return;
     if (!gdrive.accessToken) {
+      driveRequestSeqRef.current += 1;
+      driveAbortRef.current?.abort();
       setDriveFiles([]);
       setDriveNextPageToken(undefined);
       setSelectedDriveIds(new Set());
@@ -1481,15 +1535,19 @@ export function SplitPaneExplorer({
                     <button
                       key={sec.id}
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        setDriveSearchInput('');
+                        setDriveDebouncedSearch('');
                         navigateDrive(
                           sec.id,
                           sec.id === 'shared-drives'
                             ? [{ id: 'shared-drives', name: 'Drives de Equipe' }]
-                            : [{ id: 'root', name: 'Meu Drive' }],
+                            : sec.id === 'my-drive'
+                              ? [{ id: 'root', name: 'Meu Drive' }]
+                              : [{ id: sec.id, name: sec.label }],
                           null
-                        )
-                      }
+                        );
+                      }}
                       className={`h-7 px-2 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
                         active
                           ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 border border-slate-200 dark:border-slate-700 shadow-2xs'

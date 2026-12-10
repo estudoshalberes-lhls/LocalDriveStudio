@@ -10,16 +10,31 @@ import { ORGANIZER_FILE, parseOrganizerData, toIcs, toIsoDate, type OrgData } fr
 import { decryptEnvelope, encryptText, isEnvelope, OrganizerLockedError, type OrgLock } from '../utils/organizerCrypto';
 
 const DB_NAME = 'ld-organizer';
+const DB_VERSION = 2;
 const STORE = 'handles';
+const SNAPSHOT_STORE = 'snapshots';
 const KEY = 'folder';
 const BACKUP_DIR = 'backups';
 const KEEP_BACKUPS = 14;
 
+const dirQueues = new WeakMap<ExtendedFileSystemDirectoryHandle, Promise<unknown>>();
+
+function enqueueDirOp<T>(dir: ExtendedFileSystemDirectoryHandle, fn: () => Promise<T>): Promise<T> {
+  const prev = dirQueues.get(dir) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  dirQueues.set(dir, next);
+  return next;
+}
+
 function openDb(): Promise<IDBDatabase | null> {
   return new Promise((resolve) => {
     try {
-      const req = indexedDB.open(DB_NAME, 1);
-      req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+        if (!db.objectStoreNames.contains(SNAPSHOT_STORE)) db.createObjectStore(SNAPSHOT_STORE);
+      };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => resolve(null);
     } catch {
@@ -50,6 +65,97 @@ export async function saveOrganizerFolder(handle: ExtendedFileSystemDirectoryHan
       const tx = db.transaction(STORE, 'readwrite');
       if (handle) tx.objectStore(STORE).put(handle, KEY);
       else tx.objectStore(STORE).delete(KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+interface StoredSnapshot {
+  folderName: string;
+  updatedAt: number;
+  savedAt: number;
+  locked: boolean;
+  payload: string;
+}
+
+/** Saves an immediate local crash/navigation recovery snapshot in IndexedDB. */
+export async function saveOrganizerSnapshot(
+  folderName: string,
+  data: OrgData,
+  lock: OrgLock | null = null
+): Promise<void> {
+  const db = await openDb();
+  if (!db) return;
+  try {
+    const plain = JSON.stringify(data);
+    const payload = lock ? await encryptText(lock, plain) : plain;
+    const record: StoredSnapshot = {
+      folderName,
+      updatedAt: data.updatedAt,
+      savedAt: Date.now(),
+      locked: Boolean(lock),
+      payload,
+    };
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(SNAPSHOT_STORE, 'readwrite');
+        tx.objectStore(SNAPSHOT_STORE).put(record, folderName);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  } catch {
+    // best-effort recovery snapshot
+  }
+}
+
+export async function loadOrganizerSnapshot(
+  folderName: string,
+  secret?: OrgLock | string | null
+): Promise<{ data: OrgData; updatedAt: number; savedAt: number } | null> {
+  const db = await openDb();
+  if (!db) return null;
+  const record = await new Promise<StoredSnapshot | null>((resolve) => {
+    try {
+      const req = db.transaction(SNAPSHOT_STORE, 'readonly').objectStore(SNAPSHOT_STORE).get(folderName);
+      req.onsuccess = () => resolve((req.result as StoredSnapshot) ?? null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  if (!record || typeof record.payload !== 'string') return null;
+  try {
+    const { data } = await decode(record.payload, secret);
+    return { data, updatedAt: record.updatedAt || data.updatedAt, savedAt: record.savedAt || 0 };
+  } catch {
+    return null;
+  }
+}
+
+export async function clearOrganizerSnapshot(folderName: string, maxUpdatedAt?: number): Promise<void> {
+  const db = await openDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(SNAPSHOT_STORE, 'readwrite');
+      const store = tx.objectStore(SNAPSHOT_STORE);
+      if (maxUpdatedAt === undefined) {
+        store.delete(folderName);
+      } else {
+        const req = store.get(folderName);
+        req.onsuccess = () => {
+          const existing = req.result as StoredSnapshot | undefined;
+          if (!existing || existing.updatedAt <= maxUpdatedAt) {
+            store.delete(folderName);
+          }
+        };
+      }
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     } catch {
@@ -129,11 +235,11 @@ async function writeText(dir: ExtendedFileSystemDirectoryHandle, name: string, t
 }
 
 /** Reads the organizer; creates it the first time; falls back to the newest backup if the file is damaged. */
-export async function readOrganizer(dir: ExtendedFileSystemDirectoryHandle, secret?: OrgLock | string | null): Promise<OrganizerReadResult> {
+async function readOrganizerRaw(dir: ExtendedFileSystemDirectoryHandle, secret?: OrgLock | string | null): Promise<OrganizerReadResult> {
   const main = await readText(dir, ORGANIZER_FILE);
   if (!main) {
     const data = parseOrganizerData(null);
-    const lastModified = await writeOrganizer(dir, data);
+    const lastModified = await writeOrganizerRaw(dir, data);
     return { data, lastModified, created: true, restoredFromBackup: null, lock: null };
   }
   try {
@@ -150,7 +256,7 @@ export async function readOrganizer(dir: ExtendedFileSystemDirectoryHandle, secr
         if (!b) continue;
         const { data, lock } = await decode(b.text, secret);
         await writeText(dir, `organizador.danificado-${Date.now()}.json`, main.text);
-        const lastModified = await writeOrganizer(dir, data, lock);
+        const lastModified = await writeOrganizerRaw(dir, data, lock);
         return { data, lastModified, created: false, restoredFromBackup: name, lock };
       } catch {
         // try an older one
@@ -158,6 +264,10 @@ export async function readOrganizer(dir: ExtendedFileSystemDirectoryHandle, secr
     }
     throw new Error('O arquivo organizador.json está danificado e não há cópia de segurança válida.');
   }
+}
+
+export function readOrganizer(dir: ExtendedFileSystemDirectoryHandle, secret?: OrgLock | string | null): Promise<OrganizerReadResult> {
+  return enqueueDirOp(dir, () => readOrganizerRaw(dir, secret));
 }
 
 async function listBackups(dir: ExtendedFileSystemDirectoryHandle): Promise<string[]> {
@@ -174,7 +284,7 @@ async function listBackups(dir: ExtendedFileSystemDirectoryHandle): Promise<stri
 }
 
 /** Saves everything; once a day also keeps a dated backup. Returns the new modification time. */
-export async function writeOrganizer(dir: ExtendedFileSystemDirectoryHandle, data: OrgData, lock: OrgLock | null = null): Promise<number> {
+async function writeOrganizerRaw(dir: ExtendedFileSystemDirectoryHandle, data: OrgData, lock: OrgLock | null = null): Promise<number> {
   const plain = JSON.stringify(data, null, 2);
   const json = lock ? await encryptText(lock, plain) : plain;
   const lastModified = await writeText(dir, ORGANIZER_FILE, json);
@@ -195,13 +305,19 @@ export async function writeOrganizer(dir: ExtendedFileSystemDirectoryHandle, dat
   return lastModified;
 }
 
+export function writeOrganizer(dir: ExtendedFileSystemDirectoryHandle, data: OrgData, lock: OrgLock | null = null): Promise<number> {
+  return enqueueDirOp(dir, () => writeOrganizerRaw(dir, data, lock));
+}
+
 /** Modification time of organizador.json (to notice edits made elsewhere, e.g. another PC). */
-export async function organizerLastModified(dir: ExtendedFileSystemDirectoryHandle): Promise<number> {
-  try {
-    return (await (await dir.getFileHandle(ORGANIZER_FILE)).getFile()).lastModified;
-  } catch {
-    return 0;
-  }
+export function organizerLastModified(dir: ExtendedFileSystemDirectoryHandle): Promise<number> {
+  return enqueueDirOp(dir, async () => {
+    try {
+      return (await (await dir.getFileHandle(ORGANIZER_FILE)).getFile()).lastModified;
+    } catch {
+      return 0;
+    }
+  });
 }
 
 // ---------------------------------------------------------------- attachments

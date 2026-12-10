@@ -113,6 +113,17 @@ export function GoogleDriveSessionProvider({
   const originMapRef = useRef<Map<string, DriveOriginRecord>>(new Map());
   const currentDriveFolderRef = useRef(currentDriveFolder);
   currentDriveFolderRef.current = currentDriveFolder;
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
+
+  const updateCurrentDriveFolder = useCallback(
+    (folder: { id: string; name: string }) => {
+      setCurrentDriveFolder((prev) =>
+        prev.id === folder.id && prev.name === folder.name ? prev : folder
+      );
+    },
+    []
+  );
 
   useEffect(() => {
     void syncDriveStreamToken(accessToken);
@@ -160,71 +171,65 @@ export function GoogleDriveSessionProvider({
     setDriveRefreshTick((t) => t + 1);
   }, []);
 
-  const handleAuthExpired = useCallback(
-    (message?: string) => {
-      clearGoogleDriveToken();
-      setAccessToken(null);
-      setTokenExpiresAt(null);
-      setAuthFailureReason('token-expired');
-      if (message) setAuthError(message);
-      onNotify({
-        type: 'warning',
-        title: 'Sessão do Google Drive expirada',
-        description: 'Clique em "Renovar acesso" para continuar de onde parou.',
-      });
-    },
-    [onNotify]
-  );
+  const handleAuthExpired = useCallback((message?: string) => {
+    clearGoogleDriveToken();
+    setAccessToken(null);
+    setTokenExpiresAt(null);
+    setAuthFailureReason('token-expired');
+    if (message) setAuthError(message);
+    onNotifyRef.current({
+      type: 'warning',
+      title: 'Sessão do Google Drive expirada',
+      description: 'Clique em "Renovar acesso" para continuar de onde parou.',
+    });
+  }, []);
 
-  const signIn = useCallback(
-    async (opts?: { loginHint?: string | null }) => {
-      setAuthBusy(true);
-      setAuthError(null);
-      setUnauthorizedDomainInfo(null);
-      try {
-        const session = await googleDriveSignIn(opts);
-        setUser(session.user);
-        setAccessToken(session.accessToken);
-        setTokenExpiresAt(Date.now() + 55 * 60_000);
-        setNowTick(Date.now());
-        setAuthFailureReason(null);
-        onNotify({
-          type: 'success',
-          title: opts?.loginHint
-            ? 'Sessão do Google Drive renovada'
-            : 'Google Drive conectado',
-          description: session.user.email || session.user.displayName || undefined,
+  const signIn = useCallback(async (opts?: { loginHint?: string | null }) => {
+    setAuthBusy(true);
+    setAuthError(null);
+    setUnauthorizedDomainInfo(null);
+    try {
+      const session = await googleDriveSignIn(opts);
+      setUser(session.user);
+      setAccessToken(session.accessToken);
+      setTokenExpiresAt(Date.now() + 55 * 60_000);
+      setNowTick(Date.now());
+      setAuthFailureReason(null);
+      onNotifyRef.current({
+        type: 'success',
+        title: opts?.loginHint
+          ? 'Sessão do Google Drive renovada'
+          : 'Google Drive conectado',
+        description: session.user.email || session.user.displayName || undefined,
+      });
+      return session;
+    } catch (err) {
+      if (
+        err instanceof GoogleDriveAuthError &&
+        err.code === 'unauthorized-domain'
+      ) {
+        setUnauthorizedDomainInfo({
+          hostname:
+            err.hostname ||
+            (typeof window !== 'undefined' ? window.location.hostname : ''),
+          projectId: err.projectId || '',
         });
-        return session;
-      } catch (err) {
-        if (
-          err instanceof GoogleDriveAuthError &&
-          err.code === 'unauthorized-domain'
-        ) {
-          setUnauthorizedDomainInfo({
-            hostname:
-              err.hostname ||
-              (typeof window !== 'undefined' ? window.location.hostname : ''),
-            projectId: err.projectId || '',
-          });
-        }
-        const msg =
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível entrar com sua conta Google.';
-        setAuthError(msg);
-        onNotify({
-          type: 'error',
-          title: 'Falha ao conectar Google Drive',
-          description: msg,
-        });
-        return null;
-      } finally {
-        setAuthBusy(false);
       }
-    },
-    [onNotify]
-  );
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível entrar com sua conta Google.';
+      setAuthError(msg);
+      onNotifyRef.current({
+        type: 'error',
+        title: 'Falha ao conectar Google Drive',
+        description: msg,
+      });
+      return null;
+    } finally {
+      setAuthBusy(false);
+    }
+  }, []);
 
   const reconnectSmoothly = useCallback(() => {
     return signIn({ loginHint: user?.email ?? null });
@@ -240,12 +245,12 @@ export function GoogleDriveSessionProvider({
       setAuthFailureReason('signed-out');
       setCurrentDriveFolder({ id: 'root', name: 'Meu Drive' });
       originMapRef.current.clear();
-      onNotify({
+      onNotifyRef.current({
         type: 'info',
         title: 'Conta do Google Drive desconectada',
       });
     } catch (err) {
-      onNotify({
+      onNotifyRef.current({
         type: 'error',
         title: 'Erro ao desconectar conta',
         description: err instanceof Error ? err.message : undefined,
@@ -253,7 +258,7 @@ export function GoogleDriveSessionProvider({
     } finally {
       setAuthBusy(false);
     }
-  }, [onNotify]);
+  }, []);
 
   const requestDriveUpload = useCallback(
     (
@@ -309,7 +314,7 @@ export function GoogleDriveSessionProvider({
       authError,
       unauthorizedDomainInfo,
       currentDriveFolder,
-      setCurrentDriveFolder,
+      setCurrentDriveFolder: updateCurrentDriveFolder,
       driveRefreshTick,
       triggerDriveRefresh,
       signIn,
@@ -347,6 +352,7 @@ export function GoogleDriveSessionProvider({
       signOut,
       triggerDriveRefresh,
       unauthorizedDomainInfo,
+      updateCurrentDriveFolder,
       user,
     ]
   );

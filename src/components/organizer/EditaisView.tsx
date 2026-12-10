@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookMarked,
@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BOLETO_STATUS_LABEL,
   EDITAL_DATE_KIND_LABEL,
   EDITAL_DATE_KIND_ORDER,
   EDITAL_STATUS_LABEL,
@@ -44,6 +45,7 @@ import {
   normalizeEditalSearch,
   parseEditalPointsText,
   searchEditalPoints,
+  type BoletoStatus,
   type EditalDateKind,
   type EditalExamDate,
   type EditalPoint,
@@ -62,6 +64,34 @@ interface Props {
   today: string;
   update: Update;
   onNotify: Notify;
+  onOpenExams?: () => void;
+}
+
+const EDITAIS_DRAFT_KEY = 'ld-editais-drafts-v1';
+
+interface EditalFormDraft {
+  pointSubject: string;
+  pointCode: string;
+  pointTitle: string;
+  bulkDefaultSubject: string;
+  bulkText: string;
+}
+
+function loadEditalDrafts(): Record<string, EditalFormDraft> {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(EDITAIS_DRAFT_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveEditalDrafts(map: Record<string, EditalFormDraft>) {
+  try {
+    sessionStorage.setItem(EDITAIS_DRAFT_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage limits
+  }
 }
 
 type EditalSubView = 'editais' | 'pontos' | 'datas';
@@ -90,7 +120,7 @@ const STATUS_TEXT: Record<EditalStatus, string> = {
   encerrado: 'text-slate-500 dark:text-slate-400',
 };
 
-export function EditaisView({ data, today, update, onNotify }: Props) {
+export function EditaisView({ data, today, update, onNotify, onOpenExams }: Props) {
   const editais = data.editais ?? [];
   const schedules = useMemo(() => allShiftSchedules(data), [data]);
 
@@ -120,10 +150,14 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
     institution: '',
     board: '',
     role: '',
+    vacancies: '',
+    salary: '',
+    registrationFee: '',
     status: 'aberto' as EditalStatus,
     color: 'blue' as LabelColor,
     openingDate: '',
     boletoDueDate: '',
+    boletoStatus: 'pendente' as BoletoStatus,
     examDate: addDays(today, 45),
     examTime: '08:00',
     location: '',
@@ -288,17 +322,23 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
       institution: draft.institution.trim().slice(0, 120) || 'Concurso',
       ...(draft.board.trim() ? { board: draft.board.trim().slice(0, 80) } : {}),
       ...(draft.role.trim() ? { role: draft.role.trim().slice(0, 120) } : {}),
+      ...(draft.vacancies.trim() ? { vacancies: draft.vacancies.trim().slice(0, 60) } : {}),
+      ...(draft.salary.trim() ? { salary: draft.salary.trim().slice(0, 60) } : {}),
+      ...(draft.registrationFee.trim() ? { registrationFee: draft.registrationFee.trim().slice(0, 60) } : {}),
       status: draft.status,
       color: draft.color,
       ...(draft.openingDate ? { openingDate: draft.openingDate } : {}),
       ...(draft.boletoDueDate ? { boletoDueDate: draft.boletoDueDate } : {}),
+      ...(draft.boletoStatus === 'pago' || draft.boletoDueDate || draft.registrationFee.trim()
+        ? { boletoStatus: draft.boletoStatus }
+        : {}),
       ...(draft.examDate ? { examDate: draft.examDate } : {}),
       ...(draft.examTime ? { examTime: draft.examTime } : {}),
       ...(draft.location.trim() ? { location: draft.location.trim().slice(0, 140) } : {}),
       ...(draft.prelimAnswerDate ? { prelimAnswerDate: draft.prelimAnswerDate } : {}),
       ...(draft.finalResultDate ? { finalResultDate: draft.finalResultDate } : {}),
       dates: [],
-      points: parsedInitial.slice(0, 400).map((p) => ({
+      points: parsedInitial.slice(0, 3000).map((p) => ({
         id: newId(),
         subject: p.subject,
         ...(p.code ? { code: p.code } : {}),
@@ -341,10 +381,14 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
       institution: '',
       board: '',
       role: '',
+      vacancies: '',
+      salary: '',
+      registrationFee: '',
       status: 'aberto',
       color: 'blue',
       openingDate: '',
       boletoDueDate: '',
+      boletoStatus: 'pendente',
       examDate: addDays(today, 45),
       examTime: '08:00',
       location: '',
@@ -352,6 +396,16 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
       finalResultDate: '',
       initialPoints: '',
       splitSemicolon: false,
+    });
+  };
+
+  const handleToggleBoletoStatus = (ed: OrgEdital) => {
+    const nextStatus: BoletoStatus = ed.boletoStatus === 'pago' ? 'pendente' : 'pago';
+    patchEdital(ed.id, (cur) => ({ ...cur, boletoStatus: nextStatus }));
+    onNotify({
+      type: nextStatus === 'pago' ? 'success' : 'info',
+      title: nextStatus === 'pago' ? 'Boleto marcado como pago' : 'Boleto marcado como pendente',
+      description: ed.title,
     });
   };
 
@@ -513,7 +567,7 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
 
   const handleBulkImportPoints = (editalId: string) => {
     if (bulkPreview.length === 0) return;
-    const toAdd: EditalPoint[] = bulkPreview.slice(0, 400).map((p) => ({
+    const toAdd: EditalPoint[] = bulkPreview.slice(0, 3000).map((p) => ({
       id: newId(),
       subject: p.subject,
       ...(p.code ? { code: p.code } : {}),
@@ -756,6 +810,15 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
   };
 
   const handleSyncToExams = (edital: OrgEdital) => {
+    if (onOpenExams) {
+      onOpenExams();
+      onNotify({
+        type: 'info',
+        title: 'Concurso já integrado em Provas',
+        description: `"${edital.title}" e todas as suas datas aparecem automaticamente na aba Provas.`,
+      });
+      return;
+    }
     const nextDate = editalNextExamDate(edital, today);
     if (!nextDate) {
       onNotify({ type: 'warning', title: 'Cadastre uma data de prova primeiro', description: 'Adicione ao menos uma data no edital para gerar a prova.' });
@@ -779,11 +842,7 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
       status: 'agendada',
       reminder: 1440,
       notes: [edital.institution, edital.role, edital.notes].filter(Boolean).join(' · ').slice(0, 4000) || undefined,
-      topics: edital.points.slice(0, 120).map((p) => ({
-        id: newId(),
-        title: `${p.subject}${p.code ? ` ${p.code}` : ''} — ${p.title}`.slice(0, 200),
-        mastery: p.mastery,
-      })),
+      topics: [],
       createdAt: now,
       updatedAt: now,
     };
@@ -795,9 +854,50 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
     onNotify({
       type: 'success',
       title: 'Enviado para a aba Provas',
-      description: `"${examTitle}" criada em ${formatShortDate(nextDate.date)} com ${newExam.topics.length} ponto(s).`,
+      description: `"${examTitle}" disponível em ${formatShortDate(nextDate.date)}.`,
     });
   };
+
+  const activeDraftId = activeEdital?.id ?? null;
+
+  useEffect(() => {
+    if (!activeDraftId) return;
+    const saved = loadEditalDrafts()[activeDraftId];
+    if (saved) {
+      setPointSubject(saved.pointSubject ?? '');
+      setPointCode(saved.pointCode ?? '');
+      setPointTitle(saved.pointTitle ?? '');
+      setBulkDefaultSubject(saved.bulkDefaultSubject ?? '');
+      setBulkText(saved.bulkText ?? '');
+      if (saved.bulkText?.trim()) setBulkOpen(true);
+    } else {
+      setPointSubject('');
+      setPointCode('');
+      setPointTitle('');
+      setBulkDefaultSubject('');
+      setBulkText('');
+    }
+  }, [activeDraftId]);
+
+  useEffect(() => {
+    if (!activeDraftId) return;
+    const all = loadEditalDrafts();
+    if (!pointSubject && !pointCode && !pointTitle && !bulkDefaultSubject && !bulkText) {
+      if (all[activeDraftId]) {
+        delete all[activeDraftId];
+        saveEditalDrafts(all);
+      }
+      return;
+    }
+    all[activeDraftId] = {
+      pointSubject,
+      pointCode,
+      pointTitle,
+      bulkDefaultSubject,
+      bulkText,
+    };
+    saveEditalDrafts(all);
+  }, [activeDraftId, bulkDefaultSubject, bulkText, pointCode, pointSubject, pointTitle]);
 
   // Active edital computed data
   const activeProgress = activeEdital ? editalProgress(activeEdital) : null;
@@ -972,6 +1072,33 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
               </select>
             </label>
             <label className="block">
+              <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Vagas</span>
+              <input
+                value={draft.vacancies}
+                onChange={(e) => setDraft({ ...draft, vacancies: e.target.value })}
+                placeholder="Ex.: 50 ou 12 + CR"
+                className={`${fieldClass} w-full`}
+              />
+            </label>
+            <label className="block">
+              <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Salário</span>
+              <input
+                value={draft.salary}
+                onChange={(e) => setDraft({ ...draft, salary: e.target.value })}
+                placeholder="Ex.: R$ 8.500,00"
+                className={`${fieldClass} w-full`}
+              />
+            </label>
+            <label className="block">
+              <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Taxa de inscrição</span>
+              <input
+                value={draft.registrationFee}
+                onChange={(e) => setDraft({ ...draft, registrationFee: e.target.value })}
+                placeholder="Ex.: R$ 120,00"
+                className={`${fieldClass} w-full`}
+              />
+            </label>
+            <label className="block">
               <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Dia de abertura</span>
               <input
                 type="date"
@@ -980,15 +1107,37 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                 className={`${fieldClass} w-full tabular-nums`}
               />
             </label>
-            <label className="block">
-              <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Dia do boleto / pagamento</span>
+            <div className="block">
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label htmlFor="ld-new-edital-boleto" className="text-xs text-slate-600 dark:text-slate-300">
+                  Dia do boleto / pagamento
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraft({
+                      ...draft,
+                      boletoStatus: draft.boletoStatus === 'pago' ? 'pendente' : 'pago',
+                    })
+                  }
+                  aria-pressed={draft.boletoStatus === 'pago'}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors ${
+                    draft.boletoStatus === 'pago'
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  {draft.boletoStatus === 'pago' ? 'Pago ✓' : 'Pendente'}
+                </button>
+              </div>
               <input
+                id="ld-new-edital-boleto"
                 type="date"
                 value={draft.boletoDueDate}
                 onChange={(e) => setDraft({ ...draft, boletoDueDate: e.target.value })}
                 className={`${fieldClass} w-full tabular-nums`}
               />
-            </label>
+            </div>
             <label className="block">
               <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Dia da prova</span>
               <input
@@ -1468,6 +1617,21 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                           ·
                         </span>
                         <span className="font-semibold text-slate-900 dark:text-slate-100">{dateItem.label}</span>
+                        {dateItem.kind === 'pagamento' && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleBoletoStatus(edital)}
+                            aria-pressed={edital.boletoStatus === 'pago'}
+                            title="Alternar pagamento do boleto entre Pendente e Pago"
+                            className={`ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors ${
+                              edital.boletoStatus === 'pago'
+                                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/15'
+                            }`}
+                          >
+                            {edital.boletoStatus === 'pago' ? 'Pago ✓' : 'Pendente'}
+                          </button>
+                        )}
                       </div>
                       <p className="mt-0.5 text-sm font-medium text-slate-800 dark:text-slate-200 flex items-center gap-1.5 truncate">
                         <span className={`w-2 h-2 rounded-xs shrink-0 ${coverClass(edital.color)}`} aria-hidden="true" />
@@ -1485,6 +1649,12 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                           <>
                             <span aria-hidden="true">·</span>
                             <span>Banca {edital.board}</span>
+                          </>
+                        )}
+                        {dateItem.kind === 'pagamento' && edital.registrationFee && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>Taxa {edital.registrationFee}</span>
                           </>
                         )}
                         {dateItem.location && (
@@ -1602,6 +1772,24 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate">
                             {[ed.institution, ed.board, ed.role].filter(Boolean).join(' · ')}
                           </p>
+                          {(ed.vacancies || ed.salary || ed.registrationFee || ed.boletoDueDate || ed.boletoStatus === 'pago') && (
+                            <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {ed.vacancies && <span>Vagas: {ed.vacancies}</span>}
+                              {ed.salary && <span>Salário: {ed.salary}</span>}
+                              {ed.registrationFee && <span>Taxa: {ed.registrationFee}</span>}
+                              {(ed.boletoDueDate || ed.boletoStatus === 'pago') && (
+                                <span
+                                  className={`font-semibold ${
+                                    ed.boletoStatus === 'pago'
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : 'text-rose-700 dark:text-rose-300'
+                                  }`}
+                                >
+                                  Boleto {ed.boletoStatus === 'pago' ? 'Pago ✓' : 'Pendente'}
+                                </span>
+                              )}
+                            </p>
+                          )}
                         </div>
 
                         <div className="text-right shrink-0">
@@ -1691,6 +1879,11 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                       onChange={(e) =>
                         patchEdital(activeEdital.id, (ed) => ({ ...ed, title: e.target.value.slice(0, 200) }))
                       }
+                      onBlur={() => {
+                        if (!activeEdital.title.trim()) {
+                          patchEdital(activeEdital.id, (ed) => ({ ...ed, title: 'Edital sem título' }));
+                        }
+                      }}
                       aria-label="Nome do concurso ou edital"
                       className="w-full font-display text-xl font-semibold text-slate-900 dark:text-slate-50 bg-transparent border-none p-0 focus:outline-none focus:ring-0"
                     />
@@ -1717,11 +1910,11 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                     <button
                       type="button"
                       onClick={() => handleSyncToExams(activeEdital)}
-                      title="Criar uma prova na aba Provas com a data e os pontos deste edital"
+                      title="Abrir este concurso na aba Provas"
                       className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200/80 dark:border-white/10 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-white/[0.06] transition-colors whitespace-nowrap"
                     >
                       <GraduationCap className="w-3.5 h-3.5" aria-hidden="true" />
-                      Enviar p/ Provas
+                      Ver em Provas
                     </button>
                     <button
                       type="button"
@@ -1797,6 +1990,66 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                       ))}
                     </select>
                   </label>
+                  <label className="block">
+                    <span className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Vagas</span>
+                    <input
+                      value={activeEdital.vacancies ?? ''}
+                      onChange={(e) =>
+                        patchEdital(activeEdital.id, (ed) => ({
+                          ...ed,
+                          vacancies: e.target.value.slice(0, 60) || undefined,
+                        }))
+                      }
+                      placeholder="Ex.: 50 ou 12 + CR"
+                      className={`${fieldClass} w-full text-xs tabular-nums`}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Salário</span>
+                    <input
+                      value={activeEdital.salary ?? ''}
+                      onChange={(e) =>
+                        patchEdital(activeEdital.id, (ed) => ({
+                          ...ed,
+                          salary: e.target.value.slice(0, 60) || undefined,
+                        }))
+                      }
+                      placeholder="Ex.: R$ 8.500,00"
+                      className={`${fieldClass} w-full text-xs tabular-nums`}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Taxa de inscrição</span>
+                    <input
+                      value={activeEdital.registrationFee ?? ''}
+                      onChange={(e) =>
+                        patchEdital(activeEdital.id, (ed) => ({
+                          ...ed,
+                          registrationFee: e.target.value.slice(0, 60) || undefined,
+                        }))
+                      }
+                      placeholder="Ex.: R$ 120,00"
+                      className={`${fieldClass} w-full text-xs tabular-nums`}
+                    />
+                  </label>
+                  <div className="block">
+                    <span className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Boleto da inscrição</span>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleBoletoStatus(activeEdital)}
+                      aria-pressed={activeEdital.boletoStatus === 'pago'}
+                      className={`w-full h-9 px-3 rounded-lg border text-xs font-semibold flex items-center justify-between transition-colors ${
+                        activeEdital.boletoStatus === 'pago'
+                          ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                          : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/15'
+                      }`}
+                    >
+                      <span>{BOLETO_STATUS_LABEL[activeEdital.boletoStatus ?? 'pendente']}</span>
+                      <span className="text-[11px] font-medium opacity-80">
+                        {activeEdital.boletoStatus === 'pago' ? '✓ Marcar pendente' : 'Marcar pago'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Section 1: Datas do Concurso & Calendário Automático */}
@@ -1838,11 +2091,29 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                         className={`${fieldClass} w-full text-xs tabular-nums`}
                       />
                     </label>
-                    <label className="block">
-                      <span className="block text-[11px] font-medium text-rose-700 dark:text-rose-300 mb-1">
-                        Dia do boleto / pagamento
-                      </span>
+                    <div className="block">
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label
+                          htmlFor="ld-active-edital-boleto"
+                          className="text-[11px] font-medium text-rose-700 dark:text-rose-300"
+                        >
+                          Dia do boleto / pagamento
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleBoletoStatus(activeEdital)}
+                          aria-pressed={activeEdital.boletoStatus === 'pago'}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold transition-colors ${
+                            activeEdital.boletoStatus === 'pago'
+                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/15'
+                          }`}
+                        >
+                          {activeEdital.boletoStatus === 'pago' ? 'Pago ✓' : 'Pendente'}
+                        </button>
+                      </div>
                       <input
+                        id="ld-active-edital-boleto"
                         type="date"
                         value={activeEdital.boletoDueDate ?? ''}
                         onChange={(e) =>
@@ -1853,7 +2124,7 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                         }
                         className={`${fieldClass} w-full text-xs tabular-nums`}
                       />
-                    </label>
+                    </div>
                     <label className="block">
                       <span className="block text-[11px] font-medium text-amber-700 dark:text-amber-300 mb-1">
                         Dia da prova
@@ -2109,14 +2380,18 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                             </div>
                             <span
                               className={`w-16 shrink-0 font-mono font-semibold tabular-nums ${
-                                diff < 0
-                                  ? 'text-slate-400'
-                                  : diff <= 7 && (item.kind === 'prova' || item.kind === 'pagamento')
-                                    ? 'text-red-600 dark:text-red-400'
-                                    : 'text-blue-700 dark:text-blue-300'
+                                item.kind === 'pagamento' && activeEdital.boletoStatus === 'pago'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : diff < 0
+                                    ? 'text-slate-400'
+                                    : diff <= 7 && (item.kind === 'prova' || item.kind === 'pagamento')
+                                      ? 'text-red-600 dark:text-red-400'
+                                      : 'text-blue-700 dark:text-blue-300'
                               }`}
                             >
-                              {countdownLabel(item.date, today)}
+                              {item.kind === 'pagamento' && activeEdital.boletoStatus === 'pago'
+                                ? 'Pago ✓'
+                                : countdownLabel(item.date, today)}
                             </span>
                             <div className="min-w-0 flex-1">
                               <span className={`font-semibold ${DATE_KIND_COLOR[item.kind]}`}>
@@ -2126,6 +2401,21 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                                 ·
                               </span>
                               <span className="font-medium text-slate-900 dark:text-slate-100">{item.label}</span>
+                              {item.kind === 'pagamento' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleBoletoStatus(activeEdital)}
+                                  aria-pressed={activeEdital.boletoStatus === 'pago'}
+                                  title="Alternar boleto entre Pendente e Pago"
+                                  className={`ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors ${
+                                    activeEdital.boletoStatus === 'pago'
+                                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                      : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/15'
+                                  }`}
+                                >
+                                  {activeEdital.boletoStatus === 'pago' ? 'Pago ✓' : 'Pendente'}
+                                </button>
+                              )}
                               <span className="ml-2 text-slate-500 dark:text-slate-400 tabular-nums">
                                 {item.time && (
                                   <span className="inline-flex items-center gap-0.5 mr-2">
@@ -2309,6 +2599,11 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                       Adicionar
                     </button>
                   </form>
+                  {pointTitle.trim() && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                      Clique em <strong>Adicionar</strong> ou pressione Enter para gravar este ponto no edital.
+                    </p>
+                  )}
 
                   {/* Local filter bar for points inside this edital */}
                   {activeEdital.points.length > 0 && (

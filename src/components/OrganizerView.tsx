@@ -31,13 +31,16 @@ import {
 import { useGoogleDriveSession } from '../services/googleDriveSession';
 import type { ExtendedFileSystemDirectoryHandle } from '../types/files';
 import {
+  clearOrganizerSnapshot,
   folderPermission,
   loadOrganizerFolder,
+  loadOrganizerSnapshot,
   organizerFolderSupported,
   organizerLastModified,
   pickOrganizerFolder,
   readOrganizer,
   saveOrganizerFolder,
+  saveOrganizerSnapshot,
   writeOrganizer,
 } from '../services/organizerStore';
 import { EMPTY_FILTER, activeBoard, applyAutomations, filterActive, mergeOrganizer, matchesFilter, toIsoDate, type CardFilter, type OrgCard, type OrgData } from '../utils/organizer';
@@ -75,6 +78,8 @@ function loadPanels(): Panels {
 export function OrganizerView({ onNotify }: { onNotify: Notify }) {
   const supported = organizerFolderSupported();
   const [folder, setFolder] = useState<ExtendedFileSystemDirectoryHandle | null>(null);
+  const folderRef = useRef<ExtendedFileSystemDirectoryHandle | null>(null);
+  folderRef.current = folder;
   const [phase, setPhase] = useState<'loading' | 'no-folder' | 'needs-permission' | 'locked' | 'ready' | 'error'>('loading');
   const [lock, setLock] = useState<OrgLock | null>(null);
   const lockRef = useRef<OrgLock | null>(null);
@@ -85,10 +90,14 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
   const [data, setData] = useState<OrgData | null>(null);
   const [saveState, setSaveState] = useState<{ kind: 'idle' | 'saving' | 'saved' | 'error'; at?: number; msg?: string }>({ kind: 'idle' });
   const dirty = useRef(false);
+  const inFlightSave = useRef(false);
+  const pendingSaveAfterFlight = useRef(false);
   const lastWrite = useRef(0);
   /** updatedAt of the version last read from / written to the folder (base for merges). */
   const syncBase = useRef(0);
   const saveTimer = useRef<number | null>(null);
+  const retryTimer = useRef<number | null>(null);
+  const snapshotTimer = useRef<number | null>(null);
   const dataRef = useRef<OrgData | null>(null);
   dataRef.current = data;
 
@@ -217,15 +226,42 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
       setPhase('loading');
       try {
         const res = await readOrganizer(handle, secret);
+        folderRef.current = handle;
+        lockRef.current = res.lock;
         setFolder(handle);
         setLock(res.lock);
-        setData(applyAutomations(res.data));
+        let initialData = applyAutomations(res.data);
+        let recoveredFromSnapshot = false;
+        const snapshot = await loadOrganizerSnapshot(handle.name, res.lock ?? secret);
+        if (snapshot && snapshot.data.updatedAt > initialData.updatedAt) {
+          initialData = applyAutomations(mergeOrganizer(snapshot.data, initialData, initialData.updatedAt));
+          recoveredFromSnapshot = true;
+        }
+        dataRef.current = initialData;
+        setData(initialData);
         syncBase.current = res.data.updatedAt;
         lastWrite.current = res.lastModified;
-        dirty.current = false;
+        dirty.current = recoveredFromSnapshot;
+        if (recoveredFromSnapshot) {
+          try {
+            lastWrite.current = await writeOrganizer(handle, initialData, res.lock);
+            syncBase.current = initialData.updatedAt;
+            dirty.current = false;
+            await clearOrganizerSnapshot(handle.name, initialData.updatedAt);
+          } catch {
+            dirty.current = true;
+          }
+        }
         setSaveState({ kind: 'saved', at: Date.now() });
         setPhase('ready');
         if (res.created) onNotify({ type: 'success', title: 'Organizador criado', description: `Salvo em "${handle.name}".` });
+        if (recoveredFromSnapshot) {
+          onNotify({
+            type: 'info',
+            title: 'Alterações pendentes recuperadas',
+            description: 'Suas edições mais recentes nos editais/organizador foram restauradas automaticamente.',
+          });
+        }
         if (res.restoredFromBackup) {
           onNotify({ type: 'warning', title: 'Arquivo do organizador estava danificado', description: `Restaurado da cópia ${res.restoredFromBackup}. A versão danificada foi guardada na pasta.` });
         }
@@ -261,11 +297,17 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
   }, [openFolder, supported]);
 
   const doSave = useCallback(async () => {
-    const dir = folder;
+    const dir = folderRef.current;
     const current = dataRef.current;
     if (!dir || !current || !dirty.current) return;
-    dirty.current = false;
+    if (inFlightSave.current) {
+      pendingSaveAfterFlight.current = true;
+      return;
+    }
+    inFlightSave.current = true;
     setSaveState({ kind: 'saving' });
+    const snapshotUpdatedAt = current.updatedAt;
+    let shouldRetry = false;
     try {
       let toWrite = current;
       // Changed meanwhile on the phone (or another PC)? Merge instead of overwriting.
@@ -278,38 +320,97 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
           setData(toWrite);
         }
       }
-      lastWrite.current = await writeOrganizer(dir, toWrite, lockRef.current);
+      const writtenAt = await writeOrganizer(dir, toWrite, lockRef.current);
+      lastWrite.current = writtenAt;
       syncBase.current = toWrite.updatedAt;
-      setSaveState({ kind: 'saved', at: Date.now() });
+      await clearOrganizerSnapshot(dir.name, snapshotUpdatedAt);
+      // Only mark clean if no newer edits arrived while writing to disk
+      if ((dataRef.current?.updatedAt ?? 0) <= snapshotUpdatedAt) {
+        dirty.current = false;
+        setSaveState({ kind: 'saved', at: Date.now() });
+      } else {
+        dirty.current = true;
+        pendingSaveAfterFlight.current = true;
+      }
     } catch (err) {
       dirty.current = true;
+      shouldRetry = true;
       setSaveState({ kind: 'error', msg: err instanceof Error ? err.message : 'Erro ao salvar' });
+    } finally {
+      inFlightSave.current = false;
+      if (pendingSaveAfterFlight.current && dirty.current) {
+        pendingSaveAfterFlight.current = false;
+        void doSave();
+      } else if (shouldRetry) {
+        if (retryTimer.current) window.clearTimeout(retryTimer.current);
+        retryTimer.current = window.setTimeout(() => {
+          retryTimer.current = null;
+          void doSave();
+        }, 1500);
+      }
     }
-  }, [folder]);
+  }, []);
 
   const flushSave = useCallback(async () => {
     if (saveTimer.current) {
       window.clearTimeout(saveTimer.current);
       saveTimer.current = null;
     }
+    if (retryTimer.current) {
+      window.clearTimeout(retryTimer.current);
+      retryTimer.current = null;
+    }
+    if (snapshotTimer.current) {
+      window.clearTimeout(snapshotTimer.current);
+      snapshotTimer.current = null;
+    }
+    const dir = folderRef.current;
+    const current = dataRef.current;
+    if (dir && current && dirty.current) {
+      void saveOrganizerSnapshot(dir.name, current, lockRef.current);
+    }
     await doSave();
   }, [doSave]);
 
   const update = useCallback(
     (fn: (d: OrgData) => OrgData) => {
-      setData((d) => {
-        if (!d) return d;
-        const next = applyAutomations(fn(d));
-        dataRef.current = next;
-        return next;
-      });
+      const base = dataRef.current;
+      let computed: OrgData | null = null;
+      if (base) {
+        computed = applyAutomations(fn(base));
+        dataRef.current = computed;
+        setData(computed);
+      } else {
+        setData((d) => {
+          if (!d) return d;
+          const next = applyAutomations(fn(d));
+          dataRef.current = next;
+          computed = next;
+          return next;
+        });
+      }
       dirty.current = true;
       setSaveState({ kind: 'saving' });
+      const dir = folderRef.current;
+      if (dir && computed) {
+        const snapData = computed;
+        const snapName = dir.name;
+        const snapLock = lockRef.current;
+        if (snapshotTimer.current) window.clearTimeout(snapshotTimer.current);
+        snapshotTimer.current = window.setTimeout(() => {
+          snapshotTimer.current = null;
+          void saveOrganizerSnapshot(snapName, snapData, snapLock);
+        }, 50);
+      }
+      if (retryTimer.current) {
+        window.clearTimeout(retryTimer.current);
+        retryTimer.current = null;
+      }
       if (saveTimer.current) window.clearTimeout(saveTimer.current);
       saveTimer.current = window.setTimeout(() => {
         saveTimer.current = null;
         void doSave();
-      }, 600);
+      }, 250);
     },
     [doSave]
   );
@@ -318,9 +419,19 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
     const onHide = () => {
       if (document.visibilityState === 'hidden') void flushSave();
     };
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (dirty.current || inFlightSave.current) {
+        void flushSave();
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
     document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('beforeunload', onBeforeUnload);
     return () => {
       document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      if (retryTimer.current) window.clearTimeout(retryTimer.current);
       void flushSave();
     };
   }, [flushSave]);
@@ -328,11 +439,15 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
   useEffect(() => {
     if (phase !== 'ready' || !folder) return;
     const onFocus = async () => {
-      if (dirty.current) return;
+      if (dirty.current || inFlightSave.current) return;
       const mod = await organizerLastModified(folder);
+      if (dirty.current || inFlightSave.current) return;
       if (mod && mod > lastWrite.current + 1000) {
         try {
           const res = await readOrganizer(folder, lockRef.current);
+          if (dirty.current || inFlightSave.current) return;
+          if (res.data.updatedAt <= (dataRef.current?.updatedAt ?? 0)) return;
+          dataRef.current = res.data;
           setData(res.data);
           syncBase.current = res.data.updatedAt;
           lastWrite.current = res.lastModified;
@@ -759,7 +874,7 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
                 ) : tab === 'exams' ? (
                   <ExamsView data={data} today={today} update={update} onNotify={onNotify} />
                 ) : tab === 'editais' ? (
-                  <EditaisView data={data} today={today} update={update} onNotify={onNotify} />
+                  <EditaisView data={data} today={today} update={update} onNotify={onNotify} onOpenExams={() => setTab('exams')} />
                 ) : tab === 'study' ? (
                   <StudyScheduleView key={studySubTab} data={data} today={today} initialSubTab={studySubTab} update={update} onNotify={onNotify} />
                 ) : tab === 'shifts' ? (

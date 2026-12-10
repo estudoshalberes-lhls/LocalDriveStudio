@@ -442,6 +442,15 @@ export function isEditalConcluded(status: EditalStatus): boolean {
   return status === 'concluido' || status === 'encerrado';
 }
 
+export type BoletoStatus = 'pendente' | 'pago';
+
+export const BOLETO_STATUS_ORDER: BoletoStatus[] = ['pendente', 'pago'];
+
+export const BOLETO_STATUS_LABEL: Record<BoletoStatus, string> = {
+  pendente: 'Pendente',
+  pago: 'Pago',
+};
+
 export type EditalDateKind = 'prova' | 'inscricao' | 'pagamento' | 'gabarito' | 'etapa' | 'resultado';
 
 export const EDITAL_DATE_KIND_ORDER: EditalDateKind[] = [
@@ -497,12 +506,20 @@ export interface OrgEdital {
   board?: string;
   /** Cargo ou especialidade. */
   role?: string;
+  /** Quantitativo de vagas (ex.: "50", "12 + CR"). */
+  vacancies?: string;
+  /** Remuneração / salário (ex.: "R$ 8.500,00"). */
+  salary?: string;
+  /** Taxa de inscrição (ex.: "R$ 120,00"). */
+  registrationFee?: string;
   status: EditalStatus;
   color: LabelColor;
   /** Dia de abertura do edital / inscrições (YYYY-MM-DD). */
   openingDate?: string;
   /** Dia de vencimento/pagamento do boleto (YYYY-MM-DD). */
   boletoDueDate?: string;
+  /** Situação de pagamento do boleto de inscrição ('pendente' ou 'pago'). */
+  boletoStatus?: BoletoStatus;
   /** Data principal da prova (YYYY-MM-DD), opcional se cadastrada em `dates`. */
   examDate?: string;
   examTime?: string;
@@ -516,6 +533,8 @@ export interface OrgEdital {
   /** Pontos / tópicos do conteúdo programático do edital. */
   points: EditalPoint[];
   notes?: string;
+  /** Anotações, bibliografia e estratégia da prova exibidas na aba Provas. */
+  examNotes?: string;
   createdAt: number;
   updatedAt: number;
 }
