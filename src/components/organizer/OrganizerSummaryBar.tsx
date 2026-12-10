@@ -11,6 +11,7 @@ import {
   examShiftConflict,
   formatShortDate,
   formatStudyMinutes,
+  isEditalConcluded,
   shiftHours,
   studyStreakDays,
   weekStart,
@@ -64,7 +65,7 @@ export function OrganizerSummaryBar({ data, today, onJump }: Props) {
     }
 
     for (const ed of editais) {
-      if (ed.status === 'encerrado') continue;
+      if (isEditalConcluded(ed.status)) continue;
       const p = editalProgress(ed);
       for (const { item } of editalEffectiveDates(ed)) {
         if (item.kind !== 'prova' || item.date < today) continue;

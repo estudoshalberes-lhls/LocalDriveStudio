@@ -5709,7 +5709,7 @@ function AppContent({
       data: Blob | Uint8Array,
       mimeType: string,
       parentPathOverride?: string,
-      options?: { trackTask?: boolean }
+      options?: { trackTask?: boolean; forceGoogleDrive?: boolean }
     ) => {
       const targetParentPath =
         parentPathOverride !== undefined
@@ -5717,6 +5717,7 @@ function AppContent({
           : openEntry?.parentPath ?? currentPath;
 
       if (
+        options?.forceGoogleDrive ||
         isDriveLocalEntryPath(targetParentPath) ||
         (openEntry && isDriveLocalEntryPath(openEntry.path)) ||
         (activeSection === 'google-drive' && (!rootHandle || permissionMode !== 'granted'))
@@ -6104,7 +6105,7 @@ function AppContent({
           result.blob,
           result.mimeType,
           entry.parentPath,
-          { trackTask: false }
+          { trackTask: false, forceGoogleDrive: isDriveLocalEntryPath(entry.path) }
         );
         recordFileActivity(
           entry.path,
@@ -6149,7 +6150,7 @@ function AppContent({
           result.blob,
           result.mimeType,
           entry.parentPath,
-          { trackTask: false }
+          { trackTask: false, forceGoogleDrive: isDriveLocalEntryPath(entry.path) }
         );
         const savedPct =
           result.originalSize > 0
@@ -12232,7 +12233,7 @@ function AppContent({
           mp3Blob,
           'audio/mpeg',
           entry.parentPath,
-          { trackTask: false }
+          { trackTask: false, forceGoogleDrive: isDriveLocalEntryPath(entry.path) }
         );
         updateTask(taskId, {
           status: 'done',
@@ -13396,15 +13397,36 @@ function AppContent({
                     }
                     void handleOpenEntry(entry);
                   }}
-                  onPlayDriveAudio={(entry, queue) => {
+                  onOpenEntrySideBySide={(entry, origin) => {
+                    gdrive.registerDriveOrigin(entry.path, origin);
+                    if (isAudioExtension(entry.extension)) {
+                      driveAudioEntriesRef.current.set(entry.path, entry);
+                    }
+                    void handleOpenEntrySideBySide(entry);
+                  }}
+                  onPlayDriveAudio={(entry, queue, mode = 'dock') => {
                     for (const track of queue) {
                       driveAudioEntriesRef.current.set(track.path, track);
                     }
                     driveAudioEntriesRef.current.set(entry.path, entry);
                     musicControls.playTrack(entry, queue, {
                       autoPlay: true,
-                      surfaceMode: 'dock',
+                      surfaceMode: mode,
                     });
+                  }}
+                  onEnqueueDriveAudio={(entries, position) => {
+                    if (entries.length === 0) return;
+                    for (const track of entries) {
+                      driveAudioEntriesRef.current.set(track.path, track);
+                    }
+                    if (!musicState.activeTrack) {
+                      musicControls.playTrack(entries[0], entries, {
+                        autoPlay: true,
+                        surfaceMode: 'dock',
+                      });
+                    } else {
+                      musicControls.enqueueTracks(entries, { position });
+                    }
                   }}
                   onPlayDriveVideoPip={(entry) => {
                     setVideoPip({
@@ -13418,6 +13440,16 @@ function AppContent({
                       loopMedia: false,
                     });
                   }}
+                  onConvertDriveEntry={(entry, targetExt) =>
+                    void handleConvertEntry(entry, targetExt)
+                  }
+                  onOptimizeDriveEntry={(entry) =>
+                    void handleOptimizeEntry(entry)
+                  }
+                  onConvertDriveVideoToMp3={(entry) =>
+                    void handleConvertVideoToMp3(entry)
+                  }
+                  serverCaps={serverCaps}
                   onOpenDrivePhotoGallery={(images, initialPath) => {
                     setPhotoGalleryState({ images, initialPath });
                   }}

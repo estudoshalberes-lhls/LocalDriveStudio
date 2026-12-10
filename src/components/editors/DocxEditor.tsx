@@ -38,6 +38,8 @@ import {
   Calendar,
   CaseSensitive,
   CheckSquare,
+  ChevronLeft,
+  ChevronRight,
   Eye,
   FileCode2,
   FileDown,
@@ -49,6 +51,7 @@ import {
   ImagePlus,
   IndentDecrease,
   IndentIncrease,
+  Info,
   Italic,
   Link2,
   List,
@@ -72,7 +75,9 @@ import {
   SlidersHorizontal,
   Sparkles,
   Strikethrough,
+  Subscript,
   Sun,
+  Superscript,
   Table2,
   Trash2,
   Type,
@@ -201,6 +206,8 @@ interface InlineStyle {
   italics?: boolean;
   underline?: boolean;
   strike?: boolean;
+  subScript?: boolean;
+  superScript?: boolean;
   colorHex?: string; // 6-digit hex without '#'
   highlightHex?: string; // 6-digit hex without '#'
   fontFamily?: string;
@@ -219,6 +226,8 @@ interface ActiveFormattingState {
   italic: boolean;
   underline: boolean;
   strike: boolean;
+  subscript: boolean;
+  superscript: boolean;
   align: 'left' | 'center' | 'right' | 'justify';
   fontFamily: string;
   fontSizePt: number;
@@ -233,6 +242,8 @@ const DEFAULT_ACTIVE_FMT: ActiveFormattingState = {
   italic: false,
   underline: false,
   strike: false,
+  subscript: false,
+  superscript: false,
   align: 'left',
   fontFamily: 'Arial',
   fontSizePt: 11,
@@ -240,6 +251,8 @@ const DEFAULT_ACTIVE_FMT: ActiveFormattingState = {
   firstLineIndent: false,
   inTable: false,
 };
+
+const FONT_SIZE_PRESETS = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48] as const;
 
 const FONT_FAMILIES = [
   'Arial',
@@ -464,6 +477,8 @@ function collectInlineChildren(
             ? { type: UnderlineType.SINGLE }
             : undefined,
           strike: inherited.strike,
+          subScript: inherited.subScript,
+          superScript: inherited.superScript,
           color: inherited.colorHex,
           font: inherited.fontFamily,
           size: inherited.fontSizeHalfPt,
@@ -513,6 +528,8 @@ function collectInlineChildren(
     underline: inherited.underline || tag === 'u',
     strike:
       inherited.strike || tag === 's' || tag === 'del' || tag === 'strike',
+    subScript: inherited.subScript || tag === 'sub',
+    superScript: inherited.superScript || tag === 'sup',
     colorHex: ownColor ?? inherited.colorHex,
     highlightHex: ownHighlight ?? inherited.highlightHex,
     fontFamily: ownFont ?? inherited.fontFamily,
@@ -604,8 +621,16 @@ function buildImageParagraph(
   const attrH = Number(
     imgEl.getAttribute('height') || imgEl.dataset.height || 0
   );
-  const width = Math.min(540, Math.max(80, attrW || 420));
-  const height = Math.min(680, Math.max(60, attrH || 260));
+
+  let width = attrW;
+  let height = attrH;
+  if ((!width || !height) && imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+    const scale = imgEl.naturalWidth > 520 ? 520 / imgEl.naturalWidth : 1;
+    width = Math.round(imgEl.naturalWidth * scale);
+    height = Math.round(imgEl.naturalHeight * scale);
+  }
+  width = Math.min(540, Math.max(80, width || 420));
+  height = Math.min(680, Math.max(60, height || 260));
 
   return new Paragraph({
     alignment,
@@ -761,6 +786,19 @@ function htmlToDocxChildren(sanitizedHtml: string): (Paragraph | Table)[] {
         new Paragraph({
           indent: { left: 720 },
           children: runs.length > 0 ? runs : [new TextRun('')],
+        })
+      );
+      return;
+    }
+
+    if (tag === 'div' && el.hasAttribute('data-callout')) {
+      const textRuns = collectInlineChildren(el, { colorHex: '1E3A8A' });
+      blocks.push(
+        new Paragraph({
+          indent: { left: 280, right: 200 },
+          spacing: { before: 120, after: 140 },
+          shading: { type: ShadingType.CLEAR, fill: 'EFF6FF', color: 'auto' },
+          children: textRuns.length > 0 ? textRuns : [new TextRun('')],
         })
       );
       return;
@@ -1097,6 +1135,17 @@ async function exportHtmlToPdfBytes(
       return;
     }
 
+    if (tag === 'div' && el.hasAttribute('data-callout')) {
+      drawTextBlock((el.textContent ?? '').trim(), {
+        size: 11,
+        indent: 14,
+        spaceAfter: 8,
+        color: rgb(0.12, 0.25, 0.54),
+        quoteBar: true,
+      });
+      return;
+    }
+
     const hasBlocks = Array.from(el.children).some((c) =>
       [
         'p',
@@ -1310,8 +1359,15 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const rawArrayBufferRef = useRef<ArrayBuffer | null>(null);
     const hydratedHtmlRef = useRef<string>('<p><br></p>');
     const editHydratedRef = useRef(false);
+    const hasEditedInSessionRef = useRef(false);
     const imageInputRef = useRef<HTMLInputElement>(null);
     const savedSelectionRef = useRef<Range | null>(null);
+
+    // Reliable HTML snapshot Undo/Redo stack so DOM-level commands (margins, font pt, tables, find/replace) undo cleanly
+    const undoStackRef = useRef<string[]>([]);
+    const redoStackRef = useRef<string[]>([]);
+    const lastSnapshotHtmlRef = useRef<string>('<p><br></p>');
+    const typingTimerRef = useRef<number | null>(null);
 
     const [docMode, setDocMode] = useState<'read' | 'edit'>('edit');
     const [loading, setLoading] = useState(true);
@@ -1336,6 +1392,8 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const [showFindBar, setShowFindBar] = useState(false);
     const [findQuery, setFindQuery] = useState('');
     const [replaceQuery, setReplaceQuery] = useState('');
+    const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+    const [findMatchIndex, setFindMatchIndex] = useState(0);
     const [findCount, setFindCount] = useState(0);
     const [activePopover, setActivePopover] = useState<
       null | 'color' | 'highlight' | 'link' | 'table' | 'export' | 'spacing' | 'margins'
@@ -1450,11 +1508,15 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       let italic = false;
       let underline = false;
       let strike = false;
+      let subscript = false;
+      let superscript = false;
       try {
         bold = document.queryCommandState('bold');
         italic = document.queryCommandState('italic');
         underline = document.queryCommandState('underline');
         strike = document.queryCommandState('strikeThrough');
+        subscript = document.queryCommandState('subscript') || Boolean(el.closest('sub'));
+        superscript = document.queryCommandState('superscript') || Boolean(el.closest('sup'));
       } catch {
         // Ignore queryCommandState exceptions in restricted contexts
       }
@@ -1465,6 +1527,8 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         italic,
         underline,
         strike,
+        subscript,
+        superscript,
         align,
         fontFamily: matchedFont,
         fontSizePt: detectedPt,
@@ -1522,6 +1586,9 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         if (editorRef.current) {
           editorRef.current.innerHTML = cleanHtml;
           ensureParagraphWrapper(editorRef.current);
+          lastSnapshotHtmlRef.current = editorRef.current.innerHTML;
+          undoStackRef.current = [];
+          redoStackRef.current = [];
         }
         try {
           document.execCommand('defaultParagraphSeparator', false, 'p');
@@ -1576,6 +1643,10 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         rawArrayBufferRef.current = null;
         hydratedHtmlRef.current = '<p><br></p>';
         editHydratedRef.current = false;
+        hasEditedInSessionRef.current = false;
+        undoStackRef.current = [];
+        redoStackRef.current = [];
+        lastSnapshotHtmlRef.current = '<p><br></p>';
         try {
           const arrayBuffer = await readEntryAsArrayBuffer(entry);
           if (cancelled) return;
@@ -1586,6 +1657,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
             if (editorRef.current) {
               editorRef.current.innerHTML = '<p><br></p>';
               ensureParagraphWrapper(editorRef.current);
+              lastSnapshotHtmlRef.current = editorRef.current.innerHTML;
             }
             editHydratedRef.current = true;
             setDocMode('edit');
@@ -1627,83 +1699,211 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       }
     }, [docMode, loading, updateDocumentStats]);
 
-    // Render faithful .docx layout via docx-preview whenever Read mode is active
+    const buildDocxBlob = useCallback(async (): Promise<Blob> => {
+      if (!editHydratedRef.current && rawArrayBufferRef.current) {
+        return new Blob([rawArrayBufferRef.current], {
+          type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        });
+      }
+      const rawHtml = editorRef.current?.innerHTML ?? hydratedHtmlRef.current ?? '<p></p>';
+      const safeHtml = sanitizeDocxHtml(rawHtml);
+      const children = htmlToDocxChildren(safeHtml);
+      const marginTwips = MARGIN_PRESETS[marginsPreset].twips;
+      const cleanHeader = headerText.trim();
+      const cleanFooter = footerText.trim();
+      const doc = new Document({
+        sections: [
+          {
+            properties: {
+              page: {
+                margin: {
+                  top: marginTwips,
+                  right: marginTwips,
+                  bottom: marginTwips,
+                  left: marginTwips,
+                },
+              },
+            },
+            headers:
+              showHeaderFooter && cleanHeader
+                ? {
+                    default: new Header({
+                      children: [
+                        new Paragraph({
+                          children: [new TextRun({ text: cleanHeader, size: 18, color: '64748B' })],
+                        }),
+                      ],
+                    }),
+                  }
+                : undefined,
+            footers:
+              showHeaderFooter && cleanFooter
+                ? {
+                    default: new Footer({
+                      children: [
+                        new Paragraph({
+                          children: [new TextRun({ text: cleanFooter, size: 18, color: '64748B' })],
+                        }),
+                      ],
+                    }),
+                  }
+                : undefined,
+            children,
+          },
+        ],
+      });
+      return await Packer.toBlob(doc);
+    }, [footerText, headerText, marginsPreset, showHeaderFooter]);
+
+    // Render faithful .docx layout via docx-preview whenever Read mode is active (regenerates live if edited)
     useEffect(() => {
-      if (docMode !== 'read' || loading || !rawArrayBufferRef.current) return;
+      if (docMode !== 'read' || loading) return;
       const container = faithfulPreviewRef.current;
       if (!container) return;
       let cancelled = false;
       container.innerHTML = '';
 
-      void renderAsync(
-        rawArrayBufferRef.current.slice(0),
-        container,
-        undefined,
-        {
-          className: 'ld-docx-faithful',
-          inWrapper: true,
-          ignoreWidth: false,
-          ignoreHeight: false,
-          breakPages: true,
-          renderHeaders: true,
-          renderFooters: true,
-          renderFootnotes: true,
-          useBase64URL: true,
-        }
-      )
-        .then(() => {
+      void (async () => {
+        try {
+          const sourceBuffer =
+            hasEditedInSessionRef.current || !rawArrayBufferRef.current
+              ? await (await buildDocxBlob()).arrayBuffer()
+              : rawArrayBufferRef.current.slice(0);
+          if (cancelled) return;
+          await renderAsync(sourceBuffer, container, undefined, {
+            className: 'ld-docx-faithful',
+            inWrapper: true,
+            ignoreWidth: false,
+            ignoreHeight: false,
+            breakPages: true,
+            renderHeaders: true,
+            renderFooters: true,
+            renderFootnotes: true,
+            useBase64URL: true,
+          });
           if (cancelled) return;
           const text = container.innerText ?? '';
           const trimmed = text.trim();
           setCharCount(text.length);
           setWordCount(trimmed ? trimmed.split(/\s+/).length : 0);
           setParagraphCount(container.querySelectorAll('p').length);
-        })
-        .catch(() => {
+        } catch {
           if (!cancelled && rawArrayBufferRef.current) {
-            // Automatic fallback to Mammoth edit view if docx-preview fails on malformed XML
             void hydrateEditableMammoth(rawArrayBufferRef.current).then(() => {
               if (!cancelled) setDocMode('edit');
             });
           }
-        });
+        }
+      })();
 
       return () => {
         cancelled = true;
       };
-    }, [docMode, entry.path, hydrateEditableMammoth, loading]);
+    }, [buildDocxBlob, docMode, entry.path, hydrateEditableMammoth, loading]);
 
-    // Ctrl+F shortcut to open in-document find & replace
-    useEffect(() => {
-      const onKeyDown = (e: KeyboardEvent) => {
-        if (!isEventInActiveEditorPane(canvasScrollRef.current ?? editorRef.current, e.target)) {
-          return;
-        }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-          e.preventDefault();
-          setShowFindBar(true);
-        } else if (e.key === 'Escape') {
-          setActivePopover(null);
-          if (showFindBar) setShowFindBar(false);
-        }
-      };
-      window.addEventListener('keydown', onKeyDown);
-      return () => window.removeEventListener('keydown', onKeyDown);
-    }, [showFindBar]);
+    // Undo / Redo snapshot helpers
+    const pushUndoSnapshot = useCallback((force = false) => {
+      const root = editorRef.current;
+      if (!root) return;
+      const current = root.innerHTML;
+      if (!force && current === lastSnapshotHtmlRef.current) return;
+      if (lastSnapshotHtmlRef.current && current !== lastSnapshotHtmlRef.current) {
+        undoStackRef.current.push(lastSnapshotHtmlRef.current);
+        if (undoStackRef.current.length > 80) undoStackRef.current.shift();
+        redoStackRef.current = [];
+        lastSnapshotHtmlRef.current = current;
+        hydratedHtmlRef.current = current;
+      }
+    }, []);
 
-    // Compute live find matches whenever findQuery changes
+    const markEdited = useCallback(() => {
+      hasEditedInSessionRef.current = true;
+      onDirtyChange(true);
+    }, [onDirtyChange]);
+
+    const handleUndoDoc = useCallback(() => {
+      const root = editorRef.current;
+      if (!root) return;
+      if (typingTimerRef.current) {
+        window.clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
+      }
+      const current = root.innerHTML;
+      if (current !== lastSnapshotHtmlRef.current) {
+        undoStackRef.current.push(lastSnapshotHtmlRef.current);
+        lastSnapshotHtmlRef.current = current;
+      }
+      const prev = undoStackRef.current.pop();
+      if (prev === undefined) {
+        try {
+          document.execCommand('undo');
+          ensureParagraphWrapper(root);
+          lastSnapshotHtmlRef.current = root.innerHTML;
+          hydratedHtmlRef.current = root.innerHTML;
+          markEdited();
+          updateDocumentStats();
+          syncFormattingState();
+        } catch {
+          // Ignore
+        }
+        return;
+      }
+      redoStackRef.current.push(current);
+      root.innerHTML = prev;
+      ensureParagraphWrapper(root);
+      lastSnapshotHtmlRef.current = root.innerHTML;
+      hydratedHtmlRef.current = root.innerHTML;
+      root.focus();
+      markEdited();
+      updateDocumentStats();
+      syncFormattingState();
+    }, [markEdited, syncFormattingState, updateDocumentStats]);
+
+    const handleRedoDoc = useCallback(() => {
+      const root = editorRef.current;
+      if (!root) return;
+      const next = redoStackRef.current.pop();
+      if (next === undefined) {
+        try {
+          document.execCommand('redo');
+          ensureParagraphWrapper(root);
+          lastSnapshotHtmlRef.current = root.innerHTML;
+          hydratedHtmlRef.current = root.innerHTML;
+          markEdited();
+          updateDocumentStats();
+          syncFormattingState();
+        } catch {
+          // Ignore
+        }
+        return;
+      }
+      undoStackRef.current.push(root.innerHTML);
+      root.innerHTML = next;
+      ensureParagraphWrapper(root);
+      lastSnapshotHtmlRef.current = root.innerHTML;
+      hydratedHtmlRef.current = root.innerHTML;
+      root.focus();
+      markEdited();
+      updateDocumentStats();
+      syncFormattingState();
+    }, [markEdited, syncFormattingState, updateDocumentStats]);
+
+    // Compute live find matches whenever findQuery or case sensitivity changes
     useEffect(() => {
       const root = editorRef.current;
       const q = findQuery.trim();
       if (!root || !q) {
         setFindCount(0);
+        setFindMatchIndex(0);
         return;
       }
       const text = root.innerText ?? '';
-      const re = new RegExp(escapeRegExp(q), 'gi');
+      const re = new RegExp(escapeRegExp(q), findCaseSensitive ? 'g' : 'gi');
       const matches = text.match(re);
-      setFindCount(matches ? matches.length : 0);
-    }, [findQuery, charCount]);
+      const count = matches ? matches.length : 0;
+      setFindCount(count);
+      setFindMatchIndex((prev) => (count === 0 ? 0 : Math.min(prev, count - 1)));
+    }, [findCaseSensitive, findQuery, charCount]);
 
     const saveCurrentSelection = useCallback(() => {
       const root = editorRef.current;
@@ -1732,62 +1932,10 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       ref,
       () => ({
         async getPayload(): Promise<Blob> {
-          if (!editHydratedRef.current && rawArrayBufferRef.current) {
-            return new Blob([rawArrayBufferRef.current], {
-              type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-            });
-          }
-          const rawHtml = editorRef.current?.innerHTML ?? '<p></p>';
-          const safeHtml = sanitizeDocxHtml(rawHtml);
-          const children = htmlToDocxChildren(safeHtml);
-          const marginTwips = MARGIN_PRESETS[marginsPreset].twips;
-          const cleanHeader = headerText.trim();
-          const cleanFooter = footerText.trim();
-          const doc = new Document({
-            sections: [
-              {
-                properties: {
-                  page: {
-                    margin: {
-                      top: marginTwips,
-                      right: marginTwips,
-                      bottom: marginTwips,
-                      left: marginTwips,
-                    },
-                  },
-                },
-                headers:
-                  showHeaderFooter && cleanHeader
-                    ? {
-                        default: new Header({
-                          children: [
-                            new Paragraph({
-                              children: [new TextRun({ text: cleanHeader, size: 18, color: '64748B' })],
-                            }),
-                          ],
-                        }),
-                      }
-                    : undefined,
-                footers:
-                  showHeaderFooter && cleanFooter
-                    ? {
-                        default: new Footer({
-                          children: [
-                            new Paragraph({
-                              children: [new TextRun({ text: cleanFooter, size: 18, color: '64748B' })],
-                            }),
-                          ],
-                        }),
-                      }
-                    : undefined,
-                children,
-              },
-            ],
-          });
-          return await Packer.toBlob(doc);
+          return await buildDocxBlob();
         },
       }),
-      [footerText, headerText, marginsPreset, showHeaderFooter]
+      [buildDocxBlob]
     );
 
     const execCommand = useCallback(
@@ -1802,11 +1950,12 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         }
         document.execCommand(command, false, value);
         ensureParagraphWrapper(root);
-        onDirtyChange(true);
+        pushUndoSnapshot();
+        markEdited();
         updateDocumentStats();
         syncFormattingState();
       },
-      [onDirtyChange, syncFormattingState, updateDocumentStats]
+      [markEdited, pushUndoSnapshot, syncFormattingState, updateDocumentStats]
     );
 
     const applyBlockStyle = (tag: ActiveFormattingState['blockTag']) => {
@@ -1834,7 +1983,8 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
           b.style.fontFamily = family;
         });
       }
-      onDirtyChange(true);
+      pushUndoSnapshot();
+      markEdited();
       syncFormattingState();
     };
 
@@ -1859,7 +2009,8 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
           b.style.fontSize = `${clamped}pt`;
         });
       }
-      onDirtyChange(true);
+      pushUndoSnapshot();
+      markEdited();
       syncFormattingState();
     };
 
@@ -1883,9 +2034,10 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
           b.setAttribute('data-indent', '1.25cm');
         }
       });
-      onDirtyChange(true);
+      pushUndoSnapshot();
+      markEdited();
       syncFormattingState();
-    }, [onDirtyChange, syncFormattingState]);
+    }, [markEdited, pushUndoSnapshot, syncFormattingState]);
 
     const stepBlockMarginIndent = useCallback(
       (deltaCm: number) => {
@@ -1909,10 +2061,11 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
           const next = Math.max(0, Math.min(7.5, Math.round((current + deltaCm) * 100) / 100));
           b.style.marginLeft = next > 0 ? `${next}cm` : '';
         });
-        onDirtyChange(true);
+        pushUndoSnapshot();
+        markEdited();
         syncFormattingState();
       },
-      [execCommand, onDirtyChange, syncFormattingState]
+      [execCommand, markEdited, pushUndoSnapshot, syncFormattingState]
     );
 
     const applyLineHeight = (lh: string) => {
@@ -1930,33 +2083,46 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         });
       }
       setActivePopover(null);
-      onDirtyChange(true);
+      pushUndoSnapshot();
+      markEdited();
       syncFormattingState();
     };
 
-    const setAlignment = (align: 'left' | 'center' | 'right' | 'justify') => {
-      const cmdMap = {
-        left: 'justifyLeft',
-        center: 'justifyCenter',
-        right: 'justifyRight',
-        justify: 'justifyFull',
-      };
-      execCommand(cmdMap[align]);
-      const root = editorRef.current;
-      if (!root) return;
-      const blocks = getSelectedBlockElements(root);
-      blocks.forEach((b) => {
-        b.style.textAlign = align;
-        b.setAttribute('data-align', align);
-      });
-      syncFormattingState();
-    };
+    const setAlignment = useCallback(
+      (align: 'left' | 'center' | 'right' | 'justify') => {
+        const cmdMap = {
+          left: 'justifyLeft',
+          center: 'justifyCenter',
+          right: 'justifyRight',
+          justify: 'justifyFull',
+        };
+        execCommand(cmdMap[align]);
+        const root = editorRef.current;
+        if (!root) return;
+        const blocks = getSelectedBlockElements(root);
+        blocks.forEach((b) => {
+          b.style.textAlign = align;
+          b.setAttribute('data-align', align);
+        });
+        pushUndoSnapshot();
+        syncFormattingState();
+      },
+      [execCommand, pushUndoSnapshot, syncFormattingState]
+    );
 
     const insertPageBreak = useCallback(() => {
       restoreSavedSelection();
       execCommand(
         'insertHTML',
         '<hr data-page-break="true" class="ld-page-break my-6 border-t-2 border-dashed border-blue-400/70" /><p><br></p>'
+      );
+    }, [execCommand, restoreSavedSelection]);
+
+    const insertCalloutBox = useCallback(() => {
+      restoreSavedSelection();
+      execCommand(
+        'insertHTML',
+        '<div data-callout="true"><p>Nota: destaque importante aqui.</p></div><p><br></p>'
       );
     }, [execCommand, restoreSavedSelection]);
 
@@ -2054,7 +2220,11 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
           case 'quote':
             execCommand('formatBlock', 'BLOCKQUOTE');
             break;
+          case 'callout':
+            insertCalloutBox();
+            break;
           case 'table':
+          case 'table3x3':
             execCommand(
               'insertHTML',
               '<table><thead><tr><th>Coluna 1</th><th>Coluna 2</th><th>Coluna 3</th></tr></thead><tbody><tr><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr><tr><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr></tbody></table><p><br></p>'
@@ -2077,7 +2247,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
           }
         }
       },
-      [execCommand, insertPageBreak]
+      [execCommand, insertCalloutBox, insertPageBreak]
     );
 
     // Rock-solid keyboard handling for Slash Menu, Markdown shortcuts, Tab indentation, tables, page breaks, and quotes
@@ -2118,6 +2288,52 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         if (e.key === 'Escape') {
           e.preventDefault();
           setSlashMenu((prev) => ({ ...prev, open: false, query: '' }));
+          return;
+        }
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedoDoc();
+        } else {
+          handleUndoDoc();
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedoDoc();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key === '\\') {
+        e.preventDefault();
+        execCommand('removeFormat');
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'l') {
+          e.preventDefault();
+          setAlignment('left');
+          return;
+        }
+        if (lower === 'e') {
+          e.preventDefault();
+          setAlignment('center');
+          return;
+        }
+        if (lower === 'r') {
+          e.preventDefault();
+          setAlignment('right');
+          return;
+        }
+        if (lower === 'j') {
+          e.preventDefault();
+          setAlignment('justify');
           return;
         }
       }
@@ -2364,10 +2580,16 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         }
       }
 
-      onDirtyChange(true);
+      if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = window.setTimeout(() => {
+        pushUndoSnapshot();
+      }, 450);
+
+      markEdited();
       updateDocumentStats();
     }, [
-      onDirtyChange,
+      markEdited,
+      pushUndoSnapshot,
       slashMenu.open,
       smartTypography,
       typewriterMode,
@@ -2399,12 +2621,13 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
               block.style.textDecoration = '';
               block.style.opacity = '';
             }
-            onDirtyChange(true);
+            pushUndoSnapshot();
+            markEdited();
             updateDocumentStats();
           }
         }
       },
-      [onDirtyChange, updateDocumentStats]
+      [markEdited, pushUndoSnapshot, updateDocumentStats]
     );
 
     const handleEditorPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
@@ -2465,7 +2688,8 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         newTr.appendChild(td);
       }
       tr.parentNode?.insertBefore(newTr, tr.nextSibling);
-      onDirtyChange(true);
+      pushUndoSnapshot();
+      markEdited();
       updateDocumentStats();
     };
 
@@ -2485,7 +2709,8 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       } else {
         tr.remove();
       }
-      onDirtyChange(true);
+      pushUndoSnapshot();
+      markEdited();
       updateDocumentStats();
       syncFormattingState();
     };
@@ -2508,17 +2733,60 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         cell.textContent = isHeaderRow ? 'Nova coluna' : '';
         tr.appendChild(cell);
       });
-      onDirtyChange(true);
+      pushUndoSnapshot();
+      markEdited();
       updateDocumentStats();
     };
 
-    const openLinkPopover = () => {
+    const handleRemoveTableColumn = () => {
+      const sel = window.getSelection();
+      const anchor = sel?.anchorNode;
+      const el =
+        anchor?.nodeType === Node.ELEMENT_NODE
+          ? (anchor as HTMLElement)
+          : anchor?.parentElement;
+      const cell = el?.closest('td, th') as HTMLTableCellElement | null;
+      const table = el?.closest('table');
+      if (!cell || !table) return;
+      const colIndex = cell.cellIndex;
+      const firstRowCols = table.querySelector('tr')?.children.length ?? 0;
+      if (firstRowCols <= 1) {
+        table.remove();
+      } else {
+        table.querySelectorAll('tr').forEach((tr) => {
+          const target = tr.children[colIndex];
+          if (target) target.remove();
+        });
+      }
+      pushUndoSnapshot();
+      markEdited();
+      updateDocumentStats();
+      syncFormattingState();
+    };
+
+    const handleDeleteTable = () => {
+      const sel = window.getSelection();
+      const anchor = sel?.anchorNode;
+      const el =
+        anchor?.nodeType === Node.ELEMENT_NODE
+          ? (anchor as HTMLElement)
+          : anchor?.parentElement;
+      const table = el?.closest('table');
+      if (!table) return;
+      table.remove();
+      pushUndoSnapshot();
+      markEdited();
+      updateDocumentStats();
+      syncFormattingState();
+    };
+
+    const openLinkPopover = useCallback(() => {
       saveCurrentSelection();
       const sel = window.getSelection();
       setLinkLabel(sel ? sel.toString() : '');
       setLinkUrl('https://');
       setActivePopover((prev) => (prev === 'link' ? null : 'link'));
-    };
+    }, [saveCurrentSelection]);
 
     const confirmInsertLink = () => {
       const url = linkUrl.trim();
@@ -2557,12 +2825,60 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       }
     };
 
+    const jumpToFindMatch = useCallback(
+      (direction: 1 | -1) => {
+        const root = editorRef.current;
+        const q = findQuery.trim();
+        if (!root || !q || findCount === 0) return;
+
+        const flags = findCaseSensitive ? 'g' : 'gi';
+        const re = new RegExp(escapeRegExp(q), flags);
+        const occurrences: Array<{ node: Text; start: number; end: number }> = [];
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        let tNode = walker.nextNode() as Text | null;
+        while (tNode) {
+          const val = tNode.nodeValue ?? '';
+          re.lastIndex = 0;
+          let m = re.exec(val);
+          while (m) {
+            occurrences.push({ node: tNode, start: m.index, end: m.index + m[0].length });
+            if (m[0].length === 0) break;
+            m = re.exec(val);
+          }
+          tNode = walker.nextNode() as Text | null;
+        }
+        if (occurrences.length === 0) return;
+
+        const nextIdx = (findMatchIndex + direction + occurrences.length) % occurrences.length;
+        setFindMatchIndex(nextIdx);
+        const hit = occurrences[nextIdx];
+        const range = document.createRange();
+        range.setStart(hit.node, hit.start);
+        range.setEnd(hit.node, hit.end);
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        const parentEl = hit.node.parentElement;
+        parentEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      },
+      [findCaseSensitive, findCount, findMatchIndex, findQuery]
+    );
+
     const replaceInEditorTextNodes = (replaceAll: boolean) => {
       const root = editorRef.current;
       const q = findQuery.trim();
       if (!root || !q) return;
 
-      const re = new RegExp(escapeRegExp(q), replaceAll ? 'gi' : 'i');
+      const flags = replaceAll
+        ? findCaseSensitive
+          ? 'g'
+          : 'gi'
+        : findCaseSensitive
+          ? ''
+          : 'i';
+      const re = new RegExp(escapeRegExp(q), flags);
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       let replaced = 0;
       let node = walker.nextNode();
@@ -2579,7 +2895,8 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         node = walker.nextNode();
       }
       if (replaced > 0) {
-        onDirtyChange(true);
+        pushUndoSnapshot();
+        markEdited();
         updateDocumentStats();
       }
     };
@@ -2594,8 +2911,11 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       }
     };
 
-    const handlePrintDocument = () => {
-      const safeHtml = sanitizeDocxHtml(editorRef.current?.innerHTML ?? '<p></p>');
+    const handlePrintDocument = useCallback(() => {
+      const safeHtml =
+        docMode === 'read' && faithfulPreviewRef.current
+          ? faithfulPreviewRef.current.innerHTML
+          : sanitizeDocxHtml(editorRef.current?.innerHTML ?? '<p></p>');
       const printMargin = MARGIN_PRESETS[marginsPreset].printCm;
       const iframe = document.createElement('iframe');
       iframe.style.position = 'fixed';
@@ -2626,7 +2946,32 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         iframe.contentWindow?.print();
         setTimeout(() => iframe.remove(), 1500);
       }, 150);
-    };
+    }, [docMode, entry.name, footerText, headerText, marginsPreset, showHeaderFooter]);
+
+    // Global pane shortcuts: Ctrl+F (find), Ctrl+K (link), Ctrl+P (print), Escape (close overlays)
+    useEffect(() => {
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (!isEventInActiveEditorPane(canvasScrollRef.current ?? editorRef.current, e.target)) {
+          return;
+        }
+        const key = e.key.toLowerCase();
+        if ((e.ctrlKey || e.metaKey) && key === 'f') {
+          e.preventDefault();
+          setShowFindBar(true);
+        } else if ((e.ctrlKey || e.metaKey) && key === 'k' && docMode === 'edit') {
+          e.preventDefault();
+          openLinkPopover();
+        } else if ((e.ctrlKey || e.metaKey) && key === 'p') {
+          e.preventDefault();
+          handlePrintDocument();
+        } else if (e.key === 'Escape') {
+          setActivePopover(null);
+          if (showFindBar) setShowFindBar(false);
+        }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+    }, [docMode, handlePrintDocument, openLinkPopover, showFindBar]);
 
     const handleExportPdf = async () => {
       if (exportingPdf) return;
@@ -2695,6 +3040,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       }`;
 
     const pageWidthPx = Math.round((816 * zoomPct) / 100);
+    const scaledMarginPx = Math.round((MARGIN_PRESETS[marginsPreset].px * zoomPct) / 100);
 
     // Menu bar with the familiar document-editor structure. Every item calls
     // an existing editor action; edit-only items are disabled in reading mode.
@@ -2719,8 +3065,8 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       {
         label: 'Editar',
         items: [
-          { label: 'Desfazer', shortcut: 'Ctrl+Z', disabled: !editing, onSelect: () => execCommand('undo') },
-          { label: 'Refazer', shortcut: 'Ctrl+Y', disabled: !editing, onSelect: () => execCommand('redo') },
+          { label: 'Desfazer', shortcut: 'Ctrl+Z', disabled: !editing, onSelect: handleUndoDoc },
+          { label: 'Refazer', shortcut: 'Ctrl+Y', disabled: !editing, onSelect: handleRedoDoc },
           'separator',
           { label: 'Recortar', shortcut: 'Ctrl+X', disabled: !editing, onSelect: () => execCommand('cut') },
           { label: 'Copiar', shortcut: 'Ctrl+C', onSelect: () => execCommand('copy') },
@@ -2820,7 +3166,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
               }
             />
           </div>
-          <div className={`relative ${mobileToolbarOpen ? 'flex' : 'hidden'} md:flex items-center flex-wrap gap-1 px-2.5 py-1 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800`}>
+          <div className={`relative ${mobileToolbarOpen ? 'flex' : 'hidden'} md:flex items-center flex-wrap gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800`}>
             <div
               className="inline-flex items-center p-0.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 mr-1"
               role="group"
@@ -2864,9 +3210,9 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 </span>
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={handlePrintDocument}
                   className={toolBtn()}
-                  title="Imprimir visualização fiel"
+                  title="Imprimir visualização fiel (Ctrl+P)"
                   aria-label="Imprimir"
                 >
                   <Printer className="w-4 h-4" />
@@ -2879,7 +3225,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 <button
                   type="button"
                   onMouseDown={keepFocus}
-                  onClick={() => execCommand('undo')}
+                  onClick={handleUndoDoc}
                   className={toolBtn()}
                   title="Desfazer (Ctrl+Z)"
                   aria-label="Desfazer"
@@ -2889,7 +3235,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 <button
                   type="button"
                   onMouseDown={keepFocus}
-                  onClick={() => execCommand('redo')}
+                  onClick={handleRedoDoc}
                   className={toolBtn()}
                   title="Refazer (Ctrl+Y)"
                   aria-label="Refazer"
@@ -2900,7 +3246,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   type="button"
                   onClick={handlePrintDocument}
                   className={toolBtn()}
-                  title="Imprimir documento"
+                  title="Imprimir documento (Ctrl+P)"
                   aria-label="Imprimir"
                 >
                   <Printer className="w-4 h-4" />
@@ -2974,7 +3320,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
                 <div className="w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
 
-                {/* Google Docs Font Size Stepper (- [11] +) */}
+                {/* Google Docs Font Size Stepper + Direct Select */}
                 <div className="inline-flex items-center gap-0.5">
                   <button
                     type="button"
@@ -2986,12 +3332,25 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   >
                     <Minus className="w-3 h-3" />
                   </button>
-                  <span
-                    className="w-7 h-6 flex items-center justify-center rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-medium text-slate-800 dark:text-slate-100 tabular-nums"
+                  <select
+                    value={fmt.fontSizePt}
+                    onMouseDown={saveCurrentSelection}
+                    onChange={(e) => applyFontSizePt(Number(e.target.value))}
+                    aria-label="Tamanho da fonte (pt)"
                     title="Tamanho da fonte (pt)"
+                    className="h-6 px-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-medium text-slate-800 dark:text-slate-100 tabular-nums focus:outline-none"
                   >
-                    {fmt.fontSizePt}
-                  </span>
+                    {(!FONT_SIZE_PRESETS.includes(fmt.fontSizePt as (typeof FONT_SIZE_PRESETS)[number])
+                      ? [fmt.fontSizePt, ...FONT_SIZE_PRESETS]
+                      : [...FONT_SIZE_PRESETS]
+                    )
+                      .sort((a, b) => a - b)
+                      .map((pt) => (
+                        <option key={pt} value={pt} className="bg-white dark:bg-slate-900">
+                          {pt}
+                        </option>
+                      ))}
+                  </select>
                   <button
                     type="button"
                     onMouseDown={keepFocus}
@@ -3006,7 +3365,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
                 <div className="w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
 
-                {/* B / I / U / S */}
+                {/* B / I / U / S / Sub / Sup */}
                 <button
                   type="button"
                   onMouseDown={keepFocus}
@@ -3042,6 +3401,24 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   title="Tachado"
                 >
                   <Strikethrough className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={keepFocus}
+                  onClick={() => execCommand('subscript')}
+                  className={toolBtn(fmt.subscript)}
+                  title="Subscrito (H₂O)"
+                >
+                  <Subscript className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={keepFocus}
+                  onClick={() => execCommand('superscript')}
+                  className={toolBtn(fmt.superscript)}
+                  title="Sobrescrito (m²)"
+                >
+                  <Superscript className="w-4 h-4" />
                 </button>
 
                 {/* Text Color Popover */}
@@ -3164,7 +3541,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   type="button"
                   onMouseDown={keepFocus}
                   onClick={toggleFirstLineParagraphIndent}
-                  className={`hidden items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                     fmt.firstLineIndent
                       ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/70 dark:text-blue-200'
                       : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800'
@@ -3257,7 +3634,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 <div className="w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
 
                 {/* Insert Table Menu */}
-                <div className="relative hidden">
+                <div className="relative">
                   <button
                     type="button"
                     onMouseDown={saveCurrentSelection}
@@ -3319,8 +3696,26 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                       type="button"
                       onMouseDown={keepFocus}
                       onClick={handleRemoveTableRow}
-                      className="p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-md"
+                      className="px-1.5 py-1 text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-md"
                       title="Remover linha atual da tabela"
+                    >
+                      −Linha
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={keepFocus}
+                      onClick={handleRemoveTableColumn}
+                      className="px-1.5 py-1 text-[11px] font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-md"
+                      title="Remover coluna atual da tabela"
+                    >
+                      −Coluna
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={keepFocus}
+                      onClick={handleDeleteTable}
+                      className="p-1 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-md"
+                      title="Excluir tabela inteira"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -3407,21 +3802,31 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   <RemoveFormatting className="w-4 h-4" />
                 </button>
 
-                <div className="hidden w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
+                <button
+                  type="button"
+                  onMouseDown={saveCurrentSelection}
+                  onClick={insertCalloutBox}
+                  className={toolBtn()}
+                  title="Inserir caixa de destaque (ou /callout)"
+                >
+                  <Info className="w-4 h-4" />
+                </button>
+
+                <div className="w-px h-5 bg-slate-300/80 dark:bg-slate-700 mx-1" />
 
                 {/* Quebra de página */}
                 <button
                   type="button"
                   onMouseDown={saveCurrentSelection}
                   onClick={insertPageBreak}
-                  className={`hidden ${toolBtn()}`}
+                  className={toolBtn()}
                   title="Inserir quebra de página (Ctrl+Enter)"
                 >
                   <SeparatorHorizontal className="w-4 h-4" />
                 </button>
 
                 {/* Margens */}
-                <div className="relative hidden">
+                <div className="relative">
                   <button
                     type="button"
                     onClick={() =>
@@ -3451,7 +3856,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                           onClick={() => {
                             setMarginsPreset(key);
                             setActivePopover(null);
-                            onDirtyChange(true);
+                            markEdited();
                           }}
                           className={`w-full text-left px-2.5 py-1.5 rounded-lg transition-colors ${
                             marginsPreset === key
@@ -3470,7 +3875,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 <button
                   type="button"
                   onClick={() => setShowHeaderFooter((v) => !v)}
-                  className={`hidden ${toolBtn(showHeaderFooter)}`}
+                  className={toolBtn(showHeaderFooter)}
                   title="Ativar cabeçalho e rodapé da página"
                 >
                   <PanelTop className="w-4 h-4" />
@@ -3478,7 +3883,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   </>
                 )}
 
-            <div className="hidden">
+            <div className="flex items-center flex-wrap gap-1 ml-auto">
               <button
                 type="button"
                 onClick={() => setShowOutline((v) => !v)}
@@ -3668,18 +4073,20 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
               className="relative h-full flex items-center text-[11px] font-mono text-slate-400 dark:text-slate-500"
               style={{ width: `${pageWidthPx}px` }}
             >
-              {/* Shaded left/right page margins */}
+              {/* Shaded left/right page margins (scaled with zoomPct) */}
               <div
-                className={`absolute inset-y-0 left-0 ${MARGIN_PRESETS[marginsPreset].rulerMaskClass} bg-slate-100 dark:bg-slate-800/80 border-r border-slate-200 dark:border-slate-700 transition-all`}
+                style={{ width: `${scaledMarginPx}px` }}
+                className="absolute inset-y-0 left-0 bg-slate-100 dark:bg-slate-800/80 border-r border-slate-200 dark:border-slate-700 transition-all"
               />
               <div
-                className={`absolute inset-y-0 right-0 ${MARGIN_PRESETS[marginsPreset].rulerMaskClass} bg-slate-100 dark:bg-slate-800/80 border-l border-slate-200 dark:border-slate-700 transition-all`}
+                style={{ width: `${scaledMarginPx}px` }}
+                className="absolute inset-y-0 right-0 bg-slate-100 dark:bg-slate-800/80 border-l border-slate-200 dark:border-slate-700 transition-all"
               />
               {/* First-line indent indicator triangle */}
               <div
                 className="absolute top-0.5 w-2.5 h-1.5 bg-blue-500 rounded-xs transition-all"
                 style={{
-                  left: `${MARGIN_PRESETS[marginsPreset].px + (fmt.firstLineIndent ? 44 : 0)}px`,
+                  left: `${scaledMarginPx + (fmt.firstLineIndent ? Math.round((44 * zoomPct) / 100) : 0)}px`,
                 }}
                 title={
                   fmt.firstLineIndent
@@ -3688,7 +4095,8 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 }
               />
               <div
-                className={`relative z-10 w-full flex justify-between ${MARGIN_PRESETS[marginsPreset].rulerTicksPadClass} transition-all`}
+                style={{ paddingLeft: `${scaledMarginPx}px`, paddingRight: `${scaledMarginPx}px` }}
+                className="relative z-10 w-full flex justify-between transition-all"
               >
                 {Array.from({ length: 17 }, (_, cm) => (
                   <div key={cm} className="flex flex-col items-center">
@@ -3710,14 +4118,57 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 type="text"
                 value={findQuery}
                 onChange={(e) => setFindQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    jumpToFindMatch(e.shiftKey ? -1 : 1);
+                  }
+                }}
                 placeholder="Localizar no documento..."
                 autoFocus
                 className="w-48 pl-8 pr-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100"
               />
             </div>
-            <span className="text-slate-500 dark:text-slate-400 tabular-nums min-w-[78px]">
+            <button
+              type="button"
+              onClick={() => setFindCaseSensitive((v) => !v)}
+              aria-pressed={findCaseSensitive}
+              title="Diferenciar maiúsculas de minúsculas"
+              className={`px-2 py-1 rounded-md font-mono text-[11px] border transition-colors ${
+                findCaseSensitive
+                  ? 'bg-blue-100 border-blue-300 text-blue-800 dark:bg-blue-900/60 dark:border-blue-700 dark:text-blue-200'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              Aa
+            </button>
+            <div className="inline-flex items-center gap-0.5">
+              <button
+                type="button"
+                disabled={findCount === 0}
+                onClick={() => jumpToFindMatch(-1)}
+                title="Ocorrência anterior (Shift+Enter)"
+                aria-label="Ocorrência anterior"
+                className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={findCount === 0}
+                onClick={() => jumpToFindMatch(1)}
+                title="Próxima ocorrência (Enter)"
+                aria-label="Próxima ocorrência"
+                className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <span className="text-slate-500 dark:text-slate-400 tabular-nums min-w-[82px]">
               {findQuery.trim()
-                ? `${findCount} ocorrência${findCount === 1 ? '' : 's'}`
+                ? findCount > 0
+                  ? `${findMatchIndex + 1} de ${findCount}`
+                  : '0 ocorrências'
                 : 'Digite para buscar'}
             </span>
             <div className="relative">
@@ -4028,9 +4479,11 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 width: '100%',
                 maxWidth: `${pageWidthPx}px`,
                 fontSize: `${zoomPct}%`,
+                paddingLeft: `${scaledMarginPx}px`,
+                paddingRight: `${scaledMarginPx}px`,
                 backgroundImage:
                   totalPagesCount > 1
-                    ? 'repeating-linear-gradient(to bottom, transparent 0px, transparent 1054px, rgba(148, 163, 184, 0.35) 1055px, transparent 1056px)'
+                    ? 'repeating-linear-gradient(to bottom, transparent 0px, transparent 1054px, rgba(148, 163, 184, 0.22) 1055px, transparent 1056px)'
                     : undefined,
               }}
             >

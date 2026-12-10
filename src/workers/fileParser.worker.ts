@@ -8,6 +8,7 @@ import { parseJsonOrYamlTree, type TreeNodeData } from '../utils/structuredTree'
 export interface WorkerSheetPayload {
   name: string;
   rows: string[][];
+  colWidthsPx?: number[];
 }
 
 export type FileParserWorkerRequest =
@@ -178,9 +179,23 @@ self.onmessage = (event: MessageEvent<FileParserWorkerRequest>) => {
         } satisfies FileParserWorkerResponse);
 
         const sheet = workbook.Sheets[name];
+        const rawCols = Array.isArray(sheet['!cols']) ? sheet['!cols'] : undefined;
+        const colWidthsPx = rawCols?.map((c) => {
+          if (!c) return 0;
+          if (typeof c.wpx === 'number' && Number.isFinite(c.wpx) && c.wpx > 0) {
+            return Math.round(c.wpx);
+          }
+          if (typeof c.wch === 'number' && Number.isFinite(c.wch) && c.wch > 0) {
+            return Math.round(c.wch * 7.6 + 18);
+          }
+          if (typeof c.width === 'number' && Number.isFinite(c.width) && c.width > 0) {
+            return Math.round(c.width * 7.6 + 18);
+          }
+          return 0;
+        });
         const rangeRef = sheet['!ref'];
         if (!rangeRef) {
-          return { name, rows: normalizeRows([]) };
+          return { name, rows: normalizeRows([]), colWidthsPx };
         }
         const range = XLSX.utils.decode_range(rangeRef);
         const rawRows: string[][] = [];
@@ -201,7 +216,7 @@ self.onmessage = (event: MessageEvent<FileParserWorkerRequest>) => {
           }
           rawRows.push(rowVals);
         }
-        return { name, rows: normalizeRows(rawRows) };
+        return { name, rows: normalizeRows(rawRows), colWidthsPx };
       });
 
       if (parsedSheets.length === 0) {

@@ -41,6 +41,9 @@ import {
   Highlighter,
   ImageDown,
   Loader2,
+  Maximize2,
+  Minimize2,
+  MoveHorizontal,
   Pin,
   Plus,
   Redo2,
@@ -49,6 +52,7 @@ import {
   Sigma,
   Trash2,
   Undo2,
+  WrapText,
   X,
 } from 'lucide-react';
 import {
@@ -66,6 +70,15 @@ import {
 } from '../../utils/encoding';
 import { isEventInActiveEditorPane, type BaseEditorProps, type EditorHandle } from './types';
 import { MenuBar, type MenuBarMenu } from './MenuBar';
+import {
+  computeAllColumnWidthsPx,
+  computeColumnAutoWidthPx,
+  pxToXlsxWch,
+  SHEET_DEFAULT_COL_WIDTH,
+  SHEET_MAX_EXPLICIT_FIT_WIDTH,
+  SHEET_MAX_MANUAL_COL_WIDTH,
+  SHEET_MIN_COL_WIDTH,
+} from './sheetUtils';
 
 interface SheetData {
   name: string;
@@ -886,7 +899,32 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const [searchFilter, setSearchFilter] = useState('');
     const [freezeFirstRow, setFreezeFirstRow] = useState(true);
     const [csvDelimiter, setCsvDelimiter] = useState<',' | ';'>(',');
-    const [colWidths, setColWidths] = useState<Record<number, number>>({});
+    const [colWidthsBySheet, setColWidthsBySheet] = useState<
+      Record<number, Record<number, number>>
+    >({});
+    const [rowHeightsBySheet, setRowHeightsBySheet] = useState<
+      Record<number, Record<number, number>>
+    >({});
+    const [manuallySizedColsBySheet, setManuallySizedColsBySheet] = useState<
+      Record<number, Record<number, boolean>>
+    >({});
+    const [wrapTextGlobal, setWrapTextGlobal] = useState(false);
+    const [wrapTextColsBySheet, setWrapTextColsBySheet] = useState<
+      Record<number, Record<number, boolean>>
+    >({});
+    const [autoFitOnEdit, setAutoFitOnEdit] = useState(true);
+    const [formulaBarExpanded, setFormulaBarExpanded] = useState(false);
+    const [editDraft, setEditDraft] = useState<string>('');
+    const editOriginalValRef = useRef<string>('');
+    const editingCellRef = useRef<CellCoord | null>(null);
+    editingCellRef.current = editingCell;
+    const editInputRef = useRef<HTMLTextAreaElement>(null);
+    const gridContainerRef = useRef<HTMLDivElement>(null);
+    const sheetColHintsRef = useRef<Record<number, number[] | undefined>>({});
+    const [resizingColIndicator, setResizingColIndicator] = useState<{
+      colIdx: number;
+      width: number;
+    } | null>(null);
     const [pageIndex, setPageIndex] = useState(0);
 
     // Undo / Redo history
@@ -922,10 +960,16 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
     const [newRuleTone, setNewRuleTone] = useState<CondFmtRule['tone']>('green');
 
     const isDraggingRangeRef = useRef(false);
+    const didDragRangeRef = useRef(false);
     const resizingRef = useRef<{
       colIdx: number;
       startX: number;
       startWidth: number;
+    } | null>(null);
+    const rowResizingRef = useRef<{
+      rowIdx: number;
+      startY: number;
+      startHeight: number;
     } | null>(null);
     const loadAbortRef = useRef<AbortController | null>(null);
     const [loadProgress, setLoadProgress] = useState<{
@@ -957,6 +1001,9 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
         setLoading(true);
         setLoadProgress({ percent: 5, label: 'Lendo arquivo do disco...' });
         try {
+          let loadedSheets: SheetData[];
+          const hintsMap: Record<number, number[] | undefined> = {};
+
           if (isCsv) {
             const file = await readEntryFile(entry);
             const buffer = await file.arrayBuffer();
@@ -976,7 +1023,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             setCsvEncoding(res.encoding);
             setCsvDetectedEncoding(res.detectedEncoding);
             setCsvTruncated(res.truncated);
-            setSheets([{ name: 'CSV', rows: res.rows }]);
+            loadedSheets = [{ name: 'CSV', rows: res.rows }];
           } else {
             const buffer = await readEntryAsArrayBuffer(entry);
             if (cancelled) return;
@@ -988,12 +1035,42 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             });
             if (cancelled) return;
             setCsvTruncated(false);
-            setSheets(
-              parsedSheets.length > 0
-                ? parsedSheets
-                : [{ name: 'Planilha1', rows: normalizeGrid([]) }]
-            );
+            if (parsedSheets.length > 0) {
+              loadedSheets = parsedSheets.map((ps, idx) => {
+                if (ps.colWidthsPx && ps.colWidthsPx.length > 0) {
+                  hintsMap[idx] = ps.colWidthsPx;
+                }
+                return { name: ps.name, rows: ps.rows };
+              });
+            } else {
+              loadedSheets = [{ name: 'Planilha1', rows: normalizeGrid([]) }];
+            }
           }
+
+          sheetColHintsRef.current = hintsMap;
+          const firstSheet = loadedSheets[0];
+          const firstEval = firstSheet
+            ? firstSheet.rows.map((row, rIdx) =>
+                row.map((cell, cIdx) =>
+                  cell.startsWith('=')
+                    ? evaluateFormulaCell(loadedSheets, 0, rIdx, cIdx)
+                    : cell
+                )
+              )
+            : [];
+          const firstColCount = firstSheet?.rows[0]?.length ?? 0;
+          const initialWidths = computeAllColumnWidthsPx(
+            firstEval,
+            firstColCount,
+            getColumnLabel,
+            hintsMap[0]
+          );
+
+          setSheets(loadedSheets);
+          setColWidthsBySheet({ 0: initialWidths });
+          setRowHeightsBySheet({});
+          setManuallySizedColsBySheet({});
+          setWrapTextColsBySheet({});
           setActiveSheetIdx(0);
           setSelectedCell({ row: 0, col: 0 });
           setSelectionRange({ start: { row: 0, col: 0 }, end: { row: 0, col: 0 } });
@@ -1039,16 +1116,48 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
       onError,
     ]);
 
-    // Column width resizing & drag-selection pointerup
+    // Column width & row height resizing + drag-selection pointerup
     useEffect(() => {
       const handleMove = (e: PointerEvent) => {
-        if (!resizingRef.current) return;
-        const { colIdx, startX, startWidth } = resizingRef.current;
-        const nextWidth = Math.max(72, Math.min(480, startWidth + (e.clientX - startX)));
-        setColWidths((prev) => ({ ...prev, [colIdx]: nextWidth }));
+        if (resizingRef.current) {
+          const { colIdx, startX, startWidth } = resizingRef.current;
+          const nextWidth = Math.max(
+            SHEET_MIN_COL_WIDTH,
+            Math.min(SHEET_MAX_MANUAL_COL_WIDTH, Math.round(startWidth + (e.clientX - startX)))
+          );
+          setColWidthsBySheet((prev) => ({
+            ...prev,
+            [activeSheetIdx]: {
+              ...(prev[activeSheetIdx] ?? {}),
+              [colIdx]: nextWidth,
+            },
+          }));
+          setManuallySizedColsBySheet((prev) => ({
+            ...prev,
+            [activeSheetIdx]: {
+              ...(prev[activeSheetIdx] ?? {}),
+              [colIdx]: true,
+            },
+          }));
+          setResizingColIndicator({ colIdx, width: nextWidth });
+          return;
+        }
+        if (rowResizingRef.current) {
+          const { rowIdx, startY, startHeight } = rowResizingRef.current;
+          const nextHeight = Math.max(28, Math.min(440, Math.round(startHeight + (e.clientY - startY))));
+          setRowHeightsBySheet((prev) => ({
+            ...prev,
+            [activeSheetIdx]: {
+              ...(prev[activeSheetIdx] ?? {}),
+              [rowIdx]: nextHeight,
+            },
+          }));
+        }
       };
       const handleUp = () => {
         resizingRef.current = null;
+        rowResizingRef.current = null;
+        setResizingColIndicator(null);
         isDraggingRangeRef.current = false;
       };
       window.addEventListener('pointermove', handleMove);
@@ -1057,9 +1166,21 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
         window.removeEventListener('pointermove', handleMove);
         window.removeEventListener('pointerup', handleUp);
       };
-    }, []);
+    }, [activeSheetIdx]);
 
     const activeSheet = sheets[activeSheetIdx] ?? null;
+    const colWidths = useMemo(
+      () => colWidthsBySheet[activeSheetIdx] ?? {},
+      [activeSheetIdx, colWidthsBySheet]
+    );
+    const rowHeights = useMemo(
+      () => rowHeightsBySheet[activeSheetIdx] ?? {},
+      [activeSheetIdx, rowHeightsBySheet]
+    );
+    const wrapTextCols = useMemo(
+      () => wrapTextColsBySheet[activeSheetIdx] ?? {},
+      [activeSheetIdx, wrapTextColsBySheet]
+    );
 
     const commitSheets = useCallback(
       (updater: (prev: SheetData[]) => SheetData[]) => {
@@ -1148,6 +1269,39 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
       };
     }, [activeSheet, evaluatedGrid, normRange]);
 
+    const maybeExpandColumnForValue = useCallback(
+      (colIdx: number, rawOrEvaluatedVal: string) => {
+        if (!autoFitOnEdit) return;
+        const colWrapped = wrapTextGlobal || Boolean(wrapTextCols[colIdx]);
+        if (colWrapped) return;
+        if (manuallySizedColsBySheet[activeSheetIdx]?.[colIdx]) return;
+        const currentW = colWidthsBySheet[activeSheetIdx]?.[colIdx] ?? SHEET_DEFAULT_COL_WIDTH;
+        const neededW = computeColumnAutoWidthPx(
+          [[rawOrEvaluatedVal]],
+          0,
+          getColumnLabel(colIdx),
+          { minWidth: SHEET_MIN_COL_WIDTH, maxWidth: 960, maxScanRows: 1, boldFirstRow: false }
+        );
+        if (neededW > currentW) {
+          setColWidthsBySheet((prev) => ({
+            ...prev,
+            [activeSheetIdx]: {
+              ...(prev[activeSheetIdx] ?? {}),
+              [colIdx]: neededW,
+            },
+          }));
+        }
+      },
+      [
+        activeSheetIdx,
+        autoFitOnEdit,
+        colWidthsBySheet,
+        manuallySizedColsBySheet,
+        wrapTextCols,
+        wrapTextGlobal,
+      ]
+    );
+
     const updateCell = useCallback(
       (rowIdx: number, colIdx: number, value: string, recordHistory = false) => {
         const apply = (prev: SheetData[]) =>
@@ -1166,8 +1320,11 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
           setSheets(apply);
           onDirtyChange(true);
         }
+        if (recordHistory && !value.startsWith('=')) {
+          maybeExpandColumnForValue(colIdx, value);
+        }
       },
-      [activeSheetIdx, commitSheets, onDirtyChange]
+      [activeSheetIdx, commitSheets, maybeExpandColumnForValue, onDirtyChange]
     );
 
     const selectSingleCell = useCallback((row: number, col: number) => {
@@ -1175,15 +1332,95 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
       setSelectionRange({ start: { row, col }, end: { row, col } });
     }, []);
 
-    // Global keyboard shortcuts for Copy / Paste / Undo / Redo / Clear Range
+    const startEditingCell = useCallback(
+      (row: number, col: number, initialDraft?: string) => {
+        const existing = activeSheet?.rows[row]?.[col] ?? '';
+        editOriginalValRef.current = existing;
+        setSelectedCell({ row, col });
+        setSelectionRange({ start: { row, col }, end: { row, col } });
+        setEditDraft(initialDraft !== undefined ? initialDraft : existing);
+        setEditingCell({ row, col });
+        window.requestAnimationFrame(() => {
+          const el = editInputRef.current;
+          if (!el) return;
+          el.focus();
+          const len = el.value.length;
+          el.setSelectionRange(len, len);
+        });
+      },
+      [activeSheet]
+    );
+
+    const commitActiveEdit = useCallback(
+      (cancel = false) => {
+        const target = editingCellRef.current;
+        if (!target) return;
+        const { row, col } = target;
+        setEditingCell(null);
+        if (cancel) {
+          return;
+        }
+        const orig = editOriginalValRef.current;
+        if (editDraft !== orig) {
+          updateCell(row, col, editDraft, true);
+          const resolved = editDraft.startsWith('=')
+            ? evaluateFormulaCell(
+                sheets.map((s, idx) =>
+                  idx === activeSheetIdx
+                    ? {
+                        ...s,
+                        rows: s.rows.map((r, rI) =>
+                          rI === row ? r.map((c, cI) => (cI === col ? editDraft : c)) : r
+                        ),
+                      }
+                    : s
+                ),
+                activeSheetIdx,
+                row,
+                col
+              )
+            : editDraft;
+          maybeExpandColumnForValue(col, resolved);
+        }
+      },
+      [activeSheetIdx, editDraft, maybeExpandColumnForValue, sheets, updateCell]
+    );
+
+    // Auto-compute initial column widths when switching to an unmeasured tab
+    useEffect(() => {
+      if (!activeSheet || loading) return;
+      if (colWidthsBySheet[activeSheetIdx]) return;
+      const cc = activeSheet.rows[0]?.length ?? 0;
+      const computed = computeAllColumnWidthsPx(
+        evaluatedGrid,
+        cc,
+        getColumnLabel,
+        sheetColHintsRef.current[activeSheetIdx]
+      );
+      setColWidthsBySheet((prev) =>
+        prev[activeSheetIdx] ? prev : { ...prev, [activeSheetIdx]: computed }
+      );
+    }, [activeSheet, activeSheetIdx, colWidthsBySheet, evaluatedGrid, loading]);
+
+    // Keep active keyboard-selected cell visible inside the scrollable grid
+    useEffect(() => {
+      if (editingCell) return;
+      const cellEl = gridContainerRef.current?.querySelector<HTMLElement>(
+        `td[data-cell-coord="${selectedCell.row}:${selectedCell.col}"]`
+      );
+      cellEl?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }, [editingCell, selectedCell.col, selectedCell.row]);
+
+    // Global keyboard shortcuts for Copy / Paste / Undo / Redo / Clear Range / Grid Navigation
     useEffect(() => {
       const onKeyDown = (e: KeyboardEvent) => {
         if (!isEventInActiveEditorPane(sheetRootRef.current, e.target)) return;
         const target = e.target as HTMLElement | null;
         const isTypingInExternalInput =
           target &&
-          ((target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) &&
-            !target.dataset.gridCell);
+          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) &&
+          !target.dataset.gridCell &&
+          target !== gridContainerRef.current;
 
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !editingCell && !isTypingInExternalInput) {
           e.preventDefault();
@@ -1225,6 +1462,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
               };
             })
           );
+          return;
         }
       };
 
@@ -1235,12 +1473,13 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
         if (
           target &&
           (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) &&
-          !target.dataset.gridCell
+          !target.dataset.gridCell &&
+          target !== gridContainerRef.current
         ) {
           return;
         }
         const text = e.clipboardData?.getData('text/plain');
-        if (!text || (!text.includes('\t') && !text.includes('\n'))) return;
+        if (!text) return;
         e.preventDefault();
 
         const pastedRows = text
@@ -1274,6 +1513,22 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             return { ...sheet, rows: nextRows };
           })
         );
+
+        // Expand columns cleanly for pasted data when autoFitOnEdit is active
+        if (autoFitOnEdit) {
+          const maxPastedCols = Math.max(...pastedRows.map((r) => r.length), 0);
+          for (let pc = 0; pc < maxPastedCols; pc++) {
+            const cIdx = selectedCell.col + pc;
+            let widest = '';
+            for (const pRow of pastedRows) {
+              const v = pRow[pc] ?? '';
+              if (v.length > widest.length) widest = v;
+            }
+            if (widest) {
+              maybeExpandColumnForValue(cIdx, widest);
+            }
+          }
+        }
       };
 
       window.addEventListener('keydown', onKeyDown);
@@ -1285,11 +1540,13 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
     }, [
       activeSheet,
       activeSheetIdx,
+      autoFitOnEdit,
       commitSheets,
       editingCell,
       evaluatedGrid,
       handleRedo,
       handleUndo,
+      maybeExpandColumnForValue,
       normRange,
       selectedCell.col,
       selectedCell.row,
@@ -1387,25 +1644,53 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
     const autoFitColumn = useCallback(
       (colIdx: number) => {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        const headerLabel = getColumnLabel(colIdx);
-        let maxW = ctx ? ctx.measureText(headerLabel).width : headerLabel.length * 8;
-        if (ctx) {
-          ctx.font = '12px sans-serif';
-          const limit = Math.min(evaluatedGrid.length, 500);
-          for (let r = 0; r < limit; r++) {
-            const val = evaluatedGrid[r]?.[colIdx] ?? '';
-            if (!val) continue;
-            const w = ctx.measureText(val).width;
-            if (w > maxW) maxW = w;
+        const fitted = computeColumnAutoWidthPx(
+          evaluatedGrid,
+          colIdx,
+          getColumnLabel(colIdx),
+          {
+            minWidth: SHEET_MIN_COL_WIDTH,
+            maxWidth: SHEET_MAX_EXPLICIT_FIT_WIDTH,
           }
-        }
-        const clamped = Math.max(76, Math.min(420, Math.ceil(maxW + 28)));
-        setColWidths((prev) => ({ ...prev, [colIdx]: clamped }));
+        );
+        setColWidthsBySheet((prev) => ({
+          ...prev,
+          [activeSheetIdx]: {
+            ...(prev[activeSheetIdx] ?? {}),
+            [colIdx]: fitted,
+          },
+        }));
+        setManuallySizedColsBySheet((prev) => {
+          const sheetManual = { ...(prev[activeSheetIdx] ?? {}) };
+          delete sheetManual[colIdx];
+          return { ...prev, [activeSheetIdx]: sheetManual };
+        });
       },
-      [evaluatedGrid]
+      [activeSheetIdx, evaluatedGrid]
     );
+
+    const autoFitAllColumns = useCallback(() => {
+      if (!activeSheet) return;
+      const cc = activeSheet.rows[0]?.length ?? 0;
+      const fittedAll = computeAllColumnWidthsPx(
+        evaluatedGrid,
+        cc,
+        getColumnLabel,
+        undefined,
+        {
+          minWidth: SHEET_MIN_COL_WIDTH,
+          maxWidth: SHEET_MAX_EXPLICIT_FIT_WIDTH,
+        }
+      );
+      setColWidthsBySheet((prev) => ({
+        ...prev,
+        [activeSheetIdx]: fittedAll,
+      }));
+      setManuallySizedColsBySheet((prev) => ({
+        ...prev,
+        [activeSheetIdx]: {},
+      }));
+    }, [activeSheet, activeSheetIdx, evaluatedGrid]);
 
     const insertAutoFormula = (fnName: string) => {
       setActiveMenu(null);
@@ -1517,12 +1802,19 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             s: { r: 0, c: 0 },
             e: { r: Math.max(0, rowCount - 1), c: Math.max(0, colCount - 1) },
           });
+          const sheetWidths = colWidthsBySheet[sIdx];
+          ws['!cols'] = Array.from({ length: colCount }, (_, cIdx) => {
+            const px =
+              sheetWidths?.[cIdx] ??
+              computeColumnAutoWidthPx(trimmed, cIdx, getColumnLabel(cIdx));
+            return { wch: pxToXlsxWch(px) };
+          });
           XLSX.utils.book_append_sheet(wb, ws, sheet.name.slice(0, 31));
         }
         const out = XLSX.write(wb, { bookType, type: 'array' });
         return new Uint8Array(out);
       },
-      [sheets]
+      [colWidthsBySheet, sheets]
     );
 
     const handleQuickExport = async (format: 'xlsx' | 'csv-comma' | 'csv-semi' | 'json') => {
@@ -2043,6 +2335,9 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
         label: 'Ver',
         items: [
           { label: 'Congelar a primeira linha', checked: freezeFirstRow, onSelect: () => setFreezeFirstRow((v) => !v) },
+          { label: 'Quebrar texto nas células', checked: wrapTextGlobal, onSelect: () => setWrapTextGlobal((v) => !v) },
+          { label: 'Autoajustar todas as colunas ao texto', onSelect: autoFitAllColumns },
+          'separator',
           { label: 'Gráfico', checked: showChart, onSelect: () => setShowChart((v) => !v) },
         ],
       },
@@ -2060,7 +2355,14 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
       },
       {
         label: 'Formatar',
-        items: [{ label: 'Formatação condicional…', onSelect: () => { setMobileToolbarOpen(true); setActiveMenu('condfmt'); } }],
+        items: [
+          { label: 'Autoajustar coluna selecionada', onSelect: () => autoFitColumn(selectedCell.col) },
+          { label: 'Autoajustar todas as colunas', onSelect: autoFitAllColumns },
+          { label: 'Quebrar texto automaticamente', checked: wrapTextGlobal, onSelect: () => setWrapTextGlobal((v) => !v) },
+          { label: 'Autoajustar largura ao digitar/colar', checked: autoFitOnEdit, onSelect: () => setAutoFitOnEdit((v) => !v) },
+          'separator',
+          { label: 'Formatação condicional…', onSelect: () => { setMobileToolbarOpen(true); setActiveMenu('condfmt'); } },
+        ],
       },
       {
         label: 'Dados',
@@ -2220,7 +2522,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             <button
               type="button"
               onClick={() => setFreezeFirstRow((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
                 freezeFirstRow
                   ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
                   : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
@@ -2233,8 +2535,32 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
             <button
               type="button"
+              onClick={() => setWrapTextGlobal((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                wrapTextGlobal
+                  ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+              title="Quebrar texto longo em múltiplas linhas nas células"
+            >
+              <WrapText className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Quebrar texto</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={autoFitAllColumns}
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+              title="Ajustar largura de todas as colunas automaticamente ao conteúdo de texto"
+            >
+              <MoveHorizontal className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              <span className="hidden xl:inline">Autoajustar</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowChart((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
                 showChart
                   ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
                   : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
@@ -2545,29 +2871,91 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
         )}
 
         {/* Formula Bar */}
-        <div className="flex items-center gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
+        <div className="flex items-start gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
           <div className="min-w-16 px-2 text-center text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 py-1 rounded border border-slate-200 dark:border-slate-700 tabular-nums shrink-0">
             {normRange.rMin !== normRange.rMax || normRange.cMin !== normRange.cMax
               ? `${getColumnLabel(normRange.cMin)}${normRange.rMin + 1}:${getColumnLabel(normRange.cMax)}${normRange.rMax + 1}`
               : activeCellAddress}
           </div>
-          <span className="text-xs font-mono text-slate-400 select-none shrink-0">
+          <span className="text-xs font-mono text-slate-400 select-none shrink-0 py-1">
             fx
           </span>
-          <input
-            type="text"
-            value={activeCellRaw}
-            onChange={(e) =>
-              updateCell(selectedCell.row, selectedCell.col, e.target.value)
-            }
-            placeholder="Valor ou fórmula (=SOMA, =MÉDIA, =SE, =SOMA.SE, =CONT.SE, =ARRED, =CONCAT, aba!A1)..."
-            className="flex-1 px-2.5 py-1 text-xs font-mono bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none focus:bg-slate-50 dark:focus:bg-slate-800/60 rounded"
-          />
+          {formulaBarExpanded || activeCellRaw.includes('\n') || activeCellRaw.length > 110 ? (
+            <textarea
+              value={activeCellRaw}
+              rows={formulaBarExpanded ? 3 : 2}
+              onChange={(e) => {
+                updateCell(selectedCell.row, selectedCell.col, e.target.value);
+                if (
+                  editingCell &&
+                  editingCell.row === selectedCell.row &&
+                  editingCell.col === selectedCell.col
+                ) {
+                  setEditDraft(e.target.value);
+                }
+              }}
+              onBlur={() => {
+                if (!activeCellRaw.startsWith('=')) {
+                  maybeExpandColumnForValue(selectedCell.col, activeCellRaw);
+                } else {
+                  maybeExpandColumnForValue(selectedCell.col, activeCellEvaluated);
+                }
+              }}
+              placeholder="Valor ou fórmula (=SOMA, =MÉDIA, =SE, =SOMA.SE, =CONT.SE, =ARRED, =CONCAT, aba!A1)..."
+              className="flex-1 px-2.5 py-1 text-xs font-mono bg-slate-50/60 dark:bg-slate-800/40 text-slate-900 dark:text-slate-100 focus:outline-none focus:bg-slate-50 dark:focus:bg-slate-800/70 rounded resize-y min-h-[28px]"
+            />
+          ) : (
+            <input
+              type="text"
+              value={activeCellRaw}
+              onChange={(e) => {
+                updateCell(selectedCell.row, selectedCell.col, e.target.value);
+                if (
+                  editingCell &&
+                  editingCell.row === selectedCell.row &&
+                  editingCell.col === selectedCell.col
+                ) {
+                  setEditDraft(e.target.value);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  maybeExpandColumnForValue(
+                    selectedCell.col,
+                    activeCellRaw.startsWith('=') ? activeCellEvaluated : activeCellRaw
+                  );
+                  gridContainerRef.current?.focus();
+                }
+              }}
+              onBlur={() => {
+                maybeExpandColumnForValue(
+                  selectedCell.col,
+                  activeCellRaw.startsWith('=') ? activeCellEvaluated : activeCellRaw
+                );
+              }}
+              placeholder="Valor ou fórmula (=SOMA, =MÉDIA, =SE, =SOMA.SE, =CONT.SE, =ARRED, =CONCAT, aba!A1)..."
+              className="flex-1 px-2.5 py-1 text-xs font-mono bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none focus:bg-slate-50 dark:focus:bg-slate-800/60 rounded"
+            />
+          )}
           {activeCellRaw.startsWith('=') && (
-            <span className="text-xs text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap shrink-0">
+            <span className="text-xs text-emerald-700 dark:text-emerald-400 tabular-nums whitespace-nowrap shrink-0 py-1">
               = {activeCellEvaluated}
             </span>
           )}
+          <button
+            type="button"
+            onClick={() => setFormulaBarExpanded((v) => !v)}
+            className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+            title={formulaBarExpanded ? 'Recolher barra de fórmula' : 'Expandir barra de fórmula para textos longos'}
+            aria-label={formulaBarExpanded ? 'Recolher barra de fórmula' : 'Expandir barra de fórmula'}
+          >
+            {formulaBarExpanded ? (
+              <Minimize2 className="w-3.5 h-3.5" />
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5" />
+            )}
+          </button>
         </div>
 
         {/* Quick Chart Drawer */}
@@ -2744,356 +3132,517 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
         )}
 
         {/* Spreadsheet Grid */}
-        <div className="flex-1 overflow-auto relative select-none">
-          <table className="border-collapse table-fixed">
-            <thead className="sticky top-0 z-20">
-              <tr>
-                <th className="w-12 h-8 bg-slate-100 dark:bg-slate-800 border-b border-r border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-400 select-none sticky left-0 z-30" />
-                {Array.from({ length: colCount }).map((_, cIdx) => {
-                  const width = colWidths[cIdx] ?? 136;
-                  const inSelectedCols =
-                    cIdx >= normRange.cMin && cIdx <= normRange.cMax;
-                  const hasColFilter = Boolean(columnFilters[cIdx]);
-                  const isMenuOpen = openColMenu === cIdx;
-                  const uniqueValues = isMenuOpen
-                    ? Array.from(
-                        new Set(
-                          evaluatedGrid
-                            .slice(freezeFirstRow ? 1 : 0)
-                            .map((r) => (r[cIdx] ?? '').trim())
-                        )
-                      )
-                        .filter((v) =>
-                          colFilterQuery.trim()
-                            ? (v || '(Vazio)')
-                                .toLowerCase()
-                                .includes(colFilterQuery.trim().toLowerCase())
-                            : true
-                        )
-                        .slice(0, 120)
-                    : [];
-                  return (
-                    <th
-                      key={cIdx}
-                      style={{ width: `${width}px`, minWidth: `${width}px` }}
-                      className={`relative h-8 px-2 text-xs font-mono font-semibold border-b border-r border-slate-200 dark:border-slate-700 select-none ${
-                        inSelectedCols
-                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      <div className="flex items-center justify-center gap-1 pr-1.5">
-                        <span>{getColumnLabel(cIdx)}</span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openColumnFilterMenu(cIdx);
-                          }}
-                          className={`p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 ${
-                            hasColFilter
-                              ? 'text-blue-600 dark:text-blue-400'
-                              : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+        <div
+          ref={gridContainerRef}
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (!activeSheet || editingCell) return;
+            const target = e.target as HTMLElement | null;
+            if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+              return;
+            }
+            if (e.key === 'F2' || e.key === 'Enter') {
+              e.preventDefault();
+              startEditingCell(selectedCell.row, selectedCell.col);
+              return;
+            }
+            if (e.key === 'Tab') {
+              e.preventDefault();
+              const nextCol = e.shiftKey
+                ? Math.max(0, selectedCell.col - 1)
+                : Math.min(colCount - 1, selectedCell.col + 1);
+              selectSingleCell(selectedCell.row, nextCol);
+              return;
+            }
+            if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+              e.preventDefault();
+              const dRow = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
+              const dCol = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+              const nextRow = Math.max(0, Math.min(activeSheet.rows.length - 1, selectedCell.row + dRow));
+              const nextCol = Math.max(0, Math.min(colCount - 1, selectedCell.col + dCol));
+              if (e.shiftKey) {
+                setSelectionRange((prev) => ({
+                  start: prev.start,
+                  end: { row: nextRow, col: nextCol },
+                }));
+                setSelectedCell({ row: nextRow, col: nextCol });
+              } else {
+                selectSingleCell(nextRow, nextCol);
+              }
+              return;
+            }
+            if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+              e.preventDefault();
+              startEditingCell(selectedCell.row, selectedCell.col, e.key);
+            }
+          }}
+          className="flex-1 overflow-auto relative select-none focus:outline-none"
+        >
+          {(() => {
+            const totalTableWidth =
+              48 +
+              Array.from({ length: colCount }).reduce<number>(
+                (sum, _, idx) => sum + (colWidths[idx] ?? SHEET_DEFAULT_COL_WIDTH),
+                0
+              );
+            return (
+              <table
+                className="border-collapse table-fixed"
+                style={{ width: `${totalTableWidth}px`, minWidth: `${totalTableWidth}px` }}
+              >
+                <colgroup>
+                  <col style={{ width: '48px', minWidth: '48px' }} />
+                  {Array.from({ length: colCount }).map((_, idx) => {
+                    const w = colWidths[idx] ?? SHEET_DEFAULT_COL_WIDTH;
+                    return <col key={idx} style={{ width: `${w}px`, minWidth: `${w}px` }} />;
+                  })}
+                </colgroup>
+                <thead className="sticky top-0 z-20">
+                  <tr>
+                    <th className="w-12 h-8 bg-slate-100 dark:bg-slate-800 border-b border-r border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-400 select-none sticky left-0 z-30" />
+                    {Array.from({ length: colCount }).map((_, cIdx) => {
+                      const width = colWidths[cIdx] ?? SHEET_DEFAULT_COL_WIDTH;
+                      const inSelectedCols =
+                        cIdx >= normRange.cMin && cIdx <= normRange.cMax;
+                      const hasColFilter = Boolean(columnFilters[cIdx]);
+                      const isColWrapped = Boolean(wrapTextCols[cIdx]);
+                      const isMenuOpen = openColMenu === cIdx;
+                      const uniqueValues = isMenuOpen
+                        ? Array.from(
+                            new Set(
+                              evaluatedGrid
+                                .slice(freezeFirstRow ? 1 : 0)
+                                .map((r) => (r[cIdx] ?? '').trim())
+                            )
+                          )
+                            .filter((v) =>
+                              colFilterQuery.trim()
+                                ? (v || '(Vazio)')
+                                    .toLowerCase()
+                                    .includes(colFilterQuery.trim().toLowerCase())
+                                : true
+                            )
+                            .slice(0, 120)
+                        : [];
+                      return (
+                        <th
+                          key={cIdx}
+                          style={{ width: `${width}px`, minWidth: `${width}px` }}
+                          className={`relative h-8 px-2 text-xs font-mono font-semibold border-b border-r border-slate-200 dark:border-slate-700 select-none ${
+                            inSelectedCols
+                              ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                           }`}
-                          title={`Opções e filtro da coluna ${getColumnLabel(cIdx)}`}
                         >
-                          {hasColFilter ? (
-                            <Filter className="w-3 h-3" />
-                          ) : (
-                            <ChevronDown className="w-3 h-3" />
-                          )}
-                        </button>
-                      </div>
-
-                      {isMenuOpen && (
-                        <div
-                          onClick={(e) => e.stopPropagation()}
-                          className={`absolute top-full mt-0.5 ${
-                            cIdx >= Math.max(1, colCount - 2) ? 'right-0' : 'left-0'
-                          } z-40 w-56 p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl text-left font-sans font-normal text-xs space-y-1.5`}
-                        >
-                          <div className="flex items-center justify-between pb-1 border-b border-slate-100 dark:border-slate-800">
-                            <span className="font-semibold text-slate-800 dark:text-slate-100">
-                              Coluna {getColumnLabel(cIdx)}
-                            </span>
+                          <div className="flex items-center justify-center gap-1 pr-1.5">
+                            <span>{getColumnLabel(cIdx)}</span>
                             <button
                               type="button"
-                              onClick={() => setOpenColMenu(null)}
-                              className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openColumnFilterMenu(cIdx);
+                              }}
+                              className={`p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 ${
+                                hasColFilter
+                                  ? 'text-blue-600 dark:text-blue-400'
+                                  : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                              }`}
+                              title={`Opções e filtro da coluna ${getColumnLabel(cIdx)}`}
                             >
-                              <X className="w-3.5 h-3.5" />
+                              {hasColFilter ? (
+                                <Filter className="w-3 h-3" />
+                              ) : (
+                                <ChevronDown className="w-3 h-3" />
+                              )}
                             </button>
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={() => {
-                              sortByColumn(cIdx, 'asc');
-                              setOpenColMenu(null);
-                            }}
-                            className="w-full text-left px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
-                          >
-                            Ordenar A → Z
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              sortByColumn(cIdx, 'desc');
-                              setOpenColMenu(null);
-                            }}
-                            className="w-full text-left px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
-                          >
-                            Ordenar Z → A
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              autoFitColumn(cIdx);
-                              setOpenColMenu(null);
-                            }}
-                            className="w-full text-left px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
-                          >
-                            Ajustar largura
-                          </button>
-
-                          <div className="pt-1 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
-                            <input
-                              type="text"
-                              value={colFilterQuery}
-                              onChange={(e) => setColFilterQuery(e.target.value)}
-                              placeholder="Buscar valor..."
-                              className="w-full px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100"
-                            />
-                            <div className="max-h-36 overflow-y-auto space-y-0.5 pr-1">
-                              {uniqueValues.map((val) => {
-                                const checked = colFilterDraft?.has(val) ?? true;
-                                return (
-                                  <label
-                                    key={val || '__empty__'}
-                                    className="flex items-center gap-1.5 px-1 py-0.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800/70 cursor-pointer text-slate-700 dark:text-slate-200"
-                                  >
-                                    <input
-                                      type="checkbox"
-                                      checked={checked}
-                                      onChange={() => {
-                                        setColFilterDraft((prev) => {
-                                          const next = new Set(prev ?? []);
-                                          if (next.has(val)) next.delete(val);
-                                          else next.add(val);
-                                          return next;
-                                        });
-                                      }}
-                                      className="rounded border-slate-300"
-                                    />
-                                    <span className="truncate">
-                                      {val || '(Vazio)'}
-                                    </span>
-                                  </label>
-                                );
-                              })}
+                          {resizingColIndicator?.colIdx === cIdx && (
+                            <div className="absolute right-0 -bottom-6 z-50 px-1.5 py-0.5 rounded bg-slate-900 text-white text-[11px] font-mono tabular-nums whitespace-nowrap pointer-events-none shadow-md">
+                              {resizingColIndicator.width} px
                             </div>
-                            <div className="flex items-center gap-1.5 pt-1">
+                          )}
+
+                          {isMenuOpen && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className={`absolute top-full mt-0.5 ${
+                                cIdx >= Math.max(1, colCount - 2) ? 'right-0' : 'left-0'
+                              } z-40 w-56 p-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl text-left font-sans font-normal text-xs space-y-1.5`}
+                            >
+                              <div className="flex items-center justify-between pb-1 border-b border-slate-100 dark:border-slate-800">
+                                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                                  Coluna {getColumnLabel(cIdx)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setOpenColMenu(null)}
+                                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const selected = Array.from(colFilterDraft ?? []);
-                                  setColumnFilters((prev) => ({
+                                  sortByColumn(cIdx, 'asc');
+                                  setOpenColMenu(null);
+                                }}
+                                className="w-full text-left px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                              >
+                                Ordenar A → Z
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  sortByColumn(cIdx, 'desc');
+                                  setOpenColMenu(null);
+                                }}
+                                className="w-full text-left px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                              >
+                                Ordenar Z → A
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  autoFitColumn(cIdx);
+                                  setOpenColMenu(null);
+                                }}
+                                className="w-full text-left px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+                              >
+                                Autoajustar largura ao texto
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setWrapTextColsBySheet((prev) => ({
                                     ...prev,
-                                    [cIdx]: selected,
+                                    [activeSheetIdx]: {
+                                      ...(prev[activeSheetIdx] ?? {}),
+                                      [cIdx]: !isColWrapped,
+                                    },
                                   }));
-                                  setPageIndex(0);
                                   setOpenColMenu(null);
                                 }}
-                                className="flex-1 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium"
+                                className="w-full flex items-center justify-between text-left px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
                               >
-                                Aplicar
+                                <span>Quebrar texto nesta coluna</span>
+                                {(isColWrapped || wrapTextGlobal) && (
+                                  <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                                )}
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setColumnFilters((prev) => {
-                                    const next = { ...prev };
-                                    delete next[cIdx];
-                                    return next;
-                                  });
-                                  setPageIndex(0);
-                                  setOpenColMenu(null);
-                                }}
-                                className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                              >
-                                Limpar
-                              </button>
+
+                              <div className="pt-1 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                                <input
+                                  type="text"
+                                  value={colFilterQuery}
+                                  onChange={(e) => setColFilterQuery(e.target.value)}
+                                  placeholder="Buscar valor..."
+                                  className="w-full px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100"
+                                />
+                                <div className="max-h-36 overflow-y-auto space-y-0.5 pr-1">
+                                  {uniqueValues.map((val) => {
+                                    const checked = colFilterDraft?.has(val) ?? true;
+                                    return (
+                                      <label
+                                        key={val || '__empty__'}
+                                        className="flex items-center gap-1.5 px-1 py-0.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800/70 cursor-pointer text-slate-700 dark:text-slate-200"
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={() => {
+                                            setColFilterDraft((prev) => {
+                                              const next = new Set(prev ?? []);
+                                              if (next.has(val)) next.delete(val);
+                                              else next.add(val);
+                                              return next;
+                                            });
+                                          }}
+                                          className="rounded border-slate-300"
+                                        />
+                                        <span className="truncate">
+                                          {val || '(Vazio)'}
+                                        </span>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                                <div className="flex items-center gap-1.5 pt-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const selected = Array.from(colFilterDraft ?? []);
+                                      setColumnFilters((prev) => ({
+                                        ...prev,
+                                        [cIdx]: selected,
+                                      }));
+                                      setPageIndex(0);
+                                      setOpenColMenu(null);
+                                    }}
+                                    className="flex-1 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium"
+                                  >
+                                    Aplicar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setColumnFilters((prev) => {
+                                        const next = { ...prev };
+                                        delete next[cIdx];
+                                        return next;
+                                      });
+                                      setPageIndex(0);
+                                      setOpenColMenu(null);
+                                    }}
+                                    className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                  >
+                                    Limpar
+                                  </button>
+                                </div>
+                              </div>
                             </div>
-                          </div>
-                        </div>
-                      )}
+                          )}
 
-                      <div
-                        onPointerDown={(e) => {
-                          e.stopPropagation();
-                          resizingRef.current = {
-                            colIdx: cIdx,
-                            startX: e.clientX,
-                            startWidth: width,
-                          };
-                        }}
-                        onDoubleClick={(e) => {
-                          e.stopPropagation();
-                          autoFitColumn(cIdx);
-                        }}
-                        className="absolute top-0 right-0 w-1.5 h-full cursor-col-resize hover:bg-blue-500/60"
-                        title="Arraste para redimensionar ou duplo clique para ajustar largura"
-                      />
-                    </th>
-                  );
-                })}
-              </tr>
-            </thead>
-            <tbody>
-              {pagedRowIndices.map((rIdx) => {
-                const row = activeSheet!.rows[rIdx];
-                const isFrozenRow = freezeFirstRow && rIdx === 0;
-                const inSelectedRows =
-                  rIdx >= normRange.rMin && rIdx <= normRange.rMax;
-                return (
-                  <tr
-                    key={rIdx}
-                    className={
-                      isFrozenRow ? 'sticky top-8 z-10 shadow-xs' : undefined
-                    }
-                  >
-                    <td
-                      className={`w-12 h-8 text-center text-xs font-mono tabular-nums border-b border-r border-slate-200 dark:border-slate-700 select-none sticky left-0 z-10 ${
-                        inSelectedRows
-                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold'
-                          : isFrozenRow
-                            ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold'
-                            : 'bg-slate-50 dark:bg-slate-900 text-slate-400'
-                      }`}
-                    >
-                      {rIdx + 1}
-                    </td>
-                    {row.map((cellVal, cIdx) => {
-                      const isPrimarySelected =
-                        selectedCell.row === rIdx && selectedCell.col === cIdx;
-                      const isInRange =
-                        rIdx >= normRange.rMin &&
-                        rIdx <= normRange.rMax &&
-                        cIdx >= normRange.cMin &&
-                        cIdx <= normRange.cMax;
-                      const isEditing =
-                        editingCell?.row === rIdx && editingCell?.col === cIdx;
-                      const displayVal =
-                        isEditing || !cellVal.startsWith('=')
-                          ? cellVal
-                          : (evaluatedGrid[rIdx]?.[cIdx] ?? cellVal);
-                      const isFormulaError =
-                        !isEditing &&
-                        cellVal.startsWith('=') &&
-                        displayVal.startsWith('#');
-                      const isNumericDisplay =
-                        !isEditing &&
-                        displayVal.trim() !== '' &&
-                        parseNumericValue(displayVal) !== null;
-                      const width = colWidths[cIdx] ?? 136;
-                      const condFmtClass =
-                        !isFrozenRow && !isPrimarySelected && !isInRange
-                          ? evaluateCondFmt(cIdx, displayVal)
-                          : '';
-
-                      return (
-                        <td
-                          key={cIdx}
-                          style={{ width: `${width}px`, minWidth: `${width}px` }}
-                          onMouseDown={(e) => {
-                            if (e.shiftKey) {
-                              setSelectionRange((prev) => ({
-                                start: prev.start,
-                                end: { row: rIdx, col: cIdx },
-                              }));
-                              setSelectedCell({ row: rIdx, col: cIdx });
-                            } else {
-                              isDraggingRangeRef.current = true;
-                              selectSingleCell(rIdx, cIdx);
-                            }
-                          }}
-                          onMouseEnter={() => {
-                            if (isDraggingRangeRef.current) {
-                              setSelectionRange((prev) => ({
-                                start: prev.start,
-                                end: { row: rIdx, col: cIdx },
-                              }));
-                            }
-                          }}
-                          className={`p-0 border-b border-r border-slate-200 dark:border-slate-800 ${
-                            isPrimarySelected
-                              ? 'ring-2 ring-inset ring-blue-500 z-10 relative'
-                              : isInRange
-                                ? 'bg-blue-50/70 dark:bg-blue-950/40'
-                                : isFrozenRow
-                                  ? 'bg-slate-50 dark:bg-slate-900/95'
-                                  : condFmtClass || 'bg-white dark:bg-slate-950'
-                          }`}
-                        >
-                          <input
-                            type="text"
-                            data-grid-cell="true"
-                            aria-label={`Célula ${getColumnLabel(cIdx)}${rIdx + 1}`}
-                            value={displayVal}
-                            onFocus={() => {
-                              setSelectedCell({ row: rIdx, col: cIdx });
-                              setEditingCell({ row: rIdx, col: cIdx });
+                          <div
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              resizingRef.current = {
+                                colIdx: cIdx,
+                                startX: e.clientX,
+                                startWidth: width,
+                              };
+                              setResizingColIndicator({ colIdx: cIdx, width });
                             }}
-                            onBlur={() => {
-                              setEditingCell((curr) =>
-                                curr && curr.row === rIdx && curr.col === cIdx
-                                  ? null
-                                  : curr
-                              );
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              autoFitColumn(cIdx);
                             }}
-                            onChange={(e) =>
-                              updateCell(rIdx, cIdx, e.target.value)
-                            }
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                const nextRow = e.shiftKey
-                                  ? Math.max(0, rIdx - 1)
-                                  : Math.min(activeSheet!.rows.length - 1, rIdx + 1);
-                                selectSingleCell(nextRow, cIdx);
-                                setEditingCell(null);
-                                (e.target as HTMLInputElement).blur();
-                              } else if (e.key === 'Tab') {
-                                e.preventDefault();
-                                const nextCol = e.shiftKey
-                                  ? Math.max(0, cIdx - 1)
-                                  : Math.min(colCount - 1, cIdx + 1);
-                                selectSingleCell(rIdx, nextCol);
-                                setEditingCell(null);
-                                (e.target as HTMLInputElement).blur();
-                              } else if (e.key === 'Escape') {
-                                setEditingCell(null);
-                                (e.target as HTMLInputElement).blur();
-                              }
-                            }}
-                            className={`w-full h-8 px-2 text-xs bg-transparent focus:outline-none tabular-nums ${
-                              isNumericDisplay ? 'text-right' : 'text-left'
-                            } ${
-                              isFormulaError
-                                ? 'text-red-600 dark:text-red-400 font-semibold'
-                                : isFrozenRow
-                                  ? 'font-semibold text-slate-900 dark:text-slate-100'
-                                  : 'text-slate-900 dark:text-slate-100'
-                            }`}
+                            className="absolute top-0 right-0 w-2 h-full cursor-col-resize hover:bg-blue-500/60"
+                            title="Arraste para redimensionar ou duplo clique para ajustar largura ao texto"
                           />
-                        </td>
+                        </th>
                       );
                     })}
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                </thead>
+                <tbody>
+                  {pagedRowIndices.map((rIdx) => {
+                    const row = activeSheet!.rows[rIdx];
+                    const isFrozenRow = freezeFirstRow && rIdx === 0;
+                    const inSelectedRows =
+                      rIdx >= normRange.rMin && rIdx <= normRange.rMax;
+                    const customRowHeight = rowHeights[rIdx];
+                    return (
+                      <tr
+                        key={rIdx}
+                        style={customRowHeight ? { height: `${customRowHeight}px` } : undefined}
+                        className={
+                          isFrozenRow ? 'sticky top-8 z-10 shadow-xs' : undefined
+                        }
+                      >
+                        <td
+                          className={`relative w-12 min-h-8 text-center text-xs font-mono tabular-nums border-b border-r border-slate-200 dark:border-slate-700 select-none sticky left-0 z-10 align-middle ${
+                            inSelectedRows
+                              ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold'
+                              : isFrozenRow
+                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold'
+                                : 'bg-slate-50 dark:bg-slate-900 text-slate-400'
+                          }`}
+                        >
+                          <span>{rIdx + 1}</span>
+                          <div
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              const trEl = e.currentTarget.closest('tr');
+                              rowResizingRef.current = {
+                                rowIdx: rIdx,
+                                startY: e.clientY,
+                                startHeight: customRowHeight ?? (trEl?.getBoundingClientRect().height || 34),
+                              };
+                            }}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              setRowHeightsBySheet((prev) => {
+                                const sheetRows = { ...(prev[activeSheetIdx] ?? {}) };
+                                delete sheetRows[rIdx];
+                                return { ...prev, [activeSheetIdx]: sheetRows };
+                              });
+                            }}
+                            className="absolute left-0 bottom-0 w-full h-1.5 cursor-row-resize hover:bg-blue-500/60"
+                            title="Arraste para ajustar altura da linha ou duplo clique para automático"
+                          />
+                        </td>
+                        {row.map((cellVal, cIdx) => {
+                          const isPrimarySelected =
+                            selectedCell.row === rIdx && selectedCell.col === cIdx;
+                          const isInRange =
+                            rIdx >= normRange.rMin &&
+                            rIdx <= normRange.rMax &&
+                            cIdx >= normRange.cMin &&
+                            cIdx <= normRange.cMax;
+                          const isEditing =
+                            editingCell?.row === rIdx && editingCell?.col === cIdx;
+                          const displayVal =
+                            isEditing
+                              ? editDraft
+                              : !cellVal.startsWith('=')
+                                ? cellVal
+                                : (evaluatedGrid[rIdx]?.[cIdx] ?? cellVal);
+                          const isFormulaError =
+                            !isEditing &&
+                            cellVal.startsWith('=') &&
+                            displayVal.startsWith('#');
+                          const isNumericDisplay =
+                            !isEditing &&
+                            displayVal.trim() !== '' &&
+                            parseNumericValue(displayVal) !== null;
+                          const width = colWidths[cIdx] ?? SHEET_DEFAULT_COL_WIDTH;
+                          const shouldWrap =
+                            wrapTextGlobal ||
+                            Boolean(wrapTextCols[cIdx]) ||
+                            displayVal.includes('\n');
+                          const condFmtClass =
+                            !isFrozenRow && !isPrimarySelected && !isInRange
+                              ? evaluateCondFmt(cIdx, displayVal)
+                              : '';
+
+                          return (
+                            <td
+                              key={cIdx}
+                              data-cell-coord={`${rIdx}:${cIdx}`}
+                              style={{
+                                width: `${width}px`,
+                                minWidth: `${width}px`,
+                                height: customRowHeight ? `${customRowHeight}px` : undefined,
+                              }}
+                              onMouseDown={(e) => {
+                                if (isEditing) return;
+                                if (
+                                  editingCell &&
+                                  (editingCell.row !== rIdx || editingCell.col !== cIdx)
+                                ) {
+                                  commitActiveEdit(false);
+                                }
+                                didDragRangeRef.current = false;
+                                if (e.shiftKey) {
+                                  setSelectionRange((prev) => ({
+                                    start: prev.start,
+                                    end: { row: rIdx, col: cIdx },
+                                  }));
+                                  setSelectedCell({ row: rIdx, col: cIdx });
+                                } else {
+                                  isDraggingRangeRef.current = true;
+                                  selectSingleCell(rIdx, cIdx);
+                                }
+                                gridContainerRef.current?.focus({ preventScroll: true });
+                              }}
+                              onMouseEnter={() => {
+                                if (isDraggingRangeRef.current) {
+                                  didDragRangeRef.current = true;
+                                  setSelectionRange((prev) => ({
+                                    start: prev.start,
+                                    end: { row: rIdx, col: cIdx },
+                                  }));
+                                }
+                              }}
+                              onDoubleClick={(e) => {
+                                e.stopPropagation();
+                                startEditingCell(rIdx, cIdx);
+                              }}
+                              className={`p-0 border-b border-r border-slate-200 dark:border-slate-800 align-top ${
+                                isPrimarySelected
+                                  ? 'ring-2 ring-inset ring-blue-500 z-10 relative'
+                                  : isInRange
+                                    ? 'bg-blue-50/70 dark:bg-blue-950/40'
+                                    : isFrozenRow
+                                      ? 'bg-slate-50 dark:bg-slate-900/95'
+                                      : condFmtClass || 'bg-white dark:bg-slate-950'
+                              }`}
+                            >
+                              {isEditing ? (
+                                <textarea
+                                  ref={editInputRef}
+                                  data-grid-cell="true"
+                                  aria-label={`Célula ${getColumnLabel(cIdx)}${rIdx + 1}`}
+                                  value={editDraft}
+                                  rows={Math.max(1, Math.min(6, editDraft.split('\n').length))}
+                                  onChange={(e) => {
+                                    setEditDraft(e.target.value);
+                                    updateCell(rIdx, cIdx, e.target.value, false);
+                                  }}
+                                  onBlur={() => commitActiveEdit(false)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && e.altKey) {
+                                      e.preventDefault();
+                                      const el = e.currentTarget;
+                                      const pos = el.selectionStart ?? editDraft.length;
+                                      const next =
+                                        editDraft.slice(0, pos) + '\n' + editDraft.slice(pos);
+                                      setEditDraft(next);
+                                      updateCell(rIdx, cIdx, next, false);
+                                      window.requestAnimationFrame(() => {
+                                        el.setSelectionRange(pos + 1, pos + 1);
+                                      });
+                                      return;
+                                    }
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      commitActiveEdit(false);
+                                      const nextRow = e.shiftKey
+                                        ? Math.max(0, rIdx - 1)
+                                        : Math.min(activeSheet!.rows.length - 1, rIdx + 1);
+                                      selectSingleCell(nextRow, cIdx);
+                                      gridContainerRef.current?.focus({ preventScroll: true });
+                                    } else if (e.key === 'Tab') {
+                                      e.preventDefault();
+                                      commitActiveEdit(false);
+                                      const nextCol = e.shiftKey
+                                        ? Math.max(0, cIdx - 1)
+                                        : Math.min(colCount - 1, cIdx + 1);
+                                      selectSingleCell(rIdx, nextCol);
+                                      gridContainerRef.current?.focus({ preventScroll: true });
+                                    } else if (e.key === 'Escape') {
+                                      e.preventDefault();
+                                      const orig = editOriginalValRef.current;
+                                      updateCell(rIdx, cIdx, orig, false);
+                                      commitActiveEdit(true);
+                                      gridContainerRef.current?.focus({ preventScroll: true });
+                                    }
+                                  }}
+                                  className="w-full min-h-8 px-2 py-1.5 text-xs bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none tabular-nums resize-none leading-snug"
+                                />
+                              ) : (
+                                <div
+                                  title={displayVal || undefined}
+                                  className={`w-full min-h-8 px-2 py-1.5 text-xs tabular-nums leading-snug ${
+                                    shouldWrap
+                                      ? 'whitespace-pre-wrap break-words'
+                                      : 'whitespace-nowrap overflow-hidden text-ellipsis'
+                                  } ${
+                                    isNumericDisplay ? 'text-right' : 'text-left'
+                                  } ${
+                                    isFormulaError
+                                      ? 'text-red-600 dark:text-red-400 font-semibold'
+                                      : isFrozenRow
+                                        ? 'font-semibold text-slate-900 dark:text-slate-100'
+                                        : 'text-slate-900 dark:text-slate-100'
+                                  }`}
+                                >
+                                  {displayVal || '\u00A0'}
+                                </div>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            );
+          })()}
         </div>
 
         {/* Bottom Sheet Tabs + Live Excel Status Bar + Pagination */}
@@ -3184,14 +3733,18 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
           <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 tabular-nums ml-auto">
             {rangeStats && (
-              <div className="hidden lg:flex items-center gap-2.5 px-2.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200">
-                <span>Contagem: <strong>{rangeStats.nonEmpty}</strong></span>
+              <div className="hidden lg:flex items-center gap-2 text-slate-600 dark:text-slate-300 tabular-nums">
+                <span>Contagem: <strong className="text-slate-800 dark:text-slate-100">{rangeStats.nonEmpty}</strong></span>
                 {rangeStats.numCount > 0 && (
                   <>
-                    <span>Soma: <strong>{Math.round(rangeStats.sum * 100) / 100}</strong></span>
-                    <span>Média: <strong>{Math.round(rangeStats.avg * 100) / 100}</strong></span>
-                    <span>Mín: <strong>{Math.round(rangeStats.min * 100) / 100}</strong></span>
-                    <span>Máx: <strong>{Math.round(rangeStats.max * 100) / 100}</strong></span>
+                    <span aria-hidden="true">·</span>
+                    <span>Soma: <strong className="text-slate-800 dark:text-slate-100">{Math.round(rangeStats.sum * 100) / 100}</strong></span>
+                    <span aria-hidden="true">·</span>
+                    <span>Média: <strong className="text-slate-800 dark:text-slate-100">{Math.round(rangeStats.avg * 100) / 100}</strong></span>
+                    <span aria-hidden="true">·</span>
+                    <span>Mín: <strong className="text-slate-800 dark:text-slate-100">{Math.round(rangeStats.min * 100) / 100}</strong></span>
+                    <span aria-hidden="true">·</span>
+                    <span>Máx: <strong className="text-slate-800 dark:text-slate-100">{Math.round(rangeStats.max * 100) / 100}</strong></span>
                   </>
                 )}
               </div>

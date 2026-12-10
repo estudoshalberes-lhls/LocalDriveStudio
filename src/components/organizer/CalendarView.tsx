@@ -1,6 +1,18 @@
 import { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, GraduationCap, Moon, RotateCcw, Star } from 'lucide-react';
 import {
+  Award,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  FileCheck2,
+  GraduationCap,
+  Moon,
+  Receipt,
+  RotateCcw,
+  Star,
+} from 'lucide-react';
+import {
+  EDITAL_DATE_KIND_LABEL,
   MONTHS,
   WEEKDAY_SHORT,
   activeBoard,
@@ -10,6 +22,7 @@ import {
   editalEffectiveDates,
   formatLongDate,
   fromIsoDate,
+  isEditalConcluded,
   monthGrid,
   newCard,
   postShiftOnDay,
@@ -18,6 +31,7 @@ import {
   toIsoDate,
   upsertCard,
   weekDays,
+  type EditalDateKind,
   type OrgCard,
   type OrgData,
   type OrgLabel,
@@ -189,27 +203,40 @@ function MonthGrid({
       list.push(exam);
       m.set(exam.date, list);
     }
+    return m;
+  }, [data.exams]);
+
+  const editalEventsByDay = useMemo(() => {
+    const m = new Map<
+      string,
+      Array<{
+        id: string;
+        editalTitle: string;
+        label: string;
+        date: string;
+        time?: string;
+        location?: string;
+        kind: EditalDateKind;
+      }>
+    >();
     for (const ed of data.editais ?? []) {
-      if (ed.status === 'encerrado') continue;
+      if (isEditalConcluded(ed.status)) continue;
       for (const { item } of editalEffectiveDates(ed)) {
-        if (item.kind !== 'prova') continue;
         const list = m.get(item.date) ?? [];
         list.push({
           id: `edital:${ed.id}:${item.id}`,
-          title: `${ed.title} · ${item.label}`,
+          editalTitle: ed.title,
+          label: item.label,
           date: item.date,
           ...(item.time ? { time: item.time } : {}),
           ...(item.location ? { location: item.location } : {}),
-          status: 'agendada',
-          topics: [],
-          createdAt: ed.createdAt,
-          updatedAt: ed.updatedAt,
+          kind: item.kind,
         });
         m.set(item.date, list);
       }
     }
     return m;
-  }, [data.editais, data.exams]);
+  }, [data.editais]);
 
   const reviewsByDay = useMemo(() => {
     const m = new Map<string, number>();
@@ -248,6 +275,7 @@ function MonthGrid({
           const dayShifts = shiftsOnDay(schedules, day);
           const dayPost = dayShifts.length === 0 ? postShiftOnDay(schedules, day) : null;
           const dayExams = examsByDay.get(day) ?? [];
+          const dayEditalEvents = editalEventsByDay.get(day) ?? [];
           const reviewCount = reviewsByDay.get(day) ?? 0;
 
           return (
@@ -279,6 +307,8 @@ function MonthGrid({
                     dayShifts.length ? `, ${dayShifts.map((s) => s.name).join(', ')}` : ''
                   }${dayPost ? ', pós-plantão' : ''}${
                     dayExams.length ? `, ${dayExams.length} prova(s)` : ''
+                  }${
+                    dayEditalEvents.length ? `, ${dayEditalEvents.length} marco(s) de edital` : ''
                   }${items.length ? `, ${items.length} ${items.length === 1 ? 'item' : 'itens'}` : ''}. Adicionar item`}
                   aria-current={day === today ? 'date' : undefined}
                   className={`w-6 h-6 rounded-full text-xs font-medium tabular-nums shrink-0 ${
@@ -339,6 +369,48 @@ function MonthGrid({
                     </div>
                   </li>
                 ))}
+                {dayEditalEvents.map((ev) => {
+                  const styleByKind: Record<EditalDateKind, string> = {
+                    prova: 'bg-amber-100 text-amber-950 dark:bg-amber-500/25 dark:text-amber-100',
+                    pagamento: 'bg-rose-100 text-rose-950 dark:bg-rose-500/25 dark:text-rose-100',
+                    inscricao: 'bg-sky-100 text-sky-950 dark:bg-sky-500/25 dark:text-sky-100',
+                    gabarito: 'bg-indigo-100 text-indigo-950 dark:bg-indigo-500/25 dark:text-indigo-100',
+                    resultado: 'bg-emerald-100 text-emerald-950 dark:bg-emerald-500/25 dark:text-emerald-100',
+                    etapa: 'bg-violet-100 text-violet-950 dark:bg-violet-500/25 dark:text-violet-100',
+                  };
+                  const prefixByKind: Record<EditalDateKind, string> = {
+                    prova: ev.time ? `${ev.time} ` : '',
+                    pagamento: 'Boleto · ',
+                    inscricao: 'Abertura · ',
+                    gabarito: 'Gabarito · ',
+                    resultado: 'Resultado · ',
+                    etapa: `${ev.label} · `,
+                  };
+                  const Icon =
+                    ev.kind === 'prova'
+                      ? GraduationCap
+                      : ev.kind === 'pagamento'
+                        ? Receipt
+                        : ev.kind === 'gabarito'
+                          ? FileCheck2
+                          : ev.kind === 'resultado'
+                            ? Award
+                            : CalendarDays;
+                  return (
+                    <li key={ev.id}>
+                      <div
+                        title={`${EDITAL_DATE_KIND_LABEL[ev.kind]}: ${ev.label} — ${ev.editalTitle}${ev.time ? ` às ${ev.time}` : ''}${ev.location ? ` · ${ev.location}` : ''}`}
+                        className={`w-full truncate rounded px-1 py-0.5 text-[11px] font-semibold leading-tight flex items-center gap-1 ${styleByKind[ev.kind]}`}
+                      >
+                        <Icon className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        <span className="truncate">
+                          {prefixByKind[ev.kind]}
+                          {ev.kind === 'prova' ? `${ev.editalTitle} · ${ev.label}` : ev.editalTitle}
+                        </span>
+                      </div>
+                    </li>
+                  );
+                })}
                 {items.slice(0, max).map((c) => {
                   const label = labels.get(c.labelIds[0] ?? '');
                   return (
@@ -397,7 +469,7 @@ function MonthGrid({
         })}
       </div>
       <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
-        Clique no número do dia para criar um cartão nele. Arraste cartões para trocar o dia. Provas, revisões e todas as escalas de plantão aparecem automaticamente.
+        Clique no número do dia para criar um cartão nele. Arraste cartões para trocar o dia. Provas, aberturas, boletos, gabaritos, resultados, revisões e todas as escalas de plantão aparecem automaticamente.
       </p>
     </>
   );
@@ -425,18 +497,21 @@ function YearGrid({
     () => allShiftDaysInRange(schedules, `${year}-01-01`, `${year}-12-31`),
     [schedules, year]
   );
-  const examDays = useMemo(() => {
-    const set = new Set<string>();
+  const { examDays, editalMilestoneDays } = useMemo(() => {
+    const exams = new Set<string>();
+    const milestones = new Set<string>();
     for (const ex of data.exams ?? []) {
-      if (ex.status !== 'concluida' && ex.date.startsWith(`${year}-`)) set.add(ex.date);
+      if (ex.status !== 'concluida' && ex.date.startsWith(`${year}-`)) exams.add(ex.date);
     }
     for (const ed of data.editais ?? []) {
-      if (ed.status === 'encerrado') continue;
+      if (isEditalConcluded(ed.status)) continue;
       for (const { item } of editalEffectiveDates(ed)) {
-        if (item.kind === 'prova' && item.date.startsWith(`${year}-`)) set.add(item.date);
+        if (!item.date.startsWith(`${year}-`)) continue;
+        if (item.kind === 'prova') exams.add(item.date);
+        else milestones.add(item.date);
       }
     }
-    return set;
+    return { examDays: exams, editalMilestoneDays: milestones };
   }, [data.editais, data.exams, year]);
 
   return (
@@ -455,20 +530,23 @@ function YearGrid({
               const n = byDay.get(d)?.length ?? 0;
               const hits = shiftMap.get(d);
               const hasExam = examDays.has(d);
+              const hasMilestone = editalMilestoneDays.has(d);
               return (
                 <button
                   key={d}
                   type="button"
                   onClick={() => onPick(d)}
-                  aria-label={`${formatLongDate(d)}${hits?.length ? `, ${hits.map((h) => h.name).join(', ')}` : ''}${hasExam ? ', prova' : ''}${n ? `, ${n} itens` : ''}`}
+                  aria-label={`${formatLongDate(d)}${hits?.length ? `, ${hits.map((h) => h.name).join(', ')}` : ''}${hasExam ? ', prova' : hasMilestone ? ', marco de concurso' : ''}${n ? `, ${n} itens` : ''}`}
                   className={`relative h-6 rounded text-[11px] tabular-nums ${
                     d === today
                       ? 'bg-blue-600 text-white'
                       : hasExam
                         ? 'bg-amber-200 text-amber-950 dark:bg-amber-500/35 dark:text-amber-100 font-semibold'
-                        : hits?.length
-                          ? softClass(hits[0].color)
-                          : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                        : hasMilestone
+                          ? 'bg-sky-100 text-sky-900 dark:bg-sky-500/30 dark:text-sky-100 font-semibold'
+                          : hits?.length
+                            ? softClass(hits[0].color)
+                            : 'hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
                   {fromIsoDate(d).getDate()}

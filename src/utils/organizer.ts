@@ -29,6 +29,7 @@ import {
   editalProgress,
   examProgress,
   formatStudyMinutes,
+  isEditalConcluded,
   isOvernightShift,
   normalizeEditalSearch,
   parseEditalPointsText,
@@ -85,6 +86,7 @@ export {
   editalProgress,
   examProgress,
   formatStudyMinutes,
+  isEditalConcluded,
   isOvernightShift,
   normalizeEditalSearch,
   parseEditalPointsText,
@@ -434,6 +436,9 @@ function parseSubjects(raw: unknown): StudySubject[] {
       weeklyGoalMinutes: Math.max(30, Math.min(60 * 60, Math.round(Number(s.weeklyGoalMinutes) || 180))),
       priority: priorities.includes(s.priority as SubjectPriority) ? (s.priority as SubjectPriority) : 'media',
       ...(str(s.notes, 1000) ? { notes: str(s.notes, 1000) } : {}),
+      ...(typeof s.sourceEditalId === 'string' && s.sourceEditalId.trim()
+        ? { sourceEditalId: str(s.sourceEditalId, 80) }
+        : {}),
       createdAt: Number(s.createdAt) || Date.now(),
     }));
 }
@@ -564,6 +569,9 @@ function parseEditais(raw: unknown): OrgEdital[] {
               mastery: MASTERY_ORDER.includes(p.mastery as TopicMastery) ? (p.mastery as TopicMastery) : 'nao_visto',
               ...(priorities.includes(p.priority as SubjectPriority) ? { priority: p.priority as SubjectPriority } : {}),
               ...(str(p.notes, 600) ? { notes: str(p.notes, 600) } : {}),
+              ...(typeof p.linkedSubjectId === 'string' && p.linkedSubjectId.trim()
+                ? { linkedSubjectId: str(p.linkedSubjectId, 80) }
+                : {}),
             }))
         : [];
       return {
@@ -574,9 +582,13 @@ function parseEditais(raw: unknown): OrgEdital[] {
         ...(str(e.role, 120) ? { role: str(e.role, 120) } : {}),
         status: EDITAL_STATUS_ORDER.includes(e.status as EditalStatus) ? (e.status as EditalStatus) : 'aberto',
         color: color(e.color, 'blue'),
+        ...(DATE_RE.test(str(e.openingDate)) ? { openingDate: str(e.openingDate) } : {}),
+        ...(DATE_RE.test(str(e.boletoDueDate)) ? { boletoDueDate: str(e.boletoDueDate) } : {}),
         ...(DATE_RE.test(str(e.examDate)) ? { examDate: str(e.examDate) } : {}),
         ...(TIME_RE.test(str(e.examTime)) ? { examTime: str(e.examTime) } : {}),
         ...(str(e.location, 140) ? { location: str(e.location, 140) } : {}),
+        ...(DATE_RE.test(str(e.prelimAnswerDate)) ? { prelimAnswerDate: str(e.prelimAnswerDate) } : {}),
+        ...(DATE_RE.test(str(e.finalResultDate)) ? { finalResultDate: str(e.finalResultDate) } : {}),
         dates,
         points,
         ...(str(e.notes, 4000) ? { notes: str(e.notes, 4000) } : {}),
@@ -1347,10 +1359,18 @@ export function upcomingReminders(data: OrgData, now = Date.now(), horizonDays =
     });
   }
   for (const edital of data.editais ?? []) {
-    if (edital.status === 'encerrado') continue;
+    if (isEditalConcluded(edital.status)) continue;
     for (const { item } of editalEffectiveDates(edital)) {
-      if (item.kind !== 'prova') continue;
-      // Default 1 day before reminder for registered edital exam dates
+      if (
+        item.kind !== 'prova' &&
+        item.kind !== 'pagamento' &&
+        item.kind !== 'inscricao' &&
+        item.kind !== 'gabarito' &&
+        item.kind !== 'resultado'
+      ) {
+        continue;
+      }
+      // Default 1 day before reminder for key concurso milestone dates
       const when = at(item.date, item.time ?? '08:00') - 1440 * 60000;
       if (when < min || when > max) continue;
       out.push({
@@ -1454,7 +1474,7 @@ export function organizerSearchIndex(data: OrgData): OrgSearchEntry[] {
         .slice(0, 600),
       ...(firstDate ? { date: firstDate } : {}),
       where: `Editais › ${ed.institution}`,
-      done: ed.status === 'encerrado',
+      done: isEditalConcluded(ed.status),
     };
   });
   return [...cardEntries, ...editalEntries];

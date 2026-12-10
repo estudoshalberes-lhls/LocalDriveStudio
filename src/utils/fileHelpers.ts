@@ -309,6 +309,8 @@ export function sanitizeDocxHtml(rawHtml: string): string {
       'data-height',
       'data-indent',
       'data-page-break',
+      'data-callout',
+      'data-checklist',
       'target',
       'rel',
     ],
@@ -351,6 +353,14 @@ export function sanitizeDocxHtml(rawHtml: string): string {
     const fontFamily = htmlEl.style.fontFamily?.trim();
     if (fontFamily && SAFE_FONT_FAMILY_RE.test(fontFamily)) {
       kept.push(`font-family:${fontFamily}`);
+    }
+    const textDeco = htmlEl.style.textDecoration?.trim();
+    if (textDeco && /^(?:none|line-through|underline)$/i.test(textDeco)) {
+      kept.push(`text-decoration:${textDeco}`);
+    }
+    const opacity = htmlEl.style.opacity?.trim();
+    if (opacity && /^(?:0(?:\.\d+)?|1)$/.test(opacity)) {
+      kept.push(`opacity:${opacity}`);
     }
     if (htmlEl.tagName.toLowerCase() === 'img') {
       kept.push('max-width:100%', 'height:auto');

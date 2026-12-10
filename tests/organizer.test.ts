@@ -41,8 +41,10 @@ import {
   shiftDaysInRange,
   sortedColumns,
   collectEditalDates,
+  editalEffectiveDates,
   editalNextExamDate,
   editalProgress,
+  isEditalConcluded,
   parseEditalPointsText,
   searchEditalPoints,
   toIcs,
@@ -635,6 +637,96 @@ DIREITO CONSTITUCIONAL:
     assert.equal(merged.editais?.length, 2);
     assert.equal(merged.editais?.find((e) => e.id === 'ed-trt')?.title, 'TRT-2 (Atualizado)');
   });
+
+  it('suporta status concluido, 5 datas separadas com calendário/lembrete e vínculo de ponto como matéria', () => {
+    assert.equal(isEditalConcluded('concluido'), true);
+    assert.equal(isEditalConcluded('encerrado'), true);
+    assert.equal(isEditalConcluded('inscrito'), false);
+
+    const editalCompleto: OrgEdital = {
+      id: 'ed-full',
+      title: 'TRf 3ª Região — Analista',
+      institution: 'TRF-3',
+      status: 'inscrito',
+      color: 'teal',
+      openingDate: '2026-12-01',
+      boletoDueDate: '2026-12-10',
+      examDate: '2027-01-25',
+      examTime: '09:00',
+      prelimAnswerDate: '2027-01-27',
+      finalResultDate: '2027-02-20',
+      dates: [],
+      points: [
+        {
+          id: 'pt-1',
+          subject: 'Direito Civil',
+          code: '1.1',
+          title: 'Obrigações e Contratos',
+          mastery: 'estudado',
+          linkedSubjectId: 'sub-civil',
+        },
+      ],
+      createdAt: 1000,
+      updatedAt: 2000,
+    };
+
+    const effective = editalEffectiveDates(editalCompleto);
+    assert.deepEqual(
+      effective.map((x) => [x.item.kind, x.item.date]),
+      [
+        ['inscricao', '2026-12-01'],
+        ['pagamento', '2026-12-10'],
+        ['prova', '2027-01-25'],
+        ['gabarito', '2027-01-27'],
+        ['resultado', '2027-02-20'],
+      ]
+    );
+
+    const base = createDefaultData(1000);
+    const parsed = parseOrganizerData(
+      JSON.parse(
+        JSON.stringify({
+          ...base,
+          subjects: [
+            {
+              id: 'sub-civil',
+              name: 'Direito Civil',
+              color: 'teal',
+              weeklyGoalMinutes: 180,
+              priority: 'alta',
+              sourceEditalId: 'ed-full',
+              createdAt: 1000,
+            },
+          ],
+          editais: [editalCompleto],
+        })
+      )
+    );
+    assert.equal(parsed.subjects?.[0].sourceEditalId, 'ed-full');
+    assert.equal(parsed.editais?.[0].openingDate, '2026-12-01');
+    assert.equal(parsed.editais?.[0].boletoDueDate, '2026-12-10');
+    assert.equal(parsed.editais?.[0].prelimAnswerDate, '2027-01-27');
+    assert.equal(parsed.editais?.[0].finalResultDate, '2027-02-20');
+    assert.equal(parsed.editais?.[0].points[0].linkedSubjectId, 'sub-civil');
+
+    const ics = toIcs(parsed, new Date('2026-12-01T12:00:00Z'));
+    assert.match(ics, /SUMMARY:Vencimento do Boleto: TRf 3ª Região/);
+    assert.match(ics, /SUMMARY:Gabarito Preliminar: TRf 3ª Região/);
+    assert.match(ics, /SUMMARY:Resultado Definitivo: TRf 3ª Região/);
+
+    // 08/12 às 10:00 -> lembrete do boleto de 10/12 (09/12 às 08:00) está dentro do horizonte de 2 dias
+    const now = new Date(2026, 11, 8, 10, 0).getTime();
+    const reminders = upcomingReminders(parsed, now, 3);
+    assert.ok(reminders.some((r) => r.title.startsWith('Vencimento do Boleto:')));
+
+    // Concurso concluído não dispara lembretes
+    const concludedData = {
+      ...parsed,
+      editais: [{ ...parsed.editais![0], status: 'concluido' as const }],
+    };
+    assert.equal(upcomingReminders(concludedData, now, 3).length, 0);
+  });
 });
+
 
 

@@ -21,13 +21,12 @@ function supportsServiceWorker(): boolean {
   );
 }
 
-function getRegistrationScriptUrl(reg: ServiceWorkerRegistration): string {
-  return (
-    reg.active?.scriptURL ||
-    reg.waiting?.scriptURL ||
-    reg.installing?.scriptURL ||
-    ''
-  );
+function getRegistrationUrls(reg: ServiceWorkerRegistration): string[] {
+  return [
+    reg.active?.scriptURL,
+    reg.waiting?.scriptURL,
+    reg.installing?.scriptURL,
+  ].filter((url): url is string => Boolean(url));
 }
 
 async function cleanupStaleStandaloneWorkerInProd(): Promise<void> {
@@ -39,7 +38,14 @@ async function cleanupStaleStandaloneWorkerInProd(): Promise<void> {
     const regs = await navigator.serviceWorker.getRegistrations();
     await Promise.all(
       regs
-        .filter((reg) => getRegistrationScriptUrl(reg).endsWith('/gdrive-stream-sw.js'))
+        .filter((reg) => {
+          const urls = getRegistrationUrls(reg);
+          // Never unregister a registration that already owns or is upgrading to the unified `/sw.js`.
+          if (urls.some((url) => url.endsWith('/sw.js'))) {
+            return false;
+          }
+          return urls.some((url) => url.endsWith('/gdrive-stream-sw.js'));
+        })
         .map((reg) => reg.unregister().catch(() => false))
     );
   } catch {

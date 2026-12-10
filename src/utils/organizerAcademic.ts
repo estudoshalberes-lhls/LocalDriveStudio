@@ -66,6 +66,8 @@ export interface StudySubject {
   weeklyGoalMinutes: number;
   priority: SubjectPriority;
   notes?: string;
+  /** Edital ID when created/linked from an edital discipline or point. */
+  sourceEditalId?: string;
   linkedFiles?: LinkedMaterial[];
   createdAt: number;
 }
@@ -424,26 +426,40 @@ export function suggestWeeklyStudyBlocks(
 
 // ---------------------------------------------------------------- editais & concursos
 
-export type EditalStatus = 'aberto' | 'inscrito' | 'previsto' | 'encerrado';
+export type EditalStatus = 'aberto' | 'inscrito' | 'previsto' | 'concluido' | 'encerrado';
 
-export const EDITAL_STATUS_ORDER: EditalStatus[] = ['aberto', 'inscrito', 'previsto', 'encerrado'];
+export const EDITAL_STATUS_ORDER: EditalStatus[] = ['aberto', 'inscrito', 'previsto', 'concluido', 'encerrado'];
 
 export const EDITAL_STATUS_LABEL: Record<EditalStatus, string> = {
   aberto: 'Aberto',
   inscrito: 'Inscrito',
   previsto: 'Previsto',
+  concluido: 'Concluído',
   encerrado: 'Encerrado',
 };
 
-export type EditalDateKind = 'prova' | 'inscricao' | 'resultado' | 'etapa';
+export function isEditalConcluded(status: EditalStatus): boolean {
+  return status === 'concluido' || status === 'encerrado';
+}
 
-export const EDITAL_DATE_KIND_ORDER: EditalDateKind[] = ['prova', 'inscricao', 'etapa', 'resultado'];
+export type EditalDateKind = 'prova' | 'inscricao' | 'pagamento' | 'gabarito' | 'etapa' | 'resultado';
+
+export const EDITAL_DATE_KIND_ORDER: EditalDateKind[] = [
+  'prova',
+  'inscricao',
+  'pagamento',
+  'gabarito',
+  'etapa',
+  'resultado',
+];
 
 export const EDITAL_DATE_KIND_LABEL: Record<EditalDateKind, string> = {
   prova: 'Prova',
-  inscricao: 'Inscrição',
+  inscricao: 'Inscrição / Abertura',
+  pagamento: 'Boleto / Pagamento',
+  gabarito: 'Gabarito Preliminar',
   etapa: 'Etapa',
-  resultado: 'Resultado',
+  resultado: 'Resultado Definitivo',
 };
 
 export interface EditalExamDate {
@@ -467,6 +483,8 @@ export interface EditalPoint {
   mastery: TopicMastery;
   priority?: SubjectPriority;
   notes?: string;
+  /** ID of linked StudySubject when marked as a study subject. */
+  linkedSubjectId?: string;
 }
 
 export interface OrgEdital {
@@ -481,10 +499,18 @@ export interface OrgEdital {
   role?: string;
   status: EditalStatus;
   color: LabelColor;
+  /** Dia de abertura do edital / inscrições (YYYY-MM-DD). */
+  openingDate?: string;
+  /** Dia de vencimento/pagamento do boleto (YYYY-MM-DD). */
+  boletoDueDate?: string;
   /** Data principal da prova (YYYY-MM-DD), opcional se cadastrada em `dates`. */
   examDate?: string;
   examTime?: string;
   location?: string;
+  /** Dia de liberação do gabarito preliminar (YYYY-MM-DD). */
+  prelimAnswerDate?: string;
+  /** Dia dos resultados definitivos (YYYY-MM-DD). */
+  finalResultDate?: string;
   /** Datas de provas e etapas do concurso. */
   dates: EditalExamDate[];
   /** Pontos / tópicos do conteúdo programático do edital. */
@@ -577,11 +603,47 @@ export function editalProgress(edital: Pick<OrgEdital, 'points'>): EditalProgres
 
 /**
  * Returns every date associated with an edital sorted chronologically.
- * If `edital.examDate` is set and not already represented as a `prova` date on that day,
- * includes a primary synthetic entry so every exam date shows up in timelines and calendars.
+ * Synthesizes structured milestone dates (abertura, boleto, prova principal,
+ * gabarito preliminar e resultado definitivo) whenever not already duplicated in `dates`.
  */
-export function editalEffectiveDates(edital: Pick<OrgEdital, 'id' | 'examDate' | 'examTime' | 'location' | 'dates'>): Array<{ item: EditalExamDate; synthetic: boolean }> {
+export function editalEffectiveDates(
+  edital: Pick<
+    OrgEdital,
+    'id' | 'openingDate' | 'boletoDueDate' | 'examDate' | 'examTime' | 'location' | 'prelimAnswerDate' | 'finalResultDate' | 'dates'
+  >
+): Array<{ item: EditalExamDate; synthetic: boolean }> {
   const list: Array<{ item: EditalExamDate; synthetic: boolean }> = edital.dates.map((d) => ({ item: d, synthetic: false }));
+
+  if (edital.openingDate) {
+    const alreadyHas = edital.dates.some((d) => d.date === edital.openingDate && d.kind === 'inscricao');
+    if (!alreadyHas) {
+      list.push({
+        item: {
+          id: `${edital.id}-opening-date`,
+          label: 'Abertura das Inscrições',
+          date: edital.openingDate,
+          kind: 'inscricao',
+        },
+        synthetic: true,
+      });
+    }
+  }
+
+  if (edital.boletoDueDate) {
+    const alreadyHas = edital.dates.some((d) => d.date === edital.boletoDueDate && d.kind === 'pagamento');
+    if (!alreadyHas) {
+      list.push({
+        item: {
+          id: `${edital.id}-boleto-date`,
+          label: 'Vencimento do Boleto',
+          date: edital.boletoDueDate,
+          kind: 'pagamento',
+        },
+        synthetic: true,
+      });
+    }
+  }
+
   if (edital.examDate) {
     const alreadyHas = edital.dates.some((d) => d.date === edital.examDate && d.kind === 'prova');
     if (!alreadyHas) {
@@ -598,6 +660,37 @@ export function editalEffectiveDates(edital: Pick<OrgEdital, 'id' | 'examDate' |
       });
     }
   }
+
+  if (edital.prelimAnswerDate) {
+    const alreadyHas = edital.dates.some((d) => d.date === edital.prelimAnswerDate && d.kind === 'gabarito');
+    if (!alreadyHas) {
+      list.push({
+        item: {
+          id: `${edital.id}-prelim-gabarito`,
+          label: 'Gabarito Preliminar',
+          date: edital.prelimAnswerDate,
+          kind: 'gabarito',
+        },
+        synthetic: true,
+      });
+    }
+  }
+
+  if (edital.finalResultDate) {
+    const alreadyHas = edital.dates.some((d) => d.date === edital.finalResultDate && d.kind === 'resultado');
+    if (!alreadyHas) {
+      list.push({
+        item: {
+          id: `${edital.id}-final-result`,
+          label: 'Resultado Definitivo',
+          date: edital.finalResultDate,
+          kind: 'resultado',
+        },
+        synthetic: true,
+      });
+    }
+  }
+
   return list.sort(
     (a, b) => a.item.date.localeCompare(b.item.date) || (a.item.time ?? '99:99').localeCompare(b.item.time ?? '99:99')
   );
@@ -605,7 +698,10 @@ export function editalEffectiveDates(edital: Pick<OrgEdital, 'id' | 'examDate' |
 
 /** Finds the nearest upcoming exam date (prioritizing `kind === 'prova'`) or the most recent date if all are past. */
 export function editalNextExamDate(
-  edital: Pick<OrgEdital, 'id' | 'examDate' | 'examTime' | 'location' | 'dates'>,
+  edital: Pick<
+    OrgEdital,
+    'id' | 'openingDate' | 'boletoDueDate' | 'examDate' | 'examTime' | 'location' | 'prelimAnswerDate' | 'finalResultDate' | 'dates'
+  >,
   todayIso: string
 ): EditalExamDate | null {
   const all = editalEffectiveDates(edital).map((x) => x.item);

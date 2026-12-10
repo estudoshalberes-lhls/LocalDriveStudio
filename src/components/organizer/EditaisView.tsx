@@ -2,7 +2,9 @@ import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookMarked,
+  BookOpenCheck,
   CalendarDays,
+  Check,
   CheckCircle2,
   Clock,
   FilePlus2,
@@ -10,10 +12,12 @@ import {
   GraduationCap,
   ListChecks,
   MapPin,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   EDITAL_DATE_KIND_LABEL,
@@ -35,6 +39,7 @@ import {
   examShiftConflict,
   formatLongDate,
   formatShortDate,
+  isEditalConcluded,
   newId,
   normalizeEditalSearch,
   parseEditalPointsText,
@@ -47,6 +52,7 @@ import {
   type OrgData,
   type OrgEdital,
   type OrgExam,
+  type StudySubject,
   type TopicMastery,
 } from '../../utils/organizer';
 import { coverClass, fieldClass, hexOf, type Notify, type Update } from './shared';
@@ -69,7 +75,9 @@ const MASTERY_BTN: Record<TopicMastery, string> = {
 
 const DATE_KIND_COLOR: Record<EditalDateKind, string> = {
   prova: 'text-amber-700 dark:text-amber-300',
-  inscricao: 'text-blue-700 dark:text-blue-300',
+  inscricao: 'text-sky-700 dark:text-sky-300',
+  pagamento: 'text-rose-700 dark:text-rose-300',
+  gabarito: 'text-indigo-700 dark:text-indigo-300',
   etapa: 'text-violet-700 dark:text-violet-300',
   resultado: 'text-emerald-700 dark:text-emerald-300',
 };
@@ -78,6 +86,7 @@ const STATUS_TEXT: Record<EditalStatus, string> = {
   aberto: 'text-blue-700 dark:text-blue-300',
   inscrito: 'text-emerald-700 dark:text-emerald-400',
   previsto: 'text-amber-700 dark:text-amber-300',
+  concluido: 'text-emerald-700 dark:text-emerald-400',
   encerrado: 'text-slate-500 dark:text-slate-400',
 };
 
@@ -113,9 +122,13 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
     role: '',
     status: 'aberto' as EditalStatus,
     color: 'blue' as LabelColor,
+    openingDate: '',
+    boletoDueDate: '',
     examDate: addDays(today, 45),
     examTime: '08:00',
     location: '',
+    prelimAnswerDate: '',
+    finalResultDate: '',
     initialPoints: '',
     splitSemicolon: false,
   });
@@ -130,10 +143,34 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
     location: '',
   });
 
+  // Inline edit date inside active edital
+  const [editingDateId, setEditingDateId] = useState<string | null>(null);
+  const [editingDateSynthetic, setEditingDateSynthetic] = useState(false);
+  const [dateEditDraft, setDateEditDraft] = useState({
+    label: '',
+    kind: 'prova' as EditalDateKind,
+    date: '',
+    time: '',
+    location: '',
+  });
+
   // Single point add inside active edital
   const [pointSubject, setPointSubject] = useState('');
   const [pointCode, setPointCode] = useState('');
   const [pointTitle, setPointTitle] = useState('');
+
+  // Inline edit launched point (used inside active edital & cross-edital search)
+  const [editingPointKey, setEditingPointKey] = useState<string | null>(null);
+  const [pointEditDraft, setPointEditDraft] = useState({
+    subject: '',
+    code: '',
+    title: '',
+    notes: '',
+  });
+
+  // Inline rename discipline group inside active edital
+  const [editingDisciplineKey, setEditingDisciplineKey] = useState<string | null>(null);
+  const [disciplineDraft, setDisciplineDraft] = useState('');
 
   // Bulk points importer inside active edital
   const [bulkOpen, setBulkOpen] = useState(false);
@@ -155,6 +192,8 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
     () => collectEditalDates(editais, { scope: 'upcoming', todayIso: today }).length,
     [editais, today]
   );
+
+  const subjects = data.subjects ?? [];
 
   const allSubjectsList = useMemo(() => {
     const map = new Map<string, string>();
@@ -187,8 +226,8 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
         return words.every((w) => hay.includes(w));
       })
       .sort((a, b) => {
-        const aDone = a.status === 'encerrado' ? 1 : 0;
-        const bDone = b.status === 'encerrado' ? 1 : 0;
+        const aDone = isEditalConcluded(a.status) ? 1 : 0;
+        const bDone = isEditalConcluded(b.status) ? 1 : 0;
         if (aDone !== bDone) return aDone - bDone;
         const aNext = editalNextExamDate(a, today)?.date ?? '9999-99-99';
         const bNext = editalNextExamDate(b, today)?.date ?? '9999-99-99';
@@ -243,19 +282,6 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
       ? parseEditalPointsText(draft.initialPoints, 'Geral', draft.splitSemicolon)
       : [];
 
-    const initialDates: EditalExamDate[] = draft.examDate
-      ? [
-          {
-            id: newId(),
-            label: 'Prova Objetiva',
-            date: draft.examDate,
-            ...(draft.examTime ? { time: draft.examTime } : {}),
-            ...(draft.location.trim() ? { location: draft.location.trim().slice(0, 140) } : {}),
-            kind: 'prova',
-          },
-        ]
-      : [];
-
     const created: OrgEdital = {
       id: newId(),
       title: draft.title.trim().slice(0, 200),
@@ -264,10 +290,14 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
       ...(draft.role.trim() ? { role: draft.role.trim().slice(0, 120) } : {}),
       status: draft.status,
       color: draft.color,
+      ...(draft.openingDate ? { openingDate: draft.openingDate } : {}),
+      ...(draft.boletoDueDate ? { boletoDueDate: draft.boletoDueDate } : {}),
       ...(draft.examDate ? { examDate: draft.examDate } : {}),
       ...(draft.examTime ? { examTime: draft.examTime } : {}),
       ...(draft.location.trim() ? { location: draft.location.trim().slice(0, 140) } : {}),
-      dates: initialDates,
+      ...(draft.prelimAnswerDate ? { prelimAnswerDate: draft.prelimAnswerDate } : {}),
+      ...(draft.finalResultDate ? { finalResultDate: draft.finalResultDate } : {}),
+      dates: [],
       points: parsedInitial.slice(0, 400).map((p) => ({
         id: newId(),
         subject: p.subject,
@@ -313,11 +343,28 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
       role: '',
       status: 'aberto',
       color: 'blue',
+      openingDate: '',
+      boletoDueDate: '',
       examDate: addDays(today, 45),
       examTime: '08:00',
       location: '',
+      prelimAnswerDate: '',
+      finalResultDate: '',
       initialPoints: '',
       splitSemicolon: false,
+    });
+  };
+
+  const handleToggleConcluded = (ed: OrgEdital) => {
+    const nextStatus: EditalStatus = isEditalConcluded(ed.status) ? 'inscrito' : 'concluido';
+    patchEdital(ed.id, (cur) => ({ ...cur, status: nextStatus }));
+    onNotify({
+      type: nextStatus === 'concluido' ? 'success' : 'info',
+      title: nextStatus === 'concluido' ? 'Concurso marcado como concluído' : 'Concurso reaberto',
+      description:
+        nextStatus === 'concluido'
+          ? `"${ed.title}" foi movido para o final da lista e ocultado dos alertas ativos.`
+          : `"${ed.title}" voltou para os concursos ativos.`,
     });
   };
 
@@ -357,7 +404,7 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
         description: `${item.label} (${formatShortDate(item.date)}) cai em ${conflict.kind === 'mesmo_dia' ? 'dia de' : 'pós-'}plantão (${conflict.shiftName}).`,
       });
     } else {
-      onNotify({ type: 'success', title: 'Data adicionada ao edital', description: `${item.label} · ${formatShortDate(item.date)}` });
+      onNotify({ type: 'success', title: 'Data adicionada ao calendário', description: `${item.label} · ${formatShortDate(item.date)}` });
     }
     setDateFormOpen(false);
     setDateDraft({
@@ -369,9 +416,73 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
     });
   };
 
+  const handleStartEditDate = (item: EditalExamDate, synthetic: boolean) => {
+    setEditingDateId(item.id);
+    setEditingDateSynthetic(synthetic);
+    setDateEditDraft({
+      label: item.label,
+      kind: item.kind,
+      date: item.date,
+      time: item.time ?? '',
+      location: item.location ?? '',
+    });
+  };
+
+  const handleSaveEditDate = (edital: OrgEdital, e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingDateId || !dateEditDraft.date || !dateEditDraft.label.trim()) return;
+    const cleanLabel = dateEditDraft.label.trim().slice(0, 120);
+    const cleanLoc = dateEditDraft.location.trim().slice(0, 140) || undefined;
+    const cleanTime = dateEditDraft.time || undefined;
+
+    patchEdital(edital.id, (ed) => {
+      if (editingDateSynthetic) {
+        if (editingDateId === `${ed.id}-opening-date`) {
+          return { ...ed, openingDate: dateEditDraft.date };
+        }
+        if (editingDateId === `${ed.id}-boleto-date`) {
+          return { ...ed, boletoDueDate: dateEditDraft.date };
+        }
+        if (editingDateId === `${ed.id}-prelim-gabarito`) {
+          return { ...ed, prelimAnswerDate: dateEditDraft.date };
+        }
+        if (editingDateId === `${ed.id}-final-result`) {
+          return { ...ed, finalResultDate: dateEditDraft.date };
+        }
+        return {
+          ...ed,
+          examDate: dateEditDraft.date,
+          examTime: cleanTime,
+          location: cleanLoc,
+        };
+      }
+      return {
+        ...ed,
+        dates: ed.dates.map((d) =>
+          d.id === editingDateId
+            ? {
+                ...d,
+                label: cleanLabel,
+                kind: dateEditDraft.kind,
+                date: dateEditDraft.date,
+                ...(cleanTime ? { time: cleanTime } : { time: undefined }),
+                ...(cleanLoc ? { location: cleanLoc } : { location: undefined }),
+              }
+            : d
+        ),
+      };
+    });
+    setEditingDateId(null);
+    onNotify({ type: 'success', title: 'Data atualizada no edital e calendário' });
+  };
+
   const handleRemoveDate = (edital: OrgEdital, item: EditalExamDate, synthetic: boolean) => {
     patchEdital(edital.id, (ed) => {
       if (synthetic) {
+        if (item.id === `${ed.id}-opening-date`) return { ...ed, openingDate: undefined };
+        if (item.id === `${ed.id}-boleto-date`) return { ...ed, boletoDueDate: undefined };
+        if (item.id === `${ed.id}-prelim-gabarito`) return { ...ed, prelimAnswerDate: undefined };
+        if (item.id === `${ed.id}-final-result`) return { ...ed, finalResultDate: undefined };
         return { ...ed, examDate: undefined, examTime: undefined };
       }
       const nextDates = ed.dates.filter((d) => d.id !== item.id);
@@ -413,6 +524,201 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
     setBulkText('');
     setBulkOpen(false);
     onNotify({ type: 'success', title: `${toAdd.length} ponto(s) importado(s) para o edital` });
+  };
+
+  const handleStartEditPoint = (editalId: string, point: EditalPoint) => {
+    setEditingPointKey(`${editalId}:${point.id}`);
+    setPointEditDraft({
+      subject: point.subject,
+      code: point.code ?? '',
+      title: point.title,
+      notes: point.notes ?? '',
+    });
+  };
+
+  const handleSaveEditPoint = (editalId: string, pointId: string, e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pointEditDraft.title.trim()) return;
+    const cleanSubject = pointEditDraft.subject.trim().slice(0, 80) || 'Geral';
+    const cleanCode = pointEditDraft.code.trim().slice(0, 24) || undefined;
+    const cleanTitle = pointEditDraft.title.trim().slice(0, 240);
+    const cleanNotes = pointEditDraft.notes.trim().slice(0, 600) || undefined;
+
+    patchEdital(editalId, (ed) => ({
+      ...ed,
+      points: ed.points.map((p) =>
+        p.id === pointId
+          ? {
+              ...p,
+              subject: cleanSubject,
+              code: cleanCode,
+              title: cleanTitle,
+              notes: cleanNotes,
+            }
+          : p
+      ),
+    }));
+    setEditingPointKey(null);
+    onNotify({ type: 'success', title: 'Conteúdo do edital atualizado' });
+  };
+
+  const handleSaveDisciplineRename = (editalId: string, oldSubject: string, e: React.FormEvent) => {
+    e.preventDefault();
+    const nextName = disciplineDraft.trim().slice(0, 80);
+    if (!nextName) return;
+    const oldNorm = oldSubject.trim().toLowerCase();
+    patchEdital(editalId, (ed) => ({
+      ...ed,
+      points: ed.points.map((p) =>
+        (p.subject.trim() || 'Geral').toLowerCase() === oldNorm ? { ...p, subject: nextName } : p
+      ),
+    }));
+    setEditingDisciplineKey(null);
+    onNotify({ type: 'success', title: 'Disciplina renomeada', description: `${oldSubject} → ${nextName}` });
+  };
+
+  const findLinkedSubjectForPoint = (point: EditalPoint): StudySubject | undefined => {
+    if (point.linkedSubjectId) {
+      const byId = subjects.find((s) => s.id === point.linkedSubjectId);
+      if (byId) return byId;
+    }
+    const norm = point.title.trim().toLowerCase();
+    return subjects.find((s) => s.name.trim().toLowerCase() === norm);
+  };
+
+  const findSubjectForDiscipline = (subjectName: string): StudySubject | undefined => {
+    const norm = subjectName.trim().toLowerCase();
+    return subjects.find((s) => s.name.trim().toLowerCase() === norm);
+  };
+
+  const subjectHasStudyHistory = (d: OrgData, subjectId: string): boolean =>
+    (d.studyBlocks ?? []).some((b) => b.subjectId === subjectId) ||
+    (d.studyReviews ?? []).some((r) => r.subjectId === subjectId) ||
+    (d.studySessions ?? []).some((s) => s.subjectId === subjectId);
+
+  const handleTogglePointAsSubject = (edital: OrgEdital, point: EditalPoint) => {
+    const existing = findLinkedSubjectForPoint(point);
+    const now = Date.now();
+    if (existing) {
+      let keptHistory = false;
+      update((d) => {
+        keptHistory = subjectHasStudyHistory(d, existing.id);
+        return {
+          ...d,
+          updatedAt: now,
+          subjects: keptHistory ? (d.subjects ?? []) : (d.subjects ?? []).filter((s) => s.id !== existing.id),
+          editais: (d.editais ?? []).map((ed) =>
+            ed.id === edital.id
+              ? {
+                  ...ed,
+                  updatedAt: now,
+                  points: ed.points.map((p) =>
+                    p.id === point.id ? { ...p, linkedSubjectId: undefined } : p
+                  ),
+                }
+              : ed
+          ),
+        };
+      });
+      onNotify({
+        type: 'info',
+        title: 'Vínculo de matéria removido',
+        description: keptHistory
+          ? `"${existing.name}" foi mantida no Cronograma por possuir sessões ou blocos.`
+          : `"${existing.name}" removida das matérias.`,
+      });
+      return;
+    }
+
+    const created: StudySubject = {
+      id: newId(),
+      name: point.title.slice(0, 100),
+      color: edital.color,
+      weeklyGoalMinutes: 120,
+      priority: point.priority ?? 'alta',
+      sourceEditalId: edital.id,
+      notes: `${edital.title} · ${point.subject}`.slice(0, 1000),
+      createdAt: now,
+    };
+
+    update((d) => ({
+      ...d,
+      updatedAt: now,
+      subjects: [...(d.subjects ?? []), created],
+      editais: (d.editais ?? []).map((ed) =>
+        ed.id === edital.id
+          ? {
+              ...ed,
+              updatedAt: now,
+              points: ed.points.map((p) =>
+                p.id === point.id ? { ...p, linkedSubjectId: created.id } : p
+              ),
+            }
+          : ed
+      ),
+    }));
+    onNotify({
+      type: 'success',
+      title: 'Conteúdo marcado como matéria',
+      description: `"${created.name}" adicionada na aba Cronograma.`,
+    });
+  };
+
+  const handleToggleDisciplineAsSubject = (edital: OrgEdital, disciplineName: string) => {
+    const existing = findSubjectForDiscipline(disciplineName);
+    const now = Date.now();
+    if (existing) {
+      let keptHistory = false;
+      update((d) => {
+        keptHistory = subjectHasStudyHistory(d, existing.id);
+        return {
+          ...d,
+          updatedAt: now,
+          subjects: keptHistory ? (d.subjects ?? []) : (d.subjects ?? []).filter((s) => s.id !== existing.id),
+          editais: (d.editais ?? []).map((ed) =>
+            ed.id === edital.id
+              ? {
+                  ...ed,
+                  updatedAt: now,
+                  points: ed.points.map((p) =>
+                    p.linkedSubjectId === existing.id ? { ...p, linkedSubjectId: undefined } : p
+                  ),
+                }
+              : ed
+          ),
+        };
+      });
+      onNotify({
+        type: 'info',
+        title: 'Disciplina desmarcada como matéria',
+        description: keptHistory
+          ? `"${existing.name}" foi mantida no Cronograma por possuir registros de estudo.`
+          : `"${existing.name}" removida das matérias.`,
+      });
+      return;
+    }
+
+    const created: StudySubject = {
+      id: newId(),
+      name: disciplineName.trim().slice(0, 100) || 'Geral',
+      color: edital.color,
+      weeklyGoalMinutes: 180,
+      priority: 'alta',
+      sourceEditalId: edital.id,
+      notes: `Edital: ${edital.title}`.slice(0, 1000),
+      createdAt: now,
+    };
+
+    update((d) => ({
+      ...d,
+      updatedAt: now,
+      subjects: [...(d.subjects ?? []), created],
+    }));
+    onNotify({
+      type: 'success',
+      title: 'Disciplina marcada como matéria',
+      description: `"${created.name}" adicionada na aba Cronograma.`,
+    });
   };
 
   const handleSchedulePointReviews = (edital: OrgEdital, point: EditalPoint) => {
@@ -666,11 +972,47 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
               </select>
             </label>
             <label className="block">
-              <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Data principal da prova</span>
+              <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Dia de abertura</span>
+              <input
+                type="date"
+                value={draft.openingDate}
+                onChange={(e) => setDraft({ ...draft, openingDate: e.target.value })}
+                className={`${fieldClass} w-full tabular-nums`}
+              />
+            </label>
+            <label className="block">
+              <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Dia do boleto / pagamento</span>
+              <input
+                type="date"
+                value={draft.boletoDueDate}
+                onChange={(e) => setDraft({ ...draft, boletoDueDate: e.target.value })}
+                className={`${fieldClass} w-full tabular-nums`}
+              />
+            </label>
+            <label className="block">
+              <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Dia da prova</span>
               <input
                 type="date"
                 value={draft.examDate}
                 onChange={(e) => setDraft({ ...draft, examDate: e.target.value })}
+                className={`${fieldClass} w-full tabular-nums`}
+              />
+            </label>
+            <label className="block">
+              <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Gabarito preliminar</span>
+              <input
+                type="date"
+                value={draft.prelimAnswerDate}
+                onChange={(e) => setDraft({ ...draft, prelimAnswerDate: e.target.value })}
+                className={`${fieldClass} w-full tabular-nums`}
+              />
+            </label>
+            <label className="block">
+              <span className="block text-xs text-slate-600 dark:text-slate-300 mb-1">Resultado definitivo</span>
+              <input
+                type="date"
+                value={draft.finalResultDate}
+                onChange={(e) => setDraft({ ...draft, finalResultDate: e.target.value })}
                 className={`${fieldClass} w-full tabular-nums`}
               />
             </label>
@@ -849,89 +1191,178 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                 </p>
               </div>
             ) : (
-              crossPointMatches.map(({ edital, point, nextExamDate }) => (
-                <div
-                  key={`${edital.id}:${point.id}`}
-                  className="px-4 py-3 flex flex-wrap items-center gap-3 hover:bg-white/50 dark:hover:bg-white/[0.02] transition-colors"
-                >
-                  <div className="min-w-0 flex-1 basis-[260px]">
-                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                      <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-200">
-                        <span className={`w-2 h-2 rounded-xs shrink-0 ${coverClass(edital.color)}`} aria-hidden="true" />
-                        {edital.title}
-                      </span>
-                      {edital.board && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>{edital.board}</span>
-                        </>
-                      )}
-                      <span aria-hidden="true">·</span>
-                      <span className="font-medium text-slate-600 dark:text-slate-300">{point.subject}</span>
-                      {nextExamDate && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono text-blue-700 dark:text-blue-300">
-                            {formatShortDate(nextExamDate.date)} ({countdownLabel(nextExamDate.date, today)})
+              crossPointMatches.map(({ edital, point, nextExamDate }) => {
+                const editKey = `${edital.id}:${point.id}`;
+                const isEditing = editingPointKey === editKey;
+                const linkedSub = findLinkedSubjectForPoint(point);
+
+                return isEditing ? (
+                  <form
+                    key={editKey}
+                    onSubmit={(e) => handleSaveEditPoint(edital.id, point.id, e)}
+                    className="px-4 py-3 bg-white/70 dark:bg-white/[0.04] space-y-2"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                      <input
+                        value={pointEditDraft.subject}
+                        onChange={(e) => setPointEditDraft({ ...pointEditDraft, subject: e.target.value })}
+                        placeholder="Disciplina"
+                        aria-label="Disciplina"
+                        className={`${fieldClass} sm:col-span-3 text-xs`}
+                      />
+                      <input
+                        value={pointEditDraft.code}
+                        onChange={(e) => setPointEditDraft({ ...pointEditDraft, code: e.target.value })}
+                        placeholder="Item"
+                        aria-label="Item ou código"
+                        className={`${fieldClass} sm:col-span-2 text-xs font-mono`}
+                      />
+                      <input
+                        required
+                        autoFocus
+                        value={pointEditDraft.title}
+                        onChange={(e) => setPointEditDraft({ ...pointEditDraft, title: e.target.value })}
+                        placeholder="Título do ponto..."
+                        aria-label="Título do ponto"
+                        className={`${fieldClass} sm:col-span-7 text-xs`}
+                      />
+                      <input
+                        value={pointEditDraft.notes}
+                        onChange={(e) => setPointEditDraft({ ...pointEditDraft, notes: e.target.value })}
+                        placeholder="Observações (opcional)..."
+                        aria-label="Observações do ponto"
+                        className={`${fieldClass} sm:col-span-8 text-xs`}
+                      />
+                      <div className="sm:col-span-4 flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingPointKey(null)}
+                          className="inline-flex items-center gap-1 h-8 px-2.5 rounded-md text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                        >
+                          <X className="w-3.5 h-3.5" aria-hidden="true" />
+                          Cancelar
+                        </button>
+                        <button
+                          type="submit"
+                          className="inline-flex items-center gap-1 h-8 px-3 rounded-md text-xs font-semibold ld-btn-primary"
+                        >
+                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                          Salvar
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                ) : (
+                  <div
+                    key={editKey}
+                    className="px-4 py-3 flex flex-wrap items-center gap-3 hover:bg-white/50 dark:hover:bg-white/[0.02] transition-colors"
+                  >
+                    <div className="min-w-0 flex-1 basis-[260px]">
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-200">
+                          <span className={`w-2 h-2 rounded-xs shrink-0 ${coverClass(edital.color)}`} aria-hidden="true" />
+                          {edital.title}
+                        </span>
+                        {edital.board && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{edital.board}</span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span className="font-medium text-slate-600 dark:text-slate-300">{point.subject}</span>
+                        {nextExamDate && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono text-blue-700 dark:text-blue-300">
+                              {formatShortDate(nextExamDate.date)} ({countdownLabel(nextExamDate.date, today)})
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <p className="mt-1 text-sm font-medium text-slate-900 dark:text-slate-100">
+                        {point.code && (
+                          <span className="font-mono text-xs text-slate-500 dark:text-slate-400 mr-1.5">
+                            {point.code}
                           </span>
-                        </>
+                        )}
+                        {point.title}
+                      </p>
+                      {point.notes && (
+                        <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">{point.notes}</p>
                       )}
                     </div>
-                    <p className="mt-1 text-sm font-medium text-slate-900 dark:text-slate-100">
-                      {point.code && (
-                        <span className="font-mono text-xs text-slate-500 dark:text-slate-400 mr-1.5">
-                          {point.code}
-                        </span>
-                      )}
-                      {point.title}
-                    </p>
+
+                    {/* Inline mastery control */}
+                    <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100/80 dark:bg-white/[0.05]">
+                      {MASTERY_ORDER.map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() =>
+                            patchEdital(edital.id, (ed) => ({
+                              ...ed,
+                              points: ed.points.map((x) => (x.id === point.id ? { ...x, mastery: m } : x)),
+                            }))
+                          }
+                          className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+                            point.mastery === m
+                              ? `${MASTERY_BTN[m]} font-semibold`
+                              : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                          }`}
+                        >
+                          {MASTERY_LABEL[m]}
+                        </button>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handleTogglePointAsSubject(edital, point)}
+                      title={linkedSub ? 'Remover vínculo com Matérias do Cronograma' : 'Marcar este ponto como Matéria de estudo'}
+                      className={`inline-flex items-center gap-1 h-7 px-2 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        linkedSub
+                          ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                          : 'border-slate-200/80 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-500/10'
+                      }`}
+                    >
+                      <BookOpenCheck className="w-3 h-3" aria-hidden="true" />
+                      {linkedSub ? 'Matéria ✓' : 'Matéria'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleSchedulePointReviews(edital, point)}
+                      title="Agendar revisões espaçadas (+1, +7, +15 e +30 dias)"
+                      className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-slate-200/80 dark:border-white/10 text-[11px] text-slate-600 dark:text-slate-300 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-500/10 transition-colors whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                      Revisões
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleStartEditPoint(edital.id, point)}
+                      aria-label={`Editar ponto ${point.title}`}
+                      title="Editar conteúdo do ponto"
+                      className="p-1.5 rounded-md text-slate-400 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-500/10 transition-colors"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedId(edital.id);
+                        setSubView('editais');
+                      }}
+                      className="h-7 px-2.5 rounded-md text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-500/10 transition-colors whitespace-nowrap"
+                    >
+                      Abrir edital
+                    </button>
                   </div>
-
-                  {/* Inline mastery control */}
-                  <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100/80 dark:bg-white/[0.05]">
-                    {MASTERY_ORDER.map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() =>
-                          patchEdital(edital.id, (ed) => ({
-                            ...ed,
-                            points: ed.points.map((x) => (x.id === point.id ? { ...x, mastery: m } : x)),
-                          }))
-                        }
-                        className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
-                          point.mastery === m
-                            ? `${MASTERY_BTN[m]} font-semibold`
-                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                        }`}
-                      >
-                        {MASTERY_LABEL[m]}
-                      </button>
-                    ))}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => handleSchedulePointReviews(edital, point)}
-                    title="Agendar revisões espaçadas (+1, +7, +15 e +30 dias)"
-                    className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-slate-200/80 dark:border-white/10 text-[11px] text-slate-600 dark:text-slate-300 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-500/10 transition-colors whitespace-nowrap"
-                  >
-                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                    Revisões
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedId(edital.id);
-                      setSubView('editais');
-                    }}
-                    className="h-7 px-2.5 rounded-md text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-500/10 transition-colors whitespace-nowrap"
-                  >
-                    Abrir edital
-                  </button>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
@@ -1131,12 +1562,13 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                 filteredEditais.map((ed) => {
                   const prog = editalProgress(ed);
                   const nextDate = editalNextExamDate(ed, today);
+                  const concluded = isEditalConcluded(ed.status);
                   const conflict =
-                    nextDate && nextDate.kind === 'prova' && ed.status !== 'encerrado'
+                    nextDate && nextDate.kind === 'prova' && !concluded
                       ? examShiftConflict({ date: nextDate.date }, schedules)
                       : null;
                   const diff = nextDate ? daysUntil(nextDate.date, today) : null;
-                  const urgent = diff !== null && diff >= 0 && diff <= 7 && ed.status !== 'encerrado';
+                  const urgent = diff !== null && diff >= 0 && diff <= 7 && !concluded;
                   const isSelected = activeEdital?.id === ed.id;
 
                   return (
@@ -1151,7 +1583,7 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                       }}
                       className={`w-full text-left px-4 py-3.5 transition-colors ${
                         isSelected ? 'ld-row-selected' : 'ld-row-hover'
-                      }`}
+                      } ${concluded ? 'opacity-75' : ''}`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 flex-1">
@@ -1160,6 +1592,12 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                             <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                               {ed.title}
                             </p>
+                            {concluded && (
+                              <CheckCircle2
+                                className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0"
+                                aria-label="Concurso concluído"
+                              />
+                            )}
                           </div>
                           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate">
                             {[ed.institution, ed.board, ed.role].filter(Boolean).join(' · ')}
@@ -1167,15 +1605,17 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                         </div>
 
                         <div className="text-right shrink-0">
-                          {nextDate ? (
+                          {concluded ? (
+                            <span className={`text-[11px] font-semibold ${STATUS_TEXT[ed.status]}`}>
+                              {EDITAL_STATUS_LABEL[ed.status]}
+                            </span>
+                          ) : nextDate ? (
                             <>
                               <p
                                 className={`font-mono text-xs font-semibold tabular-nums ${
-                                  ed.status === 'encerrado'
-                                    ? 'text-slate-400'
-                                    : urgent
-                                      ? 'text-red-600 dark:text-red-400'
-                                      : 'text-blue-700 dark:text-blue-300'
+                                  urgent
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : 'text-blue-700 dark:text-blue-300'
                                 }`}
                               >
                                 {countdownLabel(nextDate.date, today)}
@@ -1256,7 +1696,24 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                     />
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleConcluded(activeEdital)}
+                      title={
+                        isEditalConcluded(activeEdital.status)
+                          ? 'Reabrir concurso para os editais ativos'
+                          : 'Marcar este concurso como já concluído'
+                      }
+                      className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                        isEditalConcluded(activeEdital.status)
+                          ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                          : 'border-slate-200/80 dark:border-white/10 text-slate-700 dark:text-slate-200 hover:bg-emerald-500/10 hover:text-emerald-700 dark:hover:text-emerald-300'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      {isEditalConcluded(activeEdital.status) ? 'Concluído ✓' : 'Marcar concluído'}
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleSyncToExams(activeEdital)}
@@ -1342,15 +1799,15 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                   </label>
                 </div>
 
-                {/* Section 1: Datas das Provas e Etapas */}
+                {/* Section 1: Datas do Concurso & Calendário Automático */}
                 <section aria-labelledby="ld-edital-dates" className="space-y-3 pt-2 border-t border-slate-200/70 dark:border-white/[0.08]">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 id="ld-edital-dates" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        Datas das provas e etapas
+                        Datas do concurso e calendário automático
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Todas as datas aparecem automaticamente no calendário do organizador e na exportação .ics.
+                        Abertura, boleto, prova, gabarito preliminar e resultados sincronizam automaticamente no calendário e .ics.
                       </p>
                     </div>
                     <button
@@ -1359,8 +1816,122 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                       className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-slate-200/80 dark:border-white/10 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-500/10 transition-colors whitespace-nowrap"
                     >
                       <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                      {dateFormOpen ? 'Fechar' : 'Adicionar data'}
+                      {dateFormOpen ? 'Fechar' : 'Adicionar etapa extra'}
                     </button>
+                  </div>
+
+                  {/* Dedicated 5-date milestone inputs */}
+                  <div className="p-3 rounded-xl border border-slate-200/75 dark:border-white/[0.08] bg-white/45 dark:bg-white/[0.025] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    <label className="block">
+                      <span className="block text-[11px] font-medium text-sky-700 dark:text-sky-300 mb-1">
+                        Dia de abertura
+                      </span>
+                      <input
+                        type="date"
+                        value={activeEdital.openingDate ?? ''}
+                        onChange={(e) =>
+                          patchEdital(activeEdital.id, (ed) => ({
+                            ...ed,
+                            openingDate: e.target.value || undefined,
+                          }))
+                        }
+                        className={`${fieldClass} w-full text-xs tabular-nums`}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="block text-[11px] font-medium text-rose-700 dark:text-rose-300 mb-1">
+                        Dia do boleto / pagamento
+                      </span>
+                      <input
+                        type="date"
+                        value={activeEdital.boletoDueDate ?? ''}
+                        onChange={(e) =>
+                          patchEdital(activeEdital.id, (ed) => ({
+                            ...ed,
+                            boletoDueDate: e.target.value || undefined,
+                          }))
+                        }
+                        className={`${fieldClass} w-full text-xs tabular-nums`}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="block text-[11px] font-medium text-amber-700 dark:text-amber-300 mb-1">
+                        Dia da prova
+                      </span>
+                      <input
+                        type="date"
+                        value={activeEdital.examDate ?? ''}
+                        onChange={(e) =>
+                          patchEdital(activeEdital.id, (ed) => ({
+                            ...ed,
+                            examDate: e.target.value || undefined,
+                          }))
+                        }
+                        className={`${fieldClass} w-full text-xs tabular-nums`}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="block text-[11px] font-medium text-indigo-700 dark:text-indigo-300 mb-1">
+                        Gabarito preliminar
+                      </span>
+                      <input
+                        type="date"
+                        value={activeEdital.prelimAnswerDate ?? ''}
+                        onChange={(e) =>
+                          patchEdital(activeEdital.id, (ed) => ({
+                            ...ed,
+                            prelimAnswerDate: e.target.value || undefined,
+                          }))
+                        }
+                        className={`${fieldClass} w-full text-xs tabular-nums`}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="block text-[11px] font-medium text-emerald-700 dark:text-emerald-300 mb-1">
+                        Resultado definitivo
+                      </span>
+                      <input
+                        type="date"
+                        value={activeEdital.finalResultDate ?? ''}
+                        onChange={(e) =>
+                          patchEdital(activeEdital.id, (ed) => ({
+                            ...ed,
+                            finalResultDate: e.target.value || undefined,
+                          }))
+                        }
+                        className={`${fieldClass} w-full text-xs tabular-nums`}
+                      />
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="block">
+                        <span className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Horário prova</span>
+                        <input
+                          type="time"
+                          value={activeEdital.examTime ?? ''}
+                          onChange={(e) =>
+                            patchEdital(activeEdital.id, (ed) => ({
+                              ...ed,
+                              examTime: e.target.value || undefined,
+                            }))
+                          }
+                          className={`${fieldClass} w-full text-xs tabular-nums`}
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">Local prova</span>
+                        <input
+                          value={activeEdital.location ?? ''}
+                          onChange={(e) =>
+                            patchEdital(activeEdital.id, (ed) => ({
+                              ...ed,
+                              location: e.target.value.slice(0, 140) || undefined,
+                            }))
+                          }
+                          placeholder="Cidade / Local"
+                          className={`${fieldClass} w-full text-xs`}
+                        />
+                      </label>
+                    </div>
                   </div>
 
                   {dateFormOpen && (
@@ -1379,12 +1950,16 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                               kind,
                               label:
                                 kind === 'prova'
-                                  ? 'Prova Objetiva'
+                                  ? 'Prova Discursiva'
                                   : kind === 'inscricao'
                                     ? 'Prazo de Inscrição'
-                                    : kind === 'resultado'
-                                      ? 'Divulgação do Resultado'
-                                      : 'Etapa / Títulos',
+                                    : kind === 'pagamento'
+                                      ? 'Vencimento do Boleto'
+                                      : kind === 'gabarito'
+                                        ? 'Gabarito Preliminar'
+                                        : kind === 'resultado'
+                                          ? 'Resultado Definitivo'
+                                          : 'Etapa / Títulos',
                             });
                           }}
                           className={`${fieldClass} w-full text-xs`}
@@ -1402,7 +1977,7 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                           required
                           value={dateDraft.label}
                           onChange={(e) => setDateDraft({ ...dateDraft, label: e.target.value })}
-                          placeholder="Ex.: Prova Objetiva, Prova Prática, Fim das Inscrições"
+                          placeholder="Ex.: Prova Prática, Recurso do Gabarito..."
                           className={`${fieldClass} w-full text-xs`}
                         />
                       </label>
@@ -1446,14 +2021,85 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                   )}
 
                   {activeDates.length === 0 ? (
-                    <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
-                      Nenhuma data cadastrada ainda. Clique em “Adicionar data” para registrar provas, inscrições e etapas.
+                    <p className="text-xs text-slate-500 dark:text-slate-400 py-1">
+                      Preencha as datas acima ou clique em “Adicionar etapa extra” para acompanhar o cronograma aqui e no calendário.
                     </p>
                   ) : (
                     <div className="divide-y divide-slate-200/65 dark:divide-white/[0.06] border-y border-slate-200/65 dark:border-white/[0.06]">
                       {activeDates.map(({ item, synthetic }) => {
                         const diff = daysUntil(item.date, today);
                         const conflict = item.kind === 'prova' ? examShiftConflict({ date: item.date }, schedules) : null;
+                        const isEditingThisDate = editingDateId === item.id;
+
+                        if (isEditingThisDate) {
+                          return (
+                            <form
+                              key={item.id}
+                              onSubmit={(e) => handleSaveEditDate(activeEdital, e)}
+                              className="py-2.5 grid grid-cols-1 sm:grid-cols-12 gap-2 items-end bg-white/55 dark:bg-white/[0.03] px-2 rounded-lg"
+                            >
+                              {!editingDateSynthetic && (
+                                <select
+                                  value={dateEditDraft.kind}
+                                  onChange={(e) =>
+                                    setDateEditDraft({ ...dateEditDraft, kind: e.target.value as EditalDateKind })
+                                  }
+                                  aria-label="Tipo de data"
+                                  className={`${fieldClass} sm:col-span-2 text-xs`}
+                                >
+                                  {EDITAL_DATE_KIND_ORDER.map((k) => (
+                                    <option key={k} value={k}>
+                                      {EDITAL_DATE_KIND_LABEL[k]}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                              <input
+                                required
+                                disabled={editingDateSynthetic}
+                                value={dateEditDraft.label}
+                                onChange={(e) => setDateEditDraft({ ...dateEditDraft, label: e.target.value })}
+                                aria-label="Descrição da data"
+                                className={`${fieldClass} ${
+                                  editingDateSynthetic ? 'sm:col-span-4 opacity-80' : 'sm:col-span-3'
+                                } text-xs`}
+                              />
+                              <input
+                                required
+                                type="date"
+                                value={dateEditDraft.date}
+                                onChange={(e) => setDateEditDraft({ ...dateEditDraft, date: e.target.value })}
+                                aria-label="Data"
+                                className={`${fieldClass} sm:col-span-3 text-xs tabular-nums`}
+                              />
+                              <input
+                                type="time"
+                                value={dateEditDraft.time}
+                                onChange={(e) => setDateEditDraft({ ...dateEditDraft, time: e.target.value })}
+                                aria-label="Horário"
+                                className={`${fieldClass} sm:col-span-2 text-xs tabular-nums`}
+                              />
+                              <div className="sm:col-span-2 flex items-center justify-end gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingDateId(null)}
+                                  className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                                  aria-label="Cancelar edição da data"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="submit"
+                                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-md text-xs font-semibold ld-btn-primary"
+                                >
+                                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                                  Salvar
+                                </button>
+                              </div>
+                            </form>
+                          );
+                        }
+
                         return (
                           <div key={item.id} className="py-2.5 flex flex-wrap items-center gap-3 text-xs">
                             <div className="w-24 shrink-0 font-mono tabular-nums">
@@ -1465,7 +2111,7 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                               className={`w-16 shrink-0 font-mono font-semibold tabular-nums ${
                                 diff < 0
                                   ? 'text-slate-400'
-                                  : diff <= 7 && item.kind === 'prova'
+                                  : diff <= 7 && (item.kind === 'prova' || item.kind === 'pagamento')
                                     ? 'text-red-600 dark:text-red-400'
                                     : 'text-blue-700 dark:text-blue-300'
                               }`}
@@ -1503,14 +2149,25 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                                 </p>
                               )}
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveDate(activeEdital, item, synthetic)}
-                              aria-label={`Remover data ${item.label}`}
-                              className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditDate(item, synthetic)}
+                                aria-label={`Editar data ${item.label}`}
+                                title="Editar data"
+                                className="p-1.5 rounded-md text-slate-400 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-500/10 transition-colors"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveDate(activeEdital, item, synthetic)}
+                                aria-label={`Remover data ${item.label}`}
+                                className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
                         );
                       })}
@@ -1722,84 +2379,255 @@ export function EditaisView({ data, today, update, onNotify }: Props) {
                           const subProg = activeProgress.bySubject.find(
                             (s) => s.subject.toLowerCase() === group.subject.toLowerCase()
                           );
+                          const disciplineSubject = findSubjectForDiscipline(group.subject);
+                          const isRenamingDisc = editingDisciplineKey === group.subject.toLowerCase();
+
                           return (
                             <div key={group.subject} className="space-y-1.5">
-                              <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-200/75 dark:border-white/[0.08]">
-                                <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                                  <FileText className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                                  {group.subject}
-                                </h4>
-                                {subProg && (
-                                  <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                                    {subProg.pct}% · {subProg.mastered}/{subProg.total} dominados
-                                  </span>
+                              <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-200/75 dark:border-white/[0.08]">
+                                {isRenamingDisc ? (
+                                  <form
+                                    onSubmit={(e) => handleSaveDisciplineRename(activeEdital.id, group.subject, e)}
+                                    className="flex items-center gap-1.5 flex-1 min-w-[200px]"
+                                  >
+                                    <input
+                                      required
+                                      autoFocus
+                                      value={disciplineDraft}
+                                      onChange={(e) => setDisciplineDraft(e.target.value)}
+                                      aria-label="Novo nome da disciplina"
+                                      className={`${fieldClass} h-7 text-xs flex-1 max-w-xs`}
+                                    />
+                                    <button
+                                      type="submit"
+                                      className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-semibold ld-btn-primary"
+                                    >
+                                      <Check className="w-3 h-3" aria-hidden="true" />
+                                      Salvar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingDisciplineKey(null)}
+                                      className="h-7 px-2 rounded-md text-[11px] text-slate-500 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                                    >
+                                      Cancelar
+                                    </button>
+                                  </form>
+                                ) : (
+                                  <div className="flex items-center gap-1.5">
+                                    <h4 className="text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                                      <FileText className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                                      {group.subject}
+                                    </h4>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingDisciplineKey(group.subject.toLowerCase());
+                                        setDisciplineDraft(group.subject);
+                                      }}
+                                      aria-label={`Editar nome da disciplina ${group.subject}`}
+                                      title="Renomear disciplina"
+                                      className="p-1 rounded text-slate-400 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-500/10 transition-colors"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                    </button>
+                                  </div>
                                 )}
+
+                                <div className="flex items-center gap-2 shrink-0">
+                                  {subProg && (
+                                    <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                      {subProg.pct}% · {subProg.mastered}/{subProg.total} dominados
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleDisciplineAsSubject(activeEdital, group.subject)}
+                                    title={
+                                      disciplineSubject
+                                        ? 'Desmarcar disciplina como matéria no Cronograma'
+                                        : 'Marcar esta disciplina como matéria na aba Cronograma'
+                                    }
+                                    className={`inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                                      disciplineSubject
+                                        ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                        : 'border-slate-200/80 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-500/10'
+                                    }`}
+                                  >
+                                    <BookOpenCheck className="w-3 h-3" aria-hidden="true" />
+                                    {disciplineSubject ? 'Matéria ✓' : 'Marcar como matéria'}
+                                  </button>
+                                </div>
                               </div>
 
                               <div className="divide-y divide-slate-200/55 dark:divide-white/[0.05]">
-                                {group.points.map((point) => (
-                                  <div key={point.id} className="py-2 flex flex-wrap items-center gap-2 text-xs">
-                                    <div className="flex-1 min-w-[180px] text-slate-900 dark:text-slate-100">
-                                      {point.code && (
-                                        <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 mr-1.5">
-                                          {point.code}
-                                        </span>
-                                      )}
-                                      <span className={point.mastery === 'dominado' ? 'font-medium' : ''}>
-                                        {point.title}
-                                      </span>
-                                    </div>
+                                {group.points.map((point) => {
+                                  const editKey = `${activeEdital.id}:${point.id}`;
+                                  const isEditing = editingPointKey === editKey;
+                                  const linkedSub = findLinkedSubjectForPoint(point);
 
-                                    {/* Mastery segmented control */}
-                                    <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100/80 dark:bg-white/[0.05]">
-                                      {MASTERY_ORDER.map((m) => (
-                                        <button
-                                          key={m}
-                                          type="button"
-                                          onClick={() =>
-                                            patchEdital(activeEdital.id, (ed) => ({
-                                              ...ed,
-                                              points: ed.points.map((x) =>
-                                                x.id === point.id ? { ...x, mastery: m } : x
-                                              ),
-                                            }))
+                                  return isEditing ? (
+                                    <form
+                                      key={point.id}
+                                      onSubmit={(e) => handleSaveEditPoint(activeEdital.id, point.id, e)}
+                                      className="py-2.5 px-2 my-1 rounded-lg bg-white/60 dark:bg-white/[0.04] border border-slate-200/75 dark:border-white/[0.08] space-y-2"
+                                    >
+                                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                                        <input
+                                          value={pointEditDraft.subject}
+                                          onChange={(e) =>
+                                            setPointEditDraft({ ...pointEditDraft, subject: e.target.value })
                                           }
-                                          className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
-                                            point.mastery === m
-                                              ? `${MASTERY_BTN[m]} font-semibold`
-                                              : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                                          }`}
-                                        >
-                                          {MASTERY_LABEL[m]}
-                                        </button>
-                                      ))}
+                                          list="ld-edital-subjects-list"
+                                          placeholder="Disciplina"
+                                          aria-label="Disciplina do ponto"
+                                          className={`${fieldClass} sm:col-span-3 text-xs`}
+                                        />
+                                        <input
+                                          value={pointEditDraft.code}
+                                          onChange={(e) =>
+                                            setPointEditDraft({ ...pointEditDraft, code: e.target.value })
+                                          }
+                                          placeholder="Item"
+                                          aria-label="Código do item"
+                                          className={`${fieldClass} sm:col-span-2 text-xs font-mono`}
+                                        />
+                                        <input
+                                          required
+                                          autoFocus
+                                          value={pointEditDraft.title}
+                                          onChange={(e) =>
+                                            setPointEditDraft({ ...pointEditDraft, title: e.target.value })
+                                          }
+                                          placeholder="Descrição do ponto..."
+                                          aria-label="Descrição do ponto"
+                                          className={`${fieldClass} sm:col-span-7 text-xs`}
+                                        />
+                                        <input
+                                          value={pointEditDraft.notes}
+                                          onChange={(e) =>
+                                            setPointEditDraft({ ...pointEditDraft, notes: e.target.value })
+                                          }
+                                          placeholder="Observações / referências (opcional)..."
+                                          aria-label="Observações do ponto"
+                                          className={`${fieldClass} sm:col-span-8 text-xs`}
+                                        />
+                                        <div className="sm:col-span-4 flex items-center justify-end gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() => setEditingPointKey(null)}
+                                            className="inline-flex items-center gap-1 h-8 px-2.5 rounded-md text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                                          >
+                                            <X className="w-3.5 h-3.5" aria-hidden="true" />
+                                            Cancelar
+                                          </button>
+                                          <button
+                                            type="submit"
+                                            className="inline-flex items-center gap-1 h-8 px-3 rounded-md text-xs font-semibold ld-btn-primary"
+                                          >
+                                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                                            Salvar
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </form>
+                                  ) : (
+                                    <div key={point.id} className="py-2 flex flex-wrap items-center gap-2 text-xs">
+                                      <div className="flex-1 min-w-[180px] text-slate-900 dark:text-slate-100">
+                                        {point.code && (
+                                          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 mr-1.5">
+                                            {point.code}
+                                          </span>
+                                        )}
+                                        <span className={point.mastery === 'dominado' ? 'font-medium' : ''}>
+                                          {point.title}
+                                        </span>
+                                        {point.notes && (
+                                          <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                                            {point.notes}
+                                          </p>
+                                        )}
+                                      </div>
+
+                                      {/* Mastery segmented control */}
+                                      <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100/80 dark:bg-white/[0.05]">
+                                        {MASTERY_ORDER.map((m) => (
+                                          <button
+                                            key={m}
+                                            type="button"
+                                            onClick={() =>
+                                              patchEdital(activeEdital.id, (ed) => ({
+                                                ...ed,
+                                                points: ed.points.map((x) =>
+                                                  x.id === point.id ? { ...x, mastery: m } : x
+                                                ),
+                                              }))
+                                            }
+                                            className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+                                              point.mastery === m
+                                                ? `${MASTERY_BTN[m]} font-semibold`
+                                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                                            }`}
+                                          >
+                                            {MASTERY_LABEL[m]}
+                                          </button>
+                                        ))}
+                                      </div>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => handleTogglePointAsSubject(activeEdital, point)}
+                                        title={
+                                          linkedSub
+                                            ? 'Remover vínculo com Matérias do Cronograma'
+                                            : 'Marcar este conteúdo como Matéria no Cronograma'
+                                        }
+                                        className={`inline-flex items-center gap-1 h-7 px-2 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                                          linkedSub
+                                            ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                                            : 'border-slate-200/80 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-500/10'
+                                        }`}
+                                      >
+                                        <BookOpenCheck className="w-3 h-3" aria-hidden="true" />
+                                        {linkedSub ? 'Matéria ✓' : 'Matéria'}
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSchedulePointReviews(activeEdital, point)}
+                                        title="Agendar revisões espaçadas (+1, +7, +15 e +30 dias)"
+                                        className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-slate-200/80 dark:border-white/10 text-[11px] text-slate-600 dark:text-slate-300 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-500/10 transition-colors whitespace-nowrap"
+                                      >
+                                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                                        Revisões
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => handleStartEditPoint(activeEdital.id, point)}
+                                        aria-label={`Editar ponto ${point.title}`}
+                                        title="Editar ponto"
+                                        className="p-1.5 rounded-md text-slate-400 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-500/10 transition-colors"
+                                      >
+                                        <Pencil className="w-3.5 h-3.5" />
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          patchEdital(activeEdital.id, (ed) => ({
+                                            ...ed,
+                                            points: ed.points.filter((x) => x.id !== point.id),
+                                          }))
+                                        }
+                                        aria-label={`Remover ponto ${point.title}`}
+                                        className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
                                     </div>
-
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSchedulePointReviews(activeEdital, point)}
-                                      title="Agendar revisões espaçadas (+1, +7, +15 e +30 dias)"
-                                      className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-slate-200/80 dark:border-white/10 text-[11px] text-slate-600 dark:text-slate-300 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-500/10 transition-colors whitespace-nowrap"
-                                    >
-                                      <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                                      Revisões
-                                    </button>
-
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        patchEdital(activeEdital.id, (ed) => ({
-                                          ...ed,
-                                          points: ed.points.filter((x) => x.id !== point.id),
-                                        }))
-                                      }
-                                      aria-label={`Remover ponto ${point.title}`}
-                                      className="p-1.5 rounded-md text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                ))}
+                                  );
+                                })}
                               </div>
                             </div>
                           );

@@ -622,15 +622,23 @@ export function StudyScheduleView({ data, today, initialSubTab = 'schedule', upd
                   const scheduledMin = blocks
                     .filter((b) => b.active && b.subjectId === sub.id)
                     .reduce((a, b) => a + b.durationMinutes, 0);
+                  const sourceEdital = sub.sourceEditalId
+                    ? (data.editais ?? []).find((e) => e.id === sub.sourceEditalId)
+                    : undefined;
                   return (
                     <div key={sub.id} className="py-3.5 flex flex-wrap items-center gap-4">
                       <div className="min-w-[200px] flex-1">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className={`w-3 h-3 rounded-xs shrink-0 ${coverClass(sub.color)}`} aria-hidden="true" />
                           <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">{sub.name}</span>
                           <span className="text-xs text-slate-500 dark:text-slate-400">
                             · Prioridade {PRIORITY_LABEL[sub.priority].toLowerCase()}
                           </span>
+                          {sourceEdital && (
+                            <span className="text-xs text-blue-700 dark:text-blue-300">
+                              · Edital: {sourceEdital.title}
+                            </span>
+                          )}
                         </div>
                         <div className="mt-2 flex items-center gap-2.5">
                           <div className="flex-1 max-w-sm h-1.5 rounded-full bg-slate-200/80 dark:bg-white/10 overflow-hidden">
