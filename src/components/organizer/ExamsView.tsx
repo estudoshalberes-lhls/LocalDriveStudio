@@ -894,7 +894,7 @@ export function ExamsView({ data, today, update, onNotify }: Props) {
                         }
                       }}
                       aria-label="Nome do concurso ou prova"
-                      className="w-full font-display text-xl font-semibold text-slate-900 dark:text-slate-50 bg-transparent border-none p-0 focus:outline-none focus:ring-0"
+                      className="w-full font-display text-xl font-semibold text-slate-900 dark:text-slate-50 bg-transparent border border-transparent hover:border-slate-300/70 dark:hover:border-white/15 focus:border-blue-500/60 focus:bg-white/60 dark:focus:bg-white/[0.04] rounded-md px-1.5 -mx-1.5 py-0.5 focus:outline-none transition-colors"
                     />
                   </div>
 

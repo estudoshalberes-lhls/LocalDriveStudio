@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookMarked,
@@ -209,7 +209,8 @@ export function EditaisView({ data, today, update, onNotify, onOpenExams }: Prop
   // Bulk points importer inside active edital
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkDefaultSubject, setBulkDefaultSubject] = useState('');
-  const [bulkSplitSemicolon, setBulkSplitSemicolon] = useState(true);
+  const [bulkSplitSemicolon, setBulkSplitSemicolon] = useState(false);
+  const [bulkReplaceExisting, setBulkReplaceExisting] = useState(false);
   const [bulkText, setBulkText] = useState('');
 
   const bulkPreview = useMemo(
@@ -574,10 +575,20 @@ export function EditaisView({ data, today, update, onNotify, onOpenExams }: Prop
       title: p.title,
       mastery: 'nao_visto',
     }));
-    patchEdital(editalId, (ed) => ({ ...ed, points: [...ed.points, ...toAdd] }));
+    const replaced = bulkReplaceExisting;
+    patchEdital(editalId, (ed) => ({
+      ...ed,
+      points: replaced ? toAdd : [...ed.points, ...toAdd],
+    }));
     setBulkText('');
+    setBulkReplaceExisting(false);
     setBulkOpen(false);
-    onNotify({ type: 'success', title: `${toAdd.length} ponto(s) importado(s) para o edital` });
+    onNotify({
+      type: 'success',
+      title: replaced
+        ? `Edital atualizado com ${toAdd.length} ponto(s)`
+        : `${toAdd.length} ponto(s) adicionado(s) ao edital`,
+    });
   };
 
   const handleStartEditPoint = (editalId: string, point: EditalPoint) => {
@@ -859,9 +870,12 @@ export function EditaisView({ data, today, update, onNotify, onOpenExams }: Prop
   };
 
   const activeDraftId = activeEdital?.id ?? null;
+  const activeEditalHasNoPoints = (activeEdital?.points.length ?? 0) === 0;
+  const prevDraftIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!activeDraftId) return;
+    if (!activeDraftId || prevDraftIdRef.current === activeDraftId) return;
+    prevDraftIdRef.current = activeDraftId;
     const saved = loadEditalDrafts()[activeDraftId];
     if (saved) {
       setPointSubject(saved.pointSubject ?? '');
@@ -869,15 +883,17 @@ export function EditaisView({ data, today, update, onNotify, onOpenExams }: Prop
       setPointTitle(saved.pointTitle ?? '');
       setBulkDefaultSubject(saved.bulkDefaultSubject ?? '');
       setBulkText(saved.bulkText ?? '');
-      if (saved.bulkText?.trim()) setBulkOpen(true);
+      setBulkOpen(Boolean(saved.bulkText?.trim()) || activeEditalHasNoPoints);
     } else {
       setPointSubject('');
       setPointCode('');
       setPointTitle('');
       setBulkDefaultSubject('');
       setBulkText('');
+      setBulkOpen(activeEditalHasNoPoints);
     }
-  }, [activeDraftId]);
+    setBulkReplaceExisting(false);
+  }, [activeDraftId, activeEditalHasNoPoints]);
 
   useEffect(() => {
     if (!activeDraftId) return;
@@ -1885,7 +1901,7 @@ export function EditaisView({ data, today, update, onNotify, onOpenExams }: Prop
                         }
                       }}
                       aria-label="Nome do concurso ou edital"
-                      className="w-full font-display text-xl font-semibold text-slate-900 dark:text-slate-50 bg-transparent border-none p-0 focus:outline-none focus:ring-0"
+                      className="w-full font-display text-xl font-semibold text-slate-900 dark:text-slate-50 bg-transparent border border-transparent hover:border-slate-300/70 dark:hover:border-white/15 focus:border-blue-500/60 focus:bg-white/60 dark:focus:bg-white/[0.04] rounded-md px-1.5 -mx-1.5 py-0.5 focus:outline-none transition-colors"
                     />
                   </div>
 
@@ -1930,6 +1946,28 @@ export function EditaisView({ data, today, update, onNotify, onOpenExams }: Prop
 
                 {/* Editable Metadata Grid */}
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <label className="block col-span-2">
+                    <span className="block text-xs text-slate-500 dark:text-slate-400 mb-1">
+                      Nome do concurso / edital *
+                    </span>
+                    <input
+                      required
+                      value={activeEdital.title}
+                      onChange={(e) =>
+                        patchEdital(activeEdital.id, (ed) => ({
+                          ...ed,
+                          title: e.target.value.slice(0, 200),
+                        }))
+                      }
+                      onBlur={() => {
+                        if (!activeEdital.title.trim()) {
+                          patchEdital(activeEdital.id, (ed) => ({ ...ed, title: 'Edital sem título' }));
+                        }
+                      }}
+                      placeholder="Ex.: TRT 2ª Região — Analista Judiciário"
+                      className={`${fieldClass} w-full text-xs font-medium`}
+                    />
+                  </label>
                   <label className="block">
                     <span className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Órgão / Instituição</span>
                     <input
@@ -2018,7 +2056,7 @@ export function EditaisView({ data, today, update, onNotify, onOpenExams }: Prop
                       className={`${fieldClass} w-full text-xs tabular-nums`}
                     />
                   </label>
-                  <label className="block">
+                  <label className="block col-span-1 sm:col-span-2">
                     <span className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Taxa de inscrição</span>
                     <input
                       value={activeEdital.registrationFee ?? ''}
@@ -2032,7 +2070,7 @@ export function EditaisView({ data, today, update, onNotify, onOpenExams }: Prop
                       className={`${fieldClass} w-full text-xs tabular-nums`}
                     />
                   </label>
-                  <div className="block">
+                  <div className="block col-span-1 sm:col-span-2">
                     <span className="block text-xs text-slate-500 dark:text-slate-400 mb-1">Boleto da inscrição</span>
                     <button
                       type="button"
@@ -2467,24 +2505,28 @@ export function EditaisView({ data, today, update, onNotify, onOpenExams }: Prop
 
                 {/* Section 2: Pontos do Edital (Conteúdo Programático) */}
                 <section aria-labelledby="ld-edital-points" className="space-y-3 pt-2 border-t border-slate-200/70 dark:border-white/[0.08]">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 id="ld-edital-points" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                         Pontos do edital (Conteúdo programático)
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                         {activeProgress.total === 0
-                          ? 'Adicione os pontos disciplina por disciplina ou cole o texto completo do edital.'
+                          ? 'Cole todo o edital de uma única vez abaixo ou adicione os pontos manualmente.'
                           : `${activeProgress.pct}% concluído · ${activeProgress.mastered} de ${activeProgress.total} dominados · ${activeProgress.bySubject.length} ${activeProgress.bySubject.length === 1 ? 'disciplina' : 'disciplinas'}`}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => setBulkOpen((v) => !v)}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 dark:text-blue-300 hover:underline whitespace-nowrap"
+                      className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                        bulkOpen
+                          ? 'border-slate-300 dark:border-white/15 bg-slate-100 dark:bg-white/[0.08] text-slate-700 dark:text-slate-200'
+                          : 'border-blue-500/35 bg-blue-500/10 text-blue-700 dark:text-blue-300 hover:bg-blue-500/15'
+                      }`}
                     >
                       <FilePlus2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      {bulkOpen ? 'Fechar importador' : 'Colar edital em lote'}
+                      {bulkOpen ? 'Fechar importação completa' : 'Colar todo o edital de uma vez'}
                     </button>
                   </div>
 
@@ -2500,38 +2542,55 @@ export function EditaisView({ data, today, update, onNotify, onOpenExams }: Prop
                     </div>
                   )}
 
-                  {/* Bulk Importer */}
+                  {/* Full Edital Bulk Importer */}
                   {bulkOpen && (
                     <div className="space-y-2.5 p-3.5 rounded-xl border border-slate-200/75 dark:border-white/[0.08] bg-white/55 dark:bg-white/[0.03]">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <label className="flex-1 min-w-[180px]">
-                          <span className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
-                            Disciplina padrão (caso não haja títulos no texto)
-                          </span>
-                          <input
-                            value={bulkDefaultSubject}
-                            onChange={(e) => setBulkDefaultSubject(e.target.value)}
-                            list="ld-edital-subjects-list"
-                            placeholder="Ex.: Direito Administrativo, Clínica Médica..."
-                            className={`${fieldClass} w-full text-xs`}
-                          />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label htmlFor="ld-active-edital-bulk-points" className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                          Pontos do edital (cole todo o conteúdo de uma única vez ou adicione ponto a ponto abaixo)
                         </label>
-                        <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 pt-4 cursor-pointer">
+                        <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
                           <input
                             type="checkbox"
                             checked={bulkSplitSemicolon}
                             onChange={(e) => setBulkSplitSemicolon(e.target.checked)}
                             className="accent-blue-600"
                           />
-                          Separar por ponto e vírgula (;)
+                          Separar itens por ponto e vírgula (;)
                         </label>
                       </div>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <label className="flex-1 min-w-[200px]">
+                          <span className="block text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                            Disciplina padrão (caso não haja cabeçalhos com dois-pontos no texto)
+                          </span>
+                          <input
+                            value={bulkDefaultSubject}
+                            onChange={(e) => setBulkDefaultSubject(e.target.value)}
+                            list="ld-edital-subjects-list"
+                            placeholder="Ex.: Direito Administrativo, Português, Clínica Médica..."
+                            className={`${fieldClass} w-full text-xs`}
+                          />
+                        </label>
+                        {activeEdital.points.length > 0 && (
+                          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 pt-4 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={bulkReplaceExisting}
+                              onChange={(e) => setBulkReplaceExisting(e.target.checked)}
+                              className="accent-blue-600"
+                            />
+                            Substituir os {activeEdital.points.length} pontos atuais
+                          </label>
+                        )}
+                      </div>
                       <textarea
+                        id="ld-active-edital-bulk-points"
                         rows={5}
                         value={bulkText}
                         onChange={(e) => setBulkText(e.target.value)}
                         placeholder={
-                          'Cole direto do PDF do edital:\nDIREITO CONSTITUCIONAL:\n1. Princípios fundamentais; 2. Direitos e garantias fundamentais; 3. Controle de constitucionalidade.\nPORTUGUÊS:\n1. Interpretação de texto\n2. Crase e regência'
+                          'Use cabeçalhos com dois-pontos para separar disciplinas:\nPORTUGUÊS:\n1. Interpretação de texto\n2. Concordância verbal e nominal\nDIREITO CONSTITUCIONAL:\n1. Princípios fundamentais'
                         }
                         className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-950 p-2.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
                       />
@@ -2539,7 +2598,7 @@ export function EditaisView({ data, today, update, onNotify, onOpenExams }: Prop
                         <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                           {bulkPreview.length > 0
                             ? `${bulkPreview.length} ponto(s) detectado(s) em ${new Set(bulkPreview.map((x) => x.subject)).size} disciplina(s)`
-                            : 'Cole os tópicos acima para visualizar a contagem.'}
+                            : 'Cole o texto completo do edital acima para visualizar a contagem.'}
                         </span>
                         <div className="flex gap-2">
                           <button
@@ -2547,7 +2606,7 @@ export function EditaisView({ data, today, update, onNotify, onOpenExams }: Prop
                             onClick={() => setBulkOpen(false)}
                             className="h-8 px-3 rounded-lg text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
                           >
-                            Cancelar
+                            Fechar
                           </button>
                           <button
                             type="button"
@@ -2555,7 +2614,8 @@ export function EditaisView({ data, today, update, onNotify, onOpenExams }: Prop
                             onClick={() => handleBulkImportPoints(activeEdital.id)}
                             className="h-8 px-3 rounded-lg text-xs font-semibold ld-btn-primary disabled:opacity-50"
                           >
-                            Importar {bulkPreview.length > 0 ? `(${bulkPreview.length})` : ''}
+                            {bulkReplaceExisting ? 'Substituir edital' : 'Adicionar tudo ao edital'}{' '}
+                            {bulkPreview.length > 0 ? `(${bulkPreview.length})` : ''}
                           </button>
                         </div>
                       </div>
