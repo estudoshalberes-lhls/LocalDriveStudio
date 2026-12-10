@@ -13,9 +13,16 @@ const FIRED_KEY = 'ld-org-fired';
 const PENDING_KEY = 'ld-org-open-card';
 export const OPEN_CARD_EVENT = 'ld-org-open-card';
 
+export interface CachedSubject {
+  id: string;
+  name: string;
+  color: string;
+}
+
 interface OrgCache {
   reminders: Reminder[];
   index: OrgSearchEntry[];
+  subjects?: CachedSubject[];
   locked: boolean;
   savedAt: number;
 }
@@ -39,11 +46,18 @@ function write(key: string, value: unknown) {
 /** Called by the Organizador on every change. A protected organizer keeps no titles outside the file. */
 export function writeOrganizerCache(data: OrgData, locked: boolean, now = Date.now()) {
   const reminders = upcomingReminders(data, now, 30).map((r) => (locked ? { ...r, title: 'Lembrete do organizador', body: 'Abra o organizador para ver.' } : r));
-  write(CACHE_KEY, { reminders, index: locked ? [] : organizerSearchIndex(data), locked, savedAt: now } satisfies OrgCache);
+  const subjects: CachedSubject[] = locked
+    ? []
+    : (data.subjects ?? []).map((s) => ({ id: s.id, name: s.name, color: s.color }));
+  write(CACHE_KEY, { reminders, index: locked ? [] : organizerSearchIndex(data), subjects, locked, savedAt: now } satisfies OrgCache);
 }
 
 export function readOrganizerIndex(): OrgSearchEntry[] {
   return read<OrgCache | null>(CACHE_KEY, null)?.index ?? [];
+}
+
+export function readOrganizerSubjects(): CachedSubject[] {
+  return read<OrgCache | null>(CACHE_KEY, null)?.subjects ?? [];
 }
 
 export function notificationState(): NotificationPermission | 'unsupported' {

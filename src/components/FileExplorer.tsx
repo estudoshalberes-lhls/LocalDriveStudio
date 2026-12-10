@@ -1301,11 +1301,12 @@ export const FileExplorer = memo(function FileExplorer({
       const sectionOrder: Record<SidebarSection, number> = {
         dashboard: 0,
         drive: 1,
-        organizer: 2,
-        notes: 3,
-        recent: 4,
-        favorites: 5,
-        trash: 6,
+        'google-drive': 2,
+        organizer: 3,
+        notes: 4,
+        recent: 5,
+        favorites: 6,
+        trash: 7,
       };
       nextDir =
         sectionOrder[activeSection] > sectionOrder[prev.section] ? 1 : -1;
@@ -2530,7 +2531,7 @@ export const FileExplorer = memo(function FileExplorer({
         const hasMultipleRootFolders = distinctRoots.size > 1;
 
         return (
-          <div className="flex items-center justify-between gap-2 px-3 sm:px-5 pt-1.5 border-b ld-glass-strip shrink-0 relative">
+          <div className="flex items-center justify-between gap-2 px-3 sm:px-5 pt-1.5 border-b ld-glass-strip shrink-0 relative z-30">
             <div
               className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
               role="group"
@@ -3300,14 +3301,14 @@ export const FileExplorer = memo(function FileExplorer({
         );
       })()}
 
-      <div className="relative shrink-0">
+      <div className="relative z-20 shrink-0">
         {/* Contextual sub-header: Strictly single-line Back/Forward/Up + Active Folder + Tools Dropdown + Sort + View switcher */}
         <div
           inert={selectedPaths.size > 0 || undefined}
           className="flex items-center justify-between gap-2 px-4 sm:px-6 py-2 border-b ld-glass-strip shrink-0"
         >
           {/* Left: Navigation buttons + History Dropdown + Compact Active Folder or Editable Path */}
-          <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <div
               ref={historyDropdownRef}
               className="relative flex items-center gap-1 shrink-0"
@@ -4675,7 +4676,7 @@ export const FileExplorer = memo(function FileExplorer({
       <div
         ref={viewportContainerRef}
         onMouseDown={handleViewportMouseDown}
-        className="flex-1 min-h-0 flex flex-col px-4 sm:px-6 pt-3 pb-2"
+        className="relative z-0 flex-1 min-h-0 flex flex-col px-4 sm:px-6 pt-3 pb-2"
       >
         <MotionConfig reducedMotion="user">
           <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">

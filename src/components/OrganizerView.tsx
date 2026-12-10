@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  BookMarked,
   BookOpen,
   CalendarClock,
   CalendarDays,
@@ -37,6 +38,7 @@ import { shareOrganizerWithPhone } from '../services/desktopBridge';
 import { BoardView } from './organizer/BoardView';
 import { CalendarView } from './organizer/CalendarView';
 import { CardDialog } from './organizer/CardDialog';
+import { EditaisView } from './organizer/EditaisView';
 import { ExamsView } from './organizer/ExamsView';
 import { OrganizerSummaryBar, type OrganizerSectionTarget } from './organizer/OrganizerSummaryBar';
 import { BoardMenu, BoardSwitcher, FilterPanel, InboxPanel, TableView } from './organizer/Panels';
@@ -45,7 +47,7 @@ import { ShiftsView } from './organizer/ShiftsView';
 import { StudyScheduleView, type StudySubTab } from './organizer/StudyScheduleView';
 import { FolderContext, MenuItem, Popover, boardBgClass, boardIsLight, useFolderImage, type Notify } from './organizer/shared';
 
-type BoardTab = 'board' | 'exams' | 'study' | 'shifts' | 'calendar' | 'table';
+type BoardTab = 'board' | 'exams' | 'editais' | 'study' | 'shifts' | 'calendar' | 'table';
 type Panels = { inbox: boolean; planner: boolean; board: boolean };
 const PANELS_KEY = 'ld-org-panels';
 
@@ -100,6 +102,7 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
       return next;
     });
     if (target === 'exams') setTab('exams');
+    else if (target === 'editais') setTab('editais');
     else if (target === 'shifts') setTab('shifts');
     else if (target === 'reviews') {
       setStudySubTab('reviews');
@@ -301,14 +304,21 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
     void shareOrganizerWithPhone(folder);
   }, [folder, phase]);
 
-  // "Open this card" from a reminder or the main search.
+  // "Open this card" (or edital) from a reminder or the main search.
   useEffect(() => {
     if (phase !== 'ready') return;
+    const handleOpenTarget = (targetId: string) => {
+      if (targetId.startsWith('edital:')) {
+        setTab('editais');
+        return;
+      }
+      setOpenCard(targetId);
+    };
     const pending = takePendingCard();
-    if (pending) setOpenCard(pending);
+    if (pending) handleOpenTarget(pending);
     const on = (e: Event) => {
       takePendingCard();
-      setOpenCard((e as CustomEvent<string>).detail);
+      handleOpenTarget((e as CustomEvent<string>).detail);
     };
     window.addEventListener(OPEN_CARD_EVENT, on);
     return () => window.removeEventListener(OPEN_CARD_EVENT, on);
@@ -444,6 +454,7 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
   const workspaceTabs: ReadonlyArray<{ id: BoardTab; label: string; icon: ReactNode }> = [
     { id: 'board', label: 'Quadro', icon: <Columns3 className="w-3.5 h-3.5" aria-hidden="true" /> },
     { id: 'exams', label: 'Provas', icon: <GraduationCap className="w-3.5 h-3.5" aria-hidden="true" /> },
+    { id: 'editais', label: 'Editais', icon: <BookMarked className="w-3.5 h-3.5" aria-hidden="true" /> },
     { id: 'study', label: 'Cronograma', icon: <BookOpen className="w-3.5 h-3.5" aria-hidden="true" /> },
     { id: 'shifts', label: 'Plantões', icon: <CalendarClock className="w-3.5 h-3.5" aria-hidden="true" /> },
     { id: 'calendar', label: 'Calendário', icon: <CalendarDays className="w-3.5 h-3.5" aria-hidden="true" /> },
@@ -636,6 +647,8 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
                   <BoardView data={data} board={board} visible={visible} labels={labels} today={today} update={update} onOpenCard={setOpenCard} />
                 ) : tab === 'exams' ? (
                   <ExamsView data={data} today={today} update={update} onNotify={onNotify} />
+                ) : tab === 'editais' ? (
+                  <EditaisView data={data} today={today} update={update} onNotify={onNotify} />
                 ) : tab === 'study' ? (
                   <StudyScheduleView key={studySubTab} data={data} today={today} initialSubTab={studySubTab} update={update} onNotify={onNotify} />
                 ) : tab === 'shifts' ? (

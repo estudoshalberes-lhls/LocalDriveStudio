@@ -559,7 +559,7 @@ export function MusicStudioDspBar({
         <button
           type="button"
           onClick={() => {
-            const steps = [0, 2, 4, 6];
+            const steps = [0, 2, 4, 6, 8];
             const idx = steps.indexOf(dsp.crossfadeSec);
             const next = steps[(idx + 1) % steps.length];
             onChangeDsp({ ...dsp, crossfadeSec: next });

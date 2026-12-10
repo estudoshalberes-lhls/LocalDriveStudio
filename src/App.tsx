@@ -3,6 +3,7 @@ import { requestOpenCard, useOrganizerReminders } from './services/organizerBack
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
+  Cloud,
   Columns2,
   Edit3,
   FileStack,
@@ -344,6 +345,7 @@ const LanTransferModal = lazyNamed(() => import('./components/LanTransferModal')
 const RemoteAccessModal = lazyNamed(() => import('./components/RemoteAccessModal'), 'RemoteAccessModal');
 const UpdateModal = lazyNamed(() => import('./components/UpdateModal'), 'UpdateModal');
 const OrganizerView = lazyNamed(() => import('./components/OrganizerView'), 'OrganizerView');
+const GoogleDriveView = lazyNamed(() => import('./components/GoogleDriveView'), 'GoogleDriveView');
 const ToolsHubModal = lazyNamed(() => import('./components/ToolsHubModal'), 'ToolsHubModal');
 const MusicLibrary = lazyNamed(() => import('./components/MusicLibrary'), 'MusicLibrary');
 const NowPlayingView = lazyNamed(() => import('./components/NowPlayingView'), 'NowPlayingView');
@@ -8110,6 +8112,7 @@ export default function App() {
   const computeTabTitle = useCallback(
     (loc: NavLocation) => {
       if (loc.section === 'dashboard') return 'Painel';
+      if (loc.section === 'google-drive') return 'Google Drive';
       if (loc.section === 'notes') return 'Notas de Estudo';
       if (loc.section === 'organizer') return 'Organizador';
       if (loc.section === 'recent') return 'Recentes';
@@ -9806,6 +9809,7 @@ export default function App() {
       if (
         matchesShortcutCombo(e, appShortcuts.selectAll) &&
         activeSection !== 'dashboard' &&
+        activeSection !== 'google-drive' &&
         activeSection !== 'notes' &&
         activeSection !== 'organizer' &&
         displayedEntries.length > 0
@@ -9820,6 +9824,7 @@ export default function App() {
         matchesShortcutCombo(e, appShortcuts.copyEntries) &&
         permissionMode === 'granted' &&
         activeSection !== 'dashboard' &&
+        activeSection !== 'google-drive' &&
         activeSection !== 'notes' &&
         activeSection !== 'organizer'
       ) {
@@ -9852,6 +9857,7 @@ export default function App() {
         matchesShortcutCombo(e, appShortcuts.cutEntries) &&
         permissionMode === 'granted' &&
         activeSection !== 'dashboard' &&
+        activeSection !== 'google-drive' &&
         activeSection !== 'notes' &&
         activeSection !== 'organizer'
       ) {
@@ -12467,6 +12473,29 @@ export default function App() {
               }}
               onOpenTrash={() => setActiveSection('trash')}
             />
+          ) : activeSection === 'google-drive' ? (
+            <Suspense fallback={null}>
+              <GoogleDriveView
+                onNotify={addToast}
+                canSaveToLocalHd={permissionMode === 'granted' && Boolean(rootHandle)}
+                localRootName={rootName}
+                onSaveBlobToLocalHd={async (blob, fileName) => {
+                  if (!rootHandle) {
+                    throw new Error('Nenhuma pasta local conectada.');
+                  }
+                  const targetDir = await resolveDirectoryByPath(
+                    rootHandle,
+                    currentPath
+                  );
+                  await writeNewBinaryFileInDirectory(
+                    targetDir,
+                    currentPath,
+                    fileName,
+                    blob
+                  );
+                }}
+              />
+            </Suspense>
           ) : activeSection === 'organizer' ? (
             <Suspense fallback={null}>
               <OrganizerView onNotify={addToast} />
@@ -13171,6 +13200,7 @@ export default function App() {
               { id: 'integrity', category: 'Privacidade e segurança', label: 'Verificar integridade dos arquivos', desc: 'Gera ou confere códigos SHA-256 para detectar alterações.', keywords: 'sha-256 hash checksum', icon: <ShieldCheck className={ic} />, unavailableReason: needFolder, onRun: () => setIntegrityModalEntries(displayedEntries.filter((e) => e.kind === 'file')) },
               { id: 'video-library', category: 'Estudar e criar', label: 'Biblioteca de vídeos (Streaming)', desc: 'Séries, animes por temporada, filmes e continuar assistindo.', keywords: 'vídeo filme série anime episódio temporada assistir streaming netflix', icon: <Clapperboard className={ic} />, unavailableReason: needFolder, onRun: openVideoLibraryExclusive },
               { id: 'music-library', category: 'Estudar e criar', label: 'Biblioteca de músicas (Spotify)', desc: 'Artistas, discografia, álbuns, gêneros, Daily Mixes e playlists.', keywords: 'música player artista álbum playlist m3u spotify streaming', icon: <Music2 className={ic} />, unavailableReason: needFolder, onRun: openMusicLibraryExclusive },
+              { id: 'google-drive', category: 'Enviar e receber', label: 'Google Drive', desc: 'Conecte sua conta Google para visualizar, enviar, baixar e organizar arquivos na nuvem.', keywords: 'google drive nuvem cloud conta sincronizar gdrive', icon: <Cloud className={ic} />, onRun: () => setActiveSection('google-drive') },
               { id: 'organizer', category: 'Estudar e criar', label: 'Organizador', desc: 'Calendário e quadro de tarefas salvos numa pasta só para isso.', keywords: 'organizador calendario agenda trello kanban tarefas datas importantes', icon: <CalendarDays className={ic} />, onRun: () => setActiveSection('organizer') },
               { id: 'notes', category: 'Estudar e criar', label: 'Notas de estudo', desc: 'Notas em Markdown salvas numa pasta do seu disco.', keywords: 'keep notas', icon: <StickyNote className={ic} />, onRun: () => setActiveSection('notes') },
               { id: 'gallery', category: 'Estudar e criar', label: 'Ver fotos em galeria', desc: 'Tela cheia, dados EXIF e comparação antes/depois.', keywords: 'lightbox fotos', icon: <Images className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchPhotoGallery() },

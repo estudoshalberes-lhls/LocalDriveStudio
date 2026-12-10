@@ -326,6 +326,7 @@ export interface PersistentMusicControls {
   deletePlaylist: (playlistId: string) => Promise<void>;
   dismissResumedHint: () => void;
   getFrequencyBins: () => Uint8Array | null;
+  getTimeDomainBins: () => Uint8Array | null;
   setDsp: (next: MusicStudioDspSettings) => void;
 }
 
@@ -1532,6 +1533,23 @@ export function usePersistentMusicPlayer({
     };
   }, [activeTrack, activeTrackMeta, isPlaying, playNext, playPrev, seekTo, togglePlay]);
 
+  // Keep OS MediaSession position state in sync for lock-screen / hardware scrubber
+  useEffect(() => {
+    if (!activeTrack || duration <= 0) return;
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (typeof ms.setPositionState !== 'function') return;
+    try {
+      ms.setPositionState({
+        duration,
+        playbackRate: playbackRate || 1,
+        position: Math.min(duration, Math.max(0, currentTime)),
+      });
+    } catch {
+      // Ignore invalid position state
+    }
+  }, [activeTrack, currentTime, duration, playbackRate]);
+
   const setEqEnabled = useCallback((enabled: boolean) => {
     ensureAudioGraph();
     setEq((prev) => {
@@ -1805,6 +1823,17 @@ export function usePersistentMusicPlayer({
     return bins;
   }, []);
 
+  const waveBinsRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const getTimeDomainBins = useCallback((): Uint8Array | null => {
+    const analyser = analyserRef.current;
+    if (!analyser) return null;
+    if (!waveBinsRef.current || waveBinsRef.current.length !== analyser.fftSize) {
+      waveBinsRef.current = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+    }
+    analyser.getByteTimeDomainData(waveBinsRef.current);
+    return waveBinsRef.current;
+  }, []);
+
   const musicState: PersistentMusicState = useMemo(
     () => ({
       activeTrack,
@@ -1895,6 +1924,7 @@ export function usePersistentMusicPlayer({
       deletePlaylist,
       dismissResumedHint,
       getFrequencyBins,
+      getTimeDomainBins,
       setDsp,
     }),
     [
@@ -1904,6 +1934,7 @@ export function usePersistentMusicPlayer({
       dismissResumedHint,
       enqueueTracks,
       getFrequencyBins,
+      getTimeDomainBins,
       loadPlaylist,
       openInEditor,
       playNext,

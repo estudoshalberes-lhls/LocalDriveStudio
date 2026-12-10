@@ -411,3 +411,151 @@ export function getSpotifyGreeting(hour = new Date().getHours()): string {
   if (hour >= 12 && hour < 18) return 'Boa tarde';
   return 'Boa noite';
 }
+
+export type AudioFormatFilter = 'all' | 'lossless' | 'mp3' | 'opus' | 'aac';
+export type TrackSortKey = 'title' | 'artist' | 'album' | 'duration' | 'plays' | 'recent';
+
+export function matchesAudioFormat(
+  fileName: string,
+  filter: AudioFormatFilter
+): boolean {
+  if (filter === 'all') return true;
+  const ext = fileName.split('.').pop()?.toLowerCase() ?? '';
+  if (filter === 'lossless') {
+    return ext === 'flac' || ext === 'wav' || ext === 'alac' || ext === 'aiff';
+  }
+  if (filter === 'mp3') return ext === 'mp3';
+  if (filter === 'opus') return ext === 'opus' || ext === 'ogg' || ext === 'oga';
+  if (filter === 'aac') return ext === 'm4a' || ext === 'aac' || ext === 'mp4';
+  return true;
+}
+
+export function filterAndSortTracks(
+  tracks: LibraryTrack[],
+  opts: {
+    format: AudioFormatFilter;
+    likedOnly: boolean;
+    sortKey: TrackSortKey;
+    sortDir: 'asc' | 'desc';
+    playStats: Record<string, PlayStat>;
+    likedPaths: Set<string>;
+  }
+): LibraryTrack[] {
+  const { format, likedOnly, sortKey, sortDir, playStats, likedPaths } = opts;
+  const filtered = tracks.filter((t) => {
+    if (likedOnly && !likedPaths.has(t.path)) return false;
+    return matchesAudioFormat(t.name, format);
+  });
+
+  const dir = sortDir === 'asc' ? 1 : -1;
+  return [...filtered].sort((a, b) => {
+    let cmp = 0;
+    switch (sortKey) {
+      case 'artist':
+        cmp = collator.compare(a.artist, b.artist) || collator.compare(a.title, b.title);
+        break;
+      case 'album':
+        cmp =
+          collator.compare(a.album, b.album) ||
+          (a.trackNo || 9999) - (b.trackNo || 9999) ||
+          collator.compare(a.title, b.title);
+        break;
+      case 'duration':
+        cmp = (a.durationSec || 0) - (b.durationSec || 0);
+        break;
+      case 'plays':
+        cmp = (playStats[a.path]?.count ?? 0) - (playStats[b.path]?.count ?? 0);
+        break;
+      case 'recent':
+        cmp = (a.lastModified || 0) - (b.lastModified || 0);
+        break;
+      case 'title':
+      default:
+        cmp = collator.compare(a.title, b.title);
+        break;
+    }
+    return cmp !== 0 ? cmp * dir : collator.compare(a.title, b.title);
+  });
+}
+
+export interface MusicLibraryStats {
+  totalPlays: number;
+  estimatedMinutes: number;
+  uniquePlayed: number;
+  likedCount: number;
+  losslessCount: number;
+  topTracks: Array<{ track: LibraryTrack; plays: number }>;
+  topArtists: Array<{ name: string; plays: number; cover: string | null; trackCount: number }>;
+  recentTracks: LibraryTrack[];
+}
+
+export function computeMusicStats(
+  tracks: LibraryTrack[],
+  playStats: Record<string, PlayStat>,
+  likedPaths: Set<string>
+): MusicLibraryStats {
+  let totalPlays = 0;
+  let estimatedSec = 0;
+  let uniquePlayed = 0;
+  let likedCount = 0;
+  let losslessCount = 0;
+
+  const playedList: Array<{ track: LibraryTrack; plays: number; lastPlayedAt: number }> = [];
+  const artistMap = new Map<
+    string,
+    { name: string; plays: number; cover: string | null; trackCount: number }
+  >();
+
+  for (const t of tracks) {
+    if (likedPaths.has(t.path)) likedCount += 1;
+    if (getAudioFormatBadge(t.name).lossless) losslessCount += 1;
+
+    const stat = playStats[t.path];
+    if (stat && stat.count > 0) {
+      totalPlays += stat.count;
+      uniquePlayed += 1;
+      estimatedSec += stat.count * (t.durationSec > 0 ? t.durationSec : 210);
+      playedList.push({ track: t, plays: stat.count, lastPlayedAt: stat.lastPlayedAt });
+
+      if (t.artist && t.artist !== UNKNOWN_ARTIST) {
+        const key = foldText(t.artist);
+        const cur = artistMap.get(key) ?? {
+          name: t.artist,
+          plays: 0,
+          cover: t.cover,
+          trackCount: 0,
+        };
+        cur.plays += stat.count;
+        cur.trackCount += 1;
+        if (!cur.cover && t.cover) cur.cover = t.cover;
+        artistMap.set(key, cur);
+      }
+    }
+  }
+
+  const topTracks = [...playedList]
+    .sort((a, b) => b.plays - a.plays || b.lastPlayedAt - a.lastPlayedAt)
+    .slice(0, 5)
+    .map(({ track, plays }) => ({ track, plays }));
+
+  const topArtists = [...artistMap.values()]
+    .sort((a, b) => b.plays - a.plays || collator.compare(a.name, b.name))
+    .slice(0, 5);
+
+  const recentTracks = [...playedList]
+    .sort((a, b) => b.lastPlayedAt - a.lastPlayedAt)
+    .slice(0, 6)
+    .map((x) => x.track);
+
+  return {
+    totalPlays,
+    estimatedMinutes: Math.round(estimatedSec / 60),
+    uniquePlayed,
+    likedCount,
+    losslessCount,
+    topTracks,
+    topArtists,
+    recentTracks,
+  };
+}
+

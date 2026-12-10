@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Cloud,
   FileCode2,
   FileSpreadsheet,
   FileText,
@@ -372,6 +373,7 @@ export const Sidebar = memo(function Sidebar({
     }[] = [
       { id: 'dashboard', label: 'Painel', icon: LayoutDashboard },
       { id: 'drive', label: 'Meu HD conectado', icon: HardDrive },
+      { id: 'google-drive', label: 'Google Drive', icon: Cloud },
       { id: 'organizer', label: 'Organizador', icon: CalendarDays },
       { id: 'notes', label: 'Notas de estudo', icon: StickyNote, count: studyNotesCount },
       { id: 'recent', label: 'Recentes', icon: Clock, count: recentCount },
@@ -1462,7 +1464,7 @@ export const Sidebar = memo(function Sidebar({
 
   return (
     <>
-      <aside className="hidden lg:block shrink-0">
+      <aside className="hidden lg:block shrink-0 relative z-30">
         {collapsed ? collapsedRail : sidebarContent}
       </aside>
 

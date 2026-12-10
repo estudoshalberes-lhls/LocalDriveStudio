@@ -27,6 +27,37 @@ export const PRIORITY_LABEL: Record<SubjectPriority, string> = {
   baixa: 'Baixa',
 };
 
+export interface LinkedMaterial {
+  id: string;
+  name: string;
+  /** Relative path inside the user's connected workspace folder. */
+  path: string;
+  size?: number;
+  kind?: string;
+}
+
+export type ErrorReason = 'base' | 'atencao' | 'pegadinha' | 'tempo' | 'outro';
+
+export const ERROR_REASON_ORDER: ErrorReason[] = ['base', 'atencao', 'pegadinha', 'tempo', 'outro'];
+
+export const ERROR_REASON_LABEL: Record<ErrorReason, string> = {
+  base: 'Falta de base',
+  atencao: 'Falta de atenção',
+  pegadinha: 'Pegadinha / interpretação',
+  tempo: 'Tempo insuficiente',
+  outro: 'Outro motivo',
+};
+
+export interface ExamErrorEntry {
+  id: string;
+  topicId?: string;
+  question: string;
+  reason: ErrorReason;
+  correction: string;
+  createdAt: number;
+  sentToReview?: boolean;
+}
+
 export interface StudySubject {
   id: string;
   name: string;
@@ -35,6 +66,7 @@ export interface StudySubject {
   weeklyGoalMinutes: number;
   priority: SubjectPriority;
   notes?: string;
+  linkedFiles?: LinkedMaterial[];
   createdAt: number;
 }
 
@@ -89,6 +121,8 @@ export interface OrgExam {
   /** Minutes before exam to notify. */
   reminder?: number;
   topics: ExamTopic[];
+  errors?: ExamErrorEntry[];
+  linkedFiles?: LinkedMaterial[];
   createdAt: number;
   updatedAt: number;
 }
@@ -387,3 +421,383 @@ export function suggestWeeklyStudyBlocks(
 
   return created;
 }
+
+// ---------------------------------------------------------------- editais & concursos
+
+export type EditalStatus = 'aberto' | 'inscrito' | 'previsto' | 'encerrado';
+
+export const EDITAL_STATUS_ORDER: EditalStatus[] = ['aberto', 'inscrito', 'previsto', 'encerrado'];
+
+export const EDITAL_STATUS_LABEL: Record<EditalStatus, string> = {
+  aberto: 'Aberto',
+  inscrito: 'Inscrito',
+  previsto: 'Previsto',
+  encerrado: 'Encerrado',
+};
+
+export type EditalDateKind = 'prova' | 'inscricao' | 'resultado' | 'etapa';
+
+export const EDITAL_DATE_KIND_ORDER: EditalDateKind[] = ['prova', 'inscricao', 'etapa', 'resultado'];
+
+export const EDITAL_DATE_KIND_LABEL: Record<EditalDateKind, string> = {
+  prova: 'Prova',
+  inscricao: 'Inscrição',
+  etapa: 'Etapa',
+  resultado: 'Resultado',
+};
+
+export interface EditalExamDate {
+  id: string;
+  label: string;
+  /** Local ISO date YYYY-MM-DD */
+  date: string;
+  /** Optional HH:MM */
+  time?: string;
+  location?: string;
+  kind: EditalDateKind;
+}
+
+export interface EditalPoint {
+  id: string;
+  /** Disciplina / bloco do edital (ex.: "Direito Constitucional", "Clínica Médica"). */
+  subject: string;
+  /** Código opcional do item no edital (ex.: "1.2", "3.4.1"). */
+  code?: string;
+  title: string;
+  mastery: TopicMastery;
+  priority?: SubjectPriority;
+  notes?: string;
+}
+
+export interface OrgEdital {
+  id: string;
+  /** Nome do concurso / edital (ex.: "TRT 2ª Região — Analista"). */
+  title: string;
+  /** Órgão ou instituição (ex.: "TRT-2", "Ebserh", "Polícia Federal"). */
+  institution: string;
+  /** Banca organizadora (ex.: "Cebraspe", "FGV", "FCC", "Vunesp"). */
+  board?: string;
+  /** Cargo ou especialidade. */
+  role?: string;
+  status: EditalStatus;
+  color: LabelColor;
+  /** Data principal da prova (YYYY-MM-DD), opcional se cadastrada em `dates`. */
+  examDate?: string;
+  examTime?: string;
+  location?: string;
+  /** Datas de provas e etapas do concurso. */
+  dates: EditalExamDate[];
+  /** Pontos / tópicos do conteúdo programático do edital. */
+  points: EditalPoint[];
+  notes?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface EditalSubjectProgress {
+  subject: string;
+  total: number;
+  studied: number;
+  mastered: number;
+  pct: number;
+}
+
+export interface EditalProgress {
+  total: number;
+  studied: number;
+  mastered: number;
+  pct: number;
+  bySubject: EditalSubjectProgress[];
+}
+
+export interface EditalPointMatch {
+  edital: OrgEdital;
+  point: EditalPoint;
+  nextExamDate: EditalExamDate | null;
+}
+
+export interface EditalDateEntry {
+  edital: OrgEdital;
+  dateItem: EditalExamDate;
+  daysLeft: number;
+  isPrimarySynthetic: boolean;
+}
+
+/** Accent-insensitive lowercase text normalization for Portuguese search. */
+export function normalizeEditalSearch(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
+/** Computes overall and per-discipline mastery progress for an edital. */
+export function editalProgress(edital: Pick<OrgEdital, 'points'>): EditalProgress {
+  const total = edital.points.length;
+  let score = 0;
+  let studied = 0;
+  let mastered = 0;
+  const groups = new Map<string, { subject: string; total: number; studied: number; mastered: number; score: number }>();
+
+  for (const p of edital.points) {
+    const w = MASTERY_WEIGHT[p.mastery] ?? 0;
+    score += w;
+    if (p.mastery !== 'nao_visto') studied += 1;
+    if (p.mastery === 'dominado') mastered += 1;
+
+    const subjectName = p.subject.trim() || 'Geral';
+    const key = subjectName.toLowerCase();
+    const cur = groups.get(key) ?? { subject: subjectName, total: 0, studied: 0, mastered: 0, score: 0 };
+    cur.total += 1;
+    cur.score += w;
+    if (p.mastery !== 'nao_visto') cur.studied += 1;
+    if (p.mastery === 'dominado') cur.mastered += 1;
+    groups.set(key, cur);
+  }
+
+  const bySubject: EditalSubjectProgress[] = [...groups.values()]
+    .map((g) => ({
+      subject: g.subject,
+      total: g.total,
+      studied: g.studied,
+      mastered: g.mastered,
+      pct: g.total > 0 ? Math.round((g.score / g.total) * 100) : 0,
+    }))
+    .sort((a, b) => a.subject.localeCompare(b.subject, 'pt-BR'));
+
+  return {
+    total,
+    studied,
+    mastered,
+    pct: total > 0 ? Math.round((score / total) * 100) : 0,
+    bySubject,
+  };
+}
+
+/**
+ * Returns every date associated with an edital sorted chronologically.
+ * If `edital.examDate` is set and not already represented as a `prova` date on that day,
+ * includes a primary synthetic entry so every exam date shows up in timelines and calendars.
+ */
+export function editalEffectiveDates(edital: Pick<OrgEdital, 'id' | 'examDate' | 'examTime' | 'location' | 'dates'>): Array<{ item: EditalExamDate; synthetic: boolean }> {
+  const list: Array<{ item: EditalExamDate; synthetic: boolean }> = edital.dates.map((d) => ({ item: d, synthetic: false }));
+  if (edital.examDate) {
+    const alreadyHas = edital.dates.some((d) => d.date === edital.examDate && d.kind === 'prova');
+    if (!alreadyHas) {
+      list.push({
+        item: {
+          id: `${edital.id}-main-exam`,
+          label: 'Data da Prova',
+          date: edital.examDate,
+          ...(edital.examTime ? { time: edital.examTime } : {}),
+          ...(edital.location ? { location: edital.location } : {}),
+          kind: 'prova',
+        },
+        synthetic: true,
+      });
+    }
+  }
+  return list.sort(
+    (a, b) => a.item.date.localeCompare(b.item.date) || (a.item.time ?? '99:99').localeCompare(b.item.time ?? '99:99')
+  );
+}
+
+/** Finds the nearest upcoming exam date (prioritizing `kind === 'prova'`) or the most recent date if all are past. */
+export function editalNextExamDate(
+  edital: Pick<OrgEdital, 'id' | 'examDate' | 'examTime' | 'location' | 'dates'>,
+  todayIso: string
+): EditalExamDate | null {
+  const all = editalEffectiveDates(edital).map((x) => x.item);
+  if (all.length === 0) return null;
+  const upcomingProvas = all.filter((d) => d.kind === 'prova' && d.date >= todayIso);
+  if (upcomingProvas.length > 0) return upcomingProvas[0];
+  const upcomingAny = all.filter((d) => d.date >= todayIso);
+  if (upcomingAny.length > 0) return upcomingAny[0];
+  const pastProvas = all.filter((d) => d.kind === 'prova');
+  if (pastProvas.length > 0) return pastProvas[pastProvas.length - 1];
+  return all[all.length - 1];
+}
+
+/**
+ * Parses pasted syllabus text from an edital into structured points.
+ * Supports discipline headers (`DIREITO CONSTITUCIONAL:`, `[Português]`, `## Clínica Médica`),
+ * numbered items (`1.2 Controle de constitucionalidade`), bullet lists, and optional semicolon splitting.
+ */
+export function parseEditalPointsText(
+  rawText: string,
+  defaultSubject = 'Geral',
+  splitSemicolon = false
+): Array<{ subject: string; code?: string; title: string }> {
+  const lines = rawText.split(/\r?\n/);
+  const result: Array<{ subject: string; code?: string; title: string }> = [];
+  let currentSubject = defaultSubject.trim() || 'Geral';
+
+  const headingBracketRe = /^\[([^\]]{2,80})\]$/;
+  const headingHashRe = /^#{1,4}\s+(.{2,80})$/;
+  const headingColonRe = /^([^:]{2,70}):\s*$/;
+  const numberedRe = /^(\d+(?:\.\d+){0,3})[.)\-\s]+(.+)$/;
+  const bulletRe = /^[-•*–—]\s+(.+)$/;
+
+  const pushPoint = (subject: string, rawItem: string, explicitCode?: string) => {
+    const cleaned = rawItem.replace(/^\s*[-•*–—]\s*/, '').replace(/[;.\s]+$/, '').trim();
+    if (!cleaned) return;
+    if (explicitCode) {
+      result.push({ subject, code: explicitCode.slice(0, 24), title: cleaned.slice(0, 240) });
+      return;
+    }
+    const numMatch = numberedRe.exec(cleaned);
+    if (numMatch) {
+      result.push({ subject, code: numMatch[1].slice(0, 24), title: numMatch[2].trim().slice(0, 240) });
+      return;
+    }
+    result.push({ subject, title: cleaned.slice(0, 240) });
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    // Detect discipline header lines
+    const bMatch = headingBracketRe.exec(line);
+    if (bMatch) {
+      currentSubject = bMatch[1].trim().slice(0, 80);
+      continue;
+    }
+    const hMatch = headingHashRe.exec(line);
+    if (hMatch) {
+      currentSubject = hMatch[1].trim().slice(0, 80);
+      continue;
+    }
+    const cMatch = headingColonRe.exec(line);
+    if (cMatch && !/^\d/.test(cMatch[1].trim())) {
+      currentSubject = cMatch[1].trim().slice(0, 80);
+      continue;
+    }
+
+    // Inline "DISCIPLINA: item 1; item 2" when uppercase heading precedes a colon with content
+    const inlineHeading = /^([A-ZÀ-Ú][A-ZÀ-Ú0-9\s/&-]{2,55}):\s+(.+)$/.exec(line);
+    if (inlineHeading) {
+      currentSubject = inlineHeading[1].trim().slice(0, 80);
+      const rest = inlineHeading[2].trim();
+      const parts = splitSemicolon ? rest.split(/\s*;\s*/) : [rest];
+      for (const part of parts) pushPoint(currentSubject, part);
+      continue;
+    }
+
+    if (splitSemicolon && line.includes(';')) {
+      for (const part of line.split(/\s*;\s*/)) {
+        pushPoint(currentSubject, part);
+      }
+      continue;
+    }
+
+    const numMatch = numberedRe.exec(line);
+    if (numMatch) {
+      pushPoint(currentSubject, numMatch[2], numMatch[1]);
+      continue;
+    }
+    const bulMatch = bulletRe.exec(line);
+    if (bulMatch) {
+      pushPoint(currentSubject, bulMatch[1]);
+      continue;
+    }
+
+    pushPoint(currentSubject, line);
+  }
+
+  return result;
+}
+
+/** Searches syllabus points across all registered editais with accent-insensitive multi-word matching. */
+export function searchEditalPoints(
+  editais: OrgEdital[],
+  opts: {
+    query?: string;
+    editalId?: string;
+    subject?: string;
+    mastery?: TopicMastery | 'all';
+    todayIso: string;
+  }
+): EditalPointMatch[] {
+  const words = normalizeEditalSearch(opts.query ?? '').split(/\s+/).filter(Boolean);
+  const subjectFilter = normalizeEditalSearch(opts.subject ?? '');
+  const matches: EditalPointMatch[] = [];
+
+  for (const edital of editais) {
+    if (opts.editalId && opts.editalId !== 'all' && edital.id !== opts.editalId) continue;
+    const nextExam = editalNextExamDate(edital, opts.todayIso);
+    const editalMeta = normalizeEditalSearch(
+      `${edital.title} ${edital.institution} ${edital.board ?? ''} ${edital.role ?? ''}`
+    );
+
+    for (const point of edital.points) {
+      if (opts.mastery && opts.mastery !== 'all' && point.mastery !== opts.mastery) continue;
+      if (subjectFilter && normalizeEditalSearch(point.subject) !== subjectFilter) continue;
+
+      if (words.length > 0) {
+        const hay = `${normalizeEditalSearch(point.title)} ${normalizeEditalSearch(point.subject)} ${normalizeEditalSearch(point.code ?? '')} ${normalizeEditalSearch(point.notes ?? '')} ${editalMeta}`;
+        if (!words.every((w) => hay.includes(w))) continue;
+      }
+
+      matches.push({ edital, point, nextExamDate: nextExam });
+    }
+  }
+
+  return matches.sort((a, b) => {
+    const aDate = a.nextExamDate?.date ?? '9999-99-99';
+    const bDate = b.nextExamDate?.date ?? '9999-99-99';
+    return (
+      aDate.localeCompare(bDate) ||
+      a.edital.title.localeCompare(b.edital.title, 'pt-BR') ||
+      a.point.subject.localeCompare(b.point.subject, 'pt-BR') ||
+      a.point.title.localeCompare(b.point.title, 'pt-BR')
+    );
+  });
+}
+
+/** Collects and filters all exam & milestone dates across every registered edital. */
+export function collectEditalDates(
+  editais: OrgEdital[],
+  opts: {
+    query?: string;
+    kind?: EditalDateKind | 'all';
+    scope?: 'all' | 'upcoming' | 'past';
+    todayIso: string;
+  }
+): EditalDateEntry[] {
+  const words = normalizeEditalSearch(opts.query ?? '').split(/\s+/).filter(Boolean);
+  const out: EditalDateEntry[] = [];
+
+  for (const edital of editais) {
+    const entries = editalEffectiveDates(edital);
+    for (const { item, synthetic } of entries) {
+      if (opts.kind && opts.kind !== 'all' && item.kind !== opts.kind) continue;
+      const diff = daysUntil(item.date, opts.todayIso);
+      if (opts.scope === 'upcoming' && diff < 0) continue;
+      if (opts.scope === 'past' && diff >= 0) continue;
+
+      if (words.length > 0) {
+        const [y, m, d] = item.date.split('-');
+        const brDate = `${d}/${m}/${y}`;
+        const hay = normalizeEditalSearch(
+          `${edital.title} ${edital.institution} ${edital.board ?? ''} ${edital.role ?? ''} ${item.label} ${item.location ?? ''} ${item.date} ${brDate}`
+        );
+        if (!words.every((w) => hay.includes(w))) continue;
+      }
+
+      out.push({ edital, dateItem: item, daysLeft: diff, isPrimarySynthetic: synthetic });
+    }
+  }
+
+  return out.sort((a, b) => {
+    const aPast = a.daysLeft < 0 ? 1 : 0;
+    const bPast = b.daysLeft < 0 ? 1 : 0;
+    if (aPast !== bPast) return aPast - bPast;
+    if (aPast === 0) {
+      return a.dateItem.date.localeCompare(b.dateItem.date) || (a.dateItem.time ?? '99:99').localeCompare(b.dateItem.time ?? '99:99');
+    }
+    return b.dateItem.date.localeCompare(a.dateItem.date);
+  });
+}
+

@@ -220,7 +220,7 @@ export function TopBar({
   };
 
   return (
-    <header className="h-16 px-4 sm:px-6 border-b ld-glass-topbar flex items-center justify-between gap-3 sm:gap-4 shrink-0 relative z-20">
+    <header className="h-16 px-4 sm:px-6 border-b ld-glass-topbar flex items-center justify-between gap-3 sm:gap-4 shrink-0 relative z-40">
       <div className="flex items-center gap-2.5 flex-1 max-w-2xl min-w-0">
         <button
           type="button"
@@ -570,7 +570,7 @@ export function TopBar({
           </button>
 
           {menuOpen && (
-            <div className="absolute right-0 mt-2 w-56 rounded-xl border ld-glass-popover ld-animate-pop py-1.5 z-30">
+            <div className="absolute right-0 mt-2 w-56 rounded-xl border ld-glass-popover ld-animate-pop py-1.5 z-50">
               <button
                 type="button"
                 onClick={() => {
@@ -668,7 +668,7 @@ export function TopBar({
 
           {themeMenuOpen && onSelectTheme && (
             <div
-              className="absolute right-0 mt-2 w-60 border ld-glass-popover ld-animate-pop rounded-xl p-1.5 z-40"
+              className="absolute right-0 mt-2 w-60 border ld-glass-popover ld-animate-pop rounded-xl p-1.5 z-50"
               role="menu"
               aria-label="Escolher tema"
             >

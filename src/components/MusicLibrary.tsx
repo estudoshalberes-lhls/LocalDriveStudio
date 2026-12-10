@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  Activity,
+  ArrowDownUp,
   ArrowLeft,
+  AudioLines,
+  BarChart3,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -27,6 +31,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Sparkles,
   Tags,
   Trash2,
@@ -36,15 +41,19 @@ import {
 } from 'lucide-react';
 import type { LocalEntry, MusicPlaylist } from '../types/files';
 import {
+  CROSSFADE_STEPS,
   useIsolatedSpotifyPlayer,
   type IsolatedSpotifyControls,
   type IsolatedSpotifyState,
+  type IsolatedTrackMetadata,
 } from '../hooks/useIsolatedSpotifyPlayer';
 import { useMusicLibrary } from '../hooks/useMusicLibrary';
 import { readEntryFile } from '../services/fileSystem';
 import {
   buildDailyMixes,
   buildSmartPlaylists,
+  computeMusicStats,
+  filterAndSortTracks,
   foldText,
   formatTotalDuration,
   getArtistAlbums,
@@ -55,10 +64,23 @@ import {
   groupByGenre,
   searchLibrary,
   sortTracksByTitle,
+  type AudioFormatFilter,
   type DailyMix,
   type LibraryGroup,
   type LibraryTrack,
+  type TrackSortKey,
 } from '../utils/musicLibrary';
+import {
+  extractCoverPalette,
+  fallbackPaletteFromText,
+  type CoverPalette,
+} from '../utils/coverPalette';
+import {
+  AudioVisualizerCanvas,
+  loadVisualizerStyle,
+  saveVisualizerStyle,
+  type VisualizerStyle,
+} from './AudioVisualizerCanvas';
 import { buildM3u, parseM3u, resolvePlaylistLocations } from '../utils/playlistFormats';
 import { useAudioFavoritesAndStats } from './editors/MediaPlayerProTools';
 import {
@@ -291,8 +313,30 @@ export function MusicLibrary({
   onClearDedicatedOsFolder,
 }: MusicLibraryProps) {
   const library = useMusicLibrary(entries, workspaceKey, open);
+  const trackByPath = useMemo(
+    () => new Map(library.tracks.map((t) => [t.path, t])),
+    [library.tracks]
+  );
+  const [activeTrackPathHint, setActiveTrackPathHint] = useState<string | null>(null);
+  const activeMediaMeta: IsolatedTrackMetadata | null = useMemo(() => {
+    if (!activeTrackPathHint) return null;
+    const t = trackByPath.get(activeTrackPathHint);
+    if (!t) return null;
+    return {
+      title: t.title,
+      artist: t.artist,
+      album: t.album,
+      cover: t.cover,
+    };
+  }, [activeTrackPathHint, trackByPath]);
+
   const { state: playerState, controls: playerControls } =
-    useIsolatedSpotifyPlayer(open);
+    useIsolatedSpotifyPlayer(open, activeMediaMeta);
+
+  useEffect(() => {
+    setActiveTrackPathHint(playerState.activeTrack?.path ?? null);
+  }, [playerState.activeTrack?.path]);
+
   const { likedPaths, playStats, toggleLikeTrack } = useAudioFavoritesAndStats();
   const [view, setView] = useState<LibraryView>('home');
   const [homeChip, setHomeChip] = useState<'all' | 'music' | 'artists' | 'albums'>('all');
@@ -302,6 +346,13 @@ export function MusicLibrary({
   const [showAllArtistPopular, setShowAllArtistPopular] = useState(false);
   const [limit, setLimit] = useState(PAGE);
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [songSortKey, setSongSortKey] = useState<TrackSortKey>('title');
+  const [songSortDir, setSongSortDir] = useState<'asc' | 'desc'>('asc');
+  const [songFormatFilter, setSongFormatFilter] = useState<AudioFormatFilter>('all');
+  const [songLikedOnly, setSongLikedOnly] = useState(false);
+  const [activePalette, setActivePalette] = useState<CoverPalette>(() =>
+    fallbackPaletteFromText('LocalDrive Music')
+  );
   const importRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const mainRef = useRef<HTMLDivElement>(null);
@@ -310,14 +361,26 @@ export function MusicLibrary({
     () => new Map(entries.map((e) => [e.path, e])),
     [entries]
   );
-  const trackByPath = useMemo(
-    () => new Map(library.tracks.map((t) => [t.path, t])),
-    [library.tracks]
-  );
   const albums = useMemo(() => groupByAlbum(library.tracks), [library.tracks]);
   const artists = useMemo(() => groupByArtist(library.tracks), [library.tracks]);
   const genres = useMemo(() => groupByGenre(library.tracks), [library.tracks]);
   const songs = useMemo(() => sortTracksByTitle(library.tracks), [library.tracks]);
+  const filteredSongs = useMemo(
+    () =>
+      filterAndSortTracks(library.tracks, {
+        format: songFormatFilter,
+        likedOnly: songLikedOnly,
+        sortKey: songSortKey,
+        sortDir: songSortDir,
+        playStats,
+        likedPaths,
+      }),
+    [library.tracks, likedPaths, playStats, songFormatFilter, songLikedOnly, songSortDir, songSortKey]
+  );
+  const musicStats = useMemo(
+    () => computeMusicStats(library.tracks, playStats, likedPaths),
+    [library.tracks, likedPaths, playStats]
+  );
   const smart = useMemo(
     () => buildSmartPlaylists(library.tracks, playStats, likedPaths),
     [library.tracks, likedPaths, playStats]
@@ -331,11 +394,33 @@ export function MusicLibrary({
     [library.tracks, query]
   );
 
+  // Dynamic cover palette for active track (used by bottom bar & fullscreen view)
+  const activeLibTrack = playerState.activeTrack
+    ? trackByPath.get(playerState.activeTrack.path) ?? null
+    : null;
+  const activeCoverUrl = activeLibTrack?.cover ?? null;
+  const activeTrackTitle = activeLibTrack?.title || playerState.activeTrack?.name || 'LocalDrive Music';
+
+  useEffect(() => {
+    let cancelled = false;
+    const fallback = fallbackPaletteFromText(activeTrackTitle);
+    if (!activeCoverUrl) {
+      setActivePalette(fallback);
+      return;
+    }
+    void extractCoverPalette(activeCoverUrl).then((pal) => {
+      if (!cancelled) setActivePalette(pal);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCoverUrl, activeTrackTitle]);
+
   useEffect(() => {
     setLimit(PAGE);
     setShowAllArtistPopular(false);
     mainRef.current?.scrollTo({ top: 0 });
-  }, [view, detail, query]);
+  }, [view, detail, query, songFormatFilter, songLikedOnly, songSortKey, songSortDir]);
 
   useEffect(() => {
     if (!open) return;
@@ -1256,6 +1341,179 @@ export function MusicLibrary({
           )}
         </div>
 
+        {/* Listening Statistics & Recent Activity Summary */}
+        {homeChip === 'all' && library.tracks.length > 0 && (
+          <section className="rounded-xl bg-[#181818]/90 border border-white/[0.08] p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <div className="flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-[#1DB954]" />
+                <h3 className="text-base font-bold text-white">
+                  Seu resumo musical
+                </h3>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-400 tabular-nums">
+                <span>
+                  <strong className="text-white font-semibold">{musicStats.totalPlays}</strong>{' '}
+                  {musicStats.totalPlays === 1 ? 'reprodução' : 'reproduções'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  <strong className="text-white font-semibold">
+                    {musicStats.estimatedMinutes >= 60
+                      ? `${Math.floor(musicStats.estimatedMinutes / 60)}h ${musicStats.estimatedMinutes % 60}min`
+                      : `${musicStats.estimatedMinutes} min`}
+                  </strong>{' '}
+                  ouvidos
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  <strong className="text-white font-semibold">{musicStats.likedCount}</strong>{' '}
+                  curtidas
+                </span>
+                {musicStats.losslessCount > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      <strong className="text-[#1DB954] font-semibold">
+                        {musicStats.losslessCount}
+                      </strong>{' '}
+                      em Lossless
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {musicStats.totalPlays === 0 ? (
+              <p className="text-xs text-zinc-400">
+                Comece a ouvir suas músicas para acompanhar aqui suas faixas mais tocadas, artistas favoritos e histórico recente.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 pt-3 border-t border-white/[0.06]">
+                {/* Top Tracks */}
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs font-semibold text-zinc-400">
+                      Mais ouvidas
+                    </span>
+                    {mostPlayedPlaylist && mostPlayedPlaylist.tracks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => playList(mostPlayedPlaylist.tracks)}
+                        className="text-xs font-semibold text-[#1DB954] hover:underline whitespace-nowrap"
+                      >
+                        Tocar mix
+                      </button>
+                    )}
+                  </div>
+                  <ol className="space-y-1">
+                    {musicStats.topTracks.slice(0, 4).map(({ track: t, plays }, i) => (
+                      <li key={t.path}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            playList(
+                              musicStats.topTracks.map((x) => x.track),
+                              t
+                            )
+                          }
+                          className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/[0.07] text-left transition-colors"
+                        >
+                          <span className="w-4 text-right text-xs font-semibold tabular-nums text-zinc-500">
+                            {i + 1}
+                          </span>
+                          <Cover src={t.cover} label={t.title} className="w-8 h-8 shrink-0" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-xs font-semibold text-white">
+                              {t.title}
+                            </span>
+                            <span className="block truncate text-[11px] text-zinc-400">
+                              {t.artist}
+                            </span>
+                          </span>
+                          <span className="text-[11px] tabular-nums text-zinc-400 shrink-0">
+                            {plays}×
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+
+                {/* Top Artists */}
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="text-xs font-semibold text-zinc-400">
+                      Artistas favoritos
+                    </span>
+                    {recentPlaylist && recentPlaylist.tracks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openList(
+                            recentPlaylist.name,
+                            recentPlaylist.description,
+                            recentPlaylist.tracks,
+                            { accentHue: 205 }
+                          )
+                        }
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-zinc-300 hover:text-white whitespace-nowrap"
+                      >
+                        <History className="w-3.5 h-3.5" />
+                        <span>Histórico recente</span>
+                      </button>
+                    )}
+                  </div>
+                  {musicStats.topArtists.length === 0 ? (
+                    <p className="text-xs text-zinc-500 py-3">
+                      Adicione tags de artista às suas faixas para ver o ranking.
+                    </p>
+                  ) : (
+                    <ol className="space-y-1">
+                      {musicStats.topArtists.slice(0, 4).map((art, i) => {
+                        const group = artists.find(
+                          (g) => foldText(g.name) === foldText(art.name)
+                        );
+                        return (
+                          <li key={art.name}>
+                            <button
+                              type="button"
+                              onClick={() => group && openGroup(group, 'artist')}
+                              className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded-lg hover:bg-white/[0.07] text-left transition-colors"
+                            >
+                              <span className="w-4 text-right text-xs font-semibold tabular-nums text-zinc-500">
+                                {i + 1}
+                              </span>
+                              <Cover
+                                src={art.cover}
+                                label={art.name}
+                                round
+                                className="w-8 h-8 shrink-0"
+                              />
+                              <span className="min-w-0 flex-1">
+                                <span className="block truncate text-xs font-semibold text-white">
+                                  {art.name}
+                                </span>
+                                <span className="block truncate text-[11px] text-zinc-400 tabular-nums">
+                                  {art.trackCount}{' '}
+                                  {art.trackCount === 1 ? 'faixa ouvida' : 'faixas ouvidas'}
+                                </span>
+                              </span>
+                              <span className="text-[11px] tabular-nums text-zinc-400 shrink-0">
+                                {art.plays} {art.plays === 1 ? 'vez' : 'vezes'}
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  )}
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
         {/* Daily Mixes ("Feito para você") */}
         {(homeChip === 'all' || homeChip === 'music') && dailyMixes.length > 0 && (
           <SpotifyCarousel title="Feito para você">
@@ -1644,23 +1902,133 @@ export function MusicLibrary({
     switch (view) {
       case 'home':
         return renderHome();
-      case 'songs':
+      case 'songs': {
+        const formatOptions: Array<{ id: AudioFormatFilter; label: string }> = [
+          { id: 'all', label: 'Todos' },
+          { id: 'lossless', label: 'Lossless' },
+          { id: 'mp3', label: 'MP3' },
+          { id: 'opus', label: 'OPUS' },
+          { id: 'aac', label: 'M4A / AAC' },
+        ];
+        const sortOptions: Array<{ id: TrackSortKey; label: string }> = [
+          { id: 'title', label: 'Título' },
+          { id: 'artist', label: 'Artista' },
+          { id: 'album', label: 'Álbum' },
+          { id: 'duration', label: 'Duração' },
+          { id: 'plays', label: 'Mais tocadas' },
+          { id: 'recent', label: 'Adicionadas recentemente' },
+        ];
         return (
           <section>
-            <div className="flex flex-wrap items-center justify-between gap-4 mb-5">
+            <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
               <div>
                 <h2 className="text-2xl sm:text-3xl font-extrabold text-white">
                   Todas as músicas
                 </h2>
-                <p className="text-xs text-zinc-400 mt-1">
-                  {songs.length} músicas · {formatTotalDuration(songs)}
+                <p className="text-xs text-zinc-400 mt-1 tabular-nums">
+                  {filteredSongs.length}
+                  {filteredSongs.length !== songs.length ? ` de ${songs.length}` : ''}{' '}
+                  {filteredSongs.length === 1 ? 'música' : 'músicas'}
+                  {formatTotalDuration(filteredSongs)
+                    ? ` · ${formatTotalDuration(filteredSongs)}`
+                    : ''}
                 </p>
               </div>
-              {spotifyActionBar('Todas as músicas', songs)}
+              {spotifyActionBar('Todas as músicas', filteredSongs)}
             </div>
-            {trackTable(songs, { showAlbumCol: true })}
+
+            {/* Practical Format Filter & Sorting Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4 pb-3 border-b border-white/[0.08]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div
+                  role="group"
+                  aria-label="Filtrar por formato de áudio"
+                  className="inline-flex items-center p-0.5 rounded-lg bg-white/[0.06] border border-white/[0.08]"
+                >
+                  {formatOptions.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSongFormatFilter(opt.id)}
+                      aria-pressed={songFormatFilter === opt.id}
+                      className={`h-7 px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                        songFormatFilter === opt.id
+                          ? 'bg-[#1DB954] text-black font-semibold'
+                          : 'text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setSongLikedOnly((v) => !v)}
+                  aria-pressed={songLikedOnly}
+                  className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium whitespace-nowrap border transition-colors ${
+                    songLikedOnly
+                      ? 'bg-rose-500/20 border-rose-400/40 text-rose-200'
+                      : 'bg-white/[0.06] border-white/[0.08] text-zinc-300 hover:text-white'
+                  }`}
+                >
+                  <Heart className={`w-3.5 h-3.5 ${songLikedOnly ? 'fill-current' : ''}`} />
+                  <span>Só curtidas</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <label className="inline-flex items-center gap-2 text-xs text-zinc-400">
+                  <span className="whitespace-nowrap">Ordenar:</span>
+                  <select
+                    value={songSortKey}
+                    onChange={(e) => {
+                      const nextKey = e.target.value as TrackSortKey;
+                      setSongSortKey(nextKey);
+                      setSongSortDir(
+                        nextKey === 'plays' || nextKey === 'recent' || nextKey === 'duration'
+                          ? 'desc'
+                          : 'asc'
+                      );
+                    }}
+                    className="h-8 px-2.5 rounded-lg bg-[#242424] border border-white/12 text-xs font-medium text-white focus:outline-none focus:border-white/40"
+                  >
+                    {sortOptions.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => setSongSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
+                  title={songSortDir === 'asc' ? 'Ordem crescente' : 'Ordem decrescente'}
+                  aria-label={songSortDir === 'asc' ? 'Inverter para decrescente' : 'Inverter para crescente'}
+                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-white/[0.06] hover:bg-white/12 border border-white/[0.08] text-xs font-medium text-zinc-200 whitespace-nowrap transition-colors"
+                >
+                  <ArrowDownUp className="w-3.5 h-3.5" />
+                  <span>{songSortDir === 'asc' ? 'A–Z' : 'Z–A'}</span>
+                </button>
+              </div>
+            </div>
+
+            {filteredSongs.length === 0 ? (
+              <EmptyState
+                icon={<Music2 className="w-6 h-6" />}
+                title="Nenhuma música com esses filtros"
+                text="Altere o formato selecionado ou desmarque 'Só curtidas' para ver todas as faixas."
+              />
+            ) : (
+              trackTable(filteredSongs, {
+                showAlbumCol: true,
+                showPlays: songSortKey === 'plays',
+              })
+            )}
           </section>
         );
+      }
       case 'artists':
         return (
           <section>
@@ -2042,12 +2410,10 @@ export function MusicLibrary({
         <SpotifyNowPlayingBar
           playerState={playerState}
           playerControls={playerControls}
-          cover={trackByPath.get(playerState.activeTrack.path)?.cover ?? null}
-          title={
-            trackByPath.get(playerState.activeTrack.path)?.title ||
-            playerState.activeTrack.name
-          }
-          artist={trackByPath.get(playerState.activeTrack.path)?.artist || ''}
+          palette={activePalette}
+          cover={activeCoverUrl}
+          title={activeTrackTitle}
+          artist={activeLibTrack?.artist || ''}
           liked={likedPaths.has(playerState.activeTrack.path)}
           onToggleLike={() => toggleLikeTrack(playerState.activeTrack!.path)}
           onOpenNowPlaying={() => setSpotifyNowPlayingOpen(true)}
@@ -2059,7 +2425,8 @@ export function MusicLibrary({
         <SpotifyFullscreenNowPlaying
           playerState={playerState}
           playerControls={playerControls}
-          track={trackByPath.get(playerState.activeTrack.path) ?? null}
+          palette={activePalette}
+          track={activeLibTrack}
           trackByPath={trackByPath}
           liked={likedPaths.has(playerState.activeTrack.path)}
           onToggleLike={() => toggleLikeTrack(playerState.activeTrack!.path)}
@@ -2086,6 +2453,7 @@ export function MusicLibrary({
 function SpotifyFullscreenNowPlaying({
   playerState,
   playerControls,
+  palette,
   track,
   trackByPath,
   liked,
@@ -2094,58 +2462,151 @@ function SpotifyFullscreenNowPlaying({
 }: {
   playerState: IsolatedSpotifyState;
   playerControls: IsolatedSpotifyControls;
+  palette: CoverPalette;
   track: LibraryTrack | null;
   trackByPath: Map<string, LibraryTrack>;
   liked: boolean;
   onToggleLike: () => void;
   onClose: () => void;
 }) {
+  const [visStyle, setVisStyle] = useState<VisualizerStyle>(loadVisualizerStyle);
   const active = playerState.activeTrack!;
   const title = track?.title || active.name;
   const artist = track?.artist || 'LocalDrive Music';
   const album = track?.album || '';
   const cover = track?.cover ?? null;
-  const hue = hueOf(title);
+  const [ar, ag, ab] = palette.accentRgb;
   const pct =
     playerState.duration > 0
       ? Math.min(100, Math.max(0, (playerState.currentTime / playerState.duration) * 100))
       : 0;
 
+  const cycleCrossfade = () => {
+    const idx = CROSSFADE_STEPS.indexOf(
+      playerState.crossfadeSec as (typeof CROSSFADE_STEPS)[number]
+    );
+    const next = CROSSFADE_STEPS[(idx + 1) % CROSSFADE_STEPS.length];
+    playerControls.setCrossfadeSec(next);
+  };
+
+  const changeVis = (next: VisualizerStyle) => {
+    setVisStyle(next);
+    saveVisualizerStyle(next);
+  };
+
   return (
     <div
-      className="fixed inset-0 z-[85] flex flex-col text-white overflow-hidden"
+      className="fixed inset-0 z-[85] flex flex-col text-white overflow-hidden transition-[background] duration-500"
       style={{
-        background: `linear-gradient(160deg, hsl(${hue} 48% 22%) 0%, #121212 52%, #000000 100%)`,
+        background: `radial-gradient(circle at 24% 20%, rgba(${ar}, ${ag}, ${ab}, 0.34) 0%, transparent 48%), linear-gradient(160deg, ${palette.primary} 0%, ${palette.secondary} 52%, #06080b 100%)`,
       }}
     >
-      <header className="shrink-0 flex items-center justify-between px-5 sm:px-8 h-16">
-        <span className="text-xs font-bold uppercase tracking-widest text-zinc-300">
-          Tocando agora · LocalDrive Music
+      {cover && (
+        <img
+          src={cover}
+          alt=""
+          aria-hidden="true"
+          className="absolute inset-0 w-full h-full object-cover opacity-20 blur-3xl scale-110 pointer-events-none"
+        />
+      )}
+
+      <header className="relative shrink-0 flex items-center justify-between gap-3 px-5 sm:px-8 h-16">
+        <span className="text-xs font-semibold text-white/80 truncate">
+          Tocando agora · {album || 'LocalDrive Music'}
         </span>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Minimizar tela cheia"
-          className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white"
-        >
-          <X className="w-5 h-5" />
-        </button>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={cycleCrossfade}
+            title="Crossfade suave entre músicas"
+            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium whitespace-nowrap border transition-colors ${
+              playerState.crossfadeSec > 0
+                ? 'bg-white/20 border-white/35 text-white'
+                : 'bg-black/30 border-white/15 text-zinc-200 hover:bg-white/15'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span className="tabular-nums">
+              Crossfade {playerState.crossfadeSec > 0 ? `${playerState.crossfadeSec}s` : 'Off'}
+            </span>
+          </button>
+
+          <div
+            role="group"
+            aria-label="Estilo do visualizador"
+            className="hidden sm:inline-flex items-center p-0.5 rounded-lg bg-black/35 border border-white/15"
+          >
+            {(
+              [
+                ['bars', 'Barras', AudioLines],
+                ['wave', 'Ondas', Activity],
+                ['off', 'Off', null],
+              ] as const
+            ).map(([id, label, Icon]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => changeVis(id)}
+                aria-pressed={visStyle === id}
+                className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                  visStyle === id
+                    ? 'bg-white text-black font-semibold'
+                    : 'text-zinc-300 hover:text-white'
+                }`}
+              >
+                {Icon && <Icon className="w-3.5 h-3.5" />}
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Minimizar tela cheia"
+            className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
       </header>
 
-      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-6 px-5 sm:px-10 pb-8 overflow-y-auto">
-        {/* Left: Big Artwork & Controls */}
+      <div className="relative flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-6 px-5 sm:px-10 pb-8 overflow-y-auto">
+        {/* Left: Big Artwork + Live Audio Visualizer + Controls */}
         <div className="lg:col-span-7 flex flex-col items-center justify-center max-w-xl mx-auto w-full">
-          <Cover
-            src={cover}
-            label={title}
-            className="w-60 h-60 sm:w-80 sm:h-80 shadow-2xl shadow-black/70"
-          />
-          <div className="mt-6 w-full flex items-center justify-between gap-3">
+          <div
+            className="rounded-2xl overflow-hidden transition-shadow duration-500"
+            style={{
+              boxShadow: `0 28px 75px -12px rgba(0,0,0,0.75), 0 0 65px -14px rgba(${ar}, ${ag}, ${ab}, 0.5)`,
+            }}
+          >
+            <Cover
+              src={cover}
+              label={title}
+              className="w-56 h-56 sm:w-76 sm:h-76 rounded-none"
+            />
+          </div>
+
+          {visStyle !== 'off' && (
+            <div className="mt-5 w-full px-1">
+              <AudioVisualizerCanvas
+                isPlaying={playerState.isPlaying}
+                styleMode={visStyle}
+                accentRgb={palette.accentRgb}
+                getFrequencyBins={playerControls.getFrequencyBins}
+                getTimeDomainBins={playerControls.getTimeDomainBins}
+                height={52}
+              />
+            </div>
+          )}
+
+          <div className="mt-5 w-full flex items-center justify-between gap-3">
             <div className="min-w-0">
               <h2 className="truncate text-2xl sm:text-3xl font-black text-white">
                 {title}
               </h2>
-              <p className="mt-1 truncate text-sm text-zinc-300">
+              <p className="mt-1 truncate text-sm text-zinc-200/85">
                 {[artist, album].filter(Boolean).join(' · ')}
               </p>
             </div>
@@ -2154,16 +2615,15 @@ function SpotifyFullscreenNowPlaying({
               onClick={onToggleLike}
               aria-pressed={liked}
               aria-label={liked ? 'Remover das curtidas' : 'Curtir música'}
-              className={`w-10 h-10 shrink-0 rounded-full flex items-center justify-center ${
-                liked ? 'text-[#1DB954]' : 'text-zinc-400 hover:text-white'
-              }`}
+              className="w-10 h-10 shrink-0 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors"
+              style={{ color: liked ? palette.accent : 'rgba(255,255,255,0.75)' }}
             >
               <Heart className={`w-5 h-5 ${liked ? 'fill-current' : ''}`} />
             </button>
           </div>
 
-          <div className="mt-5 w-full flex items-center gap-3">
-            <span className="w-11 text-right text-xs tabular-nums text-zinc-300">
+          <div className="mt-4 w-full flex items-center gap-3">
+            <span className="w-11 text-right text-xs tabular-nums text-zinc-200/85">
               {formatPlayerTime(playerState.currentTime)}
             </span>
             <input
@@ -2174,12 +2634,13 @@ function SpotifyFullscreenNowPlaying({
               value={Math.min(playerState.currentTime, playerState.duration || 1)}
               onChange={(e) => playerControls.seekTo(Number(e.target.value))}
               aria-label="Progresso da música"
-              className="flex-1 h-1.5 accent-[#1DB954] cursor-pointer"
+              className="flex-1 h-1.5 cursor-pointer"
               style={{
-                background: `linear-gradient(to right, #1DB954 ${pct}%, rgba(255,255,255,0.25) ${pct}%)`,
+                accentColor: palette.accent,
+                background: `linear-gradient(to right, ${palette.accent} ${pct}%, rgba(255,255,255,0.25) ${pct}%)`,
               }}
             />
-            <span className="w-11 text-xs tabular-nums text-zinc-300">
+            <span className="w-11 text-xs tabular-nums text-zinc-200/85">
               {formatPlayerTime(playerState.duration)}
             </span>
           </div>
@@ -2190,9 +2651,8 @@ function SpotifyFullscreenNowPlaying({
               onClick={playerControls.toggleShuffle}
               aria-pressed={playerState.shuffle}
               aria-label="Aleatório"
-              className={`w-10 h-10 rounded-full flex items-center justify-center ${
-                playerState.shuffle ? 'text-[#1DB954]' : 'text-zinc-300 hover:text-white'
-              }`}
+              className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors"
+              style={{ color: playerState.shuffle ? palette.accent : 'rgba(255,255,255,0.8)' }}
             >
               <Shuffle className="w-5 h-5" />
             </button>
@@ -2200,7 +2660,7 @@ function SpotifyFullscreenNowPlaying({
               type="button"
               onClick={playerControls.playPrev}
               aria-label="Anterior"
-              className="w-11 h-11 rounded-full flex items-center justify-center text-white hover:bg-white/10"
+              className="w-11 h-11 rounded-full flex items-center justify-center text-white hover:bg-white/10 transition-colors"
             >
               <SkipBack className="w-6 h-6 fill-current" />
             </button>
@@ -2208,7 +2668,7 @@ function SpotifyFullscreenNowPlaying({
               type="button"
               onClick={playerControls.togglePlay}
               aria-label={playerState.isPlaying ? 'Pausar' : 'Tocar'}
-              className="w-14 h-14 rounded-full bg-[#1DB954] hover:bg-[#1ed760] hover:scale-105 text-black shadow-xl flex items-center justify-center transition-transform"
+              className="w-14 h-14 rounded-full bg-white hover:scale-105 text-black shadow-xl flex items-center justify-center transition-transform"
             >
               {playerState.isPlaying ? (
                 <Pause className="w-6 h-6 fill-current" />
@@ -2220,7 +2680,7 @@ function SpotifyFullscreenNowPlaying({
               type="button"
               onClick={playerControls.playNext}
               aria-label="Próxima"
-              className="w-11 h-11 rounded-full flex items-center justify-center text-white hover:bg-white/10"
+              className="w-11 h-11 rounded-full flex items-center justify-center text-white hover:bg-white/10 transition-colors"
             >
               <SkipForward className="w-6 h-6 fill-current" />
             </button>
@@ -2229,9 +2689,8 @@ function SpotifyFullscreenNowPlaying({
               onClick={playerControls.toggleLoopTrack}
               aria-pressed={playerState.loopTrack}
               aria-label="Repetir"
-              className={`w-10 h-10 rounded-full flex items-center justify-center ${
-                playerState.loopTrack ? 'text-[#1DB954]' : 'text-zinc-300 hover:text-white'
-              }`}
+              className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors"
+              style={{ color: playerState.loopTrack ? palette.accent : 'rgba(255,255,255,0.8)' }}
             >
               <Repeat className="w-5 h-5" />
             </button>
@@ -2239,10 +2698,17 @@ function SpotifyFullscreenNowPlaying({
         </div>
 
         {/* Right: Isolated Spotify Queue */}
-        <aside className="lg:col-span-5 flex flex-col min-h-0 rounded-2xl bg-black/35 border border-white/10 p-4 max-h-[65vh] lg:max-h-full">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-3">
-            Fila de reprodução ({playerState.queue.length})
-          </h3>
+        <aside className="lg:col-span-5 flex flex-col min-h-0 rounded-2xl bg-black/35 backdrop-blur-md border border-white/12 p-4 max-h-[65vh] lg:max-h-full">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <h3 className="text-xs font-semibold text-zinc-300 tabular-nums">
+              Fila de reprodução ({playerState.queue.length})
+            </h3>
+            {playerState.crossfadeSec > 0 && (
+              <span className="text-[11px] text-zinc-400 tabular-nums">
+                Transição suave · {playerState.crossfadeSec}s
+              </span>
+            )}
+          </div>
           <div className="flex-1 overflow-y-auto flex flex-col gap-1">
             {playerState.queue.map((entry, idx) => {
               const meta = trackByPath.get(entry.path);
@@ -2263,9 +2729,8 @@ function SpotifyFullscreenNowPlaying({
                   />
                   <span className="min-w-0 flex-1">
                     <span
-                      className={`block truncate text-sm font-semibold ${
-                        isCurr ? 'text-[#1DB954]' : 'text-white'
-                      }`}
+                      className="block truncate text-sm font-semibold"
+                      style={{ color: isCurr ? palette.accent : '#ffffff' }}
                     >
                       {meta?.title || entry.name}
                     </span>
@@ -2286,6 +2751,7 @@ function SpotifyFullscreenNowPlaying({
 function SpotifyNowPlayingBar({
   playerState,
   playerControls,
+  palette,
   cover,
   title,
   artist,
@@ -2295,6 +2761,7 @@ function SpotifyNowPlayingBar({
 }: {
   playerState: IsolatedSpotifyState;
   playerControls: IsolatedSpotifyControls;
+  palette: CoverPalette;
   cover: string | null;
   title: string;
   artist: string;
@@ -2306,9 +2773,24 @@ function SpotifyNowPlayingBar({
     playerState.duration > 0
       ? Math.min(100, Math.max(0, (playerState.currentTime / playerState.duration) * 100))
       : 0;
+  const [ar, ag, ab] = palette.accentRgb;
+
+  const cycleCrossfade = () => {
+    const idx = CROSSFADE_STEPS.indexOf(
+      playerState.crossfadeSec as (typeof CROSSFADE_STEPS)[number]
+    );
+    const next = CROSSFADE_STEPS[(idx + 1) % CROSSFADE_STEPS.length];
+    playerControls.setCrossfadeSec(next);
+  };
 
   return (
-    <footer className="shrink-0 bg-black border-t border-white/10 px-3 sm:px-5 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+    <footer
+      className="shrink-0 border-t px-3 sm:px-5 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] transition-[background,border-color] duration-500 backdrop-blur-xl"
+      style={{
+        background: `linear-gradient(90deg, rgba(${ar}, ${ag}, ${ab}, 0.16) 0%, rgba(10, 12, 16, 0.94) 42%, rgba(10, 12, 16, 0.97) 100%)`,
+        borderColor: `rgba(${ar}, ${ag}, ${ab}, 0.28)`,
+      }}
+    >
       <div className="flex items-center justify-between gap-3">
         {/* Left: Track info + Like */}
         <div className="flex items-center gap-3 min-w-0 flex-1 sm:flex-none sm:w-[30%]">
@@ -2338,11 +2820,8 @@ function SpotifyNowPlayingBar({
             onClick={onToggleLike}
             aria-pressed={liked}
             aria-label={liked ? 'Remover das curtidas' : 'Curtir música'}
-            className={`w-8 h-8 shrink-0 rounded-full flex items-center justify-center transition-colors ${
-              liked
-                ? 'text-[#1DB954]'
-                : 'text-zinc-400 hover:text-white'
-            }`}
+            className="w-8 h-8 shrink-0 rounded-full flex items-center justify-center transition-colors"
+            style={{ color: liked ? palette.accent : '#a1a1aa' }}
           >
             <Heart className={`w-4 h-4 ${liked ? 'fill-current' : ''}`} />
           </button>
@@ -2357,11 +2836,8 @@ function SpotifyNowPlayingBar({
               aria-pressed={playerState.shuffle}
               aria-label="Ordem aleatória"
               title="Ordem aleatória"
-              className={`hidden sm:flex w-8 h-8 rounded-full items-center justify-center transition-colors ${
-                playerState.shuffle
-                  ? 'text-[#1DB954]'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
+              className="hidden sm:flex w-8 h-8 rounded-full items-center justify-center transition-colors"
+              style={{ color: playerState.shuffle ? palette.accent : '#a1a1aa' }}
             >
               <Shuffle className="w-4 h-4" />
             </button>
@@ -2403,11 +2879,8 @@ function SpotifyNowPlayingBar({
               aria-pressed={playerState.loopTrack}
               aria-label="Repetir faixa"
               title="Repetir faixa"
-              className={`hidden sm:flex w-8 h-8 rounded-full items-center justify-center transition-colors ${
-                playerState.loopTrack
-                  ? 'text-[#1DB954]'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
+              className="hidden sm:flex w-8 h-8 rounded-full items-center justify-center transition-colors"
+              style={{ color: playerState.loopTrack ? palette.accent : '#a1a1aa' }}
             >
               <Repeat className="w-4 h-4" />
             </button>
@@ -2425,9 +2898,10 @@ function SpotifyNowPlayingBar({
               value={Math.min(playerState.currentTime, playerState.duration || 1)}
               onChange={(e) => playerControls.seekTo(Number(e.target.value))}
               aria-label="Progresso da música"
-              className="flex-1 h-1 accent-[#1DB954] cursor-pointer"
+              className="flex-1 h-1 cursor-pointer"
               style={{
-                background: `linear-gradient(to right, #1DB954 ${pct}%, rgba(255,255,255,0.2) ${pct}%)`,
+                accentColor: palette.accent,
+                background: `linear-gradient(to right, ${palette.accent} ${pct}%, rgba(255,255,255,0.2) ${pct}%)`,
               }}
             />
             <span className="w-10 text-[11px] tabular-nums text-zinc-400">
@@ -2436,8 +2910,22 @@ function SpotifyNowPlayingBar({
           </div>
         </div>
 
-        {/* Right: Volume + Fullscreen */}
+        {/* Right: Crossfade + Volume + Fullscreen */}
         <div className="hidden sm:flex items-center justify-end gap-2 w-[30%]">
+          <button
+            type="button"
+            onClick={cycleCrossfade}
+            title="Alternar Crossfade suave entre músicas (0–8s)"
+            className={`hidden lg:inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium tabular-nums whitespace-nowrap border transition-colors ${
+              playerState.crossfadeSec > 0
+                ? 'bg-white/15 border-white/25 text-white'
+                : 'border-white/10 text-zinc-400 hover:text-white hover:bg-white/10'
+            }`}
+          >
+            <SlidersHorizontal className="w-3 h-3" />
+            <span>{playerState.crossfadeSec > 0 ? `${playerState.crossfadeSec}s` : 'CF'}</span>
+          </button>
+
           <button
             type="button"
             onClick={playerControls.toggleMute}
@@ -2458,14 +2946,15 @@ function SpotifyNowPlayingBar({
             value={playerState.muted ? 0 : playerState.volume}
             onChange={(e) => playerControls.setVolume(Number(e.target.value))}
             aria-label="Volume"
-            className="w-24 h-1 accent-[#1DB954] cursor-pointer"
+            className="w-24 h-1 cursor-pointer"
+            style={{ accentColor: palette.accent }}
           />
           {onOpenNowPlaying && (
             <button
               type="button"
               onClick={onOpenNowPlaying}
-              aria-label="Tela cheia"
-              title="Tela cheia"
+              aria-label="Tela cheia com visualizador"
+              title="Tela cheia com visualizador"
               className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-400 hover:text-white"
             >
               <Maximize2 className="w-4 h-4" />

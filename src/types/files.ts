@@ -18,6 +18,7 @@ export type FilterCategory =
 export type SidebarSection =
   | 'dashboard'
   | 'drive'
+  | 'google-drive'
   | 'organizer'
   | 'notes'
   | 'recent'

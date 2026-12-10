@@ -7,6 +7,7 @@ import {
   allShiftDaysInRange,
   allShiftSchedules,
   cardsByDay,
+  editalEffectiveDates,
   formatLongDate,
   fromIsoDate,
   monthGrid,
@@ -188,8 +189,27 @@ function MonthGrid({
       list.push(exam);
       m.set(exam.date, list);
     }
+    for (const ed of data.editais ?? []) {
+      if (ed.status === 'encerrado') continue;
+      for (const { item } of editalEffectiveDates(ed)) {
+        if (item.kind !== 'prova') continue;
+        const list = m.get(item.date) ?? [];
+        list.push({
+          id: `edital:${ed.id}:${item.id}`,
+          title: `${ed.title} · ${item.label}`,
+          date: item.date,
+          ...(item.time ? { time: item.time } : {}),
+          ...(item.location ? { location: item.location } : {}),
+          status: 'agendada',
+          topics: [],
+          createdAt: ed.createdAt,
+          updatedAt: ed.updatedAt,
+        });
+        m.set(item.date, list);
+      }
+    }
     return m;
-  }, [data.exams]);
+  }, [data.editais, data.exams]);
 
   const reviewsByDay = useMemo(() => {
     const m = new Map<string, number>();
@@ -410,8 +430,14 @@ function YearGrid({
     for (const ex of data.exams ?? []) {
       if (ex.status !== 'concluida' && ex.date.startsWith(`${year}-`)) set.add(ex.date);
     }
+    for (const ed of data.editais ?? []) {
+      if (ed.status === 'encerrado') continue;
+      for (const { item } of editalEffectiveDates(ed)) {
+        if (item.kind === 'prova' && item.date.startsWith(`${year}-`)) set.add(item.date);
+      }
+    }
     return set;
-  }, [data.exams, year]);
+  }, [data.editais, data.exams, year]);
 
   return (
     <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">

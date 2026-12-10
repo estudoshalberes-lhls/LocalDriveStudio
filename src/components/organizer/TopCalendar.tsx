@@ -15,6 +15,7 @@ import {
   allShiftDaysInRange,
   allShiftSchedules,
   cardsByDay,
+  editalEffectiveDates,
   formatLongDate,
   formatShortDate,
   fromIsoDate,
@@ -92,8 +93,27 @@ export function TopCalendar({ data, visible, labels, today, update, onOpenCard }
       list.push(ex);
       m.set(ex.date, list);
     }
+    for (const ed of data.editais ?? []) {
+      if (ed.status === 'encerrado') continue;
+      for (const { item } of editalEffectiveDates(ed)) {
+        if (item.kind !== 'prova') continue;
+        const list = m.get(item.date) ?? [];
+        list.push({
+          id: `edital:${ed.id}:${item.id}`,
+          title: `${ed.title} · ${item.label}`,
+          date: item.date,
+          ...(item.time ? { time: item.time } : {}),
+          ...(item.location ? { location: item.location } : {}),
+          status: 'agendada',
+          topics: [],
+          createdAt: ed.createdAt,
+          updatedAt: ed.updatedAt,
+        });
+        m.set(item.date, list);
+      }
+    }
     return m;
-  }, [data.exams]);
+  }, [data.editais, data.exams]);
 
   const reviewsByDay = useMemo(() => {
     const m = new Map<string, SpacedReview[]>();
@@ -115,8 +135,20 @@ export function TopCalendar({ data, visible, labels, today, update, onOpenCard }
     const examEntries = (data.exams ?? [])
       .filter((e) => e.status !== 'concluida' && e.date >= today && e.date <= limit)
       .map((e) => ({ kind: 'exam' as const, day: e.date, id: e.id, title: e.title }));
-    return [...examEntries, ...cardEntries].sort((a, b) => a.day.localeCompare(b.day)).slice(0, 8);
-  }, [cards, data.exams, today]);
+    const editalEntries = (data.editais ?? [])
+      .filter((ed) => ed.status !== 'encerrado')
+      .flatMap((ed) =>
+        editalEffectiveDates(ed)
+          .filter(({ item }) => item.kind === 'prova' && item.date >= today && item.date <= limit)
+          .map(({ item }) => ({
+            kind: 'exam' as const,
+            day: item.date,
+            id: `edital:${ed.id}:${item.id}`,
+            title: `${ed.title} · ${item.label}`,
+          }))
+      );
+    return [...examEntries, ...editalEntries, ...cardEntries].sort((a, b) => a.day.localeCompare(b.day)).slice(0, 8);
+  }, [cards, data.editais, data.exams, today]);
 
   const move = (dir: -1 | 1) => {
     const d = fromIsoDate(cursor);

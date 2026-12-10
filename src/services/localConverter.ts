@@ -14,7 +14,19 @@ export interface LocalConvertResult {
   mimeType: string;
 }
 
-const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg']);
+const IMAGE_EXTS = new Set([
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'gif',
+  'bmp',
+  'svg',
+  'avif',
+  'heic',
+  'heif',
+  'ico',
+]);
 const SPREADSHEET_EXTS = new Set(['xlsx', 'xls', 'ods']);
 
 function getExt(name: string): string {
@@ -189,6 +201,22 @@ function markdownToPlainText(md: string): string {
     .trim();
 }
 
+async function decodeHeicIfNeeded(blob: Blob, srcExt: string): Promise<Blob> {
+  const isHeic =
+    srcExt === 'heic' ||
+    srcExt === 'heif' ||
+    blob.type === 'image/heic' ||
+    blob.type === 'image/heif';
+  if (!isHeic) return blob;
+  const { default: heic2any } = await import('heic2any');
+  const out = await heic2any({
+    blob,
+    toType: 'image/png',
+    quality: 0.95,
+  });
+  return Array.isArray(out) ? out[0] : out;
+}
+
 async function loadImageElement(blob: Blob): Promise<HTMLImageElement> {
   const url = URL.createObjectURL(blob);
   try {
@@ -205,16 +233,36 @@ async function loadImageElement(blob: Blob): Promise<HTMLImageElement> {
 
 async function convertImageToCanvasBlob(
   blob: Blob,
-  targetExt: 'png' | 'jpg' | 'webp'
+  targetExt: 'png' | 'jpg' | 'webp' | 'avif',
+  opts?: {
+    srcExt?: string;
+    quality?: number;
+    maxWidth?: number;
+    maxHeight?: number;
+  }
 ): Promise<Blob> {
-  const img = await loadImageElement(blob);
-  const w = Math.max(1, img.naturalWidth || img.width || 1);
-  const h = Math.max(1, img.naturalHeight || img.height || 1);
+  const decodable = await decodeHeicIfNeeded(blob, opts?.srcExt ?? '');
+  const img = await loadImageElement(decodable);
+  const srcW = Math.max(1, img.naturalWidth || img.width || 1);
+  const srcH = Math.max(1, img.naturalHeight || img.height || 1);
+
+  let w = srcW;
+  let h = srcH;
+  const maxW = opts?.maxWidth && opts.maxWidth > 0 ? opts.maxWidth : Infinity;
+  const maxH = opts?.maxHeight && opts.maxHeight > 0 ? opts.maxHeight : Infinity;
+  if (w > maxW || h > maxH) {
+    const scale = Math.min(maxW / w, maxH / h);
+    w = Math.max(1, Math.round(w * scale));
+    h = Math.max(1, Math.round(h * scale));
+  }
+
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Contexto 2D indisponível para conversão de imagem.');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   if (targetExt === 'jpg') {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, w, h);
@@ -226,8 +274,14 @@ async function convertImageToCanvasBlob(
       ? 'image/webp'
       : targetExt === 'jpg'
         ? 'image/jpeg'
-        : 'image/png';
-  const quality = targetExt === 'png' ? undefined : 0.9;
+        : targetExt === 'avif'
+          ? 'image/avif'
+          : 'image/png';
+  const clampedQ =
+    typeof opts?.quality === 'number' && Number.isFinite(opts.quality)
+      ? Math.max(0.15, Math.min(1, opts.quality / 100))
+      : 0.9;
+  const quality = targetExt === 'png' ? undefined : clampedQ;
 
   return await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(
@@ -236,12 +290,144 @@ async function convertImageToCanvasBlob(
           reject(new Error(`Navegador não gerou imagem ${targetExt.toUpperCase()}.`));
           return;
         }
+        if (targetExt === 'avif' && out.type !== 'image/avif') {
+          reject(
+            new Error(
+              'Este navegador não suporta codificação AVIF localmente. Escolha JPG, WebP ou PNG.'
+            )
+          );
+          return;
+        }
         resolve(out);
       },
       mime,
       quality
     );
   });
+}
+
+export interface LocalOptimizeParams {
+  file: Blob;
+  fileName: string;
+  quality?: number;
+  maxWidth?: number;
+  maxHeight?: number;
+  targetFormat?: string;
+  signal?: AbortSignal;
+}
+
+export interface LocalOptimizeResult {
+  blob: Blob;
+  fileName: string;
+  mimeType: string;
+  originalSize: number;
+  optimizedSize: number;
+}
+
+/**
+ * Pure browser-side image conversion/resizing/optimization (Canvas + heic2any)
+ * and PDF object-stream optimization (pdf-lib). Used automatically whenever
+ * `/api/optimize` is unavailable (e.g. static hosting, offline PWA, HTTP 404).
+ */
+export async function optimizeFileLocally({
+  file,
+  fileName,
+  quality = 80,
+  maxWidth,
+  maxHeight,
+  targetFormat,
+  signal,
+}: LocalOptimizeParams): Promise<LocalOptimizeResult | null> {
+  if (signal?.aborted) {
+    throw new DOMException('Operação cancelada.', 'AbortError');
+  }
+
+  const srcExt = getExt(fileName);
+  const baseName = fileName.replace(/\.[^.]+$/, '') || 'arquivo';
+  const normalizedTarget = (targetFormat || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\./, '');
+
+  if (srcExt === 'pdf' && (!normalizedTarget || normalizedTarget === 'pdf')) {
+    const { PDFDocument } = await import('pdf-lib');
+    const inputBuf = await file.arrayBuffer();
+    if (signal?.aborted) {
+      throw new DOMException('Operação cancelada.', 'AbortError');
+    }
+    const pdfDoc = await PDFDocument.load(inputBuf, { ignoreEncryption: true });
+    const outBytes = await pdfDoc.save({
+      useObjectStreams: true,
+      addDefaultPage: false,
+      objectsPerTick: 100,
+    });
+    const outBlob =
+      outBytes.byteLength <= inputBuf.byteLength
+        ? new Blob([outBytes.slice()], { type: 'application/pdf' })
+        : file;
+    return {
+      blob: outBlob,
+      fileName: `${baseName}_otimizado.pdf`,
+      mimeType: 'application/pdf',
+      originalSize: file.size,
+      optimizedSize: outBlob.size,
+    };
+  }
+
+  if (IMAGE_EXTS.has(srcExt)) {
+    let targetExt: 'png' | 'jpg' | 'webp' | 'avif';
+    if (
+      normalizedTarget === 'jpg' ||
+      normalizedTarget === 'jpeg'
+    ) {
+      targetExt = 'jpg';
+    } else if (
+      normalizedTarget === 'png' ||
+      normalizedTarget === 'webp' ||
+      normalizedTarget === 'avif'
+    ) {
+      targetExt = normalizedTarget;
+    } else if (srcExt === 'jpg' || srcExt === 'jpeg') {
+      targetExt = 'jpg';
+    } else if (srcExt === 'png' || srcExt === 'webp') {
+      targetExt = srcExt;
+    } else {
+      targetExt = 'webp';
+    }
+
+    const outBlob = await convertImageToCanvasBlob(file, targetExt, {
+      srcExt,
+      quality,
+      maxWidth,
+      maxHeight,
+    });
+    if (signal?.aborted) {
+      throw new DOMException('Operação cancelada.', 'AbortError');
+    }
+
+    const outName =
+      normalizedTarget || maxWidth || maxHeight
+        ? `${baseName}.${targetExt}`
+        : `${baseName}_otimizado.${targetExt}`;
+
+    return {
+      blob: outBlob,
+      fileName: outName,
+      mimeType:
+        outBlob.type ||
+        (targetExt === 'jpg'
+          ? 'image/jpeg'
+          : targetExt === 'webp'
+            ? 'image/webp'
+            : targetExt === 'avif'
+              ? 'image/avif'
+              : 'image/png'),
+      originalSize: file.size,
+      optimizedSize: outBlob.size,
+    };
+  }
+
+  return null;
 }
 
 async function embedBlobIntoPdfPage(
@@ -259,7 +445,7 @@ async function embedBlobIntoPdfPage(
     bytes = await blob.arrayBuffer();
     kind = 'jpg';
   } else {
-    const pngBlob = await convertImageToCanvasBlob(blob, 'png');
+    const pngBlob = await convertImageToCanvasBlob(blob, 'png', { srcExt: extHint });
     bytes = await pngBlob.arrayBuffer();
     kind = 'png';
   }
@@ -321,13 +507,14 @@ export async function tryLocalConvert({
 
   // 1. Images -> PNG / JPG / WEBP / PDF
   if (IMAGE_EXTS.has(srcExt)) {
-    if (dstExt === 'png' || dstExt === 'jpg' || dstExt === 'webp') {
-      onProgress?.(35, `Convertendo imagem para .${dstExt.toUpperCase()}...`);
-      const outBlob = await convertImageToCanvasBlob(file, dstExt);
+    if (dstExt === 'png' || dstExt === 'jpg' || dstExt === 'jpeg' || dstExt === 'webp') {
+      const normalized = dstExt === 'jpeg' ? 'jpg' : dstExt;
+      onProgress?.(35, `Convertendo imagem para .${normalized.toUpperCase()}...`);
+      const outBlob = await convertImageToCanvasBlob(file, normalized, { srcExt });
       onProgress?.(100, 'Concluído');
       return {
         blob: outBlob,
-        fileName: replaceExt(fileName, dstExt),
+        fileName: replaceExt(fileName, normalized),
         mimeType: outBlob.type,
       };
     }

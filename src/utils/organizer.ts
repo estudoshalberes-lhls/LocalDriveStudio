@@ -8,6 +8,10 @@
  * Version 1 files are converted on read.
  */
 import {
+  EDITAL_DATE_KIND_LABEL,
+  EDITAL_DATE_KIND_ORDER,
+  EDITAL_STATUS_LABEL,
+  EDITAL_STATUS_ORDER,
   EXAM_STATUS_LABEL,
   MASTERY_LABEL,
   MASTERY_ORDER,
@@ -15,21 +19,37 @@ import {
   PRIORITY_LABEL,
   REVIEW_INTERVALS,
   SHIFT_KIND_LABEL,
+  collectEditalDates,
   computeSwapBalances,
   countdownLabel,
   createSpacedReviews,
   daysUntil,
+  editalEffectiveDates,
+  editalNextExamDate,
+  editalProgress,
   examProgress,
   formatStudyMinutes,
   isOvernightShift,
+  normalizeEditalSearch,
+  parseEditalPointsText,
+  searchEditalPoints,
   studyStreakDays,
   suggestWeeklyStudyBlocks,
   weeklyMinutesBySubject,
   weeklyStudyMinutes,
+  type EditalDateEntry,
+  type EditalDateKind,
+  type EditalExamDate,
+  type EditalPoint,
+  type EditalPointMatch,
+  type EditalProgress,
+  type EditalStatus,
+  type EditalSubjectProgress,
   type ExamProgress,
   type ExamShiftConflict,
   type ExamStatus,
   type ExamTopic,
+  type OrgEdital,
   type OrgExam,
   type ReviewInterval,
   type ShiftKind,
@@ -44,6 +64,10 @@ import {
 } from './organizerAcademic';
 
 export {
+  EDITAL_DATE_KIND_LABEL,
+  EDITAL_DATE_KIND_ORDER,
+  EDITAL_STATUS_LABEL,
+  EDITAL_STATUS_ORDER,
   EXAM_STATUS_LABEL,
   MASTERY_LABEL,
   MASTERY_ORDER,
@@ -51,21 +75,37 @@ export {
   PRIORITY_LABEL,
   REVIEW_INTERVALS,
   SHIFT_KIND_LABEL,
+  collectEditalDates,
   computeSwapBalances,
   countdownLabel,
   createSpacedReviews,
   daysUntil,
+  editalEffectiveDates,
+  editalNextExamDate,
+  editalProgress,
   examProgress,
   formatStudyMinutes,
   isOvernightShift,
+  normalizeEditalSearch,
+  parseEditalPointsText,
+  searchEditalPoints,
   studyStreakDays,
   suggestWeeklyStudyBlocks,
   weeklyMinutesBySubject,
   weeklyStudyMinutes,
+  type EditalDateEntry,
+  type EditalDateKind,
+  type EditalExamDate,
+  type EditalPoint,
+  type EditalPointMatch,
+  type EditalProgress,
+  type EditalStatus,
+  type EditalSubjectProgress,
   type ExamProgress,
   type ExamShiftConflict,
   type ExamStatus,
   type ExamTopic,
+  type OrgEdital,
   type OrgExam,
   type ReviewInterval,
   type ShiftKind,
@@ -247,6 +287,8 @@ export interface OrgData {
   subjects?: StudySubject[];
   /** Dedicated exams with countdowns, syllabus topics, and shift conflict alerts. */
   exams?: OrgExam[];
+  /** Registered concursos/editais with syllabus points and multiple exam dates. */
+  editais?: OrgEdital[];
   /** Recurring weekly study blocks (time-blocking). */
   studyBlocks?: StudyBlock[];
   /** Spaced repetition reviews (1 / 7 / 15 / 30 days). */
@@ -309,6 +351,7 @@ export function createDefaultData(now = Date.now()): OrgData {
     shifts: defaultShifts(),
     subjects: [],
     exams: [],
+    editais: [],
     studyBlocks: [],
     studyReviews: [],
     studySessions: [],
@@ -489,6 +532,60 @@ function parseStudySessions(raw: unknown, subjectIds: Set<string>, examIds: Set<
     }));
 }
 
+function parseEditais(raw: unknown): OrgEdital[] {
+  if (!Array.isArray(raw)) return [];
+  const priorities: SubjectPriority[] = ['alta', 'media', 'baixa'];
+  return raw
+    .filter(isObj)
+    .filter((e) => typeof e.id === 'string' && str(e.title, 200))
+    .map((e) => {
+      const dates: EditalExamDate[] = Array.isArray(e.dates)
+        ? e.dates
+            .filter(isObj)
+            .filter((d) => DATE_RE.test(str(d.date)))
+            .map((d) => ({
+              id: typeof d.id === 'string' && d.id ? d.id : newId(),
+              label: str(d.label, 120) || 'Prova',
+              date: str(d.date),
+              ...(TIME_RE.test(str(d.time)) ? { time: str(d.time) } : {}),
+              ...(str(d.location, 140) ? { location: str(d.location, 140) } : {}),
+              kind: EDITAL_DATE_KIND_ORDER.includes(d.kind as EditalDateKind) ? (d.kind as EditalDateKind) : 'prova',
+            }))
+        : [];
+      const points: EditalPoint[] = Array.isArray(e.points)
+        ? e.points
+            .filter(isObj)
+            .filter((p) => str(p.title, 240))
+            .map((p) => ({
+              id: typeof p.id === 'string' && p.id ? p.id : newId(),
+              subject: str(p.subject, 80) || 'Geral',
+              ...(str(p.code, 24) ? { code: str(p.code, 24) } : {}),
+              title: str(p.title, 240),
+              mastery: MASTERY_ORDER.includes(p.mastery as TopicMastery) ? (p.mastery as TopicMastery) : 'nao_visto',
+              ...(priorities.includes(p.priority as SubjectPriority) ? { priority: p.priority as SubjectPriority } : {}),
+              ...(str(p.notes, 600) ? { notes: str(p.notes, 600) } : {}),
+            }))
+        : [];
+      return {
+        id: String(e.id),
+        title: str(e.title, 200),
+        institution: str(e.institution, 120) || 'Concurso',
+        ...(str(e.board, 80) ? { board: str(e.board, 80) } : {}),
+        ...(str(e.role, 120) ? { role: str(e.role, 120) } : {}),
+        status: EDITAL_STATUS_ORDER.includes(e.status as EditalStatus) ? (e.status as EditalStatus) : 'aberto',
+        color: color(e.color, 'blue'),
+        ...(DATE_RE.test(str(e.examDate)) ? { examDate: str(e.examDate) } : {}),
+        ...(TIME_RE.test(str(e.examTime)) ? { examTime: str(e.examTime) } : {}),
+        ...(str(e.location, 140) ? { location: str(e.location, 140) } : {}),
+        dates,
+        points,
+        ...(str(e.notes, 4000) ? { notes: str(e.notes, 4000) } : {}),
+        createdAt: Number(e.createdAt) || Date.now(),
+        updatedAt: Number(e.updatedAt) || Date.now(),
+      };
+    });
+}
+
 const reminderMinutes = (v: unknown) => (v === undefined || v === null || v === '' ? undefined : Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 60 * 24 * 14 ? Math.round(Number(v)) : undefined);
 
 function parseAutomations(raw: unknown, columns: OrgColumn[]): BoardAutomations | undefined {
@@ -612,6 +709,7 @@ export function parseOrganizerData(raw: unknown): OrgData {
   const subjects = parseSubjects(raw.subjects);
   const subjectIds = new Set(subjects.map((s) => s.id));
   const exams = parseExams(raw.exams, subjectIds);
+  const editais = parseEditais(raw.editais);
   const examIds = new Set(exams.map((e) => e.id));
   const studyBlocks = parseStudyBlocks(raw.studyBlocks, subjectIds);
   const studyReviews = parseStudyReviews(raw.studyReviews, subjectIds, examIds);
@@ -627,6 +725,7 @@ export function parseOrganizerData(raw: unknown): OrgData {
     shiftSchedules,
     subjects,
     exams,
+    editais,
     studyBlocks,
     studyReviews,
     studySessions,
@@ -1061,6 +1160,21 @@ export function toIcs(data: OrgData, now = new Date()): string {
     if (exam.location) lines.push(`LOCATION:${icsEscape(exam.location)}`);
     lines.push('END:VEVENT');
   }
+  for (const edital of data.editais ?? []) {
+    for (const { item } of editalEffectiveDates(edital)) {
+      const d = item.date.replace(/-/g, '');
+      lines.push('BEGIN:VEVENT', `UID:edital-${edital.id}-${item.id}@localdrive`, `DTSTAMP:${stamp}`);
+      if (item.time) {
+        const t = item.time.replace(':', '') + '00';
+        lines.push(`DTSTART:${d}T${t}`, `DTEND:${d}T${t}`);
+      } else {
+        lines.push(`DTSTART;VALUE=DATE:${d}`, `DTEND;VALUE=DATE:${addDays(item.date, 1).replace(/-/g, '')}`);
+      }
+      lines.push(`SUMMARY:${icsEscape(`${item.label}: ${edital.title}`)}`);
+      if (item.location) lines.push(`LOCATION:${icsEscape(item.location)}`);
+      lines.push('END:VEVENT');
+    }
+  }
   lines.push('END:VCALENDAR');
   return lines.join('\r\n') + '\r\n';
 }
@@ -1232,6 +1346,21 @@ export function upcomingReminders(data: OrgData, now = Date.now(), horizonDays =
       body: `${formatLongDate(exam.date)}${exam.time ? ` às ${exam.time}` : ''}${exam.location ? ` · ${exam.location}` : ''}`,
     });
   }
+  for (const edital of data.editais ?? []) {
+    if (edital.status === 'encerrado') continue;
+    for (const { item } of editalEffectiveDates(edital)) {
+      if (item.kind !== 'prova') continue;
+      // Default 1 day before reminder for registered edital exam dates
+      const when = at(item.date, item.time ?? '08:00') - 1440 * 60000;
+      if (when < min || when > max) continue;
+      out.push({
+        key: `ed:${edital.id}:${item.id}:${item.date}`,
+        at: when,
+        title: `${item.label}: ${edital.title}`,
+        body: `${formatLongDate(item.date)}${item.time ? ` às ${item.time}` : ''}${item.location ? ` · ${item.location}` : ''}`,
+      });
+    }
+  }
   return out.sort((a, b) => a.at - b.at);
 }
 
@@ -1301,7 +1430,7 @@ export interface OrgSearchEntry {
 /** Small index the main search uses (kept in localStorage, no folder access needed). */
 export function organizerSearchIndex(data: OrgData): OrgSearchEntry[] {
   const boards = new Map(data.boards.map((b) => [b.id, b]));
-  return data.cards
+  const cardEntries: OrgSearchEntry[] = data.cards
     .filter((c) => !c.archived)
     .map((c) => {
       const b = boards.get(c.boardId);
@@ -1315,6 +1444,20 @@ export function organizerSearchIndex(data: OrgData): OrgSearchEntry[] {
         done: c.done,
       };
     });
+  const editalEntries: OrgSearchEntry[] = (data.editais ?? []).map((ed) => {
+    const firstDate = editalEffectiveDates(ed)[0]?.item.date;
+    return {
+      id: `edital:${ed.id}`,
+      title: ed.title,
+      text: [ed.institution, ed.board ?? '', ed.role ?? '', ...ed.points.slice(0, 25).map((p) => `${p.subject} ${p.title}`)]
+        .join(' ')
+        .slice(0, 600),
+      ...(firstDate ? { date: firstDate } : {}),
+      where: `Editais › ${ed.institution}`,
+      done: ed.status === 'encerrado',
+    };
+  });
+  return [...cardEntries, ...editalEntries];
 }
 
 export function searchOrganizer(index: OrgSearchEntry[], query: string, limit = 8): OrgSearchEntry[] {
@@ -1360,6 +1503,17 @@ export function mergeOrganizer(mine: OrgData, theirs: OrgData, base: number): Or
     const cur = examById.get(e.id);
     if (!cur || e.updatedAt > cur.updatedAt) examById.set(e.id, e);
   }
+  // Merge editais by id keeping newest edit
+  const editalById = new Map<string, OrgEdital>();
+  const myEditais = mine.editais ?? [];
+  const theirEditais = theirs.editais ?? [];
+  const keepEdital = (e: OrgEdital, other: OrgEdital[]) => other.some((x) => x.id === e.id) || e.createdAt > base || e.updatedAt > base;
+  for (const e of myEditais) if (keepEdital(e, theirEditais)) editalById.set(e.id, e);
+  for (const e of theirEditais) {
+    if (!keepEdital(e, myEditais)) continue;
+    const cur = editalById.get(e.id);
+    if (!cur || e.updatedAt > cur.updatedAt) editalById.set(e.id, e);
+  }
   // Union study sessions by id so focus logs from phone and PC never vanish
   const sessionById = new Map<string, StudySession>();
   for (const s of [...(mine.studySessions ?? []), ...(theirs.studySessions ?? [])]) sessionById.set(s.id, s);
@@ -1368,6 +1522,7 @@ export function mergeOrganizer(mine: OrgData, theirs: OrgData, base: number): Or
     ...newer,
     cards: [...byId.values()],
     exams: [...examById.values()],
+    editais: [...editalById.values()],
     studySessions: [...sessionById.values()],
     updatedAt: Math.max(mine.updatedAt, theirs.updatedAt),
   };

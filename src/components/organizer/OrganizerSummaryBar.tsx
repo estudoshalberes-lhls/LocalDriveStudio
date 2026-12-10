@@ -5,6 +5,8 @@ import {
   allShiftDaysInRange,
   allShiftSchedules,
   countdownLabel,
+  editalEffectiveDates,
+  editalProgress,
   examProgress,
   examShiftConflict,
   formatShortDate,
@@ -16,7 +18,7 @@ import {
   type OrgData,
 } from '../../utils/organizer';
 
-export type OrganizerSectionTarget = 'exams' | 'study' | 'reviews' | 'shifts';
+export type OrganizerSectionTarget = 'exams' | 'editais' | 'study' | 'reviews' | 'shifts';
 
 interface Props {
   data: OrgData;
@@ -34,22 +36,57 @@ export function OrganizerSummaryBar({ data, today, onJump }: Props) {
   const schedules = useMemo(() => allShiftSchedules(data), [data]);
   const subjects = data.subjects ?? [];
   const exams = data.exams ?? [];
+  const editais = data.editais ?? [];
   const reviews = data.studyReviews ?? [];
   const sessions = data.studySessions ?? [];
 
   const nextExamInfo = useMemo(() => {
-    const upcoming = exams
-      .filter((e) => e.status !== 'concluida' && e.date >= today)
-      .sort((a, b) => a.date.localeCompare(b.date) || (a.time ?? '99:99').localeCompare(b.time ?? '99:99'));
-    const exam = upcoming[0];
-    if (!exam) return null;
+    const candidates: Array<{
+      target: 'exams' | 'editais';
+      title: string;
+      date: string;
+      time?: string;
+      progressTotal: number;
+      progressPct: number;
+    }> = [];
+
+    for (const e of exams) {
+      if (e.status === 'concluida' || e.date < today) continue;
+      const p = examProgress(e);
+      candidates.push({
+        target: 'exams',
+        title: e.title,
+        date: e.date,
+        time: e.time,
+        progressTotal: p.total,
+        progressPct: p.pct,
+      });
+    }
+
+    for (const ed of editais) {
+      if (ed.status === 'encerrado') continue;
+      const p = editalProgress(ed);
+      for (const { item } of editalEffectiveDates(ed)) {
+        if (item.kind !== 'prova' || item.date < today) continue;
+        candidates.push({
+          target: 'editais',
+          title: `${ed.title} · ${item.label}`,
+          date: item.date,
+          time: item.time,
+          progressTotal: p.total,
+          progressPct: p.pct,
+        });
+      }
+    }
+
+    candidates.sort((a, b) => a.date.localeCompare(b.date) || (a.time ?? '99:99').localeCompare(b.time ?? '99:99'));
+    const next = candidates[0];
+    if (!next) return null;
     return {
-      exam,
-      progress: examProgress(exam),
-      conflict: examShiftConflict(exam, schedules),
-      subject: subjects.find((s) => s.id === exam.subjectId),
+      ...next,
+      conflict: examShiftConflict({ date: next.date }, schedules),
     };
-  }, [exams, schedules, subjects, today]);
+  }, [editais, exams, schedules, today]);
 
   const shiftStats = useMemo(() => {
     const horizonEnd = addDays(today, 60);
@@ -103,7 +140,7 @@ export function OrganizerSummaryBar({ data, today, onJump }: Props) {
         {/* 1. Next Exam */}
         <button
           type="button"
-          onClick={() => onJump('exams')}
+          onClick={() => onJump(nextExamInfo?.target ?? 'exams')}
           className="text-left px-4 py-3 hover:bg-white/60 dark:hover:bg-white/[0.04] transition-colors flex flex-col justify-between min-w-0"
         >
           <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -113,19 +150,19 @@ export function OrganizerSummaryBar({ data, today, onJump }: Props) {
             </span>
             {nextExamInfo && (
               <span className="font-mono font-semibold text-blue-700 dark:text-blue-300 tabular-nums shrink-0">
-                {countdownLabel(nextExamInfo.exam.date, today)}
+                {countdownLabel(nextExamInfo.date, today)}
               </span>
             )}
           </div>
           {nextExamInfo ? (
             <div className="mt-1.5 min-w-0">
               <p className="text-sm font-semibold text-slate-900 dark:text-slate-50 truncate">
-                {nextExamInfo.exam.title}
+                {nextExamInfo.title}
               </p>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
-                {formatShortDate(nextExamInfo.exam.date).slice(0, 5)}
-                {nextExamInfo.exam.time ? ` · ${nextExamInfo.exam.time}` : ''}
-                {nextExamInfo.progress.total > 0 ? ` · ${nextExamInfo.progress.pct}% preparado` : ''}
+                {formatShortDate(nextExamInfo.date).slice(0, 5)}
+                {nextExamInfo.time ? ` · ${nextExamInfo.time}` : ''}
+                {nextExamInfo.progressTotal > 0 ? ` · ${nextExamInfo.progressPct}% preparado` : ''}
               </p>
               {nextExamInfo.conflict && (
                 <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 truncate max-w-full">

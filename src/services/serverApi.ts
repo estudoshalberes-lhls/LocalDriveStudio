@@ -1,4 +1,5 @@
 import type { ConversionOption, ServerCapabilities } from '../types/files';
+import { optimizeFileLocally } from './localConverter';
 
 const MEDIA_API_BASE_STORAGE_KEY = 'localdrive_media_api_base';
 
@@ -94,8 +95,8 @@ export function getAvailableConversionsForExt(
     list.push({ ext: 'txt', label: 'Texto (.txt)' });
   }
 
-  // Native image conversions (browser Canvas + pdf-lib + optional Sharp)
-  const imageExts = ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'bmp', 'svg', 'tiff'];
+  // Native image conversions (browser Canvas + heic2any + pdf-lib + optional Sharp)
+  const imageExts = ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif', 'bmp', 'svg', 'tiff', 'heic', 'heif'];
   if (imageExts.includes(ext)) {
     const targets: { ext: string; label: string }[] = [
       { ext: 'pdf', label: 'PDF (.pdf)' },
@@ -444,15 +445,32 @@ export interface OptimizeFileResult {
   optimizedSize: number;
 }
 
-export async function optimizeFileOnServer({
-  file,
-  fileName,
-  quality = 80,
-  maxWidth,
-  maxHeight,
-  targetFormat,
-  signal,
-}: OptimizeFileParams): Promise<OptimizeFileResult> {
+let serverOptimizeUnavailable = false;
+
+export async function optimizeFileOnServer(
+  params: OptimizeFileParams
+): Promise<OptimizeFileResult> {
+  const {
+    file,
+    fileName,
+    quality = 80,
+    maxWidth,
+    maxHeight,
+    targetFormat,
+    signal,
+  } = params;
+
+  if (signal?.aborted) {
+    throw new DOMException('Operação cancelada.', 'AbortError');
+  }
+
+  // If the server endpoint previously returned 404/405 (e.g. static hosting or offline PWA),
+  // convert/optimize directly in the browser without triggering repeated 404 round-trips.
+  if (serverOptimizeUnavailable) {
+    const localResult = await optimizeFileLocally(params);
+    if (localResult) return localResult;
+  }
+
   const formData = new FormData();
   formData.append('file', file, fileName);
   formData.append('quality', String(quality));
@@ -466,38 +484,73 @@ export async function optimizeFileOnServer({
     formData.append('targetFormat', targetFormat);
   }
 
-  const res = await fetch('/api/optimize', {
-    method: 'POST',
-    body: formData,
-    signal,
-  });
+  let res: Response | null = null;
+  let serverErrorMessage = '';
 
-  if (!res.ok) {
+  try {
+    res = await fetch('/api/optimize', {
+      method: 'POST',
+      body: formData,
+      signal,
+    });
+  } catch (err) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw err;
+    }
+    serverErrorMessage =
+      err instanceof Error ? err.message : 'Servidor indisponível para otimização.';
+  }
+
+  if (res && res.ok) {
+    const blob = await res.blob();
+    const outName = parseFilenameFromDisposition(
+      res.headers.get('Content-Disposition'),
+      fileName
+    );
+    const mimeType =
+      res.headers.get('Content-Type') || blob.type || 'application/octet-stream';
+    const originalSize = Number(res.headers.get('X-Original-Size')) || file.size;
+    const optimizedSize = Number(res.headers.get('X-Optimized-Size')) || blob.size;
+
+    return {
+      blob,
+      fileName: outName,
+      mimeType,
+      originalSize,
+      optimizedSize,
+    };
+  }
+
+  if (res) {
+    if (res.status === 404 || res.status === 405) {
+      serverOptimizeUnavailable = true;
+    }
     const errPayload = (await res.json().catch(() => ({}))) as {
       error?: string;
     };
-    throw new Error(
-      errPayload.error || `Erro HTTP ${res.status} ao otimizar arquivo.`
-    );
+    serverErrorMessage =
+      errPayload.error || `Erro HTTP ${res.status} ao otimizar arquivo.`;
   }
 
-  const blob = await res.blob();
-  const outName = parseFilenameFromDisposition(
-    res.headers.get('Content-Disposition'),
-    fileName
-  );
-  const mimeType =
-    res.headers.get('Content-Type') || blob.type || 'application/octet-stream';
-  const originalSize = Number(res.headers.get('X-Original-Size')) || file.size;
-  const optimizedSize = Number(res.headers.get('X-Optimized-Size')) || blob.size;
+  // Fallback seamlessly to browser-native Canvas / heic2any / pdf-lib conversion
+  try {
+    const localResult = await optimizeFileLocally(params);
+    if (localResult) {
+      return localResult;
+    }
+  } catch (localErr) {
+    if (
+      signal?.aborted ||
+      (localErr instanceof DOMException && localErr.name === 'AbortError')
+    ) {
+      throw localErr;
+    }
+    if (localErr instanceof Error && localErr.message) {
+      throw localErr;
+    }
+  }
 
-  return {
-    blob,
-    fileName: outName,
-    mimeType,
-    originalSize,
-    optimizedSize,
-  };
+  throw new Error(serverErrorMessage || 'Erro ao otimizar arquivo.');
 }
 
 export interface VideoToolParams {

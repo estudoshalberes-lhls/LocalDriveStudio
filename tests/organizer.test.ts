@@ -40,10 +40,16 @@ import {
   prefersDarkText,
   shiftDaysInRange,
   sortedColumns,
+  collectEditalDates,
+  editalNextExamDate,
+  editalProgress,
+  parseEditalPointsText,
+  searchEditalPoints,
   toIcs,
   toggleShiftDay,
   upsertCard,
   weekDays,
+  type OrgEdital,
   type OrgExam,
   type ShiftSchedule,
   type StudySubject,
@@ -495,4 +501,140 @@ describe('organizador acadêmico e escalas múltiplas (sem financeiro)', () => {
     assert.equal(parsed.studySessions?.length, 1);
   });
 });
+
+describe('editais e concursos: cadastro, pontos e datas', () => {
+  const editalTrt: OrgEdital = {
+    id: 'ed-trt',
+    title: 'TRT 2ª Região — Analista Judiciário',
+    institution: 'TRT-2',
+    board: 'FCC',
+    role: 'Analista Judiciário',
+    status: 'inscrito',
+    color: 'blue',
+    examDate: '2026-12-20',
+    examTime: '08:30',
+    location: 'São Paulo - SP',
+    dates: [
+      { id: 'd1', label: 'Fim das Inscrições', date: '2026-12-05', kind: 'inscricao' },
+      { id: 'd2', label: 'Prova Objetiva', date: '2026-12-20', time: '08:30', location: 'São Paulo - SP', kind: 'prova' },
+      { id: 'd3', label: 'Prova Discursiva', date: '2027-01-18', time: '14:00', kind: 'prova' },
+    ],
+    points: [
+      { id: 'p1', subject: 'Direito Constitucional', code: '1.1', title: 'Controle de constitucionalidade', mastery: 'dominado' },
+      { id: 'p2', subject: 'Direito Administrativo', code: '2.1', title: 'Licitações e contratos (Lei 14.133)', mastery: 'estudado' },
+      { id: 'p3', subject: 'Português', code: '1', title: 'Concordância verbal e nominal', mastery: 'nao_visto' },
+    ],
+    createdAt: 1000,
+    updatedAt: 2000,
+  };
+
+  const editalPf: OrgEdital = {
+    id: 'ed-pf',
+    title: 'Polícia Federal — Agente',
+    institution: 'PF',
+    board: 'Cebraspe',
+    status: 'aberto',
+    color: 'violet',
+    examDate: '2027-02-14',
+    dates: [],
+    points: [
+      { id: 'p4', subject: 'Direito Administrativo', code: '3.2', title: 'Nova Lei de Licitações e dispensa', mastery: 'revisado' },
+      { id: 'p5', subject: 'Informática', code: '1.1', title: 'Redes de computadores e segurança', mastery: 'nao_visto' },
+    ],
+    createdAt: 1500,
+    updatedAt: 2500,
+  };
+
+  it('extrai disciplinas, códigos e pontos colados em lote (com e sem ponto e vírgula)', () => {
+    const raw = `
+DIREITO CONSTITUCIONAL:
+1. Princípios fundamentais; 1.2 Direitos e garantias fundamentais
+[Português]
+- Interpretação de texto
+• Crase e regência
+## Informática
+2.1 Segurança da informação
+`;
+    const parsed = parseEditalPointsText(raw, 'Geral', true);
+    assert.deepEqual(parsed, [
+      { subject: 'DIREITO CONSTITUCIONAL', code: '1', title: 'Princípios fundamentais' },
+      { subject: 'DIREITO CONSTITUCIONAL', code: '1.2', title: 'Direitos e garantias fundamentais' },
+      { subject: 'Português', title: 'Interpretação de texto' },
+      { subject: 'Português', title: 'Crase e regência' },
+      { subject: 'Informática', code: '2.1', title: 'Segurança da informação' },
+    ]);
+  });
+
+  it('pesquisa pontos sem acento entre vários concursos e calcula progresso por disciplina', () => {
+    const prog = editalProgress(editalTrt);
+    assert.equal(prog.total, 3);
+    assert.equal(prog.mastered, 1);
+    assert.equal(prog.bySubject.length, 3);
+
+    const hits = searchEditalPoints([editalTrt, editalPf], {
+      query: 'licitacoes',
+      todayIso: '2026-12-10',
+    });
+    assert.equal(hits.length, 2);
+    assert.deepEqual(
+      hits.map((h) => h.edital.id),
+      ['ed-trt', 'ed-pf']
+    );
+
+    const onlyReviewed = searchEditalPoints([editalTrt, editalPf], {
+      query: 'licitacoes',
+      mastery: 'revisado',
+      todayIso: '2026-12-10',
+    });
+    assert.equal(onlyReviewed.length, 1);
+    assert.equal(onlyReviewed[0].edital.id, 'ed-pf');
+  });
+
+  it('coleta e filtra datas das provas de todos os editais incluindo data principal sintética', () => {
+    const upcomingProvas = collectEditalDates([editalTrt, editalPf], {
+      kind: 'prova',
+      scope: 'upcoming',
+      todayIso: '2026-12-10',
+    });
+    assert.deepEqual(
+      upcomingProvas.map((d) => [d.edital.id, d.dateItem.date]),
+      [
+        ['ed-trt', '2026-12-20'],
+        ['ed-trt', '2027-01-18'],
+        ['ed-pf', '2027-02-14'],
+      ]
+    );
+    assert.equal(editalNextExamDate(editalTrt, '2026-12-10')?.date, '2026-12-20');
+
+    const byBrDate = collectEditalDates([editalTrt, editalPf], {
+      query: '14/02/2027',
+      scope: 'all',
+      todayIso: '2026-12-10',
+    });
+    assert.equal(byBrDate.length, 1);
+    assert.equal(byBrDate[0].edital.id, 'ed-pf');
+  });
+
+  it('persiste, exporta para ICS, indexa na busca global e mescla editais entre dispositivos', () => {
+    const base = createDefaultData(1000);
+    const withEditais = { ...base, editais: [editalTrt, editalPf], updatedAt: 3000 };
+    const parsed = parseOrganizerData(JSON.parse(JSON.stringify(withEditais)));
+    assert.equal(parsed.editais?.length, 2);
+    assert.equal(parsed.editais?.[0].points.length, 3);
+
+    const ics = toIcs(parsed, new Date('2026-12-10T12:00:00Z'));
+    assert.match(ics, /SUMMARY:Prova Objetiva: TRT 2ª Região — Analista Judiciário/);
+    assert.match(ics, /UID:edital-ed-pf-ed-pf-main-exam@localdrive/);
+
+    const idx = organizerSearchIndex(parsed);
+    assert.ok(searchOrganizer(idx, 'constitucionalidade').some((e) => e.id === 'edital:ed-trt'));
+
+    const pc = { ...base, editais: [{ ...editalTrt, title: 'TRT-2 (Atualizado)', updatedAt: 4000 }], updatedAt: 4000 };
+    const phone = { ...base, editais: [editalTrt, editalPf], updatedAt: 3000 };
+    const merged = mergeOrganizer(pc, phone, 1000);
+    assert.equal(merged.editais?.length, 2);
+    assert.equal(merged.editais?.find((e) => e.id === 'ed-trt')?.title, 'TRT-2 (Atualizado)');
+  });
+});
+
 
