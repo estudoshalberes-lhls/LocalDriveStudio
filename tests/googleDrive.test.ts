@@ -11,7 +11,20 @@ import {
   isDriveFolder,
   isGoogleWorkspaceDoc,
   sanitizeDownloadFilename,
+  type DriveFile,
 } from '../src/services/googleDriveApi';
+import {
+  computeDriveStorageBreakdown,
+  driveFileToLocalEntry,
+  filterDriveFilesByMinSize,
+  findDriveDuplicates,
+  groupDriveFilesVisually,
+} from '../src/services/googleDriveOrganizer';
+import {
+  createBlankFileForDrive,
+  GDRIVE_PATH_PREFIX,
+  isDriveLocalEntryPath,
+} from '../src/services/googleDriveBridge';
 
 describe('googleDriveApi helpers', () => {
   it('escapes quotes and backslashes for Drive v3 query strings', () => {
@@ -126,3 +139,107 @@ describe('googleDriveApi helpers', () => {
     assert.equal(sanitizeDownloadFilename('Resumo.pdf', 'pdf'), 'Resumo.pdf');
   });
 });
+
+describe('googleDriveOrganizer helpers', () => {
+  const sampleFiles: DriveFile[] = [
+    {
+      id: 'f1',
+      name: 'Relatorio.pdf',
+      mimeType: 'application/pdf',
+      size: '5000000',
+      modifiedTime: '2026-05-01T12:00:00Z',
+      md5Checksum: 'abc123',
+    },
+    {
+      id: 'f2',
+      name: 'Relatorio_copia.pdf',
+      mimeType: 'application/pdf',
+      size: '5000000',
+      modifiedTime: '2026-04-01T12:00:00Z',
+      md5Checksum: 'abc123',
+    },
+    {
+      id: 'f3',
+      name: 'Foto.png',
+      mimeType: 'image/png',
+      size: '250000',
+      modifiedTime: '2026-05-02T12:00:00Z',
+      md5Checksum: 'def456',
+    },
+    {
+      id: 'dir1',
+      name: 'Documentos',
+      mimeType: DRIVE_FOLDER_MIME,
+    },
+  ];
+
+  it('adapts DriveFile to LocalEntry cleanly', () => {
+    const entry = driveFileToLocalEntry(sampleFiles[0], 'Meu Drive/Trabalho');
+    assert.equal(entry.kind, 'file');
+    assert.equal(entry.extension, 'pdf');
+    assert.equal(entry.category, 'pdf');
+    assert.equal(entry.size, 5_000_000);
+    assert.equal(entry.parentPath, 'Meu Drive/Trabalho');
+
+    const folderEntry = driveFileToLocalEntry(sampleFiles[3], 'Meu Drive');
+    assert.equal(folderEntry.kind, 'directory');
+  });
+
+  it('filters by minimum size', () => {
+    const filtered = filterDriveFilesByMinSize(sampleFiles, 1_000_000);
+    assert.equal(filtered.length, 2);
+    assert.ok(filtered.some((f) => f.id === 'f1'));
+    assert.ok(filtered.some((f) => f.id === 'f2'));
+    assert.ok(!filtered.some((f) => f.id === 'f3'));
+  });
+
+  it('finds exact MD5 duplicate groups and computes reclaimable bytes', () => {
+    const groups = findDriveDuplicates(sampleFiles);
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].files.length, 2);
+    assert.equal(groups[0].reclaimableBytes, 5_000_000);
+    // Most recently modified comes first so older copies can be safely trashed
+    assert.equal(groups[0].files[0].id, 'f1');
+  });
+
+  it('groups files visually and computes storage breakdown', () => {
+    const groups = groupDriveFilesVisually(sampleFiles, 'type');
+    assert.ok(groups.length >= 2);
+    const buckets = computeDriveStorageBreakdown(sampleFiles);
+    const totalBytes = buckets.reduce((sum, b) => sum + b.bytes, 0);
+    const totalFiles = buckets.reduce((sum, b) => sum + b.count, 0);
+    assert.equal(totalBytes, 10_250_000);
+    assert.equal(totalFiles, 3);
+    assert.equal(buckets[0].kind, 'pdf');
+    assert.equal(buckets[0].bytes, 10_000_000);
+  });
+});
+
+describe('googleDriveBridge helpers', () => {
+  it('identifies Google Drive virtual entry paths', () => {
+    assert.equal(isDriveLocalEntryPath(`${GDRIVE_PATH_PREFIX}abc/doc.docx`), true);
+    assert.equal(isDriveLocalEntryPath('Pasta/doc.docx'), false);
+    assert.equal(isDriveLocalEntryPath(undefined), false);
+  });
+
+  it('creates valid blank document Files for Google Drive upload', async () => {
+    const txt = await createBlankFileForDrive('txt', 'Anotacoes');
+    assert.equal(txt.name, 'Anotacoes.txt');
+    assert.ok(txt.size > 0);
+
+    const md = await createBlankFileForDrive('md', 'Resumo.md');
+    assert.equal(md.name, 'Resumo.md');
+
+    const csv = await createBlankFileForDrive('csv', 'Tabela');
+    assert.equal(csv.name, 'Tabela.csv');
+
+    const docx = await createBlankFileForDrive('docx', 'Oficio');
+    assert.equal(docx.name, 'Oficio.docx');
+    assert.ok(docx.size > 0);
+
+    const xlsx = await createBlankFileForDrive('xlsx', 'Orcamento');
+    assert.equal(xlsx.name, 'Orcamento.xlsx');
+    assert.ok(xlsx.size > 0);
+  });
+});
+

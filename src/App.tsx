@@ -26,6 +26,7 @@ import {
   Smartphone,
   RefreshCw,
   Download,
+  Loader2,
   Undo2,
   X,
 } from 'lucide-react';
@@ -66,8 +67,35 @@ import {
   type VideoPipState,
 } from './components/PersistentMediaPlayer';
 import { Sidebar } from './components/Sidebar';
+import {
+  GoogleDriveUploadModal,
+  type DriveBackgroundUploadJob,
+} from './components/GoogleDriveUploadModal';
 import { TaskCenter } from './components/TaskCenter';
 import { ToastContainer } from './components/ToastContainer';
+import {
+  DriveApiError,
+  DriveAuthError,
+  trashDriveFile,
+  updateDriveFileContent,
+  uploadDriveFile,
+  uploadDriveFileWithPath,
+  type DriveFile,
+} from './services/googleDriveApi';
+import { GoogleDriveFolderPickerModal } from './components/GoogleDriveFolderPickerModal';
+import {
+  collectUploadItemsFromExternalDrop,
+  collectUploadItemsFromLocalEntries,
+  downloadDriveFilesToLocalDirectory,
+  isDriveLocalEntryPath,
+  listDriveFolderMediaScope,
+  materializeDriveFileAsLocalEntry,
+} from './services/googleDriveBridge';
+import {
+  GoogleDriveSessionProvider,
+  useGoogleDriveSession,
+  type DriveOriginRecord,
+} from './services/googleDriveSession';
 import { TopBar } from './components/TopBar';
 import { ContentSearchController } from './services/contentSearch';
 import { setVideoWatched } from './services/videoWatched';
@@ -144,6 +172,7 @@ import {
   runServerConvertJob,
 } from './services/serverApi';
 import {
+  captureExternalDropPayload,
   resolveExternalDropPayload,
   type CapturedExternalDrop,
 } from './utils/externalDrop';
@@ -248,6 +277,7 @@ import type {
   SortField,
   StudyNote,
   ThemeMode,
+  ToastItem,
   TrashItemMeta,
   UiProfileMode,
   UndoOperation,
@@ -286,9 +316,12 @@ import {
   countMediaEntriesByFolder,
   filterEntriesByPinnedFolder,
   loadDedicatedMediaDirHandle,
+  loadLinkedDriveMediaFolder,
   loadPinnedMediaFolder,
   saveDedicatedMediaDirHandle,
+  saveLinkedDriveMediaFolder,
   savePinnedMediaFolder,
+  type LinkedDriveMediaFolder,
 } from './services/mediaFolderPrefs';
 import {
   buildWatchedRuleGroups,
@@ -464,6 +497,30 @@ const INITIAL_NAV_LOCATION: NavLocation = {
 };
 
 export default function App() {
+  const { toasts, addToast, dismissToast } = useToasts();
+  return (
+    <GoogleDriveSessionProvider onNotify={addToast}>
+      <AppContent
+        toasts={toasts}
+        addToast={addToast}
+        dismissToast={dismissToast}
+      />
+    </GoogleDriveSessionProvider>
+  );
+}
+
+function AppContent({
+  toasts,
+  addToast,
+  dismissToast,
+}: {
+  toasts: ToastItem[];
+  addToast: (toast: Omit<ToastItem, 'id'>) => void;
+  dismissToast: (id: string) => void;
+}) {
+  const gdrive = useGoogleDriveSession();
+  const gdriveTokenRef = useRef<string | null>(gdrive.accessToken);
+  gdriveTokenRef.current = gdrive.accessToken;
   // Preferences & UI state
   const [theme, setTheme] = useState<ThemeMode>('light');
   const [appearancePrefs, setAppearancePrefs] = useState<AppearancePrefs>(() =>
@@ -561,6 +618,9 @@ export default function App() {
   const [activeTabId, setActiveTabId] = useState('tab-1');
   activeTabIdRef.current = activeTabId;
   const [splitViewOpen, setSplitViewOpen] = useState(false);
+  const [splitPaneSource, setSplitPaneSource] = useState<'local' | 'google-drive'>(
+    'local'
+  );
   const [splitPaneWorkspaceId, setSplitPaneWorkspaceId] = useState<string | null>(
     null
   );
@@ -911,6 +971,15 @@ export default function App() {
     sourceWorkspaceId: string | null;
     sourceRootName: string | null;
   } | null>(null);
+  const [driveToLocalTransferState, setDriveToLocalTransferState] = useState<{
+    files: DriveFile[];
+    targetRootHandle: ExtendedFileSystemDirectoryHandle | null;
+    targetDirPath: string;
+    targetWorkspaceId: string | null;
+    targetRootName: string | null;
+    defaultOp: 'copy' | 'move';
+  } | null>(null);
+  const [driveToLocalBusy, setDriveToLocalBusy] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -1131,8 +1200,15 @@ export default function App() {
   const currentEntriesRef = useRef<LocalEntry[]>([]);
   currentEntriesRef.current = currentEntries;
 
-  // Toasts
-  const { toasts, addToast, dismissToast } = useToasts();
+  // Optional Google Drive Studio integration state (save-back confirmation + Drive audio cache)
+  const driveAudioEntriesRef = useRef<Map<string, LocalEntry>>(new Map());
+  const [pendingDriveSave, setPendingDriveSave] = useState<{
+    entry: LocalEntry;
+    payload: Blob | Uint8Array | string;
+    origin: DriveOriginRecord;
+    resolve: (saved: boolean) => void;
+  } | null>(null);
+  const [driveSaveBusy, setDriveSaveBusy] = useState(false);
 
   // Organizer reminders (also while another screen is open or the app is in the tray).
   const openOrganizerCard = useCallback((cardId?: string) => {
@@ -1257,6 +1333,8 @@ export default function App() {
   );
 
   const resolveTrackByPath = useCallback(async (trackPath: string) => {
+    const driveAudio = driveAudioEntriesRef.current.get(trackPath);
+    if (driveAudio) return driveAudio;
     const cached =
       indexedEntriesRef.current.find((e) => e.path === trackPath) ??
       displayedEntriesRef.current.find((e) => e.path === trackPath);
@@ -1751,6 +1829,7 @@ export default function App() {
 
           if (savedSession.splitViewOpen) {
             setSplitViewOpen(true);
+            setSplitPaneSource(savedSession.splitPaneSource ?? 'local');
             const splitWs =
               savedSession.splitPaneWorkspaceId &&
               wsById.has(savedSession.splitPaneWorkspaceId)
@@ -1840,6 +1919,7 @@ export default function App() {
         tabs: persistableTabs,
         activeTabId,
         splitViewOpen,
+        splitPaneSource,
         splitPaneWorkspaceId,
         splitPanePath,
         updatedAt: Date.now(),
@@ -1848,7 +1928,7 @@ export default function App() {
     }, 260);
 
     return () => clearTimeout(timer);
-  }, [tabs, activeTabId, splitViewOpen, splitPaneWorkspaceId, splitPanePath]);
+  }, [tabs, activeTabId, splitViewOpen, splitPaneSource, splitPaneWorkspaceId, splitPanePath]);
 
   // Real OS File Sync: FileSystemObserver (recursive/dir) + adaptive polling + focus/visibility (Bloco 2)
   useEffect(() => {
@@ -5635,6 +5715,24 @@ export default function App() {
           ? parentPathOverride
           : openEntry?.parentPath ?? currentPath;
 
+      if (
+        isDriveLocalEntryPath(targetParentPath) ||
+        (openEntry && isDriveLocalEntryPath(openEntry.path)) ||
+        (activeSection === 'google-drive' && (!rootHandle || permissionMode !== 'granted'))
+      ) {
+        const blobPart: BlobPart =
+          data instanceof Uint8Array
+            ? new Uint8Array(data).buffer
+            : data;
+        const file = new File([blobPart], fileName, {
+          type: mimeType || 'application/octet-stream',
+        });
+        gdrive.requestDriveUpload([{ file }], {
+          title: `Salvar "${fileName}" no Google Drive`,
+        });
+        return;
+      }
+
       if (rootHandle && permissionMode === 'granted') {
         const shouldTrack = options?.trackTask !== false;
         const taskCtx = shouldTrack
@@ -8898,6 +8996,7 @@ export default function App() {
         workspaceId: wsRecord.id,
         workspaceName: wsRecord.name,
       });
+      setSplitPaneSource('local');
       setSplitPaneWorkspaceId(wsRecord.id);
       setSplitPanePath(splitTargetPath);
       setSplitViewOpen(true);
@@ -9021,6 +9120,7 @@ export default function App() {
         tabs: persistableTabs,
         activeTabId,
         splitViewOpen,
+        splitPaneSource,
         splitPaneWorkspaceId,
         splitPanePath,
         createdAt: Date.now(),
@@ -9036,7 +9136,7 @@ export default function App() {
         description: `"${name}" (${persistableTabs.length} ${persistableTabs.length === 1 ? 'aba' : 'abas'}${splitViewOpen ? ', lado a lado' : ''}).`,
       });
     },
-    [activeTabId, addToast, splitPanePath, splitPaneWorkspaceId, splitViewOpen, tabs]
+    [activeTabId, addToast, splitPanePath, splitPaneSource, splitPaneWorkspaceId, splitViewOpen, tabs]
   );
 
   const handleLoadSessionProfile = useCallback(
@@ -9086,6 +9186,7 @@ export default function App() {
       navIdxRef.current = 0;
 
       setSplitViewOpen(Boolean(profile.splitViewOpen));
+      setSplitPaneSource(profile.splitPaneSource ?? 'local');
       setSplitPaneWorkspaceId(
         profile.splitPaneWorkspaceId && wsById.has(profile.splitPaneWorkspaceId)
           ? profile.splitPaneWorkspaceId
@@ -9629,6 +9730,323 @@ export default function App() {
     hasAdvancedFilters ||
     currentPath !== '';
 
+  const handleSendEntriesToGoogleDrive = useCallback(
+    async (entries: LocalEntry[]) => {
+      if (entries.length === 0) return;
+      try {
+        const items = await collectUploadItemsFromLocalEntries(
+          entries,
+          rootHandleRef.current,
+          fallbackTreeRef.current
+        );
+        if (items.length === 0) {
+          addToast({
+            type: 'warning',
+            title: 'Nenhum arquivo encontrado para enviar',
+            description: 'A pasta selecionada está vazia ou não pôde ser lida.',
+          });
+          return;
+        }
+        gdrive.requestDriveUpload(items);
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: 'Não foi possível preparar os arquivos para o Google Drive',
+          description: err instanceof Error ? err.message : 'Erro inesperado.',
+        });
+      }
+    },
+    [addToast, gdrive]
+  );
+
+  const handleDropEntriesOnSidebarGoogleDrive = useCallback(
+    async (paths: string[]) => {
+      if (paths.length === 0) return;
+      const pool = [...currentEntriesRef.current, ...indexedEntriesRef.current];
+      const byPath = new Map<string, LocalEntry>();
+      for (const item of pool) byPath.set(item.path, item);
+
+      const resolved: LocalEntry[] = [];
+      for (const p of paths) {
+        const found = byPath.get(p);
+        if (found) {
+          resolved.push(found);
+        } else if (rootHandleRef.current) {
+          const fileEntry = await resolveFileByPath(rootHandleRef.current, p).catch(
+            () => null
+          );
+          if (fileEntry) resolved.push(fileEntry);
+        }
+      }
+      if (resolved.length > 0) {
+        await handleSendEntriesToGoogleDrive(resolved);
+      }
+    },
+    [handleSendEntriesToGoogleDrive]
+  );
+
+  const handleDropExternalFilesOnSidebarGoogleDrive = useCallback(
+    async (captured: CapturedExternalDrop) => {
+      const { items } = await collectUploadItemsFromExternalDrop(captured);
+      if (items.length === 0) {
+        addToast({
+          type: 'warning',
+          title: 'Nenhum arquivo encontrado ao soltar',
+        });
+        return;
+      }
+      gdrive.requestDriveUpload(items);
+    },
+    [addToast, gdrive]
+  );
+
+  const handleSaveToGoogleDrive = useCallback(
+    (entry: LocalEntry, payload: Blob | Uint8Array | string): Promise<boolean> => {
+      const origin = gdrive.getDriveOrigin(entry.path);
+      if (!origin) {
+        const blobPart: BlobPart =
+          payload instanceof Uint8Array
+            ? new Uint8Array(payload).buffer
+            : payload;
+        const file = new File([blobPart], entry.name, {
+          type: entry.mimeType || 'application/octet-stream',
+        });
+        gdrive.requestDriveUpload([{ file }], {
+          title: `Salvar "${entry.name}" no Google Drive`,
+        });
+        return Promise.resolve(false);
+      }
+      return new Promise<boolean>((resolve) => {
+        setPendingDriveSave({ entry, payload, origin, resolve });
+      });
+    },
+    [gdrive]
+  );
+
+  const handleSendCopyFromEditorToDrive = useCallback(
+    (entry: LocalEntry, payload: Blob | Uint8Array | string) => {
+      const blobPart: BlobPart =
+        payload instanceof Uint8Array
+          ? new Uint8Array(payload).buffer
+          : payload;
+      const file = new File([blobPart], entry.name, {
+        type: entry.mimeType || 'application/octet-stream',
+      });
+      gdrive.requestDriveUpload([{ file }], {
+        title: `Enviar "${entry.name}" ao Google Drive`,
+      });
+    },
+    [gdrive]
+  );
+
+  const handleConfirmPendingDriveSave = useCallback(async () => {
+    if (!pendingDriveSave) return;
+    if (!gdrive.accessToken) return;
+    setDriveSaveBusy(true);
+    const { entry, payload, origin, resolve } = pendingDriveSave;
+    try {
+      const mime = entry.mimeType || origin.driveFile.mimeType || 'application/octet-stream';
+      const blobPart: BlobPart =
+        payload instanceof Uint8Array
+          ? new Uint8Array(payload).buffer
+          : payload;
+      const updatedFile = new File([blobPart], entry.name, {
+        type: mime,
+        lastModified: Date.now(),
+      });
+
+      if (origin.exportedFromWorkspace) {
+        const created = await uploadDriveFile(
+          gdrive.accessToken,
+          updatedFile,
+          origin.parentFolderId
+        );
+        gdrive.registerDriveOrigin(entry.path, {
+          driveFile: created,
+          exportedFromWorkspace: false,
+          parentFolderId: origin.parentFolderId,
+        });
+        addToast({
+          type: 'success',
+          title: 'Cópia editada salva no Google Drive',
+          description: `"${created.name}" gravado na mesma pasta do Drive.`,
+        });
+      } else {
+        await updateDriveFileContent(
+          gdrive.accessToken,
+          origin.driveFile.id,
+          updatedFile,
+          mime
+        );
+        addToast({
+          type: 'success',
+          title: 'Alterações salvas no Google Drive',
+          description: `"${entry.name}" atualizado na nuvem.`,
+        });
+      }
+
+      const refreshedEntry: LocalEntry = {
+        ...entry,
+        fallbackFile: updatedFile,
+        size: updatedFile.size,
+        lastModified: updatedFile.lastModified,
+      };
+      setOpenEntry((cur) => (cur?.path === entry.path ? refreshedEntry : cur));
+      setOpenEditorTabs((prev) =>
+        prev.map((t) => (t.path === entry.path ? refreshedEntry : t))
+      );
+      gdrive.triggerDriveRefresh();
+      setPendingDriveSave(null);
+      resolve(true);
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        gdrive.handleAuthExpired(err.message);
+      } else {
+        addToast({
+          type: 'error',
+          title: 'Erro ao salvar no Google Drive',
+          description: err instanceof Error ? err.message : 'Falha na gravação.',
+        });
+      }
+      setPendingDriveSave(null);
+      resolve(false);
+    } finally {
+      setDriveSaveBusy(false);
+    }
+  }, [addToast, gdrive, pendingDriveSave]);
+
+  const handleStartDriveBackgroundUpload = useCallback(
+    (job: DriveBackgroundUploadJob) => {
+      const token = gdriveTokenRef.current;
+      if (!token || job.items.length === 0) return;
+
+      const totalBytesAll = job.items.reduce(
+        (acc, it) => acc + Math.max(0, it.file.size),
+        0
+      );
+      const taskTitle =
+        job.items.length === 1
+          ? `Enviando "${job.items[0].file.name}" ao Google Drive`
+          : `Enviando ${job.items.length} arquivos ao Google Drive`;
+
+      const { taskId, signal } = createTask(taskTitle, true);
+      const startedAt = performance.now();
+
+      void (async () => {
+        const folderCache = new Map<string, string>();
+        const uploaded: DriveFile[] = [];
+        let completedBytesBeforeCurrent = 0;
+
+        try {
+          for (let i = 0; i < job.items.length; i += 1) {
+            if (signal.aborted) {
+              throw new DOMException('Envio cancelado pelo usuário.', 'AbortError');
+            }
+            const item = job.items[i];
+            const displayName = item.relativePath || item.file.name;
+            const currentToken = gdriveTokenRef.current || token;
+
+            updateTaskThrottled(
+              taskId,
+              {
+                progress:
+                  totalBytesAll > 0
+                    ? Math.round((completedBytesBeforeCurrent / totalBytesAll) * 100)
+                    : Math.round((i / job.items.length) * 100),
+                detail: `${i + 1}/${job.items.length} · ${displayName}`,
+              },
+              true
+            );
+
+            const created = await uploadDriveFileWithPath(
+              currentToken,
+              item.file,
+              job.targetFolderId,
+              item.relativePath,
+              folderCache,
+              undefined,
+              {
+                signal,
+                onBytesProgress: (loadedBytes) => {
+                  const totalLoaded = completedBytesBeforeCurrent + loadedBytes;
+                  const elapsedSec = Math.max(0.25, (performance.now() - startedAt) / 1000);
+                  const speedBps = totalLoaded / elapsedSec;
+                  const pct =
+                    totalBytesAll > 0
+                      ? Math.min(99, Math.round((totalLoaded / totalBytesAll) * 100))
+                      : Math.round(((i + 0.5) / job.items.length) * 100);
+                  updateTaskThrottled(taskId, {
+                    progress: pct,
+                    detail: `${i + 1}/${job.items.length} · ${displayName} · ${formatBytes(totalLoaded)}/${formatBytes(totalBytesAll)} (${formatBytes(speedBps)}/s)`,
+                  });
+                },
+              }
+            );
+
+            uploaded.push(created);
+            completedBytesBeforeCurrent += Math.max(0, item.file.size);
+          }
+
+          updateTask(taskId, {
+            status: 'done',
+            progress: 100,
+            detail: `Destino: ${job.targetPathLabel}`,
+          });
+          gdrive.triggerDriveRefresh();
+          job.onCompleted?.(uploaded);
+
+          addToast({
+            type: 'success',
+            title:
+              uploaded.length === 1
+                ? 'Arquivo enviado ao Google Drive'
+                : `${uploaded.length} arquivos enviados ao Google Drive`,
+            description: `Destino: ${job.targetPathLabel}`,
+          });
+        } catch (err) {
+          if (
+            signal.aborted ||
+            (err instanceof DOMException && err.name === 'AbortError')
+          ) {
+            if (uploaded.length > 0) {
+              gdrive.triggerDriveRefresh();
+            }
+            updateTask(taskId, {
+              status: 'cancelled',
+              detail:
+                uploaded.length > 0
+                  ? `Cancelado após ${uploaded.length} de ${job.items.length} arquivos`
+                  : 'Cancelado pelo usuário',
+            });
+            return;
+          }
+          if (err instanceof DriveAuthError) {
+            gdrive.handleAuthExpired(err.message);
+            updateTask(taskId, {
+              status: 'error',
+              detail: 'Sessão do Google Drive expirada',
+            });
+            return;
+          }
+          const msg =
+            err instanceof DriveApiError || err instanceof Error
+              ? err.message
+              : 'Falha ao enviar arquivos para o Google Drive.';
+          updateTask(taskId, {
+            status: 'error',
+            detail: msg,
+          });
+          addToast({
+            type: 'error',
+            title: 'Erro ao enviar ao Google Drive',
+            description: msg,
+          });
+        }
+      })();
+    },
+    [addToast, createTask, gdrive, updateTask, updateTaskThrottled]
+  );
+
   const handleDropEntriesOnSidebarFolder = useCallback(
     (paths: string[], targetDirPath: string, operation: 'move' | 'copy') => {
       if (paths.length === 0) return;
@@ -9644,6 +10062,292 @@ export default function App() {
     },
     [currentEntries, handleMoveOrCopyEntries, indexedEntries]
   );
+
+  const handleOpenDriveFileInStudioFromPane = useCallback(
+    async (file: DriveFile) => {
+      if (!gdrive.accessToken) return;
+      try {
+        const { entry, exportedFromWorkspace } =
+          await materializeDriveFileAsLocalEntry(
+            gdrive.accessToken,
+            file,
+            'Google Drive'
+          );
+        gdrive.registerDriveOrigin(entry.path, {
+          driveFile: file,
+          exportedFromWorkspace,
+          parentFolderId: file.parents?.[0] || 'root',
+        });
+        if (isAudioExtension(entry.extension)) {
+          driveAudioEntriesRef.current.set(entry.path, entry);
+        }
+        await handleOpenEntry(entry);
+      } catch (err) {
+        if (err instanceof DriveAuthError) {
+          gdrive.handleAuthExpired(err.message);
+        } else {
+          addToast({
+            type: 'error',
+            title: 'Não foi possível abrir o arquivo do Google Drive',
+            description: err instanceof Error ? err.message : undefined,
+          });
+        }
+      }
+    },
+    [addToast, gdrive, handleOpenEntry]
+  );
+
+  const executeDriveToLocalCopy = useCallback(
+    async (opts: {
+      files: DriveFile[];
+      targetRootHandle: ExtendedFileSystemDirectoryHandle | null;
+      targetDirPath: string;
+      targetWorkspaceId: string | null;
+      targetRootName: string | null;
+      moveToTrashAfterCopy?: boolean;
+    }) => {
+      if (!gdrive.accessToken) {
+        addToast({
+          type: 'warning',
+          title: 'Conecte o Google Drive primeiro',
+        });
+        return;
+      }
+      const destHandle = opts.targetRootHandle ?? rootHandleRef.current;
+      const destWsId = opts.targetWorkspaceId ?? activeWorkspaceId;
+      const destLabel = opts.targetRootName ?? rootName;
+      if (!destHandle) {
+        addToast({
+          type: 'warning',
+          title: 'Conecte uma pasta do HD Local para receber os arquivos',
+        });
+        return;
+      }
+      const perm = await requestHandlePermission(destHandle, 'readwrite');
+      if (perm !== 'granted') {
+        addToast({
+          type: 'warning',
+          title: 'Permissão de escrita necessária no HD Local',
+        });
+        return;
+      }
+
+      const { savedCount, folderCount } =
+        await downloadDriveFilesToLocalDirectory({
+          token: gdrive.accessToken,
+          driveFiles: opts.files,
+          destRootHandle: destHandle,
+          destDirPath: opts.targetDirPath,
+        });
+
+      if (opts.moveToTrashAfterCopy) {
+        for (const f of opts.files) {
+          await trashDriveFile(gdrive.accessToken, f.id, true);
+        }
+        gdrive.triggerDriveRefresh();
+      }
+
+      publishFsSyncEvent({
+        type: 'mutated',
+        action: 'copied',
+        workspaceId: destWsId ?? null,
+        workspaceName: destLabel ?? null,
+        affectedParentPaths: [opts.targetDirPath],
+      });
+      if (destHandle === rootHandleRef.current && opts.targetDirPath === currentPathRef.current) {
+        void loadDirectoryContents(currentPathRef.current, destHandle, null);
+      }
+      setSplitRefreshSignal((n) => n + 1);
+
+      addToast({
+        type: 'success',
+        title: opts.moveToTrashAfterCopy
+          ? 'Movido do Google Drive para o HD Local'
+          : 'Copiado do Google Drive para o HD Local',
+        description: `${savedCount} ${savedCount === 1 ? 'arquivo salvo' : 'arquivos salvos'}${
+          folderCount > 0 ? ` (${folderCount} pastas)` : ''
+        } em "${opts.targetDirPath || destLabel || 'HD Local'}".`,
+      });
+    },
+    [activeWorkspaceId, addToast, gdrive, loadDirectoryContents, rootName]
+  );
+
+  const handleConfirmDriveToLocalTransfer = useCallback(
+    async (op: 'copy' | 'move') => {
+      if (!driveToLocalTransferState) return;
+      setDriveToLocalBusy(true);
+      try {
+        await executeDriveToLocalCopy({
+          files: driveToLocalTransferState.files,
+          targetRootHandle: driveToLocalTransferState.targetRootHandle,
+          targetDirPath: driveToLocalTransferState.targetDirPath,
+          targetWorkspaceId: driveToLocalTransferState.targetWorkspaceId,
+          targetRootName: driveToLocalTransferState.targetRootName,
+          moveToTrashAfterCopy: op === 'move',
+        });
+        setDriveToLocalTransferState(null);
+      } catch (err) {
+        if (err instanceof DriveAuthError) {
+          gdrive.handleAuthExpired(err.message);
+        } else {
+          addToast({
+            type: 'error',
+            title: 'Erro ao transferir do Google Drive para o HD Local',
+            description: err instanceof Error ? err.message : undefined,
+          });
+        }
+      } finally {
+        setDriveToLocalBusy(false);
+      }
+    },
+    [addToast, driveToLocalTransferState, executeDriveToLocalCopy, gdrive]
+  );
+
+  const handleDropLocalPathsToDriveFolder = useCallback(
+    async (
+      paths: string[],
+      sourceWorkspaceId: string | null,
+      targetDriveFolderId: string,
+      targetDriveFolderName: string
+    ) => {
+      if (paths.length === 0) return;
+      const ws = sourceWorkspaceId
+        ? workspaces.find((w) => w.id === sourceWorkspaceId) ?? null
+        : null;
+      const srcHandle = ws?.handle ?? rootHandleRef.current;
+      const srcFallback =
+        !ws || ws.id === activeWorkspaceId ? fallbackTreeRef.current : null;
+
+      const byPath = new Map<string, LocalEntry>();
+      for (const e of currentEntriesRef.current) byPath.set(e.path, e);
+      for (const e of indexedEntriesRef.current) byPath.set(e.path, e);
+
+      const resolved: LocalEntry[] = [];
+      for (const p of paths) {
+        const hit =
+          (!sourceWorkspaceId || sourceWorkspaceId === activeWorkspaceId
+            ? byPath.get(p)
+            : undefined) ?? null;
+        if (hit) {
+          resolved.push(hit);
+          continue;
+        }
+        if (srcHandle) {
+          const fileHit = await resolveFileByPath(srcHandle, p).catch(() => null);
+          if (fileHit) {
+            resolved.push(fileHit);
+            continue;
+          }
+          const dirHit = await resolveDirectoryByPath(srcHandle, p).catch(() => null);
+          if (dirHit) {
+            resolved.push({
+              path: p,
+              parentPath: p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '',
+              name: dirHit.name,
+              kind: 'directory',
+              extension: '',
+              category: 'folder',
+              editorKind: 'unsupported',
+              size: 0,
+              lastModified: Date.now(),
+              mimeType: '',
+              handle: dirHit,
+            });
+          }
+        }
+      }
+
+      if (resolved.length === 0) return;
+      const items = await collectUploadItemsFromLocalEntries(
+        resolved,
+        srcHandle,
+        srcFallback
+      );
+      if (items.length === 0) {
+        addToast({
+          type: 'warning',
+          title: 'Nenhum arquivo encontrado para enviar',
+        });
+        return;
+      }
+      gdrive.requestDriveUpload(items, {
+        defaultFolderId: targetDriveFolderId,
+        defaultFolderName: targetDriveFolderName,
+      });
+    },
+    [activeWorkspaceId, addToast, gdrive, workspaces]
+  );
+
+  const handleImportExternalDropToSplitPane = useCallback(
+    async (
+      captured: CapturedExternalDrop,
+      targetDirPath: string,
+      targetRootHandle: ExtendedFileSystemDirectoryHandle | null,
+      targetWorkspaceId: string | null
+    ) => {
+      const destHandle = targetRootHandle ?? rootHandleRef.current;
+      if (!destHandle) {
+        addToast({
+          type: 'warning',
+          title: 'Conecte uma pasta do HD Local para soltar arquivos aqui',
+        });
+        return;
+      }
+      const perm = await requestHandlePermission(destHandle, 'readwrite');
+      if (perm !== 'granted') return;
+
+      const resolved = await resolveExternalDropPayload(captured, {
+        recoverTempFile: recoverExternalTempFile,
+      });
+      const dirHandle = await resolveDirectoryByPath(destHandle, targetDirPath);
+
+      if (resolved.files.length > 0) {
+        await importExternalFilesToDirectory(
+          dirHandle,
+          targetDirPath,
+          resolved.files
+        );
+      }
+      if (resolved.folderFiles.length > 0) {
+        await importExternalFolderToDirectory(
+          dirHandle,
+          targetDirPath,
+          resolved.folderFiles
+        );
+      }
+      const importedTotal = resolved.files.length + resolved.folderFiles.length;
+      if (importedTotal > 0) {
+        publishFsSyncEvent({
+          type: 'mutated',
+          action: 'created',
+          workspaceId: targetWorkspaceId ?? activeWorkspaceId ?? null,
+          workspaceName: destHandle.name ?? rootName ?? null,
+          affectedParentPaths: [targetDirPath],
+        });
+        setSplitRefreshSignal((n) => n + 1);
+        addToast({
+          type: 'success',
+          title:
+            importedTotal === 1
+              ? 'Arquivo importado para o HD Local'
+              : `${importedTotal} arquivos importados para o HD Local`,
+        });
+      }
+    },
+    [activeWorkspaceId, addToast]
+  );
+
+  const handleSwapSplitSides = useCallback(() => {
+    if (activeSection === 'google-drive') {
+      setActiveSection('drive');
+      setSplitPaneSource('google-drive');
+      setSplitViewOpen(true);
+    } else {
+      setActiveSection('google-drive');
+      setSplitPaneSource('local');
+      setSplitViewOpen(true);
+    }
+  }, [activeSection]);
 
   useTabKeyboardShortcuts({
     enabled: Boolean(rootName && !openEntry && !commandPaletteOpen),
@@ -11863,6 +12567,35 @@ export default function App() {
     playlistFiles: LocalEntry[];
   } | null>(null);
 
+  // Optional linked Google Drive folders for Video & Music libraries
+  const [savedDriveVideoFolder, setSavedDriveVideoFolder] =
+    useState<LinkedDriveMediaFolder | null>(() =>
+      loadLinkedDriveMediaFolder('video')
+    );
+  const [savedDriveMusicFolder, setSavedDriveMusicFolder] =
+    useState<LinkedDriveMediaFolder | null>(() =>
+      loadLinkedDriveMediaFolder('music')
+    );
+  const [linkedDriveVideoScope, setLinkedDriveVideoScope] = useState<{
+    folderId: string;
+    folderName: string;
+    entries: LocalEntry[];
+    allFiles: LocalEntry[];
+  } | null>(null);
+  const [linkedDriveMusicScope, setLinkedDriveMusicScope] = useState<{
+    folderId: string;
+    folderName: string;
+    entries: LocalEntry[];
+    playlistFiles: LocalEntry[];
+  } | null>(null);
+  const [driveMediaLoading, setDriveMediaLoading] = useState<{
+    video: boolean;
+    music: boolean;
+  }>({ video: false, music: false });
+  const [driveMediaPickerKind, setDriveMediaPickerKind] = useState<
+    'video' | 'music' | null
+  >(null);
+
   useEffect(() => {
     setPinnedVideoFolder(loadPinnedMediaFolder(workspaceKey, 'video'));
     setPinnedMusicFolder(loadPinnedMediaFolder(workspaceKey, 'music'));
@@ -11981,6 +12714,133 @@ export default function App() {
     [addToast, loadDedicatedDirIntoScope]
   );
 
+  const loadDriveMediaIntoScope = useCallback(
+    async (
+      kind: 'video' | 'music',
+      folder: LinkedDriveMediaFolder,
+      notify: boolean
+    ) => {
+      if (!gdriveTokenRef.current) return false;
+      setDriveMediaLoading((prev) => ({ ...prev, [kind]: true }));
+      try {
+        const res = await listDriveFolderMediaScope({
+          getToken: () => gdriveTokenRef.current,
+          folderId: folder.folderId,
+          folderName: folder.folderName,
+          kind,
+        });
+        if (kind === 'video') {
+          setLinkedDriveVideoScope({
+            folderId: res.folderId,
+            folderName: res.folderName,
+            entries: res.entries,
+            allFiles: res.allFiles,
+          });
+          setDedicatedVideoScope(null);
+        } else {
+          setLinkedDriveMusicScope({
+            folderId: res.folderId,
+            folderName: res.folderName,
+            entries: res.entries,
+            playlistFiles: res.playlistFiles,
+          });
+          setDedicatedMusicScope(null);
+        }
+        if (notify) {
+          addToast({
+            type: 'success',
+            title:
+              kind === 'video'
+                ? 'Pasta do Google Drive associada aos Vídeos'
+                : 'Pasta do Google Drive associada às Músicas',
+            description: `${res.entries.length} ${
+              res.entries.length === 1 ? 'arquivo encontrado' : 'arquivos encontrados'
+            } em "${res.folderName}".`,
+          });
+        }
+        return true;
+      } catch (err) {
+        if (err instanceof DriveAuthError) {
+          gdrive.handleAuthExpired(err.message);
+        } else if (notify) {
+          addToast({
+            type: 'error',
+            title: 'Não foi possível ler a pasta do Google Drive',
+            description: err instanceof Error ? err.message : undefined,
+          });
+        }
+        return false;
+      } finally {
+        setDriveMediaLoading((prev) => ({ ...prev, [kind]: false }));
+      }
+    },
+    [addToast, gdrive]
+  );
+
+  // Restore saved Google Drive media folder when library opens & token is active
+  useEffect(() => {
+    if (
+      !videoLibraryOpen ||
+      !savedDriveVideoFolder ||
+      !gdrive.accessToken ||
+      linkedDriveVideoScope?.folderId === savedDriveVideoFolder.folderId
+    ) {
+      return;
+    }
+    void loadDriveMediaIntoScope('video', savedDriveVideoFolder, false);
+  }, [
+    gdrive.accessToken,
+    linkedDriveVideoScope?.folderId,
+    loadDriveMediaIntoScope,
+    savedDriveVideoFolder,
+    videoLibraryOpen,
+  ]);
+
+  useEffect(() => {
+    if (
+      !musicLibraryOpen ||
+      !savedDriveMusicFolder ||
+      !gdrive.accessToken ||
+      linkedDriveMusicScope?.folderId === savedDriveMusicFolder.folderId
+    ) {
+      return;
+    }
+    void loadDriveMediaIntoScope('music', savedDriveMusicFolder, false);
+  }, [
+    gdrive.accessToken,
+    linkedDriveMusicScope?.folderId,
+    loadDriveMediaIntoScope,
+    musicLibraryOpen,
+    savedDriveMusicFolder,
+  ]);
+
+  const handleSelectLinkedDriveMediaFolder = useCallback(
+    async (kind: 'video' | 'music', folder: LinkedDriveMediaFolder) => {
+      saveLinkedDriveMediaFolder(kind, folder);
+      if (kind === 'video') {
+        setSavedDriveVideoFolder(folder);
+      } else {
+        setSavedDriveMusicFolder(folder);
+      }
+      await loadDriveMediaIntoScope(kind, folder, true);
+    },
+    [loadDriveMediaIntoScope]
+  );
+
+  const handleClearLinkedDriveMediaFolder = useCallback(
+    (kind: 'video' | 'music') => {
+      saveLinkedDriveMediaFolder(kind, null);
+      if (kind === 'video') {
+        setSavedDriveVideoFolder(null);
+        setLinkedDriveVideoScope(null);
+      } else {
+        setSavedDriveMusicFolder(null);
+        setLinkedDriveMusicScope(null);
+      }
+    },
+    []
+  );
+
   const handleClearDedicatedMediaFolder = useCallback((kind: 'video' | 'music') => {
     void saveDedicatedMediaDirHandle(kind, null);
     if (kind === 'video') setDedicatedVideoScope(null);
@@ -11998,31 +12858,56 @@ export default function App() {
   );
 
   const scopedVideoEntries = useMemo(() => {
+    if (linkedDriveVideoScope) return linkedDriveVideoScope.entries;
     if (dedicatedVideoScope) return dedicatedVideoScope.entries;
     return filterEntriesByPinnedFolder(
       allWorkspaceVideoEntries,
       pinnedVideoFolder
     );
-  }, [allWorkspaceVideoEntries, dedicatedVideoScope, pinnedVideoFolder]);
+  }, [
+    allWorkspaceVideoEntries,
+    dedicatedVideoScope,
+    linkedDriveVideoScope,
+    pinnedVideoFolder,
+  ]);
 
   const scopedVideoCompanionFiles = useMemo(() => {
+    if (linkedDriveVideoScope) return linkedDriveVideoScope.allFiles;
     if (dedicatedVideoScope) return dedicatedVideoScope.allFiles;
     const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
     return filterEntriesByPinnedFolder(source, pinnedVideoFolder);
-  }, [currentEntries, dedicatedVideoScope, indexedEntries, pinnedVideoFolder]);
+  }, [
+    currentEntries,
+    dedicatedVideoScope,
+    indexedEntries,
+    linkedDriveVideoScope,
+    pinnedVideoFolder,
+  ]);
 
   const scopedMusicEntries = useMemo(() => {
+    if (linkedDriveMusicScope) return linkedDriveMusicScope.entries;
     if (dedicatedMusicScope) return dedicatedMusicScope.entries;
     return filterEntriesByPinnedFolder(
       allWorkspaceAudioEntries,
       pinnedMusicFolder
     );
-  }, [allWorkspaceAudioEntries, dedicatedMusicScope, pinnedMusicFolder]);
+  }, [
+    allWorkspaceAudioEntries,
+    dedicatedMusicScope,
+    linkedDriveMusicScope,
+    pinnedMusicFolder,
+  ]);
 
   const scopedMusicPlaylistFiles = useMemo(() => {
+    if (linkedDriveMusicScope) return linkedDriveMusicScope.playlistFiles;
     if (dedicatedMusicScope) return dedicatedMusicScope.playlistFiles;
     return filterEntriesByPinnedFolder(workspacePlaylistFiles, pinnedMusicFolder);
-  }, [dedicatedMusicScope, pinnedMusicFolder, workspacePlaylistFiles]);
+  }, [
+    dedicatedMusicScope,
+    linkedDriveMusicScope,
+    pinnedMusicFolder,
+    workspacePlaylistFiles,
+  ]);
 
   // Open isolated sidebar streaming apps without conflicting with the explorer's players
   const openMusicLibraryExclusive = useCallback(() => {
@@ -12229,6 +13114,14 @@ export default function App() {
         onOpenToolsHub={() => setToolsHubOpen(true)}
         onOpenMusicLibrary={openMusicLibraryExclusive}
         onOpenVideoLibrary={openVideoLibraryExclusive}
+        googleDriveConnected={gdrive.isConnected}
+        onDropEntriesOnGoogleDrive={(paths) =>
+          void handleDropEntriesOnSidebarGoogleDrive(paths)
+        }
+        onDropExternalFilesOnGoogleDrive={(e) => {
+          const captured = captureExternalDropPayload(e.dataTransfer);
+          void handleDropExternalFilesOnSidebarGoogleDrive(captured);
+        }}
       />
 
       {/* Main Column */}
@@ -12436,7 +13329,7 @@ export default function App() {
           </div>
         )}
 
-        <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
+        <div className="flex-1 flex flex-col lg:flex-row min-w-0 min-h-0 overflow-hidden">
           {activeSection === 'dashboard' ? (
             <DashboardPanel
               rootName={rootName}
@@ -12474,28 +13367,213 @@ export default function App() {
               onOpenTrash={() => setActiveSection('trash')}
             />
           ) : activeSection === 'google-drive' ? (
-            <Suspense fallback={null}>
-              <GoogleDriveView
-                onNotify={addToast}
-                canSaveToLocalHd={permissionMode === 'granted' && Boolean(rootHandle)}
-                localRootName={rootName}
-                onSaveBlobToLocalHd={async (blob, fileName) => {
-                  if (!rootHandle) {
-                    throw new Error('Nenhuma pasta local conectada.');
-                  }
-                  const targetDir = await resolveDirectoryByPath(
-                    rootHandle,
-                    currentPath
-                  );
-                  await writeNewBinaryFileInDirectory(
-                    targetDir,
-                    currentPath,
-                    fileName,
-                    blob
-                  );
-                }}
-              />
-            </Suspense>
+            <>
+              <Suspense fallback={null}>
+                <GoogleDriveView
+                  onNotify={addToast}
+                  canSaveToLocalHd={permissionMode === 'granted' && Boolean(rootHandle)}
+                  localRootName={rootName}
+                  onSaveBlobToLocalHd={async (blob, fileName) => {
+                    if (!rootHandle) {
+                      throw new Error('Nenhuma pasta local conectada.');
+                    }
+                    const targetDir = await resolveDirectoryByPath(
+                      rootHandle,
+                      currentPath
+                    );
+                    await writeNewBinaryFileInDirectory(
+                      targetDir,
+                      currentPath,
+                      fileName,
+                      blob
+                    );
+                  }}
+                  onOpenEntryInStudio={(entry, origin) => {
+                    gdrive.registerDriveOrigin(entry.path, origin);
+                    if (isAudioExtension(entry.extension)) {
+                      driveAudioEntriesRef.current.set(entry.path, entry);
+                    }
+                    void handleOpenEntry(entry);
+                  }}
+                  onPlayDriveAudio={(entry, queue) => {
+                    for (const track of queue) {
+                      driveAudioEntriesRef.current.set(track.path, track);
+                    }
+                    driveAudioEntriesRef.current.set(entry.path, entry);
+                    musicControls.playTrack(entry, queue, {
+                      autoPlay: true,
+                      surfaceMode: 'dock',
+                    });
+                  }}
+                  onPlayDriveVideoPip={(entry) => {
+                    setVideoPip({
+                      entry,
+                      queue: [entry],
+                      initialTime: 0,
+                      autoPlay: true,
+                      volume: 1,
+                      muted: false,
+                      playbackRate: 1,
+                      loopMedia: false,
+                    });
+                  }}
+                  onOpenDrivePhotoGallery={(images, initialPath) => {
+                    setPhotoGalleryState({ images, initialPath });
+                  }}
+                  onOpenDriveBatchImages={(entries) => {
+                    setBatchImageEntries(entries);
+                  }}
+                  onOpenDriveBatchPdf={(entries) => {
+                    setBatchPdfEntries(entries);
+                  }}
+                  onOpenDriveOcr={(entry) => {
+                    setOcrTargetEntry(entry);
+                  }}
+                  onOpenDrivePrivacySanitizer={(entries) => {
+                    setPrivacySanitizerEntries(entries);
+                  }}
+                  onOpenDriveIntegrity={(entries) => {
+                    setIntegrityModalEntries(entries);
+                  }}
+                  onOpenDriveCompare={(pair) => {
+                    setCompareEntries(pair);
+                  }}
+                  onOpenDriveVault={(entry) => {
+                    setVaultModalState({
+                      entry,
+                      mode:
+                        entry.extension.toLowerCase() === 'ldenc'
+                          ? 'decrypt'
+                          : 'encrypt',
+                    });
+                  }}
+                  onOpenDriveDossier={(entries) => {
+                    setPdfDossierEntries(entries);
+                  }}
+                  splitViewOpen={splitViewOpen}
+                  onToggleSplitWithLocal={() => {
+                    setSplitViewOpen((prev) => {
+                      const next = !prev;
+                      if (next) {
+                        setSplitPaneSource('local');
+                        setSplitPaneWorkspaceId((cur) => cur ?? activeWorkspaceId);
+                      }
+                      return next;
+                    });
+                  }}
+                  onDropLocalPathsFromPane={(
+                    paths,
+                    sourceWsId,
+                    targetFolderId,
+                    targetFolderName
+                  ) => {
+                    void handleDropLocalPathsToDriveFolder(
+                      paths,
+                      sourceWsId,
+                      targetFolderId,
+                      targetFolderName
+                    );
+                  }}
+                />
+              </Suspense>
+
+              {splitViewOpen && (
+                <Suspense fallback={null}>
+                  <SplitPaneExplorer
+                    source={splitPaneSource}
+                    onChangeSource={setSplitPaneSource}
+                    mainPanelSource="google-drive"
+                    mainDriveFolder={gdrive.currentDriveFolder}
+                    onSwapSides={handleSwapSplitSides}
+                    workspaceId={effectiveSplitWorkspaceId}
+                    mainWorkspaceId={activeWorkspaceId}
+                    workspaces={workspaces}
+                    rootName={effectiveSplitRootName}
+                    rootHandle={effectiveSplitRootHandle}
+                    fallbackTree={
+                      effectiveSplitWorkspaceId === activeWorkspaceId
+                        ? fallbackTree
+                        : null
+                    }
+                    permissionMode={permissionMode}
+                    panePath={splitPanePath}
+                    mainPath={currentPath}
+                    refreshSignal={splitRefreshSignal}
+                    onChangePanePath={setSplitPanePath}
+                    onChangePaneWorkspace={(wsId) => {
+                      setSplitPaneWorkspaceId(wsId);
+                      setSplitPanePath('');
+                    }}
+                    onConnectNewPaneWorkspace={() =>
+                      void handleConnectFolderForSplitPane()
+                    }
+                    onOpenEntry={(entry) => void handleOpenEntry(entry)}
+                    onTransferEntries={(entries, targetDirPath, op, srcHandle) =>
+                      handleMoveOrCopyEntries(entries, targetDirPath, op, {
+                        sourceRootHandle: srcHandle ?? effectiveSplitRootHandle,
+                        destRootHandle: rootHandle,
+                        sourceWorkspaceId: effectiveSplitWorkspaceId,
+                        destWorkspaceId: activeWorkspaceId,
+                      })
+                    }
+                    onOpenMoveCopyModal={(
+                      items,
+                      srcHandle,
+                      srcWorkspaceId,
+                      srcRootName
+                    ) => {
+                      setSplitPaneMoveState({
+                        entries: items,
+                        sourceHandle: srcHandle,
+                        sourceWorkspaceId: srcWorkspaceId,
+                        sourceRootName: srcRootName,
+                      });
+                    }}
+                    onOpenDriveFileInStudio={handleOpenDriveFileInStudioFromPane}
+                    onCopyDriveFilesToLocalFolder={async (
+                      files,
+                      targetRoot,
+                      targetDirPath,
+                      targetWsId,
+                      targetRootLabel
+                    ) => {
+                      await executeDriveToLocalCopy({
+                        files,
+                        targetRootHandle: targetRoot ?? rootHandle,
+                        targetDirPath,
+                        targetWorkspaceId: targetWsId ?? activeWorkspaceId,
+                        targetRootName: targetRootLabel ?? rootName,
+                      });
+                    }}
+                    onRequestMoveDriveFilesToLocalFolder={(
+                      files,
+                      targetRoot,
+                      targetDirPath,
+                      targetWsId,
+                      targetRootLabel
+                    ) => {
+                      setDriveToLocalTransferState({
+                        files,
+                        targetRootHandle: targetRoot ?? rootHandle,
+                        targetDirPath,
+                        targetWorkspaceId: targetWsId ?? activeWorkspaceId,
+                        targetRootName: targetRootLabel ?? rootName,
+                        defaultOp: 'move',
+                      });
+                    }}
+                    onImportExternalDropToPane={handleImportExternalDropToSplitPane}
+                    onDropLocalPathsFromMainToDrive={handleDropLocalPathsToDriveFolder}
+                    lockedFolderPaths={lockedFolderPathSet}
+                    unlockedFolderPaths={unlockedFolderPaths}
+                    onRequestUnlockFolder={(folderPath, onUnlocked) => {
+                      requestUnlockIfLocked(folderPath, onUnlocked);
+                    }}
+                    onNotify={addToast}
+                    onClose={() => setSplitViewOpen(false)}
+                  />
+                </Suspense>
+              )}
+            </>
           ) : activeSection === 'organizer' ? (
             <Suspense fallback={null}>
               <OrganizerView onNotify={addToast} />
@@ -12648,6 +13726,7 @@ export default function App() {
                 onTriggerOsSyncNow={() => void handleTriggerOsSyncNow()}
                 onClearOsExternalChanges={handleClearOsExternalChanges}
                 splitViewOpen={splitViewOpen}
+                splitPaneSource={splitPaneSource}
                 onToggleSplitView={() => {
                   setSplitViewOpen((prev) => {
                     const next = !prev;
@@ -12662,6 +13741,25 @@ export default function App() {
                       setDetailsOpen(false);
                     }
                     return next;
+                  });
+                }}
+                onOpenSplitWithGoogleDrive={() => {
+                  if (splitViewOpen && splitPaneSource === 'google-drive') {
+                    setSplitViewOpen(false);
+                  } else {
+                    setSplitPaneSource('google-drive');
+                    setSplitViewOpen(true);
+                    setDetailsOpen(false);
+                  }
+                }}
+                onDropDriveFilesFromPane={(files, targetDirPath) => {
+                  setDriveToLocalTransferState({
+                    files,
+                    targetRootHandle: rootHandle,
+                    targetDirPath,
+                    targetWorkspaceId: activeWorkspaceId,
+                    targetRootName: rootName,
+                    defaultOp: 'copy',
                   });
                 }}
                 navHistory={navHistoryState}
@@ -12749,62 +13847,107 @@ export default function App() {
                 onAddEntriesToShelf={handleAddEntriesToShelf}
                 onOpenPhotoGallery={handleLaunchPhotoGallery}
                 onOpenPrivacySanitizer={handleLaunchPrivacySanitizer}
+                onSendEntriesToGoogleDrive={(entries) =>
+                  void handleSendEntriesToGoogleDrive(entries)
+                }
               />
 
-              {/* Secondary Split View Folder Pane (supports independent cross-workspace browsing & transfers) */}
-              {splitViewOpen && effectiveSplitRootName && (
-                <SplitPaneExplorer
-                  workspaceId={effectiveSplitWorkspaceId}
-                  mainWorkspaceId={activeWorkspaceId}
-                  workspaces={workspaces}
-                  rootName={effectiveSplitRootName}
-                  rootHandle={effectiveSplitRootHandle}
-                  fallbackTree={
-                    effectiveSplitWorkspaceId === activeWorkspaceId
-                      ? fallbackTree
-                      : null
-                  }
-                  permissionMode={permissionMode}
-                  panePath={splitPanePath}
-                  mainPath={currentPath}
-                  refreshSignal={splitRefreshSignal}
-                  onChangePanePath={setSplitPanePath}
-                  onChangePaneWorkspace={(wsId) => {
-                    setSplitPaneWorkspaceId(wsId);
-                    setSplitPanePath('');
-                  }}
-                  onConnectNewPaneWorkspace={() =>
-                    void handleConnectFolderForSplitPane()
-                  }
-                  onOpenEntry={(entry) => void handleOpenEntry(entry)}
-                  onTransferEntries={(entries, targetDirPath, op, srcHandle) =>
-                    handleMoveOrCopyEntries(entries, targetDirPath, op, {
-                      sourceRootHandle: srcHandle ?? effectiveSplitRootHandle,
-                      destRootHandle: rootHandle,
-                      sourceWorkspaceId: effectiveSplitWorkspaceId,
-                      destWorkspaceId: activeWorkspaceId,
-                    })
-                  }
-                  onOpenMoveCopyModal={(
-                    items,
-                    srcHandle,
-                    srcWorkspaceId,
-                    srcRootName
-                  ) => {
-                    setSplitPaneMoveState({
-                      entries: items,
-                      sourceHandle: srcHandle,
-                      sourceWorkspaceId: srcWorkspaceId,
-                      sourceRootName: srcRootName,
-                    });
-                  }}
-                  lockedFolderPaths={lockedFolderPathSet}
-                  unlockedFolderPaths={unlockedFolderPaths}
-                  onRequestUnlockFolder={(folderPath, onUnlocked) => {
-                    requestUnlockIfLocked(folderPath, onUnlocked);
-                  }}
-                  onClose={() => setSplitViewOpen(false)}
-                />
+              {/* Secondary Split View Folder Pane (supports independent browsing of HD Local OR Google Drive) */}
+              {splitViewOpen && (
+                <Suspense fallback={null}>
+                  <SplitPaneExplorer
+                    source={splitPaneSource}
+                    onChangeSource={setSplitPaneSource}
+                    mainPanelSource="local"
+                    mainDriveFolder={gdrive.currentDriveFolder}
+                    onSwapSides={handleSwapSplitSides}
+                    workspaceId={effectiveSplitWorkspaceId}
+                    mainWorkspaceId={activeWorkspaceId}
+                    workspaces={workspaces}
+                    rootName={effectiveSplitRootName}
+                    rootHandle={effectiveSplitRootHandle}
+                    fallbackTree={
+                      effectiveSplitWorkspaceId === activeWorkspaceId
+                        ? fallbackTree
+                        : null
+                    }
+                    permissionMode={permissionMode}
+                    panePath={splitPanePath}
+                    mainPath={currentPath}
+                    refreshSignal={splitRefreshSignal}
+                    onChangePanePath={setSplitPanePath}
+                    onChangePaneWorkspace={(wsId) => {
+                      setSplitPaneWorkspaceId(wsId);
+                      setSplitPanePath('');
+                    }}
+                    onConnectNewPaneWorkspace={() =>
+                      void handleConnectFolderForSplitPane()
+                    }
+                    onOpenEntry={(entry) => void handleOpenEntry(entry)}
+                    onTransferEntries={(entries, targetDirPath, op, srcHandle) =>
+                      handleMoveOrCopyEntries(entries, targetDirPath, op, {
+                        sourceRootHandle: srcHandle ?? effectiveSplitRootHandle,
+                        destRootHandle: rootHandle,
+                        sourceWorkspaceId: effectiveSplitWorkspaceId,
+                        destWorkspaceId: activeWorkspaceId,
+                      })
+                    }
+                    onOpenMoveCopyModal={(
+                      items,
+                      srcHandle,
+                      srcWorkspaceId,
+                      srcRootName
+                    ) => {
+                      setSplitPaneMoveState({
+                        entries: items,
+                        sourceHandle: srcHandle,
+                        sourceWorkspaceId: srcWorkspaceId,
+                        sourceRootName: srcRootName,
+                      });
+                    }}
+                    onOpenDriveFileInStudio={handleOpenDriveFileInStudioFromPane}
+                    onCopyDriveFilesToLocalFolder={async (
+                      files,
+                      targetRoot,
+                      targetDirPath,
+                      targetWsId,
+                      targetRootLabel
+                    ) => {
+                      await executeDriveToLocalCopy({
+                        files,
+                        targetRootHandle: targetRoot ?? rootHandle,
+                        targetDirPath,
+                        targetWorkspaceId: targetWsId ?? activeWorkspaceId,
+                        targetRootName: targetRootLabel ?? rootName,
+                      });
+                    }}
+                    onRequestMoveDriveFilesToLocalFolder={(
+                      files,
+                      targetRoot,
+                      targetDirPath,
+                      targetWsId,
+                      targetRootLabel
+                    ) => {
+                      setDriveToLocalTransferState({
+                        files,
+                        targetRootHandle: targetRoot ?? rootHandle,
+                        targetDirPath,
+                        targetWorkspaceId: targetWsId ?? activeWorkspaceId,
+                        targetRootName: targetRootLabel ?? rootName,
+                        defaultOp: 'move',
+                      });
+                    }}
+                    onImportExternalDropToPane={handleImportExternalDropToSplitPane}
+                    onDropLocalPathsFromMainToDrive={handleDropLocalPathsToDriveFolder}
+                    lockedFolderPaths={lockedFolderPathSet}
+                    unlockedFolderPaths={unlockedFolderPaths}
+                    onRequestUnlockFolder={(folderPath, onUnlocked) => {
+                      requestUnlockIfLocked(folderPath, onUnlocked);
+                    }}
+                    onNotify={addToast}
+                    onClose={() => setSplitViewOpen(false)}
+                  />
+                </Suspense>
               )}
 
               {/* Right Quick Preview, Tags, Notes & Metadata Details Panel */}
@@ -13033,6 +14176,9 @@ export default function App() {
             setMediaLaunchOpts({});
             setOpenEntry(null);
           }}
+          isGoogleDriveEntry={isDriveLocalEntryPath(openEntry.path)}
+          onSaveToGoogleDrive={handleSaveToGoogleDrive}
+          onSendCopyToGoogleDrive={handleSendCopyFromEditorToDrive}
         />
       )}
 
@@ -13098,9 +14244,11 @@ export default function App() {
           open
           onClose={() => setMusicLibraryOpen(false)}
           workspaceKey={
-            dedicatedMusicScope
-              ? `dedicated-music::${dedicatedMusicScope.name}`
-              : workspaceKey
+            linkedDriveMusicScope
+              ? `gdrive-music::${linkedDriveMusicScope.folderId}`
+              : dedicatedMusicScope
+                ? `dedicated-music::${dedicatedMusicScope.name}`
+                : workspaceKey
           }
           entries={scopedMusicEntries}
           playlistFiles={scopedMusicPlaylistFiles}
@@ -13109,6 +14257,12 @@ export default function App() {
           onNotify={addToast}
           pinnedFolderPath={pinnedMusicFolder}
           dedicatedFolderName={dedicatedMusicScope?.name ?? null}
+          driveFolderName={
+            linkedDriveMusicScope?.folderName ??
+            savedDriveMusicFolder?.folderName ??
+            null
+          }
+          driveLoading={driveMediaLoading.music}
           folderOptions={musicFolderOptions}
           totalHdAudioCount={allWorkspaceAudioEntries.length}
           rootName={rootName}
@@ -13121,6 +14275,19 @@ export default function App() {
           onClearDedicatedOsFolder={() =>
             handleClearDedicatedMediaFolder('music')
           }
+          onPickDriveFolder={() => setDriveMediaPickerKind('music')}
+          onClearDriveFolder={() => handleClearLinkedDriveMediaFolder('music')}
+          onRefreshDriveFolder={() => {
+            if (!gdrive.accessToken) {
+              void gdrive.signIn();
+              return;
+            }
+            if (savedDriveMusicFolder) {
+              void loadDriveMediaIntoScope('music', savedDriveMusicFolder, true);
+            } else {
+              setDriveMediaPickerKind('music');
+            }
+          }}
         />
       )}
 
@@ -13130,9 +14297,11 @@ export default function App() {
           open
           onClose={() => setVideoLibraryOpen(false)}
           workspaceKey={
-            dedicatedVideoScope
-              ? `dedicated-video::${dedicatedVideoScope.name}`
-              : workspaceKey
+            linkedDriveVideoScope
+              ? `gdrive-video::${linkedDriveVideoScope.folderId}`
+              : dedicatedVideoScope
+                ? `dedicated-video::${dedicatedVideoScope.name}`
+                : workspaceKey
           }
           entries={scopedVideoEntries}
           allWorkspaceFiles={scopedVideoCompanionFiles}
@@ -13145,6 +14314,12 @@ export default function App() {
           }}
           pinnedFolderPath={pinnedVideoFolder}
           dedicatedFolderName={dedicatedVideoScope?.name ?? null}
+          driveFolderName={
+            linkedDriveVideoScope?.folderName ??
+            savedDriveVideoFolder?.folderName ??
+            null
+          }
+          driveLoading={driveMediaLoading.video}
           folderOptions={videoFolderOptions}
           totalHdVideoCount={allWorkspaceVideoEntries.length}
           rootName={rootName}
@@ -13157,6 +14332,40 @@ export default function App() {
           onClearDedicatedOsFolder={() =>
             handleClearDedicatedMediaFolder('video')
           }
+          onPickDriveFolder={() => setDriveMediaPickerKind('video')}
+          onClearDriveFolder={() => handleClearLinkedDriveMediaFolder('video')}
+          onRefreshDriveFolder={() => {
+            if (!gdrive.accessToken) {
+              void gdrive.signIn();
+              return;
+            }
+            if (savedDriveVideoFolder) {
+              void loadDriveMediaIntoScope('video', savedDriveVideoFolder, true);
+            } else {
+              setDriveMediaPickerKind('video');
+            }
+          }}
+        />
+      )}
+
+      {/* Optional Google Drive Folder Picker for Music & Video libraries */}
+      {driveMediaPickerKind && (
+        <GoogleDriveFolderPickerModal
+          open
+          kind={driveMediaPickerKind}
+          accessToken={gdrive.accessToken}
+          authBusy={gdrive.authBusy}
+          initialFolderId={
+            driveMediaPickerKind === 'video'
+              ? savedDriveVideoFolder?.folderId ?? null
+              : savedDriveMusicFolder?.folderId ?? null
+          }
+          onSignIn={() => void gdrive.signIn()}
+          onAuthExpired={(msg) => gdrive.handleAuthExpired(msg)}
+          onSelectFolder={(folder) =>
+            void handleSelectLinkedDriveMediaFolder(driveMediaPickerKind, folder)
+          }
+          onClose={() => setDriveMediaPickerKind(null)}
         />
       )}
 
@@ -13874,6 +15083,93 @@ export default function App() {
           />
         )}
 
+      {/* Confirmation Modal for Google Drive -> Local HD transfers */}
+      {driveToLocalTransferState && (
+        <div
+          className="fixed inset-0 z-[115] bg-slate-950/55 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() =>
+            !driveToLocalBusy && setDriveToLocalTransferState(null)
+          }
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <Download className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Transferir do Google Drive para o HD Local
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                  Destino:{' '}
+                  {driveToLocalTransferState.targetDirPath ||
+                    driveToLocalTransferState.targetRootName ||
+                    rootName ||
+                    'HD Local'}
+                </p>
+              </div>
+            </div>
+
+            <div className="max-h-36 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 divide-y divide-slate-200/70 dark:divide-slate-800">
+              {driveToLocalTransferState.files.map((f) => (
+                <div
+                  key={f.id}
+                  className="px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 truncate"
+                >
+                  {f.name}
+                </div>
+              ))}
+            </div>
+
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Escolha se deseja apenas salvar uma cópia no HD Local ou mover os
+              itens (salva no HD Local e envia os originais para a lixeira do
+              Google Drive).
+            </p>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={driveToLocalBusy}
+                onClick={() => setDriveToLocalTransferState(null)}
+                className="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={driveToLocalBusy}
+                onClick={() => void handleConfirmDriveToLocalTransfer('copy')}
+                className={`h-8 px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-40 ${
+                  driveToLocalTransferState.defaultOp === 'copy'
+                    ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                    : 'border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/50'
+                }`}
+              >
+                {driveToLocalBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Copiar p/ HD</span>
+              </button>
+              <button
+                type="button"
+                disabled={driveToLocalBusy}
+                onClick={() => void handleConfirmDriveToLocalTransfer('move')}
+                className={`h-8 px-3 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-40 ${
+                  driveToLocalTransferState.defaultOp === 'move'
+                    ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                    : 'border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
+                }`}
+              >
+                {driveToLocalBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Mover p/ HD (Lixeira Drive)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Single Item Move / Cut / Copy Folder Picker Dialog (from Right-Click Menu) */}
       {singleMoveEntry && rootName && (
         <FolderPickerDialog
@@ -14144,6 +15440,86 @@ export default function App() {
           bottomOffsetClass="inline"
         />
       </div>
+
+      {/* Global Optional Google Drive Upload Confirmation & Folder Picker Modal */}
+      <GoogleDriveUploadModal
+        onNotify={addToast}
+        onStartBackgroundUpload={handleStartDriveBackgroundUpload}
+      />
+
+      {/* Explicit Confirmation Modal Before Saving Edited Drive File Back to Google Drive */}
+      {pendingDriveSave && (
+        <div
+          className="fixed inset-0 z-[85] bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar gravação no Google Drive"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <Cloud className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {pendingDriveSave.origin.exportedFromWorkspace
+                    ? 'Salvar cópia editada no Google Drive?'
+                    : 'Atualizar arquivo no Google Drive?'}
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                  {pendingDriveSave.origin.exportedFromWorkspace
+                    ? `Como "${pendingDriveSave.origin.driveFile.name}" é um documento nativo do Google, será salva uma cópia editada "${pendingDriveSave.entry.name}" na mesma pasta sem alterar o original.`
+                    : `As alterações feitas em "${pendingDriveSave.entry.name}" serão gravadas diretamente no seu Google Drive.`}
+                </p>
+              </div>
+            </div>
+
+            {!gdrive.accessToken && (
+              <div className="mt-4 p-3 rounded-xl border border-blue-200 dark:border-blue-800/80 bg-blue-50/70 dark:bg-blue-950/40 text-xs flex items-center justify-between gap-3">
+                <span className="text-slate-700 dark:text-slate-200">
+                  Sua sessão expirou. Reconecte para salvar.
+                </span>
+                <button
+                  type="button"
+                  disabled={gdrive.authBusy}
+                  onClick={() => void gdrive.signIn()}
+                  className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium shrink-0 disabled:opacity-50"
+                >
+                  {gdrive.authBusy ? 'Conectando...' : 'Reconectar'}
+                </button>
+              </div>
+            )}
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={driveSaveBusy}
+                onClick={() => {
+                  const res = pendingDriveSave.resolve;
+                  setPendingDriveSave(null);
+                  res(false);
+                }}
+                className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={driveSaveBusy || !gdrive.accessToken}
+                onClick={() => void handleConfirmPendingDriveSave()}
+                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg ld-btn-primary text-xs font-medium disabled:opacity-40"
+              >
+                {driveSaveBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {pendingDriveSave.origin.exportedFromWorkspace
+                    ? 'Salvar cópia no Drive'
+                    : 'Confirmar gravação'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Offline PWA Status Indicator */}
       <OfflineIndicator />

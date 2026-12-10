@@ -15,6 +15,7 @@ import {
   BookOpen,
   Check,
   CheckSquare,
+  Cloud,
   Columns2,
   Copy,
   Download,
@@ -58,6 +59,7 @@ import {
   exportStudyNotesBundleZip,
   STUDY_NOTES_DIR_NAME,
 } from '../services/studyNotesFs';
+import { useGoogleDriveSession } from '../services/googleDriveSession';
 import { downloadBlobAsFile, writeEntryToDisk } from '../services/fileSystem';
 import { formatDate } from '../utils/fileHelpers';
 import {
@@ -839,6 +841,8 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
     downloadBlobAsFile(blob, fileName);
   }, []);
 
+  const gdrive = useGoogleDriveSession();
+
   const handleExportAllZip = useCallback(async () => {
     if (notes.length === 0) return;
     setExportingZip(true);
@@ -850,6 +854,32 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
       setExportingZip(false);
     }
   }, [notes]);
+
+  const handleBackupNotesToDrive = useCallback(async () => {
+    if (notes.length === 0) return;
+    setExportingZip(true);
+    try {
+      const blob = await exportStudyNotesBundleZip(notes.filter((n) => !n.trashed));
+      const stamp = new Date().toISOString().slice(0, 10);
+      const fileName = `notas-de-estudo-${stamp}.zip`;
+      const file = new File([blob], fileName, { type: 'application/zip' });
+      gdrive.requestDriveUpload(
+        [
+          {
+            file,
+            relativePath: `LocalDrive Studio Backups/Notas de Estudo/${fileName}`,
+          },
+        ],
+        {
+          defaultFolderId: 'root',
+          defaultFolderName: 'Meu Drive',
+          title: 'Enviar backup das Notas de Estudo ao Google Drive',
+        }
+      );
+    } finally {
+      setExportingZip(false);
+    }
+  }, [gdrive, notes]);
 
   const toggleComposerMode = () => {
     if (cMode === 'note') {
@@ -1664,15 +1694,27 @@ export const StudyKeepBoard = memo(function StudyKeepBoard({
               </button>
             )}
             {notes.length > 0 && (
-              <button
-                type="button"
-                disabled={exportingZip}
-                onClick={() => void handleExportAllZip()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{exportingZip ? 'Gerando ZIP...' : 'Backup (.zip)'}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={exportingZip}
+                  onClick={() => void handleExportAllZip()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{exportingZip ? 'Gerando ZIP...' : 'Backup (.zip)'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingZip}
+                  onClick={() => void handleBackupNotesToDrive()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:text-blue-700 dark:hover:text-blue-300 hover:border-blue-200 dark:hover:border-blue-800 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                  title="Enviar cópia .zip das notas para o Google Drive (opcional)"
+                >
+                  <Cloud className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>Backup no Drive</span>
+                </button>
+              </>
             )}
           </div>
         </div>

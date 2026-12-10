@@ -74,15 +74,48 @@ export function initGoogleDriveAuth(
   });
 }
 
-export async function googleDriveSignIn(): Promise<GoogleDriveSession> {
+export class GoogleDriveAuthError extends Error {
+  readonly code: GoogleDriveAuthFailureReason | 'unauthorized-domain';
+  readonly hostname?: string;
+  readonly projectId?: string;
+
+  constructor(
+    message: string,
+    opts: {
+      code: GoogleDriveAuthFailureReason | 'unauthorized-domain';
+      hostname?: string;
+      projectId?: string;
+    }
+  ) {
+    super(message);
+    this.name = 'GoogleDriveAuthError';
+    this.code = opts.code;
+    this.hostname = opts.hostname;
+    this.projectId = opts.projectId;
+  }
+}
+
+export function getGoogleDriveFirebaseProjectId(): string {
+  return firebaseConfig.projectId;
+}
+
+export async function googleDriveSignIn(opts?: {
+  loginHint?: string | null;
+}): Promise<GoogleDriveSession> {
   const auth = getFirebaseAuth();
   const provider = new GoogleAuthProvider();
   for (const scope of GOOGLE_DRIVE_SCOPES) {
     provider.addScope(scope);
   }
-  provider.setCustomParameters({
-    prompt: 'select_account',
-  });
+  if (opts?.loginHint?.trim()) {
+    provider.setCustomParameters({
+      login_hint: opts.loginHint.trim(),
+    });
+  } else {
+    provider.setCustomParameters({
+      prompt: 'select_account',
+    });
+  }
 
   isSigningIn = true;
   try {
@@ -91,8 +124,9 @@ export async function googleDriveSignIn(): Promise<GoogleDriveSession> {
     const accessToken = credential?.accessToken ?? null;
 
     if (!accessToken) {
-      throw new Error(
-        'O Google não retornou um token de acesso para o Google Drive. Tente conectar novamente.'
+      throw new GoogleDriveAuthError(
+        'O Google não retornou um token de acesso para o Google Drive. Tente conectar novamente.',
+        { code: 'error' }
       );
     }
 
@@ -109,22 +143,36 @@ export async function googleDriveSignIn(): Promise<GoogleDriveSession> {
         : '';
 
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-      throw new Error('Autenticação cancelada antes de concluir o login.');
+      throw new GoogleDriveAuthError(
+        'Autenticação cancelada antes de concluir o login.',
+        { code: 'popup-closed' }
+      );
     }
     if (code === 'auth/popup-blocked') {
-      throw new Error(
-        'O navegador bloqueou a janela de login do Google. Permita pop-ups para este site e tente novamente.'
+      throw new GoogleDriveAuthError(
+        'O navegador bloqueou a janela de login do Google. Permita pop-ups para este site e tente novamente.',
+        { code: 'popup-blocked' }
       );
     }
     if (code === 'auth/unauthorized-domain') {
-      throw new Error(
-        'Este domínio não está autorizado no projeto Firebase/OAuth.'
+      const hostname =
+        typeof window !== 'undefined' ? window.location.hostname : '';
+      throw new GoogleDriveAuthError(
+        `O domínio "${hostname || 'atual'}" ainda não está autorizado no projeto Firebase (${firebaseConfig.projectId}).`,
+        {
+          code: 'unauthorized-domain',
+          hostname,
+          projectId: firebaseConfig.projectId,
+        }
       );
     }
     if (err instanceof Error) {
       throw err;
     }
-    throw new Error('Não foi possível conectar sua conta do Google.');
+    throw new GoogleDriveAuthError(
+      'Não foi possível conectar sua conta do Google.',
+      { code: 'error' }
+    );
   } finally {
     isSigningIn = false;
   }

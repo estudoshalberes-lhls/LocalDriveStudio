@@ -5,17 +5,25 @@ import {
   useRef,
   useState,
   type DragEvent,
+  type MouseEvent as ReactMouseEvent,
 } from 'react';
-import type { User } from 'firebase/auth';
+import JSZip from 'jszip';
 import {
   AlertTriangle,
   Archive,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   Check,
   CheckSquare,
+  ChevronDown,
   ChevronRight,
+  ClipboardPaste,
   Clock,
   Cloud,
+  Columns2,
+  Copy,
+  CornerLeftUp,
   Download,
   ExternalLink,
   Eye,
@@ -23,43 +31,70 @@ import {
   FileAudio,
   FileCode2,
   FileImage,
+  FilePlus2,
   FileSpreadsheet,
+  FileStack,
   FileText,
   FileVideo,
   Folder,
   FolderInput,
   FolderPlus,
+  FolderTree,
+  FolderUp,
+  GitCompareArrows,
   HardDrive,
-  LayoutGrid,
-  List,
+  History,
+  Images,
+  Info,
+  Link2,
   Loader2,
+  Lock,
   LogOut,
+  Music2,
   Pencil,
+  PictureInPicture2,
+  PieChart,
+  Play,
+  Plus,
   Presentation,
   RefreshCw,
   RotateCcw,
+  ScanText,
+  Scissors,
   Search,
+  ShieldCheck,
+  ShieldOff,
+  Sparkles,
   Square,
   Star,
   Trash2,
+  Undo2,
   Upload,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
   classifyDriveMime,
+  copyDriveFile,
   createDriveFolder,
   downloadDriveFileBlob,
   DriveApiError,
   DriveAuthError,
   emptyDriveTrash,
+  ensureDriveFolderPath,
   fetchDriveAbout,
   formatDriveQuotaPercent,
+  getDriveFileMetadata,
+  getEffectiveDriveMime,
   getWorkspaceExportOptions,
   isDriveFolder,
+  isDriveShortcut,
   isGoogleWorkspaceDoc,
   listDriveFiles,
+  listDriveFilesForAudit,
   listDriveFolders,
+  listSharedDrives,
   moveDriveFile,
   permanentlyDeleteDriveFile,
   renameDriveFile,
@@ -70,31 +105,104 @@ import {
   type DriveFile,
   type DriveFileCategory,
   type DriveKind,
+  type DriveSearchMode,
   type DriveSection,
   type DriveSortOption,
+  type SharedDriveInfo,
   type WorkspaceExportOption,
 } from '../services/googleDriveApi';
 import {
-  clearGoogleDriveToken,
-  googleDriveSignIn,
-  googleDriveSignOut,
-  initGoogleDriveAuth,
-  type GoogleDriveAuthFailureReason,
-} from '../services/googleDriveAuth';
+  collectUploadItemsFromExternalDrop,
+  createBlankFileForDrive,
+  materializeDriveFileAsLocalEntry,
+} from '../services/googleDriveBridge';
+import { useGoogleDriveSession } from '../services/googleDriveSession';
+import {
+  driveFileToLocalEntry,
+  filterDriveFilesByMinSize,
+  groupDriveFilesVisually,
+} from '../services/googleDriveOrganizer';
 import { downloadBlobAsFile } from '../services/fileSystem';
-import type { ToastItem } from '../types/files';
+import type {
+  OrganizeExecutionOptions,
+  OrganizeFolderPlanGroup,
+} from '../services/folderOrganizer';
+import type {
+  GroupByMode,
+  ListDensity,
+  LocalEntry,
+  NewFileType,
+  ToastItem,
+  ViewMode,
+} from '../types/files';
+import { captureExternalDropPayload } from '../utils/externalDrop';
 import { formatBytes } from '../utils/fileHelpers';
+import { BatchRenameModal } from './BatchRenameModal';
+import { FolderOrganizerModal } from './FolderOrganizerModal';
+import { GoogleDriveAuditModal } from './GoogleDriveAuditModal';
+import { GoogleDriveRevisionsModal } from './GoogleDriveRevisionsModal';
+import { ViewOptionsMenu } from './ViewOptionsMenu';
 
 interface GoogleDriveViewProps {
   onNotify: (toast: Omit<ToastItem, 'id'>) => void;
   canSaveToLocalHd?: boolean;
   localRootName?: string | null;
   onSaveBlobToLocalHd?: (blob: Blob, fileName: string) => Promise<void>;
+  onOpenEntryInStudio?: (
+    entry: LocalEntry,
+    origin: {
+      driveFile: DriveFile;
+      exportedFromWorkspace: boolean;
+      parentFolderId: string;
+    }
+  ) => void;
+  onPlayDriveAudio?: (entry: LocalEntry, queue: LocalEntry[]) => void;
+  onPlayDriveVideoPip?: (entry: LocalEntry) => void;
+  onOpenDrivePhotoGallery?: (images: LocalEntry[], initialPath?: string) => void;
+  onOpenDriveBatchImages?: (entries: LocalEntry[]) => void;
+  onOpenDriveBatchPdf?: (entries: LocalEntry[]) => void;
+  onOpenDriveOcr?: (entry: LocalEntry) => void;
+  onOpenDrivePrivacySanitizer?: (entries: LocalEntry[]) => void;
+  onOpenDriveIntegrity?: (entries: LocalEntry[]) => void;
+  onOpenDriveCompare?: (pair: [LocalEntry, LocalEntry]) => void;
+  onOpenDriveVault?: (entry: LocalEntry) => void;
+  onOpenDriveDossier?: (entries: LocalEntry[]) => void;
+  splitViewOpen?: boolean;
+  onToggleSplitWithLocal?: () => void;
+  onDropLocalPathsFromPane?: (
+    paths: string[],
+    sourceWorkspaceId: string | null,
+    targetDriveFolderId: string,
+    targetDriveFolderName: string
+  ) => void;
 }
 
 interface BreadcrumbItem {
   id: string;
   name: string;
+}
+
+interface DriveNavSnapshot {
+  section: DriveSection;
+  breadcrumbs: BreadcrumbItem[];
+  driveId?: string | null;
+}
+
+interface DriveClipboard {
+  mode: 'copy' | 'cut';
+  files: DriveFile[];
+}
+
+interface DriveUndoOrganizeRecord {
+  createdAt: number;
+  sourceFolderId: string;
+  sourceFolderName: string;
+  moves: Array<{
+    fileId: string;
+    fileName: string;
+    fromParentId: string;
+    toParentId: string;
+  }>;
 }
 
 type ConfirmActionState =
@@ -103,6 +211,10 @@ type ConfirmActionState =
   | { kind: 'delete-permanent'; files: DriveFile[] }
   | { kind: 'empty-trash' }
   | { kind: 'star'; file: DriveFile; nextStarred: boolean }
+  | { kind: 'duplicate'; file: DriveFile }
+  | { kind: 'paste'; clipboard: DriveClipboard; targetFolder: BreadcrumbItem }
+  | { kind: 'drop-move'; files: DriveFile[]; targetFolder: DriveFile }
+  | { kind: 'undo-organize'; record: DriveUndoOrganizeRecord }
   | null;
 
 interface PreviewState {
@@ -116,12 +228,19 @@ interface PreviewState {
   blob: Blob | null;
 }
 
+interface ContextMenuState {
+  x: number;
+  y: number;
+  file: DriveFile;
+}
+
 const SECTION_ITEMS: Array<{
   id: DriveSection;
   label: string;
   icon: typeof Cloud;
 }> = [
   { id: 'my-drive', label: 'Meu Drive', icon: Cloud },
+  { id: 'shared-drives', label: 'Drives de Equipe', icon: HardDrive },
   { id: 'shared', label: 'Compartilhados', icon: Users },
   { id: 'starred', label: 'Com estrela', icon: Star },
   { id: 'recent', label: 'Recentes', icon: Clock },
@@ -138,6 +257,13 @@ const CATEGORY_OPTIONS: Array<{ value: DriveFileCategory; label: string }> = [
   { value: 'image', label: 'Imagens' },
   { value: 'video', label: 'Vídeos' },
   { value: 'audio', label: 'Áudios' },
+];
+
+const MIN_SIZE_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 0, label: 'Qualquer tamanho' },
+  { value: 1024 * 1024, label: '> 1 MB' },
+  { value: 10 * 1024 * 1024, label: '> 10 MB' },
+  { value: 50 * 1024 * 1024, label: '> 50 MB' },
 ];
 
 const SORT_OPTIONS: Array<{ value: DriveSortOption; label: string }> = [
@@ -246,57 +372,123 @@ export function GoogleDriveView({
   canSaveToLocalHd = false,
   localRootName = null,
   onSaveBlobToLocalHd,
+  onOpenEntryInStudio,
+  onPlayDriveAudio,
+  onPlayDriveVideoPip,
+  onOpenDrivePhotoGallery,
+  onOpenDriveBatchImages,
+  onOpenDriveBatchPdf,
+  onOpenDriveOcr,
+  onOpenDrivePrivacySanitizer,
+  onOpenDriveIntegrity,
+  onOpenDriveCompare,
+  onOpenDriveVault,
+  onOpenDriveDossier,
+  splitViewOpen = false,
+  onToggleSplitWithLocal,
+  onDropLocalPathsFromPane,
 }: GoogleDriveViewProps) {
-  // Auth state (accessToken kept strictly in React state + in-memory service cache)
-  const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [accessToken, setAccessToken] = useState<string | null>(null);
-  const [authFailureReason, setAuthFailureReason] =
-    useState<GoogleDriveAuthFailureReason | null>(null);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  // Shared optional Google Drive session (token kept strictly in memory)
+  const gdrive = useGoogleDriveSession();
+  const {
+    authReady,
+    user,
+    accessToken,
+    authFailureReason,
+    authBusy,
+    authError,
+    unauthorizedDomainInfo,
+    driveRefreshTick,
+    sessionExpiringSoon,
+    sessionMinutesLeft,
+  } = gdrive;
+  const [copiedDomain, setCopiedDomain] = useState(false);
 
-  // Account & Drive data state
+  // Navigation & View preferences
   const [about, setAbout] = useState<DriveAbout | null>(null);
   const [section, setSection] = useState<DriveSection>('my-drive');
+  const [activeDriveId, setActiveDriveId] = useState<string | null>(null);
+  const [sharedDrives, setSharedDrives] = useState<SharedDriveInfo[]>([]);
+  const [sharedDrivesLoading, setSharedDrivesLoading] = useState(false);
   const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbItem[]>([
     { id: 'root', name: 'Meu Drive' },
   ]);
+  const [navHistory, setNavHistory] = useState<DriveNavSnapshot[]>([
+    {
+      section: 'my-drive',
+      breadcrumbs: [{ id: 'root', name: 'Meu Drive' }],
+      driveId: null,
+    },
+  ]);
+  const [navHistoryIdx, setNavHistoryIdx] = useState(0);
+
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [searchMode, setSearchMode] = useState<DriveSearchMode>('name');
   const [category, setCategory] = useState<DriveFileCategory>('all');
+  const [minSizeBytes, setMinSizeBytes] = useState<number>(0);
   const [sortOption, setSortOption] = useState<DriveSortOption>('folder_name');
-  const [viewMode, setViewMode] = useState<'list' | 'grid'>('list');
+  const [viewMode, setViewMode] = useState<ViewMode>('list');
+  const [density, setDensity] = useState<ListDensity>('comfortable');
+  const [groupBy, setGroupBy] = useState<GroupByMode>('none');
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
+  const [openMode, setOpenMode] = useState<'single' | 'double'>('double');
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
+  // Data state
   const [files, setFiles] = useState<DriveFile[]>([]);
   const [nextPageToken, setNextPageToken] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [focusedFileId, setFocusedFileId] = useState<string | null>(null);
   const [busyFileId, setBusyFileId] = useState<string | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [failedThumbIds, setFailedThumbIds] = useState<Set<string>>(() => new Set());
 
+  // Management, Organization & Studio Tools state
+  const [clipboard, setClipboard] = useState<DriveClipboard | null>(null);
+  const [organizerOpen, setOrganizerOpen] = useState(false);
+  const [batchRenameOpen, setBatchRenameOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [auditScope, setAuditScope] = useState<'folder' | 'all-drive'>('folder');
+  const [auditFiles, setAuditFiles] = useState<DriveFile[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditScannedCount, setAuditScannedCount] = useState(0);
+  const auditAbortRef = useRef<AbortController | null>(null);
+  const [revisionsFile, setRevisionsFile] = useState<DriveFile | null>(null);
+  const [lastOrganizeUndo, setLastOrganizeUndo] =
+    useState<DriveUndoOrganizeRecord | null>(null);
+  const [batchProgress, setBatchProgress] = useState<{
+    label: string;
+    current: number;
+    total: number;
+  } | null>(null);
+  const [exportingZip, setExportingZip] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
+  const toolsMenuRef = useRef<HTMLDivElement>(null);
+  const newMenuRef = useRef<HTMLDivElement>(null);
+
+  // Context menu & internal/external drag-drop onto Drive folders
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [draggedDriveIds, setDraggedDriveIds] = useState<string[]>([]);
+  const [dropTargetFolderId, setDropTargetFolderId] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const dragDepthRef = useRef(0);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+  const uploadFolderInputRef = useRef<HTMLInputElement>(null);
+
   // Modals & explicit confirmation dialogs
   const [createFolderOpen, setCreateFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
+  const [createFileModalType, setCreateFileModalType] = useState<NewFileType | null>(null);
+  const [newFileName, setNewFileName] = useState('');
   const [renameTarget, setRenameTarget] = useState<DriveFile | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [confirmAction, setConfirmAction] = useState<ConfirmActionState>(null);
   const [mutationBusy, setMutationBusy] = useState(false);
-
-  // Upload confirmation & progress
-  const [pendingUploadFiles, setPendingUploadFiles] = useState<File[]>([]);
-  const [uploadBusy, setUploadBusy] = useState(false);
-  const [uploadStatus, setUploadStatus] = useState<{
-    currentIndex: number;
-    total: number;
-    fileName: string;
-    percent: number;
-  } | null>(null);
-  const [dragActive, setDragActive] = useState(false);
-  const uploadInputRef = useRef<HTMLInputElement>(null);
 
   // Move folder picker modal
   const [moveTargets, setMoveTargets] = useState<DriveFile[]>([]);
@@ -320,24 +512,81 @@ export function GoogleDriveView({
     name: 'Meu Drive',
   };
 
+  const navigateTo = useCallback(
+    (
+      nextSection: DriveSection,
+      nextBreadcrumbs: BreadcrumbItem[],
+      nextDriveId: string | null = null
+    ) => {
+      setSection(nextSection);
+      setBreadcrumbs(nextBreadcrumbs);
+      setActiveDriveId(nextDriveId);
+      setSelectedIds(new Set());
+      setFocusedFileId(null);
+      setNavHistory((prev) => {
+        const sliced = prev.slice(0, navHistoryIdx + 1);
+        const next = [
+          ...sliced,
+          {
+            section: nextSection,
+            breadcrumbs: nextBreadcrumbs,
+            driveId: nextDriveId,
+          },
+        ].slice(-30);
+        setNavHistoryIdx(next.length - 1);
+        return next;
+      });
+    },
+    [navHistoryIdx]
+  );
+
+  const canGoBack = navHistoryIdx > 0;
+  const canGoForward = navHistoryIdx < navHistory.length - 1;
+  const canGoUp =
+    (section === 'my-drive' || section === 'shared-drives') &&
+    breadcrumbs.length > 1;
+
+  const handleGoBack = () => {
+    if (!canGoBack) return;
+    const targetIdx = navHistoryIdx - 1;
+    const snap = navHistory[targetIdx];
+    if (!snap) return;
+    setNavHistoryIdx(targetIdx);
+    setSection(snap.section);
+    setBreadcrumbs(snap.breadcrumbs);
+    setActiveDriveId(snap.driveId ?? null);
+    setSelectedIds(new Set());
+    setFocusedFileId(null);
+  };
+
+  const handleGoForward = () => {
+    if (!canGoForward) return;
+    const targetIdx = navHistoryIdx + 1;
+    const snap = navHistory[targetIdx];
+    if (!snap) return;
+    setNavHistoryIdx(targetIdx);
+    setSection(snap.section);
+    setBreadcrumbs(snap.breadcrumbs);
+    setActiveDriveId(snap.driveId ?? null);
+    setSelectedIds(new Set());
+    setFocusedFileId(null);
+  };
+
+  const handleGoUp = () => {
+    if (!canGoUp) return;
+    const nextCrumbs = breadcrumbs.slice(0, -1);
+    const nextDriveId =
+      section === 'shared-drives' && nextCrumbs.length <= 1 ? null : activeDriveId;
+    navigateTo(section, nextCrumbs, nextDriveId);
+  };
+
   useEffect(() => {
-    const unsub = initGoogleDriveAuth(
-      (session) => {
-        setUser(session.user);
-        setAccessToken(session.accessToken);
-        setAuthFailureReason(null);
-        setAuthError(null);
-        setAuthReady(true);
-      },
-      (reason, cachedUser) => {
-        setUser(cachedUser);
-        setAccessToken(null);
-        setAuthFailureReason(reason);
-        setAuthReady(true);
-      }
+    gdrive.setCurrentDriveFolder(
+      section === 'my-drive' || (section === 'shared-drives' && Boolean(activeDriveId))
+        ? currentFolder
+        : { id: 'root', name: 'Meu Drive' }
     );
-    return unsub;
-  }, []);
+  }, [activeDriveId, currentFolder, gdrive, section]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -345,6 +594,47 @@ export function GoogleDriveView({
     }, 280);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
+
+  useEffect(() => {
+    if (!toolsMenuOpen && !newMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (toolsMenuOpen && toolsMenuRef.current && !toolsMenuRef.current.contains(target)) {
+        setToolsMenuOpen(false);
+      }
+      if (newMenuOpen && newMenuRef.current && !newMenuRef.current.contains(target)) {
+        setNewMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setToolsMenuOpen(false);
+        setNewMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [newMenuOpen, toolsMenuOpen]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', close, true);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', close, true);
+    };
+  }, [contextMenu]);
 
   useEffect(() => {
     return () => {
@@ -357,15 +647,7 @@ export function GoogleDriveView({
   const handleDriveError = useCallback(
     (err: unknown, fallbackMessage: string) => {
       if (err instanceof DriveAuthError) {
-        clearGoogleDriveToken();
-        setAccessToken(null);
-        setAuthFailureReason('token-expired');
-        setAuthError(err.message);
-        onNotify({
-          type: 'warning',
-          title: 'Sessão do Google Drive expirada',
-          description: 'Clique em "Reconectar com o Google" para continuar.',
-        });
+        gdrive.handleAuthExpired(err.message);
         return;
       }
       const message =
@@ -378,7 +660,7 @@ export function GoogleDriveView({
         description: message,
       });
     },
-    [onNotify]
+    [gdrive, onNotify]
   );
 
   const loadAbout = useCallback(
@@ -399,6 +681,32 @@ export function GoogleDriveView({
   const loadFiles = useCallback(
     async (opts?: { append?: boolean; pageToken?: string }) => {
       if (!accessToken) return;
+
+      // Root of "Drives de Equipe" lists Shared Drives instead of files
+      if (section === 'shared-drives' && !activeDriveId && !debouncedSearch) {
+        setSharedDrivesLoading(true);
+        setListError(null);
+        setFiles([]);
+        setNextPageToken(undefined);
+        try {
+          const drives = await listSharedDrives(accessToken);
+          setSharedDrives(drives);
+        } catch (err) {
+          if (err instanceof DriveAuthError) {
+            handleDriveError(err, 'Sessão expirada');
+          } else {
+            setListError(
+              err instanceof Error
+                ? err.message
+                : 'Não foi possível carregar os Drives de Equipe.'
+            );
+          }
+        } finally {
+          setSharedDrivesLoading(false);
+        }
+        return;
+      }
+
       const isAppend = Boolean(opts?.append && opts?.pageToken);
       if (isAppend) {
         setLoadingMore(true);
@@ -411,7 +719,9 @@ export function GoogleDriveView({
         const result = await listDriveFiles(accessToken, {
           section,
           folderId: currentFolder.id,
+          driveId: activeDriveId || undefined,
           search: debouncedSearch,
+          searchMode,
           category,
           sort: sortOption,
           pageSize: 60,
@@ -440,10 +750,12 @@ export function GoogleDriveView({
     },
     [
       accessToken,
+      activeDriveId,
       category,
       currentFolder.id,
       debouncedSearch,
       handleDriveError,
+      searchMode,
       section,
       sortOption,
     ]
@@ -455,6 +767,8 @@ export function GoogleDriveView({
       setFiles([]);
       setNextPageToken(undefined);
       setSelectedIds(new Set());
+      setFocusedFileId(null);
+      setClipboard(null);
       return;
     }
     void loadAbout(accessToken);
@@ -463,90 +777,168 @@ export function GoogleDriveView({
   useEffect(() => {
     if (!accessToken) return;
     void loadFiles();
-  }, [accessToken, loadFiles]);
+  }, [accessToken, driveRefreshTick, loadFiles]);
+
+  useEffect(() => {
+    if (!accessToken || driveRefreshTick === 0) return;
+    void loadAbout(accessToken);
+  }, [accessToken, driveRefreshTick, loadAbout]);
+
+  const visibleFiles = useMemo(
+    () => filterDriveFilesByMinSize(files, minSizeBytes),
+    [files, minSizeBytes]
+  );
+
+  const visualGroups = useMemo(
+    () => groupDriveFilesVisually(visibleFiles, groupBy),
+    [visibleFiles, groupBy]
+  );
+
+  const selectedFiles = useMemo(
+    () => visibleFiles.filter((f) => selectedIds.has(f.id)),
+    [visibleFiles, selectedIds]
+  );
+
+  const focusedFile = useMemo(() => {
+    if (focusedFileId) {
+      const found = visibleFiles.find((f) => f.id === focusedFileId);
+      if (found) return found;
+    }
+    if (selectedFiles.length === 1) return selectedFiles[0];
+    return null;
+  }, [focusedFileId, selectedFiles, visibleFiles]);
+
+  const allVisibleSelected =
+    visibleFiles.length > 0 && visibleFiles.every((file) => selectedIds.has(file.id));
+
+  // Map DriveFiles -> LocalEntry[] for FolderOrganizerModal & BatchRenameModal
+  const driveEntriesById = useMemo(() => {
+    const map = new Map<string, DriveFile>();
+    for (const f of visibleFiles) map.set(f.id, f);
+    return map;
+  }, [visibleFiles]);
+
+  const currentFolderPathLabel = useMemo(
+    () => breadcrumbs.map((b) => b.name).join('/'),
+    [breadcrumbs]
+  );
+
+  const localEntryAdapters = useMemo<LocalEntry[]>(
+    () =>
+      visibleFiles.map((file) =>
+        driveFileToLocalEntry(file, currentFolderPathLabel)
+      ),
+    [visibleFiles, currentFolderPathLabel]
+  );
+
+  const selectedLocalEntryAdapters = useMemo<LocalEntry[]>(
+    () =>
+      selectedFiles.map((file) =>
+        driveFileToLocalEntry(file, currentFolderPathLabel)
+      ),
+    [selectedFiles, currentFolderPathLabel]
+  );
 
   const handleSignIn = async () => {
-    setAuthBusy(true);
-    setAuthError(null);
-    try {
-      const session = await googleDriveSignIn();
-      setUser(session.user);
-      setAccessToken(session.accessToken);
-      setAuthFailureReason(null);
-      onNotify({
-        type: 'success',
-        title: 'Google Drive conectado',
-        description: session.user.email || session.user.displayName || undefined,
-      });
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível entrar com sua conta Google.';
-      setAuthError(msg);
-      onNotify({
-        type: 'error',
-        title: 'Falha ao conectar Google Drive',
-        description: msg,
-      });
-    } finally {
-      setAuthBusy(false);
+    if (authFailureReason === 'token-expired' && user) {
+      await gdrive.reconnectSmoothly();
+      return;
     }
+    await gdrive.signIn();
   };
 
   const handleSignOut = async () => {
-    setAuthBusy(true);
-    try {
-      await googleDriveSignOut();
-      setUser(null);
-      setAccessToken(null);
-      setAbout(null);
-      setFiles([]);
-      setSelectedIds(new Set());
-      setAuthFailureReason('signed-out');
-      setBreadcrumbs([{ id: 'root', name: 'Meu Drive' }]);
-      setSection('my-drive');
-      onNotify({
-        type: 'info',
-        title: 'Conta do Google Drive desconectada',
-      });
-    } catch (err) {
-      handleDriveError(err, 'Erro ao desconectar conta');
-    } finally {
-      setAuthBusy(false);
-    }
+    await gdrive.signOut();
+    setAbout(null);
+    setFiles([]);
+    setSharedDrives([]);
+    setActiveDriveId(null);
+    setSelectedIds(new Set());
+    setFocusedFileId(null);
+    setClipboard(null);
+    setLastOrganizeUndo(null);
+    setBreadcrumbs([{ id: 'root', name: 'Meu Drive' }]);
+    setSection('my-drive');
+    setNavHistory([
+      {
+        section: 'my-drive',
+        breadcrumbs: [{ id: 'root', name: 'Meu Drive' }],
+        driveId: null,
+      },
+    ]);
+    setNavHistoryIdx(0);
   };
 
   const handleSwitchSection = (next: DriveSection) => {
-    setSection(next);
-    setSelectedIds(new Set());
     if (next === 'my-drive') {
-      setBreadcrumbs([{ id: 'root', name: 'Meu Drive' }]);
+      navigateTo('my-drive', [{ id: 'root', name: 'Meu Drive' }], null);
+      return;
     }
+    if (next === 'shared-drives') {
+      navigateTo(
+        'shared-drives',
+        [{ id: 'shared-drives', name: 'Drives de Equipe' }],
+        null
+      );
+      return;
+    }
+    navigateTo(next, breadcrumbs, null);
+  };
+
+  const handleOpenSharedDrive = (drive: SharedDriveInfo) => {
+    setSearchInput('');
+    navigateTo(
+      'shared-drives',
+      [
+        { id: 'shared-drives', name: 'Drives de Equipe' },
+        { id: drive.id, name: drive.name },
+      ],
+      drive.id
+    );
   };
 
   const handleOpenFolder = (folder: DriveFile) => {
     if (section === 'trash') return;
-    if (section !== 'my-drive') {
-      setSection('my-drive');
-      setBreadcrumbs([
-        { id: 'root', name: 'Meu Drive' },
-        { id: folder.id, name: folder.name },
-      ]);
-      setSearchInput('');
+    setSearchInput('');
+    const targetId = folder.shortcutDetails?.targetId || folder.id;
+
+    if (section === 'shared-drives' && activeDriveId) {
+      const existingIdx = breadcrumbs.findIndex((item) => item.id === targetId);
+      const nextCrumbs =
+        existingIdx >= 0
+          ? breadcrumbs.slice(0, existingIdx + 1)
+          : [...breadcrumbs, { id: targetId, name: folder.name }];
+      navigateTo('shared-drives', nextCrumbs, activeDriveId);
       return;
     }
-    setSearchInput('');
-    setBreadcrumbs((prev) => {
-      const existingIdx = prev.findIndex((item) => item.id === folder.id);
-      if (existingIdx >= 0) return prev.slice(0, existingIdx + 1);
-      return [...prev, { id: folder.id, name: folder.name }];
-    });
+
+    if (section !== 'my-drive') {
+      navigateTo(
+        'my-drive',
+        [
+          { id: 'root', name: 'Meu Drive' },
+          { id: targetId, name: folder.name },
+        ],
+        folder.driveId ?? null
+      );
+      return;
+    }
+    const existingIdx = breadcrumbs.findIndex((item) => item.id === targetId);
+    const nextCrumbs =
+      existingIdx >= 0
+        ? breadcrumbs.slice(0, existingIdx + 1)
+        : [...breadcrumbs, { id: targetId, name: folder.name }];
+    navigateTo('my-drive', nextCrumbs, activeDriveId);
   };
 
   const handleBreadcrumbClick = (index: number) => {
-    setBreadcrumbs((prev) => prev.slice(0, index + 1));
     setSearchInput('');
+    const nextCrumbs = breadcrumbs.slice(0, index + 1);
+    if (section === 'shared-drives') {
+      navigateTo('shared-drives', nextCrumbs, index === 0 ? null : activeDriveId);
+      return;
+    }
+    navigateTo('my-drive', nextCrumbs, null);
   };
 
   const toggleSelectFile = (id: string) => {
@@ -556,21 +948,14 @@ export function GoogleDriveView({
       else next.add(id);
       return next;
     });
+    setFocusedFileId(id);
   };
-
-  const selectedFiles = useMemo(
-    () => files.filter((f) => selectedIds.has(f.id)),
-    [files, selectedIds]
-  );
-
-  const allVisibleSelected =
-    files.length > 0 && files.every((file) => selectedIds.has(file.id));
 
   const toggleSelectAll = () => {
     if (allVisibleSelected) {
       setSelectedIds(new Set());
     } else {
-      setSelectedIds(new Set(files.map((f) => f.id)));
+      setSelectedIds(new Set(visibleFiles.map((f) => f.id)));
     }
   };
 
@@ -629,6 +1014,64 @@ export function GoogleDriveView({
       return;
     }
     void executeDownloadOrSave(file, destination);
+  };
+
+  const handleBatchDownloadZip = async () => {
+    if (!accessToken) return;
+    const downloadable = selectedFiles.filter((f) => !isDriveFolder(f));
+    if (downloadable.length === 0) {
+      onNotify({
+        type: 'warning',
+        title: 'Selecione ao menos um arquivo',
+        description: 'Pastas não são compactadas diretamente em lote no Drive.',
+      });
+      return;
+    }
+    setExportingZip(true);
+    setBatchProgress({
+      label: 'Compactando arquivos do Google Drive (.ZIP)...',
+      current: 0,
+      total: downloadable.length,
+    });
+    try {
+      const zip = new JSZip();
+      const usedNames = new Set<string>();
+      for (let i = 0; i < downloadable.length; i += 1) {
+        const file = downloadable[i];
+        setBatchProgress({
+          label: `Baixando para .ZIP: ${file.name}`,
+          current: i + 1,
+          total: downloadable.length,
+        });
+        const { blob, filename } = await downloadDriveFileBlob(accessToken, file);
+        let unique = filename;
+        let suffix = 2;
+        while (usedNames.has(unique.toLowerCase())) {
+          const dot = filename.lastIndexOf('.');
+          unique =
+            dot > 0
+              ? `${filename.slice(0, dot)} (${suffix})${filename.slice(dot)}`
+              : `${filename} (${suffix})`;
+          suffix += 1;
+        }
+        usedNames.add(unique.toLowerCase());
+        zip.file(unique, blob);
+      }
+
+      const zipBlob = await zip.generateAsync({ type: 'blob' });
+      const archiveName = `${currentFolder.name.replace(/[\\/:*?"<>|]+/g, '_') || 'google-drive'}.zip`;
+      downloadBlobAsFile(zipBlob, archiveName);
+      onNotify({
+        type: 'success',
+        title: 'Arquivo .ZIP baixado',
+        description: `${downloadable.length} arquivos compactados em ${archiveName}.`,
+      });
+    } catch (err) {
+      handleDriveError(err, 'Erro ao gerar arquivo .ZIP do Google Drive');
+    } finally {
+      setExportingZip(false);
+      setBatchProgress(null);
+    }
   };
 
   const handleOpenPreview = async (file: DriveFile) => {
@@ -724,6 +1167,187 @@ export function GoogleDriveView({
     setPreview(null);
   };
 
+  // Run Automatic Folder Organization inside Google Drive
+  const handleRunDriveOrganize = async (
+    groups: OrganizeFolderPlanGroup[],
+    options: OrganizeExecutionOptions
+  ) => {
+    if (!accessToken) return;
+    const baseParentId = section === 'my-drive' ? currentFolder.id : 'root';
+    const baseParentName =
+      section === 'my-drive' ? currentFolder.name : 'Meu Drive';
+
+    const allOps: Array<{ targetSubpath: string; file: DriveFile }> = [];
+    for (const group of groups) {
+      for (const entry of group.files) {
+        const driveFile = driveEntriesById.get(entry.path);
+        if (driveFile && !isDriveFolder(driveFile)) {
+          allOps.push({ targetSubpath: group.folderName, file: driveFile });
+        }
+      }
+    }
+
+    if (allOps.length === 0) return;
+
+    setOrganizerOpen(false);
+    setBatchProgress({
+      label: 'Preparando pastas no Google Drive...',
+      current: 0,
+      total: allOps.length,
+    });
+
+    const folderCache = new Map<string, string>();
+    const moveLog: DriveUndoOrganizeRecord['moves'] = [];
+    let completed = 0;
+
+    try {
+      for (const op of allOps) {
+        setBatchProgress({
+          label: `${options.operation === 'copy' ? 'Copiando' : 'Movendo'} "${op.file.name}" → ${op.targetSubpath}`,
+          current: completed + 1,
+          total: allOps.length,
+        });
+
+        const destFolderId = await ensureDriveFolderPath(
+          accessToken,
+          baseParentId,
+          op.targetSubpath,
+          folderCache
+        );
+
+        if (options.operation === 'copy') {
+          await copyDriveFile(accessToken, op.file.id, {
+            name: op.file.name,
+            parentId: destFolderId,
+          });
+        } else {
+          const oldParents = op.file.parents ?? [baseParentId];
+          if (!oldParents.includes(destFolderId)) {
+            await moveDriveFile(accessToken, op.file.id, oldParents, destFolderId);
+            moveLog.push({
+              fileId: op.file.id,
+              fileName: op.file.name,
+              fromParentId: oldParents[0] || baseParentId,
+              toParentId: destFolderId,
+            });
+          }
+        }
+        completed += 1;
+      }
+
+      if (moveLog.length > 0) {
+        setLastOrganizeUndo({
+          createdAt: Date.now(),
+          sourceFolderId: baseParentId,
+          sourceFolderName: baseParentName,
+          moves: moveLog,
+        });
+      }
+
+      onNotify({
+        type: 'success',
+        title: 'Organização no Google Drive concluída',
+        description: `${completed} ${completed === 1 ? 'arquivo organizado' : 'arquivos organizados'} em ${groups.length} ${groups.length === 1 ? 'pasta' : 'pastas'}.`,
+      });
+      await loadFiles();
+      await loadAbout(accessToken);
+    } catch (err) {
+      handleDriveError(err, 'Erro durante a organização automática do Google Drive');
+    } finally {
+      setBatchProgress(null);
+    }
+  };
+
+  // Run Batch Rename inside Google Drive
+  const handleRunDriveBatchRename = async (
+    plans: { entry: LocalEntry; newName: string }[]
+  ) => {
+    if (!accessToken || plans.length === 0) return;
+    setBatchRenameOpen(false);
+    setBatchProgress({
+      label: 'Renomeando itens no Google Drive...',
+      current: 0,
+      total: plans.length,
+    });
+    let renamedCount = 0;
+    try {
+      for (let i = 0; i < plans.length; i += 1) {
+        const plan = plans[i];
+        setBatchProgress({
+          label: `Renomeando "${plan.entry.name}" → "${plan.newName}"`,
+          current: i + 1,
+          total: plans.length,
+        });
+        await renameDriveFile(accessToken, plan.entry.path, plan.newName);
+        renamedCount += 1;
+      }
+      onNotify({
+        type: 'success',
+        title: 'Renomeação em lote concluída',
+        description: `${renamedCount} ${renamedCount === 1 ? 'item renomeado' : 'itens renomeados'} no Google Drive.`,
+      });
+      await loadFiles();
+    } catch (err) {
+      handleDriveError(err, 'Erro ao renomear arquivos em lote');
+    } finally {
+      setBatchProgress(null);
+    }
+  };
+
+  // Duplicate & Storage Audit scan (up to 1,200 files with live progress & cancel)
+  const handleCancelAuditScan = useCallback(() => {
+    auditAbortRef.current?.abort();
+  }, []);
+
+  const runDriveAuditScan = useCallback(
+    async (scope: 'folder' | 'all-drive') => {
+      if (!accessToken) return;
+      auditAbortRef.current?.abort();
+      const controller = new AbortController();
+      auditAbortRef.current = controller;
+      setAuditLoading(true);
+      setAuditScannedCount(0);
+      try {
+        if (scope === 'folder') {
+          const localOnly = files.filter((f) => !isDriveFolder(f) && !f.trashed);
+          setAuditFiles(localOnly);
+          setAuditScannedCount(localOnly.length);
+        } else {
+          const scanned = await listDriveFilesForAudit(accessToken, {
+            maxFiles: 1200,
+            signal: controller.signal,
+            onProgress: (count) => {
+              setAuditScannedCount(count);
+            },
+          });
+          setAuditFiles(scanned);
+          setAuditScannedCount(scanned.length);
+        }
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
+          // User cancelled deep scan cleanly; keep whatever partial files exist
+        } else {
+          handleDriveError(err, 'Não foi possível analisar o Google Drive');
+        }
+      } finally {
+        if (auditAbortRef.current === controller) {
+          auditAbortRef.current = null;
+        }
+        setAuditLoading(false);
+      }
+    },
+    [accessToken, files, handleDriveError]
+  );
+
+  const handleOpenAudit = (scope: 'folder' | 'all-drive' = 'folder') => {
+    setAuditScope(scope);
+    setAuditOpen(true);
+    void runDriveAuditScan(scope);
+  };
+
   // Explicit confirmation handlers for mutations
   const handleConfirmCreateFolder = async () => {
     const trimmed = newFolderName.trim();
@@ -745,6 +1369,304 @@ export function GoogleDriveView({
       handleDriveError(err, 'Não foi possível criar a pasta');
     } finally {
       setMutationBusy(false);
+    }
+  };
+
+  const handleConfirmCreateFile = async () => {
+    if (!accessToken || !createFileModalType) return;
+    const trimmed = newFileName.trim();
+    if (!trimmed) return;
+    setMutationBusy(true);
+    try {
+      const parentId = section === 'my-drive' ? currentFolder.id : 'root';
+      const file = await createBlankFileForDrive(createFileModalType, trimmed);
+      const created = await uploadDriveFile(accessToken, file, parentId);
+      setCreateFileModalType(null);
+      setNewFileName('');
+      onNotify({
+        type: 'success',
+        title: 'Arquivo criado no Google Drive',
+        description: `"${created.name}" adicionado em ${section === 'my-drive' ? currentFolder.name : 'Meu Drive'}.`,
+      });
+      await loadFiles();
+      await loadAbout(accessToken);
+      if (onOpenEntryInStudio) {
+        const entry: LocalEntry = {
+          ...driveFileToLocalEntry(created, currentFolderPathLabel),
+          path: `gdrive://${created.id}/${created.name}`,
+          fallbackFile: file,
+          size: file.size,
+          mimeType: file.type || created.mimeType,
+        };
+        onOpenEntryInStudio(entry, {
+          driveFile: created,
+          exportedFromWorkspace: false,
+          parentFolderId: parentId,
+        });
+      }
+    } catch (err) {
+      handleDriveError(err, 'Não foi possível criar o arquivo');
+    } finally {
+      setMutationBusy(false);
+    }
+  };
+
+  // Studio Integration Helpers (materialize Drive files on-demand into LocalEntry for full Studio Editors, Media & Tools)
+  const materializeFilesWithProgress = useCallback(
+    async (
+      targets: DriveFile[],
+      label: string
+    ): Promise<Array<{ entry: LocalEntry; driveFile: DriveFile; exportedFromWorkspace: boolean }>> => {
+      if (!accessToken || targets.length === 0) return [];
+      const results: Array<{
+        entry: LocalEntry;
+        driveFile: DriveFile;
+        exportedFromWorkspace: boolean;
+      }> = [];
+      setBatchProgress({ label, current: 0, total: targets.length });
+      try {
+        for (let i = 0; i < targets.length; i += 1) {
+          const item = targets[i];
+          setBatchProgress({
+            label: `${label}: ${item.name}`,
+            current: i + 1,
+            total: targets.length,
+          });
+          const mat = await materializeDriveFileAsLocalEntry(
+            accessToken,
+            item,
+            currentFolderPathLabel
+          );
+          results.push({
+            entry: mat.entry,
+            driveFile: item,
+            exportedFromWorkspace: mat.exportedFromWorkspace,
+          });
+        }
+        return results;
+      } catch (err) {
+        handleDriveError(err, 'Não foi possível carregar arquivo do Google Drive');
+        return [];
+      } finally {
+        setBatchProgress(null);
+      }
+    },
+    [accessToken, currentFolderPathLabel, handleDriveError]
+  );
+
+  const handleOpenFileInStudio = useCallback(
+    async (file: DriveFile) => {
+      if (!accessToken || isDriveFolder(file)) return;
+      if (!onOpenEntryInStudio) {
+        await handleOpenPreview(file);
+        return;
+      }
+      setBusyFileId(file.id);
+      try {
+        const { entry, exportedFromWorkspace } = await materializeDriveFileAsLocalEntry(
+          accessToken,
+          file,
+          currentFolderPathLabel
+        );
+        const parentId =
+          file.parents?.[0] || (section === 'my-drive' ? currentFolder.id : 'root');
+        onOpenEntryInStudio(entry, {
+          driveFile: file,
+          exportedFromWorkspace,
+          parentFolderId: parentId,
+        });
+      } catch (err) {
+        handleDriveError(err, 'Não foi possível abrir o arquivo no Studio');
+      } finally {
+        setBusyFileId(null);
+      }
+    },
+    [
+      accessToken,
+      currentFolder.id,
+      currentFolderPathLabel,
+      handleDriveError,
+      onOpenEntryInStudio,
+      section,
+    ]
+  );
+
+  const handlePlayDriveAudioSingle = useCallback(
+    async (file: DriveFile) => {
+      if (!accessToken || !onPlayDriveAudio || isDriveFolder(file)) return;
+      setBusyFileId(file.id);
+      try {
+        const { entry } = await materializeDriveFileAsLocalEntry(
+          accessToken,
+          file,
+          currentFolderPathLabel
+        );
+        onPlayDriveAudio(entry, [entry]);
+      } catch (err) {
+        handleDriveError(err, 'Não foi possível reproduzir o áudio');
+      } finally {
+        setBusyFileId(null);
+      }
+    },
+    [accessToken, currentFolderPathLabel, handleDriveError, onPlayDriveAudio]
+  );
+
+  const handlePlayDriveVideoPipSingle = useCallback(
+    async (file: DriveFile) => {
+      if (!accessToken || !onPlayDriveVideoPip || isDriveFolder(file)) return;
+      setBusyFileId(file.id);
+      try {
+        const { entry } = await materializeDriveFileAsLocalEntry(
+          accessToken,
+          file,
+          currentFolderPathLabel
+        );
+        onPlayDriveVideoPip(entry);
+      } catch (err) {
+        handleDriveError(err, 'Não foi possível abrir o vídeo em PiP');
+      } finally {
+        setBusyFileId(null);
+      }
+    },
+    [accessToken, currentFolderPathLabel, handleDriveError, onPlayDriveVideoPip]
+  );
+
+  const handleLaunchDriveTool = async (
+    tool:
+      | 'gallery'
+      | 'audio-queue'
+      | 'batch-images'
+      | 'batch-pdf'
+      | 'ocr'
+      | 'privacy'
+      | 'integrity'
+      | 'compare'
+      | 'vault'
+      | 'dossier'
+  ) => {
+    setToolsMenuOpen(false);
+    const pool = (selectedFiles.length > 0 ? selectedFiles : visibleFiles).filter(
+      (f) => !isDriveFolder(f)
+    );
+    if (pool.length === 0) {
+      onNotify({
+        type: 'info',
+        title: 'Nenhum arquivo disponível',
+        description: 'Abra uma pasta com arquivos ou selecione os itens desejados.',
+      });
+      return;
+    }
+
+    if (tool === 'gallery' && onOpenDrivePhotoGallery) {
+      const imgs = pool.filter((f) => classifyDriveMime(f.mimeType).kind === 'image').slice(0, 30);
+      if (imgs.length === 0) {
+        onNotify({ type: 'info', title: 'Nenhuma imagem nesta seleção ou pasta' });
+        return;
+      }
+      const loaded = await materializeFilesWithProgress(imgs, 'Carregando fotos para a Galeria');
+      if (loaded.length > 0) {
+        onOpenDrivePhotoGallery(
+          loaded.map((r) => r.entry),
+          loaded[0].entry.path
+        );
+      }
+      return;
+    }
+
+    if (tool === 'audio-queue' && onPlayDriveAudio) {
+      const audios = pool.filter((f) => classifyDriveMime(f.mimeType).kind === 'audio').slice(0, 20);
+      if (audios.length === 0) {
+        onNotify({ type: 'info', title: 'Nenhum áudio nesta seleção ou pasta' });
+        return;
+      }
+      const loaded = await materializeFilesWithProgress(audios, 'Carregando músicas no Player');
+      if (loaded.length > 0) {
+        const entries = loaded.map((r) => r.entry);
+        onPlayDriveAudio(entries[0], entries);
+      }
+      return;
+    }
+
+    if (tool === 'batch-images' && onOpenDriveBatchImages) {
+      const imgs = pool.filter((f) => classifyDriveMime(f.mimeType).kind === 'image').slice(0, 25);
+      if (imgs.length === 0) {
+        onNotify({ type: 'info', title: 'Selecione ou abra uma pasta com imagens' });
+        return;
+      }
+      const loaded = await materializeFilesWithProgress(imgs, 'Preparando imagens');
+      if (loaded.length > 0) onOpenDriveBatchImages(loaded.map((r) => r.entry));
+      return;
+    }
+
+    if (tool === 'batch-pdf' && onOpenDriveBatchPdf) {
+      const pdfs = pool
+        .filter((f) => classifyDriveMime(f.mimeType).kind === 'pdf')
+        .slice(0, 20);
+      if (pdfs.length === 0) {
+        onNotify({ type: 'info', title: 'Nenhum PDF nesta seleção ou pasta' });
+        return;
+      }
+      const loaded = await materializeFilesWithProgress(pdfs, 'Preparando PDFs');
+      if (loaded.length > 0) onOpenDriveBatchPdf(loaded.map((r) => r.entry));
+      return;
+    }
+
+    if (tool === 'ocr' && onOpenDriveOcr) {
+      const target =
+        pool.find((f) => {
+          const k = classifyDriveMime(f.mimeType).kind;
+          return k === 'image' || k === 'pdf';
+        }) ?? pool[0];
+      const loaded = await materializeFilesWithProgress([target], 'Carregando arquivo para OCR');
+      if (loaded[0]) onOpenDriveOcr(loaded[0].entry);
+      return;
+    }
+
+    if (tool === 'privacy' && onOpenDrivePrivacySanitizer) {
+      const targets = pool.slice(0, 20);
+      const loaded = await materializeFilesWithProgress(targets, 'Preparando arquivos para higienização');
+      if (loaded.length > 0) onOpenDrivePrivacySanitizer(loaded.map((r) => r.entry));
+      return;
+    }
+
+    if (tool === 'integrity' && onOpenDriveIntegrity) {
+      const targets = pool.slice(0, 25);
+      const loaded = await materializeFilesWithProgress(targets, 'Carregando arquivos para SHA-256');
+      if (loaded.length > 0) onOpenDriveIntegrity(loaded.map((r) => r.entry));
+      return;
+    }
+
+    if (tool === 'compare' && onOpenDriveCompare) {
+      const pair = (selectedFiles.filter((f) => !isDriveFolder(f)).length >= 2
+        ? selectedFiles.filter((f) => !isDriveFolder(f))
+        : pool
+      ).slice(0, 2);
+      if (pair.length < 2) {
+        onNotify({
+          type: 'info',
+          title: 'Selecione 2 arquivos para comparar',
+          description: 'Marque dois arquivos no Google Drive para ver a comparação lado a lado.',
+        });
+        return;
+      }
+      const loaded = await materializeFilesWithProgress(pair, 'Carregando arquivos para comparar');
+      if (loaded.length === 2) {
+        onOpenDriveCompare([loaded[0].entry, loaded[1].entry]);
+      }
+      return;
+    }
+
+    if (tool === 'vault' && onOpenDriveVault) {
+      const target = pool[0];
+      const loaded = await materializeFilesWithProgress([target], 'Carregando arquivo para o Cofre AES-256');
+      if (loaded[0]) onOpenDriveVault(loaded[0].entry);
+      return;
+    }
+
+    if (tool === 'dossier' && onOpenDriveDossier) {
+      const targets = pool.slice(0, 15);
+      const loaded = await materializeFilesWithProgress(targets, 'Carregando arquivos para Dossiê PDF');
+      if (loaded.length > 0) onOpenDriveDossier(loaded.map((r) => r.entry));
     }
   };
 
@@ -854,6 +1776,84 @@ export function GoogleDriveView({
             : 'Removido dos itens com estrela',
           description: confirmAction.file.name,
         });
+      } else if (confirmAction.kind === 'duplicate') {
+        const parentId =
+          confirmAction.file.parents?.[0] ||
+          (section === 'my-drive' ? currentFolder.id : 'root');
+        const copy = await copyDriveFile(accessToken, confirmAction.file.id, {
+          name: `Cópia de ${confirmAction.file.name}`,
+          parentId,
+        });
+        onNotify({
+          type: 'success',
+          title: 'Arquivo duplicado no Google Drive',
+          description: copy.name,
+        });
+        await loadFiles();
+        await loadAbout(accessToken);
+      } else if (confirmAction.kind === 'paste') {
+        const { clipboard: clip, targetFolder } = confirmAction;
+        for (const item of clip.files) {
+          if (clip.mode === 'copy') {
+            if (isDriveFolder(item)) continue;
+            await copyDriveFile(accessToken, item.id, {
+              name: item.name,
+              parentId: targetFolder.id,
+            });
+          } else {
+            if (item.id === targetFolder.id) continue;
+            await moveDriveFile(
+              accessToken,
+              item.id,
+              item.parents ?? [],
+              targetFolder.id
+            );
+          }
+        }
+        if (clip.mode === 'cut') {
+          setClipboard(null);
+        }
+        onNotify({
+          type: 'success',
+          title:
+            clip.mode === 'copy'
+              ? 'Itens colados (cópia) no Google Drive'
+              : 'Itens movidos para a pasta atual',
+          description: `Destino: ${targetFolder.name}`,
+        });
+        await loadFiles();
+        await loadAbout(accessToken);
+      } else if (confirmAction.kind === 'drop-move') {
+        for (const item of confirmAction.files) {
+          if (item.id === confirmAction.targetFolder.id) continue;
+          await moveDriveFile(
+            accessToken,
+            item.id,
+            item.parents ?? [],
+            confirmAction.targetFolder.id
+          );
+        }
+        onNotify({
+          type: 'success',
+          title:
+            confirmAction.files.length === 1
+              ? `"${confirmAction.files[0].name}" movido`
+              : `${confirmAction.files.length} itens movidos`,
+          description: `Pasta: ${confirmAction.targetFolder.name}`,
+        });
+        await loadFiles();
+      } else if (confirmAction.kind === 'undo-organize') {
+        const { moves } = confirmAction.record;
+        for (const m of moves) {
+          await moveDriveFile(accessToken, m.fileId, [m.toParentId], m.fromParentId);
+        }
+        setLastOrganizeUndo(null);
+        onNotify({
+          type: 'success',
+          title: 'Organização desfeita no Google Drive',
+          description: `${moves.length} arquivos voltaram para "${confirmAction.record.sourceFolderName}".`,
+        });
+        await loadFiles();
       } else if (confirmAction.kind === 'trash') {
         for (const item of confirmAction.files) {
           await trashDriveFile(accessToken, item.id, true);
@@ -867,6 +1867,9 @@ export function GoogleDriveView({
         });
         await loadFiles();
         await loadAbout(accessToken);
+        if (auditOpen) {
+          void runDriveAuditScan(auditScope);
+        }
       } else if (confirmAction.kind === 'restore') {
         for (const item of confirmAction.files) {
           await trashDriveFile(accessToken, item.id, false);
@@ -911,74 +1914,220 @@ export function GoogleDriveView({
     }
   };
 
-  const handleConfirmUpload = async () => {
-    if (!accessToken || pendingUploadFiles.length === 0) return;
-    const filesToSend = [...pendingUploadFiles];
-    const targetFolderId = section === 'my-drive' ? currentFolder.id : 'root';
-    const targetFolderName =
-      section === 'my-drive' ? currentFolder.name : 'Meu Drive';
+  const isExternalFileDrag = (e: DragEvent): boolean => {
+    if (draggedDriveIds.length > 0) return false;
+    const types = Array.from(e.dataTransfer.types ?? []);
+    return (
+      types.includes('Files') ||
+      types.includes('application/x-localdrive-paths')
+    );
+  };
 
-    setUploadBusy(true);
-    let uploadedCount = 0;
-    try {
-      for (let i = 0; i < filesToSend.length; i += 1) {
-        const file = filesToSend[i];
-        setUploadStatus({
-          currentIndex: i + 1,
-          total: filesToSend.length,
-          fileName: file.name,
-          percent: 0,
-        });
-        await uploadDriveFile(accessToken, file, targetFolderId, (pct) => {
-          setUploadStatus({
-            currentIndex: i + 1,
-            total: filesToSend.length,
-            fileName: file.name,
-            percent: pct,
-          });
-        });
-        uploadedCount += 1;
-      }
-
-      setPendingUploadFiles([]);
-      setUploadStatus(null);
-      onNotify({
-        type: 'success',
-        title:
-          uploadedCount === 1
-            ? 'Arquivo enviado ao Google Drive'
-            : `${uploadedCount} arquivos enviados ao Google Drive`,
-        description: `Salvo em ${targetFolderName}.`,
-      });
-      await loadFiles();
-      await loadAbout(accessToken);
-    } catch (err) {
-      handleDriveError(err, 'Erro ao enviar arquivo para o Google Drive');
-    } finally {
-      setUploadBusy(false);
-      setUploadStatus(null);
-    }
+  const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
+    if (section === 'trash' && accessToken) return;
+    if (!isExternalFileDrag(e)) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setDragActive(true);
   };
 
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
-    if (!accessToken || section === 'trash') return;
+    if (section === 'trash' && accessToken) return;
+    if (!isExternalFileDrag(e)) return;
     e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
     if (!dragActive) setDragActive(true);
   };
 
   const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
-    if (e.currentTarget.contains(e.relatedTarget as Node)) return;
+    if (!isExternalFileDrag(e)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setDragActive(false);
+    }
+  };
+
+  const handleExternalDropToFolder = async (
+    e: DragEvent,
+    targetFolderId: string,
+    targetFolderName: string
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
     setDragActive(false);
+    setDropTargetFolderId(null);
+
+    const rawLocalPaths = e.dataTransfer.getData('application/x-localdrive-paths');
+    if (rawLocalPaths && onDropLocalPathsFromPane) {
+      try {
+        const paths = JSON.parse(rawLocalPaths) as string[];
+        if (Array.isArray(paths) && paths.length > 0) {
+          const sourceWsId =
+            e.dataTransfer.getData('application/x-localdrive-source-workspace') ||
+            null;
+          onDropLocalPathsFromPane(
+            paths,
+            sourceWsId,
+            targetFolderId,
+            targetFolderName
+          );
+          return;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const captured = captureExternalDropPayload(e.dataTransfer);
+    const { items } = await collectUploadItemsFromExternalDrop(captured);
+    if (items.length === 0) {
+      onNotify({
+        type: 'warning',
+        title: 'Nenhum arquivo encontrado ao soltar',
+        description: 'Tente arrastar arquivos ou pastas diretamente do Explorador de Arquivos.',
+      });
+      return;
+    }
+
+    gdrive.requestDriveUpload(items, {
+      defaultFolderId: targetFolderId,
+      defaultFolderName: targetFolderName,
+    });
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    setDragActive(false);
-    if (!accessToken || section === 'trash') return;
-    const dropped = Array.from(e.dataTransfer.files ?? []);
-    if (dropped.length > 0) {
-      setPendingUploadFiles(dropped);
+    if (draggedDriveIds.length > 0) return;
+    const types = Array.from(e.dataTransfer.types ?? []);
+    if (
+      !types.includes('Files') &&
+      !types.includes('application/x-localdrive-paths')
+    ) {
+      return;
     }
+    const targetId = accessToken && section === 'my-drive' ? currentFolder.id : 'root';
+    const targetName =
+      accessToken && section === 'my-drive' ? currentFolder.name : 'Meu Drive';
+    void handleExternalDropToFolder(e, targetId, targetName);
+  };
+
+  const handleItemDragStart = (e: DragEvent, file: DriveFile) => {
+    if (section === 'trash') return;
+    const ids = selectedIds.has(file.id)
+      ? Array.from(selectedIds)
+      : [file.id];
+    const draggedFiles = visibleFiles.filter((f) => ids.includes(f.id));
+    setDraggedDriveIds(ids);
+    e.dataTransfer.effectAllowed = 'copyMove';
+    e.dataTransfer.setData('application/x-localdrive-gdrive-ids', JSON.stringify(ids));
+    e.dataTransfer.setData(
+      'application/x-localdrive-gdrive-pane-files',
+      JSON.stringify(draggedFiles.length > 0 ? draggedFiles : [file])
+    );
+  };
+
+  const handleItemDragEnd = () => {
+    setDraggedDriveIds([]);
+    setDropTargetFolderId(null);
+  };
+
+  const handleFolderDrop = (e: DragEvent, targetFolder: DriveFile) => {
+    if (!isDriveFolder(targetFolder) || section === 'trash') return;
+
+    const types = Array.from(e.dataTransfer.types ?? []);
+    // External OS files/folders or Local HD pane files dropped onto a specific Drive subfolder
+    if (
+      draggedDriveIds.length === 0 &&
+      (types.includes('Files') ||
+        types.includes('application/x-localdrive-paths'))
+    ) {
+      void handleExternalDropToFolder(e, targetFolder.id, targetFolder.name);
+      return;
+    }
+
+    if (draggedDriveIds.length === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDropTargetFolderId(null);
+    const itemsToMove = visibleFiles.filter(
+      (f) => draggedDriveIds.includes(f.id) && f.id !== targetFolder.id
+    );
+    setDraggedDriveIds([]);
+    if (itemsToMove.length > 0) {
+      setConfirmAction({
+        kind: 'drop-move',
+        files: itemsToMove,
+        targetFolder,
+      });
+    }
+  };
+
+  const handleOpenContextMenu = (e: ReactMouseEvent, file: DriveFile) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setFocusedFileId(file.id);
+    const menuWidth = 240;
+    const menuHeight = 380;
+    const x = Math.min(e.clientX, window.innerWidth - menuWidth - 10);
+    const y = Math.min(e.clientY, window.innerHeight - menuHeight - 10);
+    setContextMenu({ x: Math.max(8, x), y: Math.max(8, y), file });
+  };
+
+  const resolveDriveShortcutFile = async (file: DriveFile): Promise<DriveFile> => {
+    if (!isDriveShortcut(file) || !file.shortcutDetails?.targetId || !accessToken) {
+      return file;
+    }
+    try {
+      return await getDriveFileMetadata(accessToken, file.shortcutDetails.targetId);
+    } catch {
+      return file;
+    }
+  };
+
+  const handleActivateDriveFile = (file: DriveFile) => {
+    if (isDriveFolder(file)) {
+      handleOpenFolder(file);
+      return;
+    }
+    void (async () => {
+      const target = await resolveDriveShortcutFile(file);
+      if (isDriveFolder(target)) {
+        handleOpenFolder(target);
+        return;
+      }
+      const { kind } = classifyDriveMime(getEffectiveDriveMime(target));
+      if (kind === 'audio' && onPlayDriveAudio) {
+        await handlePlayDriveAudioSingle(target);
+        return;
+      }
+      if (onOpenEntryInStudio) {
+        await handleOpenFileInStudio(target);
+        return;
+      }
+      await handleOpenPreview(target);
+    })();
+  };
+
+  const handlePrimaryItemClick = (file: DriveFile) => {
+    setFocusedFileId(file.id);
+    if (openMode === 'single') {
+      handleActivateDriveFile(file);
+    }
+  };
+
+  const handlePrimaryItemDoubleClick = (file: DriveFile) => {
+    if (openMode === 'double') {
+      handleActivateDriveFile(file);
+    }
+  };
+
+  const toggleGroupCollapse = (key: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   };
 
   const quotaPercent = about
@@ -989,6 +2138,11 @@ export function GoogleDriveView({
     about?.user.displayName || user?.displayName || 'Conta Google';
   const displayEmail = about?.user.emailAddress || user?.email || '';
   const photoUrl = about?.user.photoLink || user?.photoURL || undefined;
+
+  const directFileCount = useMemo(
+    () => visibleFiles.filter((f) => !isDriveFolder(f)).length,
+    [visibleFiles]
+  );
 
   // Unauthenticated / Reconnect screen
   if (!authReady) {
@@ -1005,7 +2159,24 @@ export function GoogleDriveView({
   if (!accessToken) {
     const isReconnect = authFailureReason === 'token-expired' && Boolean(user);
     return (
-      <div className="flex-1 overflow-y-auto ld-glass-main flex items-center justify-center p-6">
+      <div
+        className="relative flex-1 overflow-y-auto ld-glass-main flex items-center justify-center p-6"
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        {dragActive && (
+          <div className="pointer-events-none absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-blue-500 bg-blue-50/90 dark:bg-blue-950/85 backdrop-blur-[2px] flex flex-col items-center justify-center text-center p-6">
+            <Upload className="w-10 h-10 text-blue-600 dark:text-blue-400 mb-3" />
+            <p className="text-base font-semibold text-blue-900 dark:text-blue-100">
+              Solte para enviar ao Google Drive
+            </p>
+            <p className="text-xs text-blue-700 dark:text-blue-300 mt-1">
+              Você poderá conectar sua conta e escolher a pasta destino antes de enviar.
+            </p>
+          </div>
+        )}
         <div className="w-full max-w-lg rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-7 sm:p-8 shadow-sm">
           <div className="flex items-center gap-3 mb-5">
             <div className="w-11 h-11 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200/70 dark:border-blue-800/70 flex items-center justify-center shrink-0">
@@ -1020,7 +2191,7 @@ export function GoogleDriveView({
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 {isReconnect
                   ? `Sessão encerrada para ${user?.email || user?.displayName}`
-                  : 'Controle seus arquivos na nuvem direto pelo programa'}
+                  : 'Gerencie e organize seus arquivos na nuvem direto pelo programa'}
               </p>
             </div>
           </div>
@@ -1028,21 +2199,21 @@ export function GoogleDriveView({
           <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed mb-5">
             {isReconnect
               ? 'Por segurança, o token de acesso do Google Drive fica guardado apenas em memória enquanto o programa está aberto. Clique abaixo para autorizar novamente.'
-              : 'Associe sua conta do Google para navegar pelas pastas do Meu Drive, pesquisar arquivos, enviar e baixar documentos, salvar direto no HD conectado e gerenciar sua lixeira com confirmação em cada alteração.'}
+              : 'Associe sua conta do Google para organizar pastas automaticamente por tipo, data ou regras, renomear em lote, localizar duplicados, copiar/mover arquivos, exportar documentos e salvar direto no HD conectado.'}
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-6 text-xs text-slate-600 dark:text-slate-300">
             <div className="flex items-start gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
-              <Upload className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-              <span>Enviar, baixar e exportar Docs, Planilhas e Slides</span>
+              <FolderTree className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+              <span>Organização automática em pastas + renomeação em lote</span>
             </div>
             <div className="flex items-start gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
-              <FolderInput className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-              <span>Criar pastas, renomear, mover e organizar arquivos</span>
+              <PieChart className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+              <span>Detector de duplicados (MD5) e análise de espaço por tipo</span>
             </div>
             <div className="flex items-start gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
               <HardDrive className="w-4 h-4 text-violet-600 dark:text-violet-400 shrink-0 mt-0.5" />
-              <span>Salvar arquivos da nuvem direto no seu HD conectado</span>
+              <span>Baixar em .ZIP ou salvar direto no seu HD conectado</span>
             </div>
             <div className="flex items-start gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
               <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
@@ -1051,8 +2222,58 @@ export function GoogleDriveView({
           </div>
 
           {authError && (
-            <div className="mb-5 px-3.5 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 text-xs text-red-700 dark:text-red-300">
-              {authError}
+            <div className="mb-5 px-3.5 py-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 text-xs text-red-700 dark:text-red-300 space-y-2.5">
+              <p className="font-medium">{authError}</p>
+              {unauthorizedDomainInfo && (
+                <div className="pt-2 border-t border-red-200/70 dark:border-red-900/60 space-y-2 text-slate-700 dark:text-slate-200">
+                  <p className="text-[11px] leading-relaxed">
+                    Para liberar o login neste domínio publicado (ex.: Vercel), adicione o endereço abaixo em{' '}
+                    <span className="font-semibold">
+                      Firebase Console → Authentication → Settings → Authorized domains
+                    </span>
+                    :
+                  </p>
+                  {unauthorizedDomainInfo.hostname && (
+                    <div className="flex items-center gap-2">
+                      <code className="flex-1 min-w-0 truncate px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[11px] text-slate-800 dark:text-slate-100">
+                        {unauthorizedDomainInfo.hostname}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard
+                            ?.writeText(unauthorizedDomainInfo.hostname)
+                            .then(() => {
+                              setCopiedDomain(true);
+                              window.setTimeout(() => setCopiedDomain(false), 2000);
+                            });
+                        }}
+                        className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 shrink-0 whitespace-nowrap"
+                      >
+                        {copiedDomain ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{copiedDomain ? 'Copiado' : 'Copiar domínio'}</span>
+                      </button>
+                    </div>
+                  )}
+                  {unauthorizedDomainInfo.projectId && (
+                    <a
+                      href={`https://console.firebase.google.com/project/${unauthorizedDomainInfo.projectId}/authentication/settings`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 dark:text-blue-400 hover:underline"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>
+                        Abrir Domínios Autorizados no Firebase ({unauthorizedDomainInfo.projectId})
+                      </span>
+                    </a>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -1085,20 +2306,481 @@ export function GoogleDriveView({
                 Usar outra conta
               </button>
             )}
+
+            {onToggleSplitWithLocal && (
+              <button
+                type="button"
+                onClick={onToggleSplitWithLocal}
+                className={`inline-flex items-center gap-2 h-11 px-4 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                  splitViewOpen
+                    ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Columns2 className="w-4 h-4" />
+                <span>{splitViewOpen ? 'Fechar HD Local ao lado' : 'Dividir com HD Local'}</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
     );
   }
 
+  const renderFileRows = (items: DriveFile[]) => {
+    const rowPadding = density === 'compact' ? 'py-1.5' : 'py-2';
+    return items.map((file) => {
+      const { kind, label } = classifyDriveMime(getEffectiveDriveMime(file));
+      const folder = isDriveFolder(file);
+      const shortcut = isDriveShortcut(file);
+      const selected = selectedIds.has(file.id);
+      const focused = focusedFile?.id === file.id;
+      const isBusy = busyFileId === file.id;
+      const isDropHover = dropTargetFolderId === file.id;
+      const sizeBytes = file.size ? Number(file.size) : 0;
+
+      return (
+        <div
+          key={file.id}
+          draggable={section !== 'trash'}
+          onDragStart={(e) => handleItemDragStart(e, file)}
+          onDragEnd={handleItemDragEnd}
+          onDragOver={(e) => {
+            if (!folder || section === 'trash') return;
+            if (draggedDriveIds.length > 0 && !draggedDriveIds.includes(file.id)) {
+              e.preventDefault();
+              e.stopPropagation();
+              if (dropTargetFolderId !== file.id) setDropTargetFolderId(file.id);
+              return;
+            }
+            if (isExternalFileDrag(e)) {
+              e.preventDefault();
+              e.stopPropagation();
+              e.dataTransfer.dropEffect = 'copy';
+              if (dropTargetFolderId !== file.id) setDropTargetFolderId(file.id);
+            }
+          }}
+          onDragLeave={() => {
+            if (dropTargetFolderId === file.id) setDropTargetFolderId(null);
+          }}
+          onDrop={(e) => handleFolderDrop(e, file)}
+          onContextMenu={(e) => handleOpenContextMenu(e, file)}
+          className={`group grid grid-cols-[32px_minmax(0,1fr)_auto] sm:grid-cols-[32px_minmax(0,1fr)_140px_184px] md:grid-cols-[32px_minmax(0,1fr)_120px_140px_184px] lg:grid-cols-[32px_minmax(0,1fr)_120px_140px_96px_184px] items-center gap-2 px-3 ${rowPadding} text-xs transition-colors ${
+            isDropHover
+              ? 'bg-blue-100/90 dark:bg-blue-900/50 ring-1 ring-inset ring-blue-500'
+              : selected
+                ? 'bg-blue-50/75 dark:bg-blue-950/40'
+                : focused
+                  ? 'bg-slate-50 dark:bg-slate-800/60'
+                  : 'hover:bg-slate-50/90 dark:hover:bg-slate-800/50'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => toggleSelectFile(file.id)}
+            className="flex items-center justify-center text-slate-400 hover:text-blue-600 dark:hover:text-blue-400"
+            aria-label={`Selecionar ${file.name}`}
+          >
+            {selected ? (
+              <CheckSquare className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            ) : (
+              <Square className="w-4 h-4" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handlePrimaryItemClick(file)}
+            onDoubleClick={() => handlePrimaryItemDoubleClick(file)}
+            className="flex items-center gap-2.5 min-w-0 text-left"
+          >
+            <DriveKindIcon kind={kind} className="w-4 h-4 shrink-0" />
+            <span className="truncate font-medium text-slate-800 dark:text-slate-100 group-hover:text-blue-700 dark:group-hover:text-blue-300">
+              {file.name}
+            </span>
+            {shortcut && (
+              <span
+                title="Atalho do Google Drive"
+                className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 shrink-0"
+              >
+                <Link2 className="w-2.5 h-2.5" />
+                <span>Atalho</span>
+              </span>
+            )}
+            {file.starred && (
+              <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0" />
+            )}
+          </button>
+
+          <span className="hidden md:block text-slate-500 dark:text-slate-400 truncate">
+            {shortcut ? `Atalho · ${label}` : label}
+          </span>
+
+          <span className="hidden sm:block text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+            {formatDriveDate(file.modifiedTime)}
+          </span>
+
+          <span className="hidden lg:block text-right text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+            {folder || !sizeBytes ? '—' : formatBytes(sizeBytes)}
+          </span>
+
+          <div className="flex items-center justify-end gap-0.5">
+            {section !== 'trash' ? (
+              <>
+                {!folder && (
+                  <>
+                    {kind === 'audio' && onPlayDriveAudio && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handlePlayDriveAudioSingle(file)}
+                        className="p-1.5 rounded-md text-slate-500 hover:text-cyan-600 dark:text-slate-400 dark:hover:text-cyan-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                        title="Tocar no Player de Música"
+                        aria-label={`Tocar ${file.name}`}
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {onOpenEntryInStudio && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleOpenFileInStudio(file)}
+                        className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                        title="Abrir / Editar no Studio"
+                        aria-label={`Abrir ${file.name} no Studio`}
+                      >
+                        {isBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Eye className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleRequestDownload(file, 'download')}
+                      className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                      title="Baixar / Exportar"
+                      aria-label={`Baixar ${file.name}`}
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
+                    {canSaveToLocalHd && onSaveBlobToLocalHd && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleRequestDownload(file, 'local-hd')}
+                        className="p-1.5 rounded-md text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                        title={`Salvar direto no HD (${localRootName || 'pasta local'})`}
+                        aria-label={`Salvar ${file.name} no HD conectado`}
+                      >
+                        <HardDrive className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmAction({
+                      kind: 'star',
+                      file,
+                      nextStarred: !file.starred,
+                    })
+                  }
+                  className="p-1.5 rounded-md text-slate-500 hover:text-amber-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  title={
+                    file.starred ? 'Remover estrela' : 'Marcar com estrela'
+                  }
+                  aria-label={`Estrela para ${file.name}`}
+                >
+                  <Star
+                    className={`w-3.5 h-3.5 ${
+                      file.starred ? 'text-amber-500 fill-amber-400' : ''
+                    }`}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRenameTarget(file);
+                    setRenameValue(file.name);
+                  }}
+                  className="p-1.5 rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  title="Renomear"
+                  aria-label={`Renomear ${file.name}`}
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openMoveModal([file])}
+                  className="p-1.5 rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  title="Mover para outra pasta"
+                  aria-label={`Mover ${file.name}`}
+                >
+                  <FolderInput className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmAction({ kind: 'trash', files: [file] })
+                  }
+                  className="p-1.5 rounded-md text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                  title="Mover para a lixeira"
+                  aria-label={`Mover ${file.name} para a lixeira`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmAction({
+                      kind: 'restore',
+                      files: [file],
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Restaurar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmAction({
+                      kind: 'delete-permanent',
+                      files: [file],
+                    })
+                  }
+                  className="p-1.5 rounded-md text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                  title="Excluir definitivamente"
+                  aria-label={`Excluir ${file.name} definitivamente`}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      );
+    });
+  };
+
+  const renderGridCards = (items: DriveFile[]) => (
+    <div
+      className={`grid gap-3 ${
+        density === 'compact'
+          ? 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
+          : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5'
+      }`}
+    >
+      {items.map((file) => {
+        const { kind, label } = classifyDriveMime(getEffectiveDriveMime(file));
+        const folder = isDriveFolder(file);
+        const selected = selectedIds.has(file.id);
+        const isDropHover = dropTargetFolderId === file.id;
+        const showThumb =
+          Boolean(file.thumbnailLink) &&
+          !folder &&
+          !failedThumbIds.has(file.id);
+        const sizeBytes = file.size ? Number(file.size) : 0;
+
+        return (
+          <div
+            key={file.id}
+            draggable={section !== 'trash'}
+            onDragStart={(e) => handleItemDragStart(e, file)}
+            onDragEnd={handleItemDragEnd}
+            onDragOver={(e) => {
+              if (!folder || section === 'trash') return;
+              if (draggedDriveIds.length > 0 && !draggedDriveIds.includes(file.id)) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (dropTargetFolderId !== file.id) setDropTargetFolderId(file.id);
+                return;
+              }
+              if (isExternalFileDrag(e)) {
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = 'copy';
+                if (dropTargetFolderId !== file.id) setDropTargetFolderId(file.id);
+              }
+            }}
+            onDragLeave={() => {
+              if (dropTargetFolderId === file.id) setDropTargetFolderId(null);
+            }}
+            onDrop={(e) => handleFolderDrop(e, file)}
+            onContextMenu={(e) => handleOpenContextMenu(e, file)}
+            className={`group relative rounded-xl border transition-colors flex flex-col overflow-hidden bg-white dark:bg-slate-900 ${
+              isDropHover
+                ? 'border-blue-500 ring-2 ring-blue-500/40 bg-blue-50/40 dark:bg-blue-950/40'
+                : selected
+                  ? 'border-blue-500 ring-1 ring-blue-500/30'
+                  : 'border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => toggleSelectFile(file.id)}
+              className="absolute top-2 left-2 z-10 p-1 rounded-md bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700 text-slate-500 hover:text-blue-600"
+              aria-label={`Selecionar ${file.name}`}
+            >
+              {selected ? (
+                <CheckSquare className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              ) : (
+                <Square className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handlePrimaryItemClick(file)}
+              onDoubleClick={() => handlePrimaryItemDoubleClick(file)}
+              className={`${density === 'compact' ? 'h-22' : 'h-28'} bg-slate-50 dark:bg-slate-950/60 flex items-center justify-center overflow-hidden border-b border-slate-100 dark:border-slate-800/80`}
+            >
+              {showThumb ? (
+                <img
+                  src={file.thumbnailLink}
+                  alt={file.name}
+                  referrerPolicy="no-referrer"
+                  onError={() =>
+                    setFailedThumbIds((prev) => new Set(prev).add(file.id))
+                  }
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <DriveKindIcon kind={kind} className="w-9 h-9" />
+              )}
+            </button>
+
+            <div className="p-2.5 flex-1 flex flex-col gap-1.5">
+              <div className="flex items-start justify-between gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handlePrimaryItemClick(file)}
+                  onDoubleClick={() => handlePrimaryItemDoubleClick(file)}
+                  className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate text-left hover:text-blue-600 dark:hover:text-blue-400"
+                  title={file.name}
+                >
+                  {file.name}
+                </button>
+                {file.starred && (
+                  <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0" />
+                )}
+              </div>
+
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                {label}
+                {sizeBytes > 0 ? ` · ${formatBytes(sizeBytes)}` : ''}
+              </p>
+
+              <div className="mt-auto pt-1.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-1">
+                {section !== 'trash' ? (
+                  <>
+                    <div className="flex items-center gap-0.5">
+                      {!folder && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleRequestDownload(file, 'download')
+                          }
+                          className="p-1 rounded text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400"
+                          title="Baixar"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {!folder && canSaveToLocalHd && onSaveBlobToLocalHd && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleRequestDownload(file, 'local-hd')
+                          }
+                          className="p-1 rounded text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400"
+                          title="Salvar no HD conectado"
+                        >
+                          <HardDrive className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenameTarget(file);
+                          setRenameValue(file.name);
+                        }}
+                        className="p-1 rounded text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100"
+                        title="Renomear"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openMoveModal([file])}
+                        className="p-1 rounded text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100"
+                        title="Mover"
+                      >
+                        <FolderInput className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmAction({ kind: 'trash', files: [file] })
+                      }
+                      className="p-1 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                      title="Mover para a lixeira"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                ) : (
+                  <div className="flex items-center justify-between w-full">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmAction({ kind: 'restore', files: [file] })
+                      }
+                      className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline"
+                    >
+                      Restaurar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmAction({
+                          kind: 'delete-permanent',
+                          files: [file],
+                        })
+                      }
+                      className="text-[11px] font-medium text-red-600 dark:text-red-400 hover:underline"
+                    >
+                      Excluir
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+
   return (
     <div
       className="relative flex-1 min-h-0 flex flex-col ld-glass-main overflow-hidden"
+      onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {/* Hidden file input for uploading */}
+      {/* Hidden file input for uploading files */}
       <input
         ref={uploadInputRef}
         type="file"
@@ -1107,27 +2789,62 @@ export function GoogleDriveView({
         onChange={(e) => {
           const picked = Array.from(e.target.files ?? []);
           if (picked.length > 0) {
-            setPendingUploadFiles(picked);
+            gdrive.requestDriveUpload(
+              picked.map((file) => ({ file })),
+              {
+                defaultFolderId: section === 'my-drive' ? currentFolder.id : 'root',
+                defaultFolderName:
+                  section === 'my-drive' ? currentFolder.name : 'Meu Drive',
+              }
+            );
           }
           e.target.value = '';
         }}
       />
 
-      {/* Drag-and-drop overlay */}
-      {dragActive && (
+      {/* Hidden folder input for uploading entire directory trees */}
+      <input
+        ref={uploadFolderInputRef}
+        type="file"
+        multiple
+        webkitdirectory=""
+        className="hidden"
+        onChange={(e) => {
+          const picked = Array.from(e.target.files ?? []);
+          if (picked.length > 0) {
+            gdrive.requestDriveUpload(
+              picked.map((file) => ({
+                file,
+                relativePath:
+                  (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
+                  file.name,
+              })),
+              {
+                defaultFolderId: section === 'my-drive' ? currentFolder.id : 'root',
+                defaultFolderName:
+                  section === 'my-drive' ? currentFolder.name : 'Meu Drive',
+              }
+            );
+          }
+          e.target.value = '';
+        }}
+      />
+
+      {/* Drag-and-drop upload overlay */}
+      {dragActive && !dropTargetFolderId && (
         <div className="pointer-events-none absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-blue-500 bg-blue-50/90 dark:bg-blue-950/85 backdrop-blur-[2px] flex flex-col items-center justify-center text-center p-6">
           <Upload className="w-10 h-10 text-blue-600 dark:text-blue-400 mb-3" />
           <p className="text-base font-semibold text-blue-900 dark:text-blue-100">
-            Solte para enviar ao Google Drive
+            Solte arquivos ou pastas para enviar ao Google Drive
           </p>
           <p className="text-xs text-blue-700 dark:text-blue-300 mt-1">
-            Destino: {section === 'my-drive' ? currentFolder.name : 'Meu Drive'}
+            Destino: {section === 'my-drive' ? currentFolder.name : 'Meu Drive'} · Subpastas são preservadas automaticamente
           </p>
         </div>
       )}
 
-      {/* Account & Quota Header Bar */}
-      <div className="px-4 sm:px-6 py-3 border-b ld-glass-strip flex flex-wrap items-center justify-between gap-3 shrink-0">
+      {/* Account, Quota & Primary Organization Actions Bar */}
+      <div className="relative z-20 px-4 sm:px-6 py-2.5 border-b ld-glass-strip flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           {photoUrl && !avatarFailed ? (
             <img
@@ -1153,7 +2870,7 @@ export function GoogleDriveView({
               </span>
             </div>
             {about && (
-              <div className="flex items-center gap-2.5 mt-1">
+              <div className="flex items-center gap-2.5 mt-0.5">
                 {quotaPercent !== null && (
                   <div className="w-28 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden shrink-0">
                     <div
@@ -1179,30 +2896,284 @@ export function GoogleDriveView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5 flex-wrap">
           {section !== 'trash' && (
             <>
               <button
                 type="button"
                 onClick={() => uploadInputRef.current?.click()}
-                disabled={uploadBusy}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg ld-btn-primary text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg ld-btn-primary text-xs font-medium whitespace-nowrap shrink-0"
+                title="Enviar arquivos para o Google Drive (ou arraste e solte aqui)"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>Enviar arquivo</span>
+                <span>Enviar arquivos</span>
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setNewFolderName('');
-                  setCreateFolderOpen(true);
-                }}
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 transition-colors"
+                onClick={() => uploadFolderInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 transition-colors"
+                title="Enviar pasta inteira preservando subpastas"
               >
-                <FolderPlus className="w-3.5 h-3.5" />
-                <span>Nova pasta</span>
+                <FolderUp className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">Enviar pasta</span>
               </button>
+
+              {/* New Folder / New Document dropdown */}
+              <div ref={newMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setNewMenuOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Novo</span>
+                  <ChevronDown className="w-3 h-3 opacity-70" />
+                </button>
+                {newMenuOpen && (
+                  <div className="absolute right-0 top-full mt-1.5 z-[95] w-56 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl py-1.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewMenuOpen(false);
+                        setNewFolderName('');
+                        setCreateFolderOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5 text-amber-500" />
+                      <span>Nova pasta</span>
+                    </button>
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                    {(
+                      [
+                        ['docx', 'Documento Word (.docx)', 'Novo_Documento'],
+                        ['xlsx', 'Planilha Excel (.xlsx)', 'Nova_Planilha'],
+                        ['csv', 'Planilha CSV (.csv)', 'dados'],
+                        ['md', 'Nota Markdown (.md)', 'anotacoes'],
+                        ['txt', 'Texto simples (.txt)', 'notas'],
+                      ] as const
+                    ).map(([kind, label, defName]) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        onClick={() => {
+                          setNewMenuOpen(false);
+                          setNewFileName(defName);
+                          setCreateFileModalType(kind);
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <FilePlus2 className="w-3.5 h-3.5 text-blue-500" />
+                        <span>{label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                disabled={directFileCount === 0}
+                onClick={() => setOrganizerOpen(true)}
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/75 dark:bg-blue-950/50 hover:bg-blue-100/80 dark:hover:bg-blue-900/50 text-xs font-medium text-blue-700 dark:text-blue-300 whitespace-nowrap shrink-0 transition-colors disabled:opacity-40"
+                title="Organizar arquivos desta pasta automaticamente em subpastas (por tipo, extensão, data, regras...)"
+              >
+                <FolderTree className="w-3.5 h-3.5" />
+                <span>Organizar</span>
+              </button>
+              <button
+                type="button"
+                disabled={visibleFiles.length === 0}
+                onClick={() => setBatchRenameOpen(true)}
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 transition-colors disabled:opacity-40"
+                title="Renomear vários arquivos de uma vez com prefixos, numeração, data ou regex"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
+                <span className="hidden md:inline">Renomear em lote</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleOpenAudit('folder')}
+                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 transition-colors"
+                title="Encontrar arquivos duplicados (MD5) e ver espaço ocupado por tipo"
+              >
+                <PieChart className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span className="hidden lg:inline">Duplicados e espaço</span>
+              </button>
+
+              {/* Full Studio Tools Menu on Google Drive files */}
+              <div ref={toolsMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setToolsMenuOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 transition-colors"
+                  title="Usar todas as ferramentas do Studio nos arquivos do Google Drive"
+                >
+                  <Wrench className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                  <span className="hidden md:inline">Ferramentas</span>
+                  <ChevronDown className="w-3 h-3 opacity-70" />
+                </button>
+                {toolsMenuOpen && (
+                  <div className="absolute right-0 top-full mt-1.5 z-[95] w-64 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl py-1.5 text-xs">
+                    <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      {selectedFiles.length > 0
+                        ? `Aplicar a ${selectedFiles.length} selecionado(s)`
+                        : 'Aplicar aos arquivos da pasta'}
+                    </div>
+                    {onPlayDriveAudio && (
+                      <button
+                        type="button"
+                        onClick={() => void handleLaunchDriveTool('audio-queue')}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <Music2 className="w-3.5 h-3.5 text-cyan-500" />
+                        <span>Tocar músicas no Player</span>
+                      </button>
+                    )}
+                    {onOpenDrivePhotoGallery && (
+                      <button
+                        type="button"
+                        onClick={() => void handleLaunchDriveTool('gallery')}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <Images className="w-3.5 h-3.5 text-violet-500" />
+                        <span>Galeria de Fotos (EXIF)</span>
+                      </button>
+                    )}
+                    {onOpenDriveBatchImages && (
+                      <button
+                        type="button"
+                        onClick={() => void handleLaunchDriveTool('batch-images')}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <FileImage className="w-3.5 h-3.5 text-pink-500" />
+                        <span>Converter / Redimensionar Imagens</span>
+                      </button>
+                    )}
+                    {onOpenDriveBatchPdf && (
+                      <button
+                        type="button"
+                        onClick={() => void handleLaunchDriveTool('batch-pdf')}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <FileStack className="w-3.5 h-3.5 text-rose-500" />
+                        <span>Ferramentas PDF em lote</span>
+                      </button>
+                    )}
+                    {onOpenDriveDossier && (
+                      <button
+                        type="button"
+                        onClick={() => void handleLaunchDriveTool('dossier')}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <FileText className="w-3.5 h-3.5 text-blue-500" />
+                        <span>Montar Dossiê PDF</span>
+                      </button>
+                    )}
+                    {onOpenDriveOcr && (
+                      <button
+                        type="button"
+                        onClick={() => void handleLaunchDriveTool('ocr')}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <ScanText className="w-3.5 h-3.5 text-amber-500" />
+                        <span>OCR (Extrair texto)</span>
+                      </button>
+                    )}
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                    {onOpenDriveCompare && (
+                      <button
+                        type="button"
+                        onClick={() => void handleLaunchDriveTool('compare')}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <GitCompareArrows className="w-3.5 h-3.5 text-indigo-500" />
+                        <span>Comparar 2 arquivos</span>
+                      </button>
+                    )}
+                    {onOpenDrivePrivacySanitizer && (
+                      <button
+                        type="button"
+                        onClick={() => void handleLaunchDriveTool('privacy')}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <ShieldOff className="w-3.5 h-3.5 text-emerald-500" />
+                        <span>Limpar Metadados / Privacidade</span>
+                      </button>
+                    )}
+                    {onOpenDriveIntegrity && (
+                      <button
+                        type="button"
+                        onClick={() => void handleLaunchDriveTool('integrity')}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5 text-teal-500" />
+                        <span>Verificar Integridade (SHA-256)</span>
+                      </button>
+                    )}
+                    {onOpenDriveVault && (
+                      <button
+                        type="button"
+                        onClick={() => void handleLaunchDriveTool('vault')}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-slate-500" />
+                        <span>Cofre Criptografado (AES-256)</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+              {lastOrganizeUndo && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmAction({
+                      kind: 'undo-organize',
+                      record: lastOrganizeUndo,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-xs font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 whitespace-nowrap shrink-0"
+                  title={`Desfazer última organização (${lastOrganizeUndo.moves.length} arquivos)`}
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span>Desfazer organização</span>
+                </button>
+              )}
+              {clipboard && section === 'my-drive' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setConfirmAction({
+                      kind: 'paste',
+                      clipboard,
+                      targetFolder: currentFolder,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 whitespace-nowrap shrink-0"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  <span>
+                    Colar aqui ({clipboard.files.length})
+                  </span>
+                </button>
+              )}
             </>
+          )}
+          {onToggleSplitWithLocal && (
+            <button
+              type="button"
+              onClick={onToggleSplitWithLocal}
+              className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                splitViewOpen
+                  ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+              }`}
+              title="Dividir a tela: Google Drive de um lado e HD Local do outro"
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Dividir com HD</span>
+            </button>
           )}
           <button
             type="button"
@@ -1225,13 +3196,42 @@ export function GoogleDriveView({
             title="Desconectar conta Google"
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Desconectar</span>
+            <span className="hidden xl:inline">Desconectar</span>
           </button>
         </div>
       </div>
 
-      {/* Sections + Search + Filters + View Mode Toolbar */}
-      <div className="px-4 sm:px-6 py-2.5 border-b border-slate-200/80 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+      {/* Smooth 1-click session renewal banner when approaching 1h OAuth expiry */}
+      {sessionExpiringSoon && (
+        <div className="px-4 sm:px-6 py-2 border-b border-amber-200 dark:border-amber-900/60 bg-amber-50/90 dark:bg-amber-950/35 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span className="truncate">
+              Sessão do Google Drive expira{' '}
+              {sessionMinutesLeft !== null && sessionMinutesLeft > 0
+                ? `em ~${sessionMinutesLeft} min`
+                : 'em breve'}
+              . Renove sem perder a pasta atual.
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={authBusy}
+            onClick={() => void gdrive.reconnectSmoothly()}
+            className="inline-flex items-center gap-1.5 h-7 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium whitespace-nowrap shrink-0 disabled:opacity-50"
+          >
+            {authBusy ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <RefreshCw className="w-3 h-3" />
+            )}
+            <span>Renovar com 1 clique</span>
+          </button>
+        </div>
+      )}
+
+      {/* Sections + Search + Filters + Sort + ViewOptionsMenu */}
+      <div className="relative z-10 px-4 sm:px-6 py-2 border-b border-slate-200/80 dark:border-slate-800 bg-white/60 dark:bg-slate-900/40 flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div
           className="flex items-center gap-1 overflow-x-auto no-scrollbar"
           role="tablist"
@@ -1260,36 +3260,85 @@ export function GoogleDriveView({
           })}
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap flex-1 sm:flex-initial justify-end min-w-0">
-          <div className="relative flex-1 sm:w-56 sm:flex-initial min-w-[160px]">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Pesquisar no Drive..."
-              aria-label="Pesquisar no Google Drive"
-              className="w-full h-8 pl-8 pr-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-            {searchInput && (
+        <div className="flex items-center gap-1.5 flex-wrap flex-1 sm:flex-initial justify-end min-w-0">
+          <div className="flex items-center gap-1 flex-1 sm:flex-initial min-w-[200px]">
+            <div className="relative flex-1 sm:w-48 sm:flex-initial min-w-[130px]">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder={
+                  searchMode === 'fullText'
+                    ? 'Buscar dentro do conteúdo...'
+                    : 'Pesquisar por nome...'
+                }
+                aria-label="Pesquisar no Google Drive"
+                className="w-full h-8 pl-8 pr-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              {searchInput && (
+                <button
+                  type="button"
+                  onClick={() => setSearchInput('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  aria-label="Limpar busca"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            <div
+              className="inline-flex h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100/70 dark:bg-slate-800/80 p-0.5 shrink-0"
+              role="group"
+              aria-label="Modo de busca no Google Drive"
+            >
               <button
                 type="button"
-                onClick={() => setSearchInput('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                aria-label="Limpar busca"
+                onClick={() => setSearchMode('name')}
+                title="Buscar pelo nome do arquivo"
+                className={`px-2 rounded-md text-[11px] font-medium transition-colors ${
+                  searchMode === 'name'
+                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                }`}
               >
-                <X className="w-3.5 h-3.5" />
+                Nome
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => setSearchMode('fullText')}
+                title="Buscar dentro do conteúdo de PDFs, Docs e textos"
+                className={`px-2 rounded-md text-[11px] font-medium transition-colors ${
+                  searchMode === 'fullText'
+                    ? 'bg-white dark:bg-slate-700 text-blue-700 dark:text-blue-300 shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                }`}
+              >
+                Conteúdo
+              </button>
+            </div>
           </div>
 
           <select
             value={category}
             onChange={(e) => setCategory(e.target.value as DriveFileCategory)}
             aria-label="Filtrar por tipo"
-            className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
             {CATEGORY_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={minSizeBytes}
+            onChange={(e) => setMinSizeBytes(Number(e.target.value))}
+            aria-label="Filtrar por tamanho mínimo"
+            className="h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 hidden md:block"
+          >
+            {MIN_SIZE_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>
@@ -1300,7 +3349,7 @@ export function GoogleDriveView({
             value={sortOption}
             onChange={(e) => setSortOption(e.target.value as DriveSortOption)}
             aria-label="Ordenar arquivos"
-            className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
           >
             {SORT_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
@@ -1309,39 +3358,23 @@ export function GoogleDriveView({
             ))}
           </select>
 
-          <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setViewMode('list')}
-              className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors ${
-                viewMode === 'list'
-                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
-                  : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
-              title="Visualização em lista"
-              aria-label="Visualização em lista"
-            >
-              <List className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('grid')}
-              className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors ${
-                viewMode === 'grid'
-                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
-                  : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
-              }`}
-              title="Visualização em grade"
-              aria-label="Visualização em grade"
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          <ViewOptionsMenu
+            viewMode={viewMode}
+            density={density}
+            detailsOpen={detailsOpen}
+            groupBy={groupBy}
+            onChangeViewMode={setViewMode}
+            onChangeDensity={setDensity}
+            onChangeGroupBy={setGroupBy}
+            onToggleDetails={() => setDetailsOpen((v) => !v)}
+            openMode={openMode}
+            onChangeOpenMode={setOpenMode}
+          />
         </div>
       </div>
 
-      {/* Breadcrumbs / Trash Banner / Batch Selection Bar */}
-      <div className="px-4 sm:px-6 py-2 border-b border-slate-200/70 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 shrink-0 min-h-[40px]">
+      {/* Navigation Back/Forward/Up + Breadcrumbs OR Contextual Multi-Select Batch Bar */}
+      <div className="px-4 sm:px-6 py-2 border-b border-slate-200/70 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 shrink-0 min-h-[42px]">
         {selectedFiles.length > 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-2 w-full">
             <div className="flex items-center gap-2.5 text-xs font-medium text-blue-700 dark:text-blue-300">
@@ -1362,6 +3395,67 @@ export function GoogleDriveView({
                 <>
                   <button
                     type="button"
+                    disabled={exportingZip}
+                    onClick={() => void handleBatchDownloadZip()}
+                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 whitespace-nowrap disabled:opacity-40"
+                  >
+                    {exportingZip ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Archive className="w-3.5 h-3.5" />
+                    )}
+                    <span>Baixar .ZIP</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOrganizerOpen(true)}
+                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 whitespace-nowrap"
+                  >
+                    <FolderTree className="w-3.5 h-3.5" />
+                    <span>Organizar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBatchRenameOpen(true)}
+                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
+                    <span>Renomear em lote</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClipboard({ mode: 'copy', files: selectedFiles });
+                      onNotify({
+                        type: 'info',
+                        title: `${selectedFiles.length} item(ns) copiado(s)`,
+                        description:
+                          'Abra a pasta de destino no Google Drive e clique em "Colar aqui".',
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 whitespace-nowrap"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copiar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClipboard({ mode: 'cut', files: selectedFiles });
+                      onNotify({
+                        type: 'info',
+                        title: `${selectedFiles.length} item(ns) recortado(s)`,
+                        description:
+                          'Abra a pasta de destino no Google Drive e clique em "Colar aqui".',
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 whitespace-nowrap"
+                  >
+                    <Scissors className="w-3.5 h-3.5" />
+                    <span>Recortar</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => openMoveModal(selectedFiles)}
                     className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 whitespace-nowrap"
                   >
@@ -1376,7 +3470,7 @@ export function GoogleDriveView({
                     className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-medium whitespace-nowrap"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>Mover para a lixeira</span>
+                    <span>Lixeira</span>
                   </button>
                 </>
               ) : (
@@ -1417,50 +3511,101 @@ export function GoogleDriveView({
           </div>
         ) : (
           <div className="flex items-center justify-between gap-2 w-full min-w-0">
-            <nav
-              aria-label="Caminho no Google Drive"
-              className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar text-xs"
-            >
-              {section === 'my-drive' && !debouncedSearch ? (
-                breadcrumbs.map((crumb, idx) => {
-                  const isLast = idx === breadcrumbs.length - 1;
-                  return (
-                    <div
-                      key={crumb.id}
-                      className="flex items-center gap-1 shrink-0"
-                    >
-                      {idx > 0 && (
-                        <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleBreadcrumbClick(idx)}
-                        disabled={isLast}
-                        className={`px-1.5 py-0.5 rounded-md truncate max-w-[180px] ${
-                          isLast
-                            ? 'font-semibold text-slate-900 dark:text-slate-100'
-                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={!canGoBack}
+                  onClick={handleGoBack}
+                  className="h-7 w-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-35 inline-flex items-center justify-center"
+                  title="Voltar"
+                  aria-label="Voltar"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!canGoForward}
+                  onClick={handleGoForward}
+                  className="h-7 w-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-35 inline-flex items-center justify-center"
+                  title="Avançar"
+                  aria-label="Avançar"
+                >
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!canGoUp}
+                  onClick={handleGoUp}
+                  className="h-7 w-7 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-35 inline-flex items-center justify-center"
+                  title="Subir para pasta pai"
+                  aria-label="Subir pasta"
+                >
+                  <CornerLeftUp className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="h-4 w-px bg-slate-200 dark:bg-slate-700 shrink-0" />
+
+              <nav
+                aria-label="Caminho no Google Drive"
+                className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar text-xs"
+              >
+                {(section === 'my-drive' || section === 'shared-drives') && !debouncedSearch ? (
+                  breadcrumbs.map((crumb, idx) => {
+                    const isLast = idx === breadcrumbs.length - 1;
+                    return (
+                      <div
+                        key={crumb.id}
+                        className="flex items-center gap-1 shrink-0"
                       >
-                        {crumb.name}
-                      </button>
-                    </div>
-                  );
-                })
-              ) : (
-                <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
-                  {debouncedSearch
-                    ? `Resultados para "${debouncedSearch}"`
-                    : SECTION_ITEMS.find((s) => s.id === section)?.label}
-                </span>
-              )}
-            </nav>
+                        {idx > 0 && (
+                          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleBreadcrumbClick(idx)}
+                          disabled={isLast}
+                          className={`px-1.5 py-0.5 rounded-md truncate max-w-[180px] ${
+                            isLast
+                              ? 'font-semibold text-slate-900 dark:text-slate-100'
+                              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {crumb.name}
+                        </button>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
+                    {debouncedSearch
+                      ? `Resultados (${searchMode === 'fullText' ? 'conteúdo' : 'nome'}) para "${debouncedSearch}"`
+                      : SECTION_ITEMS.find((s) => s.id === section)?.label}
+                  </span>
+                )}
+              </nav>
+            </div>
 
             <div className="flex items-center gap-2 shrink-0">
               <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-                {files.length} {files.length === 1 ? 'item' : 'itens'}
+                {visibleFiles.length}{' '}
+                {visibleFiles.length === 1 ? 'item' : 'itens'}
               </span>
-              {section === 'trash' && files.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setDetailsOpen((v) => !v)}
+                className={`h-7 px-2 rounded-md border text-xs inline-flex items-center gap-1 transition-colors ${
+                  detailsOpen
+                    ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                }`}
+                title="Alternar painel lateral de detalhes"
+              >
+                <Info className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Detalhes</span>
+              </button>
+              {section === 'trash' && visibleFiles.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setConfirmAction({ kind: 'empty-trash' })}
@@ -1475,493 +3620,811 @@ export function GoogleDriveView({
         )}
       </div>
 
-      {/* Active Upload Progress Strip */}
-      {uploadStatus && (
+      {/* Active Batch Operation Progress Strip */}
+      {batchProgress && (
         <div className="px-4 sm:px-6 py-2 bg-blue-50 dark:bg-blue-950/40 border-b border-blue-200/80 dark:border-blue-900/70 flex items-center gap-3 shrink-0 text-xs">
           <Loader2 className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400 shrink-0" />
           <div className="flex-1 min-w-0">
             <div className="flex items-center justify-between gap-2 text-blue-800 dark:text-blue-200">
               <span className="truncate font-medium">
-                Enviando ({uploadStatus.currentIndex}/{uploadStatus.total}):{' '}
-                {uploadStatus.fileName}
+                {batchProgress.label} ({batchProgress.current}/{batchProgress.total})
               </span>
               <span className="tabular-nums font-semibold shrink-0">
-                {uploadStatus.percent}%
+                {batchProgress.total > 0
+                  ? `${Math.round((batchProgress.current / batchProgress.total) * 100)}%`
+                  : '0%'}
               </span>
             </div>
             <div className="mt-1 h-1.5 rounded-full bg-blue-200/80 dark:bg-blue-900 overflow-hidden">
               <div
                 className="h-full bg-blue-600 dark:bg-blue-400 transition-all"
-                style={{ width: `${uploadStatus.percent}%` }}
+                style={{
+                  width: `${
+                    batchProgress.total > 0
+                      ? Math.round((batchProgress.current / batchProgress.total) * 100)
+                      : 0
+                  }%`,
+                }}
               />
             </div>
           </div>
         </div>
       )}
 
-      {/* Main Content Area */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-3">
-        {listError && (
-          <div className="mb-3 px-4 py-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-3">
-            <span>{listError}</span>
-            <button
-              type="button"
-              onClick={() => void loadFiles()}
-              className="px-2.5 py-1 rounded-lg bg-red-600 text-white font-medium whitespace-nowrap"
-            >
-              Tentar novamente
-            </button>
-          </div>
-        )}
-
-        {loading && files.length === 0 ? (
-          <div className="space-y-2 py-2">
-            {Array.from({ length: 8 }).map((_, idx) => (
-              <div
-                key={idx}
-                className="h-11 rounded-lg bg-slate-100/80 dark:bg-slate-800/50 animate-pulse"
-              />
-            ))}
-          </div>
-        ) : files.length === 0 ? (
-          <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-6 py-12">
-            <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-center mb-3">
-              <Cloud className="w-6 h-6 text-slate-400" />
-            </div>
-            <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-              {debouncedSearch
-                ? 'Nenhum arquivo encontrado para esta busca'
-                : section === 'trash'
-                  ? 'A lixeira do Google Drive está vazia'
-                  : 'Nenhum item nesta pasta'}
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm">
-              {section !== 'trash'
-                ? 'Arraste arquivos do computador para cá ou use os botões "Enviar arquivo" e "Nova pasta".'
-                : 'Itens excluídos no Google Drive aparecem aqui antes da remoção permanente.'}
-            </p>
-          </div>
-        ) : viewMode === 'list' ? (
-          <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-            <div className="grid grid-cols-[32px_minmax(0,1fr)_120px_140px_96px_156px] items-center gap-2 px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/60 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+      {/* Main Content + Optional Details Inspector Split */}
+      <div className="relative z-0 flex-1 min-h-0 flex overflow-hidden">
+        <div className="flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 py-3">
+          {listError && (
+            <div className="mb-3 px-4 py-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-3">
+              <span>{listError}</span>
               <button
                 type="button"
-                onClick={toggleSelectAll}
-                className="flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-                aria-label={
-                  allVisibleSelected ? 'Desmarcar todos' : 'Selecionar todos'
-                }
+                onClick={() => void loadFiles()}
+                className="px-2.5 py-1 rounded-lg bg-red-600 text-white font-medium whitespace-nowrap"
               >
-                {allVisibleSelected ? (
-                  <CheckSquare className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                ) : (
-                  <Square className="w-4 h-4" />
-                )}
+                Tentar novamente
               </button>
-              <span>Nome</span>
-              <span className="hidden md:block">Tipo</span>
-              <span className="hidden sm:block">Modificado</span>
-              <span className="hidden lg:block text-right">Tamanho</span>
-              <span className="text-right">Ações</span>
             </div>
+          )}
 
-            <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
-              {files.map((file) => {
-                const { kind, label } = classifyDriveMime(file.mimeType);
-                const folder = isDriveFolder(file);
-                const selected = selectedIds.has(file.id);
-                const isBusy = busyFileId === file.id;
-                const sizeBytes = file.size ? Number(file.size) : 0;
-
-                return (
+          {loading && visibleFiles.length === 0 ? (
+            <div className="space-y-2 py-2">
+              {Array.from({ length: 8 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="h-11 rounded-lg bg-slate-100/80 dark:bg-slate-800/50 animate-pulse"
+                />
+              ))}
+            </div>
+          ) : section === 'shared-drives' && !activeDriveId && !debouncedSearch ? (
+            sharedDrivesLoading ? (
+              <div className="space-y-2 py-2">
+                {Array.from({ length: 4 }).map((_, idx) => (
                   <div
-                    key={file.id}
-                    className={`group grid grid-cols-[32px_minmax(0,1fr)_auto] sm:grid-cols-[32px_minmax(0,1fr)_140px_156px] md:grid-cols-[32px_minmax(0,1fr)_120px_140px_156px] lg:grid-cols-[32px_minmax(0,1fr)_120px_140px_96px_156px] items-center gap-2 px-3 py-2 text-xs transition-colors ${
-                      selected
-                        ? 'bg-blue-50/70 dark:bg-blue-950/40'
-                        : 'hover:bg-slate-50/90 dark:hover:bg-slate-800/50'
-                    }`}
+                    key={idx}
+                    className="h-14 rounded-xl bg-slate-100/80 dark:bg-slate-800/50 animate-pulse"
+                  />
+                ))}
+              </div>
+            ) : sharedDrives.length === 0 ? (
+              <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-6 py-12">
+                <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-center mb-3">
+                  <HardDrive className="w-6 h-6 text-slate-400" />
+                </div>
+                <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                  Nenhum Drive de Equipe encontrado
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm">
+                  Drives Compartilhados (Shared Drives) aparecem aqui automaticamente para contas Google Workspace que participam de drives de equipe.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {sharedDrives.map((drive) => (
+                  <button
+                    key={drive.id}
+                    type="button"
+                    onClick={() => handleOpenSharedDrive(drive)}
+                    className="group flex items-center gap-3 p-3.5 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-blue-400 dark:hover:border-blue-600 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 text-left transition-colors"
                   >
-                    <button
-                      type="button"
-                      onClick={() => toggleSelectFile(file.id)}
-                      className="flex items-center justify-center text-slate-400 hover:text-blue-600 dark:hover:text-blue-400"
-                      aria-label={`Selecionar ${file.name}`}
-                    >
-                      {selected ? (
-                        <CheckSquare className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                      ) : (
-                        <Square className="w-4 h-4" />
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (folder) {
-                          handleOpenFolder(file);
-                        } else {
-                          void handleOpenPreview(file);
-                        }
-                      }}
-                      className="flex items-center gap-2.5 min-w-0 text-left"
-                    >
-                      <DriveKindIcon kind={kind} className="w-4 h-4 shrink-0" />
-                      <span className="truncate font-medium text-slate-800 dark:text-slate-100 group-hover:text-blue-700 dark:group-hover:text-blue-300">
-                        {file.name}
-                      </span>
-                      {file.starred && (
-                        <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0" />
-                      )}
-                    </button>
-
-                    <span className="hidden md:block text-slate-500 dark:text-slate-400 truncate">
-                      {label}
-                    </span>
-
-                    <span className="hidden sm:block text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-                      {formatDriveDate(file.modifiedTime)}
-                    </span>
-
-                    <span className="hidden lg:block text-right text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
-                      {folder || !sizeBytes ? '—' : formatBytes(sizeBytes)}
-                    </span>
-
-                    <div className="flex items-center justify-end gap-1">
-                      {section !== 'trash' ? (
-                        <>
-                          {!folder && (
-                            <>
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() =>
-                                  handleRequestDownload(file, 'download')
-                                }
-                                className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
-                                title="Baixar arquivo"
-                                aria-label={`Baixar ${file.name}`}
-                              >
-                                {isBusy ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <Download className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                              {canSaveToLocalHd && onSaveBlobToLocalHd && (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() =>
-                                    handleRequestDownload(file, 'local-hd')
-                                  }
-                                  className="p-1.5 rounded-md text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
-                                  title={`Salvar direto no HD (${localRootName || 'pasta local'})`}
-                                  aria-label={`Salvar ${file.name} no HD conectado`}
-                                >
-                                  <HardDrive className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmAction({
-                                kind: 'star',
-                                file,
-                                nextStarred: !file.starred,
-                              })
-                            }
-                            className="p-1.5 rounded-md text-slate-500 hover:text-amber-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                            title={
-                              file.starred
-                                ? 'Remover estrela'
-                                : 'Marcar com estrela'
-                            }
-                            aria-label={`Estrela para ${file.name}`}
-                          >
-                            <Star
-                              className={`w-3.5 h-3.5 ${
-                                file.starred
-                                  ? 'text-amber-500 fill-amber-400'
-                                  : ''
-                              }`}
-                            />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRenameTarget(file);
-                              setRenameValue(file.name);
-                            }}
-                            className="p-1.5 rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
-                            title="Renomear"
-                            aria-label={`Renomear ${file.name}`}
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openMoveModal([file])}
-                            className="p-1.5 rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
-                            title="Mover para outra pasta"
-                            aria-label={`Mover ${file.name}`}
-                          >
-                            <FolderInput className="w-3.5 h-3.5" />
-                          </button>
-                          {file.webViewLink && (
-                            <a
-                              href={file.webViewLink}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                              title="Abrir no Google Drive (navegador)"
-                              aria-label={`Abrir ${file.name} no Google Drive`}
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </a>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmAction({ kind: 'trash', files: [file] })
-                            }
-                            className="p-1.5 rounded-md text-slate-500 hover:text-red-600 dark:text-slate-400 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
-                            title="Mover para a lixeira"
-                            aria-label={`Mover ${file.name} para a lixeira`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmAction({
-                                kind: 'restore',
-                                files: [file],
-                              })
-                            }
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 whitespace-nowrap"
-                          >
-                            <RotateCcw className="w-3 h-3" />
-                            <span>Restaurar</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmAction({
-                                kind: 'delete-permanent',
-                                files: [file],
-                              })
-                            }
-                            className="p-1.5 rounded-md text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
-                            title="Excluir definitivamente"
-                            aria-label={`Excluir ${file.name} definitivamente`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </>
-                      )}
+                    <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200/70 dark:border-blue-800/70 flex items-center justify-center shrink-0">
+                      <HardDrive className="w-5 h-5 text-blue-600 dark:text-blue-400" />
                     </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate group-hover:text-blue-700 dark:group-hover:text-blue-300">
+                        {drive.name}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Drive Compartilhado
+                      </p>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-blue-600 shrink-0" />
+                  </button>
+                ))}
+              </div>
+            )
+          ) : visibleFiles.length === 0 ? (
+            <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-6 py-12">
+              <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-center mb-3">
+                <Cloud className="w-6 h-6 text-slate-400" />
+              </div>
+              <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                {debouncedSearch || minSizeBytes > 0
+                  ? 'Nenhum arquivo corresponde aos filtros ativos'
+                  : section === 'trash'
+                    ? 'A lixeira do Google Drive está vazia'
+                    : 'Nenhum item nesta pasta'}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm">
+                {section !== 'trash'
+                  ? 'Arraste arquivos do computador para cá ou use "Enviar", "Nova pasta" e "Organizar".'
+                  : 'Itens excluídos no Google Drive aparecem aqui antes da remoção permanente.'}
+              </p>
+            </div>
+          ) : viewMode === 'list' ? (
+            <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+              <div className="grid grid-cols-[32px_minmax(0,1fr)_auto] sm:grid-cols-[32px_minmax(0,1fr)_140px_184px] md:grid-cols-[32px_minmax(0,1fr)_120px_140px_184px] lg:grid-cols-[32px_minmax(0,1fr)_120px_140px_96px_184px] items-center gap-2 px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/60 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                <button
+                  type="button"
+                  onClick={toggleSelectAll}
+                  className="flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                  aria-label={
+                    allVisibleSelected ? 'Desmarcar todos' : 'Selecionar todos'
+                  }
+                >
+                  {allVisibleSelected ? (
+                    <CheckSquare className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  ) : (
+                    <Square className="w-4 h-4" />
+                  )}
+                </button>
+                <span>Nome</span>
+                <span className="hidden md:block">Tipo</span>
+                <span className="hidden sm:block">Modificado</span>
+                <span className="hidden lg:block text-right">Tamanho</span>
+                <span className="text-right">Ações</span>
+              </div>
+
+              {groupBy !== 'none' && groupBy !== 'tag' ? (
+                <div>
+                  {visualGroups.map((group) => {
+                    const collapsed = collapsedGroups.has(group.key);
+                    return (
+                      <div key={group.key}>
+                        <button
+                          type="button"
+                          onClick={() => toggleGroupCollapse(group.key)}
+                          className="w-full sticky top-0 z-10 flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-100/95 dark:bg-slate-950/95 border-y border-slate-200/80 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800/80 transition-colors"
+                        >
+                          <span className="flex items-center gap-1.5">
+                            {collapsed ? (
+                              <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                            )}
+                            <span>{group.label}</span>
+                            <span className="text-[11px] font-normal text-slate-400 tabular-nums">
+                              ({group.files.length})
+                            </span>
+                          </span>
+                          {group.totalBytes > 0 && (
+                            <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400 tabular-nums">
+                              {formatBytes(group.totalBytes)}
+                            </span>
+                          )}
+                        </button>
+                        {!collapsed && (
+                          <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                            {renderFileRows(group.files)}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  {renderFileRows(visibleFiles)}
+                </div>
+              )}
+            </div>
+          ) : groupBy !== 'none' && groupBy !== 'tag' ? (
+            <div className="space-y-4">
+              {visualGroups.map((group) => {
+                const collapsed = collapsedGroups.has(group.key);
+                return (
+                  <div key={group.key} className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => toggleGroupCollapse(group.key)}
+                      className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-slate-100/90 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        {collapsed ? (
+                          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                        )}
+                        <span>{group.label}</span>
+                        <span className="text-[11px] font-normal text-slate-400 tabular-nums">
+                          ({group.files.length})
+                        </span>
+                      </span>
+                      {group.totalBytes > 0 && (
+                        <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400 tabular-nums">
+                          {formatBytes(group.totalBytes)}
+                        </span>
+                      )}
+                    </button>
+                    {!collapsed && renderGridCards(group.files)}
                   </div>
                 );
               })}
             </div>
+          ) : (
+            renderGridCards(visibleFiles)
+          )}
+
+          {nextPageToken && (
+            <div className="mt-4 flex justify-center">
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={() =>
+                  void loadFiles({ append: true, pageToken: nextPageToken })
+                }
+                className="inline-flex items-center gap-2 h-9 px-4 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50"
+              >
+                {loadingMore && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>Carregar mais arquivos</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Right-Hand Details Inspector Panel */}
+        {detailsOpen && (
+          <aside className="hidden md:flex w-72 shrink-0 border-l border-slate-200/90 dark:border-slate-800 ld-glass-panel-right flex-col overflow-y-auto p-4">
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200/80 dark:border-slate-800">
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                Detalhes do item
+              </span>
+              <button
+                type="button"
+                onClick={() => setDetailsOpen(false)}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                aria-label="Fechar painel de detalhes"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {focusedFile ? (
+              <div className="pt-4 space-y-4">
+                <div className="h-32 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex items-center justify-center overflow-hidden">
+                  {focusedFile.thumbnailLink &&
+                  !isDriveFolder(focusedFile) &&
+                  !failedThumbIds.has(focusedFile.id) ? (
+                    <img
+                      src={focusedFile.thumbnailLink}
+                      alt={focusedFile.name}
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedThumbIds((prev) =>
+                          new Set(prev).add(focusedFile.id)
+                        )
+                      }
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <DriveKindIcon
+                      kind={classifyDriveMime(focusedFile.mimeType).kind}
+                      className="w-11 h-11"
+                    />
+                  )}
+                </div>
+
+                <div>
+                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 break-words">
+                    {focusedFile.name}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {classifyDriveMime(focusedFile.mimeType).label}
+                  </p>
+                </div>
+
+                <dl className="space-y-2 text-xs border-t border-slate-200/80 dark:border-slate-800 pt-3">
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-slate-500 dark:text-slate-400">Tamanho</dt>
+                    <dd className="font-medium text-slate-800 dark:text-slate-100 tabular-nums">
+                      {focusedFile.size
+                        ? formatBytes(Number(focusedFile.size))
+                        : '—'}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-slate-500 dark:text-slate-400">Modificado</dt>
+                    <dd className="font-medium text-slate-800 dark:text-slate-100 tabular-nums text-right">
+                      {formatDriveDate(focusedFile.modifiedTime)}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-slate-500 dark:text-slate-400">Criado</dt>
+                    <dd className="font-medium text-slate-800 dark:text-slate-100 tabular-nums text-right">
+                      {formatDriveDate(focusedFile.createdTime)}
+                    </dd>
+                  </div>
+                  {focusedFile.owners?.[0]?.displayName && (
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500 dark:text-slate-400">
+                        Proprietário
+                      </dt>
+                      <dd className="font-medium text-slate-800 dark:text-slate-100 truncate text-right">
+                        {focusedFile.owners[0].displayName}
+                      </dd>
+                    </div>
+                  )}
+                  {focusedFile.md5Checksum && (
+                    <div className="space-y-0.5 pt-1">
+                      <dt className="text-slate-500 dark:text-slate-400">
+                        Assinatura MD5
+                      </dt>
+                      <dd className="font-mono text-[10px] text-slate-600 dark:text-slate-300 break-all bg-slate-100 dark:bg-slate-800/80 px-2 py-1 rounded">
+                        {focusedFile.md5Checksum}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+
+                <div className="space-y-1.5 border-t border-slate-200/80 dark:border-slate-800 pt-3">
+                  {!isDriveFolder(focusedFile) && section !== 'trash' && (
+                    <>
+                      {onOpenEntryInStudio && (
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenFileInStudio(focusedFile)}
+                          className="w-full h-8 px-3 rounded-lg ld-btn-primary text-xs font-medium inline-flex items-center justify-center gap-1.5"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Abrir / Editar no Studio</span>
+                        </button>
+                      )}
+                      {classifyDriveMime(focusedFile.mimeType).kind === 'audio' &&
+                        onPlayDriveAudio && (
+                          <button
+                            type="button"
+                            onClick={() => void handlePlayDriveAudioSingle(focusedFile)}
+                            className="w-full h-8 px-3 rounded-lg border border-cyan-200 dark:border-cyan-800 bg-cyan-50 dark:bg-cyan-950/40 text-xs font-medium text-cyan-700 dark:text-cyan-300 inline-flex items-center justify-center gap-1.5"
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                            <span>Tocar no Player de Música</span>
+                          </button>
+                        )}
+                      {classifyDriveMime(focusedFile.mimeType).kind === 'video' &&
+                        onPlayDriveVideoPip && (
+                          <button
+                            type="button"
+                            onClick={() => void handlePlayDriveVideoPipSingle(focusedFile)}
+                            className="w-full h-8 px-3 rounded-lg border border-pink-200 dark:border-pink-800 bg-pink-50 dark:bg-pink-950/40 text-xs font-medium text-pink-700 dark:text-pink-300 inline-flex items-center justify-center gap-1.5"
+                          >
+                            <PictureInPicture2 className="w-3.5 h-3.5" />
+                            <span>Abrir vídeo em PiP</span>
+                          </button>
+                        )}
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenPreview(focusedFile)}
+                        className="w-full h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Pré-visualização rápida</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleRequestDownload(focusedFile, 'download')
+                        }
+                        className="w-full h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Baixar / Exportar</span>
+                      </button>
+                      {!isGoogleWorkspaceDoc(focusedFile.mimeType) && (
+                        <button
+                          type="button"
+                          onClick={() => setRevisionsFile(focusedFile)}
+                          className="w-full h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5"
+                        >
+                          <History className="w-3.5 h-3.5" />
+                          <span>Histórico de versões</span>
+                        </button>
+                      )}
+                      {canSaveToLocalHd && onSaveBlobToLocalHd && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleRequestDownload(focusedFile, 'local-hd')
+                          }
+                          className="w-full h-8 px-3 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 inline-flex items-center justify-center gap-1.5"
+                        >
+                          <HardDrive className="w-3.5 h-3.5" />
+                          <span>Salvar no HD conectado</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {focusedFile.webViewLink && (
+                    <a
+                      href={focusedFile.webViewLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Abrir no Google Drive</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center text-center py-10 px-3 text-xs text-slate-400">
+                <Info className="w-7 h-7 mb-2 opacity-60" />
+                <p>Selecione um arquivo ou pasta para inspecionar os detalhes.</p>
+              </div>
+            )}
+          </aside>
+        )}
+      </div>
+
+      {/* Right-Click Context Menu */}
+      {contextMenu && (
+        <div
+          role="menu"
+          style={{ top: contextMenu.y, left: contextMenu.x }}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="fixed z-[80] w-56 rounded-xl border ld-glass-popover ld-animate-pop py-1.5 text-xs select-none"
+        >
+          <div className="px-3 py-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate border-b border-slate-100 dark:border-slate-800 mb-1">
+            {contextMenu.file.name}
           </div>
-        ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
-            {files.map((file) => {
-              const { kind, label } = classifyDriveMime(file.mimeType);
-              const folder = isDriveFolder(file);
-              const selected = selectedIds.has(file.id);
-              const showThumb =
-                Boolean(file.thumbnailLink) &&
-                !folder &&
-                !failedThumbIds.has(file.id);
-              const sizeBytes = file.size ? Number(file.size) : 0;
-
-              return (
-                <div
-                  key={file.id}
-                  className={`group relative rounded-xl border transition-colors flex flex-col overflow-hidden bg-white dark:bg-slate-900 ${
-                    selected
-                      ? 'border-blue-500 ring-1 ring-blue-500/30'
-                      : 'border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-                  }`}
+          {section !== 'trash' ? (
+            <>
+              {!isDriveFolder(contextMenu.file) && onOpenEntryInStudio && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const f = contextMenu.file;
+                    setContextMenu(null);
+                    void handleOpenFileInStudio(f);
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40"
                 >
-                  <button
-                    type="button"
-                    onClick={() => toggleSelectFile(file.id)}
-                    className="absolute top-2 left-2 z-10 p-1 rounded-md bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700 text-slate-500 hover:text-blue-600"
-                    aria-label={`Selecionar ${file.name}`}
-                  >
-                    {selected ? (
-                      <CheckSquare className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                    ) : (
-                      <Square className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Abrir / Editar no Studio</span>
+                </button>
+              )}
+              {!isDriveFolder(contextMenu.file) &&
+                classifyDriveMime(contextMenu.file.mimeType).kind === 'audio' &&
+                onPlayDriveAudio && (
                   <button
                     type="button"
                     onClick={() => {
-                      if (folder) handleOpenFolder(file);
-                      else void handleOpenPreview(file);
+                      const f = contextMenu.file;
+                      setContextMenu(null);
+                      void handlePlayDriveAudioSingle(f);
                     }}
-                    className="h-28 bg-slate-50 dark:bg-slate-950/60 flex items-center justify-center overflow-hidden border-b border-slate-100 dark:border-slate-800/80"
+                    className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
                   >
-                    {showThumb ? (
-                      <img
-                        src={file.thumbnailLink}
-                        alt={file.name}
-                        referrerPolicy="no-referrer"
-                        onError={() =>
-                          setFailedThumbIds((prev) => new Set(prev).add(file.id))
-                        }
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <DriveKindIcon kind={kind} className="w-9 h-9" />
-                    )}
+                    <Play className="w-3.5 h-3.5 text-cyan-500" />
+                    <span>Tocar no Player de Música</span>
                   </button>
+                )}
+              {!isDriveFolder(contextMenu.file) &&
+                classifyDriveMime(contextMenu.file.mimeType).kind === 'video' &&
+                onPlayDriveVideoPip && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const f = contextMenu.file;
+                      setContextMenu(null);
+                      void handlePlayDriveVideoPipSingle(f);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <PictureInPicture2 className="w-3.5 h-3.5 text-pink-500" />
+                    <span>Abrir vídeo em PiP</span>
+                  </button>
+                )}
+              <button
+                type="button"
+                onClick={() => {
+                  const f = contextMenu.file;
+                  setContextMenu(null);
+                  if (isDriveFolder(f)) handleOpenFolder(f);
+                  else void handleOpenPreview(f);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Eye className="w-3.5 h-3.5 text-slate-400" />
+                <span>
+                  {isDriveFolder(contextMenu.file)
+                    ? 'Abrir pasta'
+                    : 'Pré-visualização rápida'}
+                </span>
+              </button>
+              {!isDriveFolder(contextMenu.file) && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const f = contextMenu.file;
+                      setContextMenu(null);
+                      handleRequestDownload(f, 'download');
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <Download className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Baixar / Exportar</span>
+                  </button>
+                  {!isGoogleWorkspaceDoc(contextMenu.file.mimeType) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const f = contextMenu.file;
+                        setContextMenu(null);
+                        setRevisionsFile(f);
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <History className="w-3.5 h-3.5 text-blue-500" />
+                      <span>Histórico de versões</span>
+                    </button>
+                  )}
+                  {canSaveToLocalHd && onSaveBlobToLocalHd && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const f = contextMenu.file;
+                        setContextMenu(null);
+                        handleRequestDownload(f, 'local-hd');
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <HardDrive className="w-3.5 h-3.5 text-emerald-500" />
+                      <span>Salvar no HD conectado</span>
+                    </button>
+                  )}
+                  {onOpenDriveVault && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const f = contextMenu.file;
+                        setContextMenu(null);
+                        void materializeFilesWithProgress([f], 'Carregando para o Cofre AES-256').then(
+                          (res) => {
+                            if (res[0]) onOpenDriveVault(res[0].entry);
+                          }
+                        );
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <Lock className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Cofre AES-256</span>
+                    </button>
+                  )}
+                </>
+              )}
+              <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+              {!isDriveFolder(contextMenu.file) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const f = contextMenu.file;
+                    setContextMenu(null);
+                    setClipboard({ mode: 'copy', files: [f] });
+                    onNotify({
+                      type: 'info',
+                      title: `"${f.name}" copiado`,
+                      description: 'Navegue até a pasta destino e clique em "Colar aqui".',
+                    });
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <Copy className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Copiar</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const f = contextMenu.file;
+                  setContextMenu(null);
+                  setClipboard({ mode: 'cut', files: [f] });
+                  onNotify({
+                    type: 'info',
+                    title: `"${f.name}" recortado`,
+                    description: 'Navegue até a pasta destino e clique em "Colar aqui".',
+                  });
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Scissors className="w-3.5 h-3.5 text-slate-400" />
+                <span>Recortar</span>
+              </button>
+              {!isDriveFolder(contextMenu.file) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const f = contextMenu.file;
+                    setContextMenu(null);
+                    setConfirmAction({ kind: 'duplicate', file: f });
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <Copy className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Duplicar aqui</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const f = contextMenu.file;
+                  setContextMenu(null);
+                  setRenameTarget(f);
+                  setRenameValue(f.name);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Pencil className="w-3.5 h-3.5 text-slate-400" />
+                <span>Renomear</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const f = contextMenu.file;
+                  setContextMenu(null);
+                  openMoveModal([f]);
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <FolderInput className="w-3.5 h-3.5 text-slate-400" />
+                <span>Mover para pasta...</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const f = contextMenu.file;
+                  setContextMenu(null);
+                  setConfirmAction({
+                    kind: 'star',
+                    file: f,
+                    nextStarred: !f.starred,
+                  });
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Star className="w-3.5 h-3.5 text-amber-500" />
+                <span>
+                  {contextMenu.file.starred
+                    ? 'Remover estrela'
+                    : 'Marcar com estrela'}
+                </span>
+              </button>
+              {contextMenu.file.webViewLink && (
+                <a
+                  href={contextMenu.file.webViewLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setContextMenu(null)}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Abrir no Google Drive</span>
+                </a>
+              )}
+              <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+              <button
+                type="button"
+                onClick={() => {
+                  const f = contextMenu.file;
+                  setContextMenu(null);
+                  setConfirmAction({ kind: 'trash', files: [f] });
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Mover para a lixeira</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const f = contextMenu.file;
+                  setContextMenu(null);
+                  setConfirmAction({ kind: 'restore', files: [f] });
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Restaurar da lixeira</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const f = contextMenu.file;
+                  setContextMenu(null);
+                  setConfirmAction({ kind: 'delete-permanent', files: [f] });
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Excluir definitivamente</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
 
-                  <div className="p-2.5 flex-1 flex flex-col gap-1.5">
-                    <div className="flex items-start justify-between gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (folder) handleOpenFolder(file);
-                          else void handleOpenPreview(file);
-                        }}
-                        className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate text-left hover:text-blue-600 dark:hover:text-blue-400"
-                        title={file.name}
-                      >
-                        {file.name}
-                      </button>
-                      {file.starred && (
-                        <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0" />
-                      )}
-                    </div>
+      {/* Full Folder Organizer Modal (Reused seamlessly on Google Drive!) */}
+      {organizerOpen && (
+        <FolderOrganizerModal
+          workspaceKey={`gdrive:${displayEmail || 'default'}`}
+          currentFolderPath={currentFolderPathLabel}
+          currentFolderLabel={`Google Drive / ${currentFolder.name}`}
+          entries={localEntryAdapters}
+          allWorkspaceEntries={localEntryAdapters}
+          selectedEntries={selectedLocalEntryAdapters}
+          onClose={() => setOrganizerOpen(false)}
+          onOrganize={handleRunDriveOrganize}
+        />
+      )}
 
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                      {label}
-                      {sizeBytes > 0 ? ` · ${formatBytes(sizeBytes)}` : ''}
-                    </p>
+      {/* Full Batch Rename Modal (Reused seamlessly on Google Drive!) */}
+      {batchRenameOpen && (
+        <BatchRenameModal
+          entries={
+            selectedLocalEntryAdapters.length > 0
+              ? selectedLocalEntryAdapters
+              : localEntryAdapters
+          }
+          onConfirm={handleRunDriveBatchRename}
+          onCancel={() => setBatchRenameOpen(false)}
+        />
+      )}
 
-                    <div className="mt-auto pt-1.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-1">
-                      {section !== 'trash' ? (
-                        <>
-                          <div className="flex items-center gap-0.5">
-                            {!folder && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleRequestDownload(file, 'download')
-                                }
-                                className="p-1 rounded text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400"
-                                title="Baixar"
-                              >
-                                <Download className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            {!folder && canSaveToLocalHd && onSaveBlobToLocalHd && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleRequestDownload(file, 'local-hd')
-                                }
-                                className="p-1 rounded text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400"
-                                title="Salvar no HD conectado"
-                              >
-                                <HardDrive className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRenameTarget(file);
-                                setRenameValue(file.name);
-                              }}
-                              className="p-1 rounded text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100"
-                              title="Renomear"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openMoveModal([file])}
-                              className="p-1 rounded text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100"
-                              title="Mover"
-                            >
-                              <FolderInput className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmAction({ kind: 'trash', files: [file] })
-                            }
-                            className="p-1 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
-                            title="Mover para a lixeira"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </>
-                      ) : (
-                        <div className="flex items-center justify-between w-full">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmAction({
-                                kind: 'restore',
-                                files: [file],
-                              })
-                            }
-                            className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline"
-                          >
-                            Restaurar
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmAction({
-                                kind: 'delete-permanent',
-                                files: [file],
-                              })
-                            }
-                            className="text-[11px] font-medium text-red-600 dark:text-red-400 hover:underline"
-                          >
-                            Excluir
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+      {/* Duplicates & Storage Analyzer Modal */}
+      {auditOpen && (
+        <GoogleDriveAuditModal
+          scopeLabel={
+            auditScope === 'folder'
+              ? `Pasta: ${currentFolder.name}`
+              : 'Todo o Google Drive (até 1.200 arquivos)'
+          }
+          files={auditFiles}
+          scanning={auditLoading}
+          scannedCount={auditScannedCount}
+          scanScope={auditScope}
+          quota={about?.storageQuota}
+          onChangeScanScope={(nextScope) => {
+            setAuditScope(nextScope);
+            void runDriveAuditScan(nextScope);
+          }}
+          onRescan={() => void runDriveAuditScan(auditScope)}
+          onCancelScan={handleCancelAuditScan}
+          onTrashFiles={(targets) =>
+            setConfirmAction({ kind: 'trash', files: targets })
+          }
+          onEmptyTrash={() => setConfirmAction({ kind: 'empty-trash' })}
+          onOpenFile={(targetFile) => {
+            setAuditOpen(false);
+            handleActivateDriveFile(targetFile);
+          }}
+          onDownloadFile={(targetFile) =>
+            handleRequestDownload(targetFile, 'download')
+          }
+          onClose={() => {
+            handleCancelAuditScan();
+            setAuditOpen(false);
+          }}
+        />
+      )}
 
-        {nextPageToken && (
-          <div className="mt-4 flex justify-center">
-            <button
-              type="button"
-              disabled={loadingMore}
-              onClick={() =>
-                void loadFiles({ append: true, pageToken: nextPageToken })
-              }
-              className="inline-flex items-center gap-2 h-9 px-4 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50"
-            >
-              {loadingMore && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>Carregar mais arquivos</span>
-            </button>
-          </div>
-        )}
-      </div>
+      {/* Version / Revision History Modal */}
+      {revisionsFile && accessToken && (
+        <GoogleDriveRevisionsModal
+          accessToken={accessToken}
+          file={revisionsFile}
+          onNotify={onNotify}
+          onAuthExpired={(msg) => gdrive.handleAuthExpired(msg)}
+          onRestored={() => {
+            void loadFiles();
+            if (accessToken) void loadAbout(accessToken);
+          }}
+          onClose={() => setRevisionsFile(null)}
+        />
+      )}
 
       {/* Create Folder Modal (Explicit Confirmation) */}
       {createFolderOpen && (
@@ -2166,7 +4629,7 @@ export function GoogleDriveView({
                 Cancelar
               </button>
               <button
-                type="button"
+                type="submit"
                 onClick={() => void handleConfirmMove()}
                 disabled={mutationBusy}
                 className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg ld-btn-primary text-xs font-medium disabled:opacity-40"
@@ -2181,62 +4644,59 @@ export function GoogleDriveView({
         </div>
       )}
 
-      {/* Upload Confirmation Modal */}
-      {pendingUploadFiles.length > 0 && !uploadBusy && (
+      {/* Create New Document in Google Drive Modal (Explicit Confirmation) */}
+      {createFileModalType && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="Confirmar envio ao Google Drive"
+          aria-label="Criar novo arquivo no Google Drive"
         >
           <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 shadow-2xl">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Confirmar envio ao Google Drive
+              Novo arquivo (.{createFileModalType}) no Google Drive
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Destino:{' '}
+              Será criado em{' '}
               <span className="font-medium text-slate-700 dark:text-slate-200">
                 {section === 'my-drive' ? currentFolder.name : 'Meu Drive'}
               </span>{' '}
-              · {pendingUploadFiles.length}{' '}
-              {pendingUploadFiles.length === 1 ? 'arquivo' : 'arquivos'} (
-              {formatBytes(
-                pendingUploadFiles.reduce((acc, f) => acc + f.size, 0)
-              )}
-              )
+              e aberto direto no editor do Studio.
             </p>
-            <div className="mt-3 max-h-48 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-              {pendingUploadFiles.map((file, idx) => (
-                <div
-                  key={`${file.name}-${idx}`}
-                  className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleConfirmCreateFile();
+              }}
+              className="mt-4 space-y-4"
+            >
+              <input
+                type="text"
+                autoFocus
+                value={newFileName}
+                onChange={(e) => setNewFileName(e.target.value)}
+                placeholder={`Nome do arquivo (.${createFileModalType})...`}
+                className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCreateFileModalType(null)}
+                  disabled={mutationBusy}
+                  className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
                 >
-                  <span className="truncate text-slate-700 dark:text-slate-200">
-                    {file.name}
-                  </span>
-                  <span className="text-slate-400 tabular-nums shrink-0">
-                    {formatBytes(file.size)}
-                  </span>
-                </div>
-              ))}
-            </div>
-            <div className="mt-4 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setPendingUploadFiles([])}
-                className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleConfirmUpload()}
-                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg ld-btn-primary text-xs font-medium"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Confirmar envio</span>
-              </button>
-            </div>
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={mutationBusy || !newFileName.trim()}
+                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg ld-btn-primary text-xs font-medium disabled:opacity-40"
+                >
+                  {mutationBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>Criar no Google Drive</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
@@ -2288,10 +4748,10 @@ export function GoogleDriveView({
         </div>
       )}
 
-      {/* Mandatory Confirmation Modal for Trash / Restore / Delete / Empty Trash / Star */}
+      {/* Mandatory Confirmation Modal for All Mutating/Destructive Actions */}
       {confirmAction && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          className="fixed inset-0 z-[60] bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Confirmar ação no Google Drive"
@@ -2309,15 +4769,22 @@ export function GoogleDriveView({
               >
                 {confirmAction.kind === 'star' ? (
                   <Star className="w-4 h-4" />
-                ) : confirmAction.kind === 'restore' ? (
+                ) : confirmAction.kind === 'restore' ||
+                  confirmAction.kind === 'undo-organize' ? (
                   <RotateCcw className="w-4 h-4" />
+                ) : confirmAction.kind === 'duplicate' ||
+                  confirmAction.kind === 'paste' ? (
+                  <Copy className="w-4 h-4" />
+                ) : confirmAction.kind === 'drop-move' ? (
+                  <FolderInput className="w-4 h-4" />
                 ) : (
                   <AlertTriangle className="w-4 h-4" />
                 )}
               </div>
               <div className="min-w-0 flex-1">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {confirmAction.kind === 'trash' && 'Mover para a lixeira do Google Drive?'}
+                  {confirmAction.kind === 'trash' &&
+                    'Mover para a lixeira do Google Drive?'}
                   {confirmAction.kind === 'restore' && 'Restaurar da lixeira?'}
                   {confirmAction.kind === 'delete-permanent' &&
                     'Excluir definitivamente do Google Drive?'}
@@ -2327,6 +4794,16 @@ export function GoogleDriveView({
                     (confirmAction.nextStarred
                       ? 'Marcar item com estrela?'
                       : 'Remover estrela do item?')}
+                  {confirmAction.kind === 'duplicate' &&
+                    'Duplicar arquivo no Google Drive?'}
+                  {confirmAction.kind === 'paste' &&
+                    (confirmAction.clipboard.mode === 'copy'
+                      ? `Colar cópias em "${confirmAction.targetFolder.name}"?`
+                      : `Mover itens recortados para "${confirmAction.targetFolder.name}"?`)}
+                  {confirmAction.kind === 'drop-move' &&
+                    `Mover para a pasta "${confirmAction.targetFolder.name}"?`}
+                  {confirmAction.kind === 'undo-organize' &&
+                    'Desfazer última organização no Google Drive?'}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
                   {confirmAction.kind === 'trash' &&
@@ -2343,11 +4820,34 @@ export function GoogleDriveView({
                         ? 'adicionado aos seus itens com estrela.'
                         : 'removido dos seus itens com estrela.'
                     }`}
+                  {confirmAction.kind === 'duplicate' &&
+                    `Será criada uma cópia chamada "Cópia de ${confirmAction.file.name}" na mesma pasta do Google Drive.`}
+                  {confirmAction.kind === 'paste' &&
+                    (confirmAction.clipboard.mode === 'copy'
+                      ? `${confirmAction.clipboard.files.length} item(ns) serão copiados para "${confirmAction.targetFolder.name}".`
+                      : `${confirmAction.clipboard.files.length} item(ns) serão movidos para "${confirmAction.targetFolder.name}".`)}
+                  {confirmAction.kind === 'drop-move' &&
+                    `${confirmAction.files.length} item(ns) serão movidos para dentro de "${confirmAction.targetFolder.name}".`}
+                  {confirmAction.kind === 'undo-organize' &&
+                    `${confirmAction.record.moves.length} arquivo(s) voltarão para a pasta "${confirmAction.record.sourceFolderName}".`}
                 </p>
 
-                {'files' in confirmAction && confirmAction.files.length > 0 && (
+                {('files' in confirmAction && confirmAction.files.length > 0) && (
                   <div className="mt-3 max-h-36 overflow-y-auto rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 p-2 space-y-1">
                     {confirmAction.files.map((item) => (
+                      <div
+                        key={item.id}
+                        className="text-xs text-slate-700 dark:text-slate-200 truncate"
+                      >
+                        • {item.name}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {confirmAction.kind === 'paste' && (
+                  <div className="mt-3 max-h-36 overflow-y-auto rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 p-2 space-y-1">
+                    {confirmAction.clipboard.files.map((item) => (
                       <div
                         key={item.id}
                         className="text-xs text-slate-700 dark:text-slate-200 truncate"
@@ -2393,6 +4893,14 @@ export function GoogleDriveView({
                     'Excluir definitivamente'}
                   {confirmAction.kind === 'empty-trash' && 'Esvaziar lixeira'}
                   {confirmAction.kind === 'star' && 'Confirmar'}
+                  {confirmAction.kind === 'duplicate' && 'Confirmar duplicação'}
+                  {confirmAction.kind === 'paste' &&
+                    (confirmAction.clipboard.mode === 'copy'
+                      ? 'Confirmar cópia'
+                      : 'Confirmar movimentação')}
+                  {confirmAction.kind === 'drop-move' && 'Confirmar movimentação'}
+                  {confirmAction.kind === 'undo-organize' &&
+                    'Confirmar reversão'}
                 </span>
               </button>
             </div>
@@ -2429,6 +4937,20 @@ export function GoogleDriveView({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                {onOpenEntryInStudio && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = preview.file;
+                      closePreview();
+                      void handleOpenFileInStudio(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg ld-btn-primary text-xs font-medium whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Abrir no Studio</span>
+                  </button>
+                )}
                 {preview.blob && (
                   <button
                     type="button"

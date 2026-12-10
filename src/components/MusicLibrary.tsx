@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Cloud,
   Disc3,
   Download,
   FileUp,
@@ -127,12 +128,17 @@ export interface MusicLibraryProps {
   // Fixed folder picker props
   pinnedFolderPath?: string;
   dedicatedFolderName?: string | null;
+  driveFolderName?: string | null;
+  driveLoading?: boolean;
   folderOptions?: MediaFolderOption[];
   totalHdAudioCount?: number;
   rootName?: string | null;
   onSelectPinnedFolder?: (folderPath: string) => void;
   onPickDedicatedOsFolder?: () => void;
   onClearDedicatedOsFolder?: () => void;
+  onPickDriveFolder?: () => void;
+  onClearDriveFolder?: () => void;
+  onRefreshDriveFolder?: () => void;
 }
 
 const NAV: { id: LibraryView; label: string; icon: typeof Music2 }[] = [
@@ -305,12 +311,17 @@ export function MusicLibrary({
   onNotify,
   pinnedFolderPath = '',
   dedicatedFolderName = null,
+  driveFolderName = null,
+  driveLoading = false,
   folderOptions = [],
   totalHdAudioCount,
   rootName,
   onSelectPinnedFolder,
   onPickDedicatedOsFolder,
   onClearDedicatedOsFolder,
+  onPickDriveFolder,
+  onClearDriveFolder,
+  onRefreshDriveFolder,
 }: MusicLibraryProps) {
   const library = useMusicLibrary(entries, workspaceKey, open);
   const trackByPath = useMemo(
@@ -2320,18 +2331,23 @@ export function MusicLibrary({
                 </span>
               )}
 
-              {onSelectPinnedFolder && (
+              {(onSelectPinnedFolder || onPickDriveFolder) && (
                 <div className="ml-auto flex items-center gap-2 shrink-0">
                   <MediaFolderPicker
                     kind="music"
                     pinnedFolderPath={pinnedFolderPath}
                     dedicatedFolderName={dedicatedFolderName}
+                    driveFolderName={driveFolderName}
+                    driveLoading={driveLoading}
                     folderOptions={folderOptions}
                     totalMediaCount={totalHdAudioCount ?? entries.length}
                     rootName={rootName}
-                    onSelectSubfolder={onSelectPinnedFolder}
+                    onSelectSubfolder={onSelectPinnedFolder ?? (() => {})}
                     onPickDedicatedOsFolder={onPickDedicatedOsFolder}
                     onClearDedicatedOsFolder={onClearDedicatedOsFolder}
+                    onPickDriveFolder={onPickDriveFolder}
+                    onClearDriveFolder={onClearDriveFolder}
+                    onRefreshDriveFolder={onRefreshDriveFolder}
                     accent="spotify"
                   />
                 </div>
@@ -2341,7 +2357,7 @@ export function MusicLibrary({
                 type="button"
                 onClick={onClose}
                 aria-label="Fechar biblioteca"
-                className={`${onSelectPinnedFolder ? '' : 'ml-auto'} w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/10 transition-colors`}
+                className={`${onSelectPinnedFolder || onPickDriveFolder ? '' : 'ml-auto'} w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/10 transition-colors`}
               >
                 <X className="w-5 h-5" />
               </button>
@@ -2394,9 +2410,49 @@ export function MusicLibrary({
           >
             {entries.length === 0 ? (
               <EmptyState
-                icon={<Music2 className="w-7 h-7 text-[#1DB954]" />}
-                title="Nenhuma música na pasta conectada"
-                text="Conecte uma pasta com arquivos MP3, FLAC, M4A, OGG, Opus ou WAV para montar sua biblioteca estilo Spotify."
+                icon={
+                  driveFolderName ? (
+                    <Cloud className="w-7 h-7 text-[#1DB954]" />
+                  ) : (
+                    <Music2 className="w-7 h-7 text-[#1DB954]" />
+                  )
+                }
+                title={
+                  driveFolderName
+                    ? driveLoading
+                      ? `Carregando músicas de "${driveFolderName}"...`
+                      : `Nenhuma música em "${driveFolderName}"`
+                    : 'Nenhuma música na pasta conectada'
+                }
+                text={
+                  driveFolderName
+                    ? 'Escolha outra pasta do Google Drive ou conecte uma pasta do seu computador.'
+                    : 'Conecte uma pasta do PC ou associe uma pasta do Google Drive com arquivos MP3, FLAC, M4A, OGG, Opus ou WAV.'
+                }
+                actions={
+                  <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                    {onPickDriveFolder && (
+                      <button
+                        type="button"
+                        onClick={onPickDriveFolder}
+                        className="h-9 px-4 rounded-full bg-[#1DB954] hover:bg-[#19a349] text-black text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <Cloud className="w-4 h-4" />
+                        <span>Associar pasta do Google Drive</span>
+                      </button>
+                    )}
+                    {onPickDedicatedOsFolder && (
+                      <button
+                        type="button"
+                        onClick={onPickDedicatedOsFolder}
+                        className="h-9 px-4 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <Music2 className="w-4 h-4 text-[#1DB954]" />
+                        <span>Escolher pasta no PC</span>
+                      </button>
+                    )}
+                  </div>
+                }
               />
             ) : (
               renderView()
@@ -2995,18 +3051,21 @@ function EmptyState({
   icon,
   title,
   text,
+  actions,
 }: {
   icon: ReactNode;
   title: string;
   text: string;
+  actions?: ReactNode;
 }) {
   return (
-    <div className="max-w-sm mx-auto py-20 text-center">
+    <div className="max-w-md mx-auto py-20 text-center">
       <div className="w-14 h-14 mx-auto rounded-2xl bg-white/10 text-zinc-300 flex items-center justify-center">
         {icon}
       </div>
       <p className="mt-4 text-base font-bold text-white">{title}</p>
       <p className="mt-1.5 text-sm text-zinc-400">{text}</p>
+      {actions}
     </div>
   );
 }

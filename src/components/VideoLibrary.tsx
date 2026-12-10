@@ -17,6 +17,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clapperboard,
+  Cloud,
   Film,
   FolderHeart,
   Info,
@@ -80,12 +81,17 @@ export interface VideoLibraryProps {
   // Fixed folder picker props
   pinnedFolderPath?: string;
   dedicatedFolderName?: string | null;
+  driveFolderName?: string | null;
+  driveLoading?: boolean;
   folderOptions?: MediaFolderOption[];
   totalHdVideoCount?: number;
   rootName?: string | null;
   onSelectPinnedFolder?: (folderPath: string) => void;
   onPickDedicatedOsFolder?: () => void;
   onClearDedicatedOsFolder?: () => void;
+  onPickDriveFolder?: () => void;
+  onClearDriveFolder?: () => void;
+  onRefreshDriveFolder?: () => void;
 }
 
 const collator = new Intl.Collator('pt-BR', {
@@ -165,7 +171,12 @@ function useLocalVideoPreviewUrl(
 
   useEffect(() => {
     const activeEntry = entryRef.current;
-    if (!enabled || !activeEntry || !entryPath) {
+    if (
+      !enabled ||
+      !activeEntry ||
+      !entryPath ||
+      (activeEntry.externalFileLoader && !activeEntry.fallbackFile)
+    ) {
       setUrl(null);
       return;
     }
@@ -578,12 +589,17 @@ export function VideoLibrary({
   onSetWatched,
   pinnedFolderPath = '',
   dedicatedFolderName = null,
+  driveFolderName = null,
+  driveLoading = false,
   folderOptions = [],
   totalHdVideoCount,
   rootName,
   onSelectPinnedFolder,
   onPickDedicatedOsFolder,
   onClearDedicatedOsFolder,
+  onPickDriveFolder,
+  onClearDriveFolder,
+  onRefreshDriveFolder,
 }: VideoLibraryProps) {
   const [navTab, setNavTab] = useState<NavTab>('home');
   const [query, setQuery] = useState('');
@@ -1075,7 +1091,9 @@ export function VideoLibrary({
   ];
 
   const isEmpty = items.length === 0;
-  const hasPinnedScope = Boolean(dedicatedFolderName || pinnedFolderPath);
+  const hasPinnedScope = Boolean(
+    driveFolderName || dedicatedFolderName || pinnedFolderPath
+  );
 
   return (
     <div
@@ -1200,17 +1218,22 @@ export function VideoLibrary({
           </button>
 
           {/* Fixed Folder Picker */}
-          {onSelectPinnedFolder && (
+          {(onSelectPinnedFolder || onPickDriveFolder) && (
             <MediaFolderPicker
               kind="video"
               pinnedFolderPath={pinnedFolderPath}
               dedicatedFolderName={dedicatedFolderName}
+              driveFolderName={driveFolderName}
+              driveLoading={driveLoading}
               folderOptions={folderOptions}
               totalMediaCount={totalHdVideoCount ?? entries.length}
               rootName={rootName}
-              onSelectSubfolder={onSelectPinnedFolder}
+              onSelectSubfolder={onSelectPinnedFolder ?? (() => {})}
               onPickDedicatedOsFolder={onPickDedicatedOsFolder}
               onClearDedicatedOsFolder={onClearDedicatedOsFolder}
+              onPickDriveFolder={onPickDriveFolder}
+              onClearDriveFolder={onClearDriveFolder}
+              onRefreshDriveFolder={onRefreshDriveFolder}
               accent="netflix"
               compact
             />
@@ -1325,29 +1348,48 @@ export function VideoLibrary({
           /* Empty State */
           <div className="min-h-full flex flex-col items-center justify-center px-6 pt-24 pb-12 text-center">
             <div className="w-16 h-16 rounded-full bg-[#E50914]/15 text-[#E50914] flex items-center justify-center mb-4">
-              <Clapperboard className="w-8 h-8" />
+              {driveFolderName ? (
+                <Cloud className="w-8 h-8" />
+              ) : (
+                <Clapperboard className="w-8 h-8" />
+              )}
             </div>
             <h2 className="text-xl font-bold text-white">
-              {hasPinnedScope
-                ? 'Nenhum vídeo nesta pasta fixa'
-                : 'Nenhum vídeo encontrado no HD'}
+              {driveFolderName && driveLoading
+                ? `Carregando vídeos de "${driveFolderName}"...`
+                : hasPinnedScope
+                  ? 'Nenhum vídeo nesta pasta fixa'
+                  : 'Nenhum vídeo encontrado no HD'}
             </h2>
             <p className="text-sm text-zinc-400 max-w-md mt-2">
-              {hasPinnedScope
-                ? `A pasta "${dedicatedFolderName || `/${pinnedFolderPath}`}" não contém arquivos de vídeo (.mp4, .mkv, .webm, .mov).`
-                : 'Conecte uma pasta ou selecione uma pasta fixa de vídeos no botão superior para montar seu catálogo estilo cinema.'}
+              {driveFolderName && driveLoading
+                ? 'Listando vídeos e legendas na sua pasta do Google Drive.'
+                : hasPinnedScope
+                  ? `A pasta "${driveFolderName || dedicatedFolderName || `/${pinnedFolderPath}`}" não contém arquivos de vídeo (.mp4, .mkv, .webm, .mov).`
+                  : 'Conecte uma pasta do PC ou associe uma pasta do Google Drive no botão superior para montar seu catálogo estilo cinema.'}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-3 mt-6">
               {hasPinnedScope && onSelectPinnedFolder && (
                 <button
                   type="button"
                   onClick={() => {
+                    onClearDriveFolder?.();
                     onClearDedicatedOsFolder?.();
                     onSelectPinnedFolder('');
                   }}
                   className="px-5 py-2.5 rounded-md bg-white hover:bg-zinc-200 text-black text-sm font-bold transition-colors"
                 >
                   Ler todo o HD
+                </button>
+              )}
+              {onPickDriveFolder && (
+                <button
+                  type="button"
+                  onClick={onPickDriveFolder}
+                  className="px-5 py-2.5 rounded-md bg-[#E50914] hover:bg-[#c80812] text-white text-sm font-bold inline-flex items-center gap-2 transition-colors"
+                >
+                  <Cloud className="w-4 h-4" />
+                  <span>Associar pasta do Google Drive</span>
                 </button>
               )}
               {onPickDedicatedOsFolder && (

@@ -47,7 +47,9 @@ export function useMusicLibrary(
       const cached = await getCachedLibraryTags(workspaceKey, entries);
       if (!alive()) return;
       setTagMap(new Map(cached));
-      const pending = entries.filter((e) => !cached.has(e.path));
+      const pending = entries.filter(
+        (e) => !cached.has(e.path) && !(e.externalFileLoader && !e.fallbackFile)
+      );
       setProgress({ scanned: entries.length - pending.length, total: entries.length, scanning: pending.length > 0 });
       if (pending.length === 0) return;
 

@@ -235,3 +235,58 @@ export async function saveDedicatedMediaDirHandle(
     }
   });
 }
+
+// ---- Optional linked Google Drive folder per media library ------------------
+
+export interface LinkedDriveMediaFolder {
+  folderId: string;
+  folderName: string;
+}
+
+const DRIVE_MEDIA_FOLDER_PREFIX = 'localdrive_drive_media_folder_v1_';
+
+export function loadLinkedDriveMediaFolder(
+  kind: MediaLibraryKind
+): LinkedDriveMediaFolder | null {
+  try {
+    const raw = localStorage.getItem(`${DRIVE_MEDIA_FOLDER_PREFIX}${kind}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LinkedDriveMediaFolder>;
+    if (
+      typeof parsed?.folderId === 'string' &&
+      parsed.folderId.trim() &&
+      typeof parsed?.folderName === 'string'
+    ) {
+      return {
+        folderId: parsed.folderId.trim(),
+        folderName: parsed.folderName.trim() || 'Google Drive',
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+export function saveLinkedDriveMediaFolder(
+  kind: MediaLibraryKind,
+  folder: LinkedDriveMediaFolder | null
+): void {
+  try {
+    const key = `${DRIVE_MEDIA_FOLDER_PREFIX}${kind}`;
+    if (!folder) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(
+        key,
+        JSON.stringify({
+          folderId: folder.folderId,
+          folderName: folder.folderName,
+        })
+      );
+    }
+  } catch {
+    // ignore
+  }
+}
+

@@ -291,6 +291,12 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
       loaded = true;
       const current = entryRef.current;
       try {
+        if (current.externalFileLoader && !current.fallbackFile) {
+          if (current.externalThumbnailUrl && !cancelled) {
+            setThumbUrl(current.externalThumbnailUrl);
+          }
+          return;
+        }
         if (workspaceKey) {
           const cached = await loadCachedThumbnail(
             workspaceKey,

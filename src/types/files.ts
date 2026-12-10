@@ -114,6 +114,12 @@ export interface LocalEntry {
   handle?: ExtendedFileSystemFileHandle | ExtendedFileSystemDirectoryHandle;
   /** Real File object when connected via fallback webkitdirectory / file input */
   fallbackFile?: File;
+  /** Optional lazy loader for remote files (e.g. Google Drive media streaming on demand) */
+  externalFileLoader?: () => Promise<File>;
+  /** Optional remote thumbnail URL (e.g. Google Drive thumbnailLink) */
+  externalThumbnailUrl?: string | null;
+  /** Optional Google Drive file ID for Range streaming and IndexedDB media cache */
+  driveFileId?: string;
 }
 
 export interface RecentFileMeta {
@@ -306,6 +312,7 @@ export interface WorkspaceSessionState {
   tabs: PersistedTabRecord[];
   activeTabId: string;
   splitViewOpen: boolean;
+  splitPaneSource?: 'local' | 'google-drive';
   splitPaneWorkspaceId: string | null;
   splitPanePath: string;
   updatedAt: number;
@@ -317,6 +324,7 @@ export interface SavedSessionProfile {
   tabs: PersistedTabRecord[];
   activeTabId: string;
   splitViewOpen: boolean;
+  splitPaneSource?: 'local' | 'google-drive';
   splitPaneWorkspaceId: string | null;
   splitPanePath: string;
   createdAt: number;

@@ -117,6 +117,9 @@ interface SidebarProps {
     targetDirPath: string,
     operation: 'move' | 'copy'
   ) => void;
+  googleDriveConnected?: boolean;
+  onDropEntriesOnGoogleDrive?: (paths: string[]) => void;
+  onDropExternalFilesOnGoogleDrive?: (e: React.DragEvent) => void;
   shortcuts?: ShortcutMap;
   onOpenBatchRename?: () => void;
   onOpenBatchFindReplace?: () => void;
@@ -242,6 +245,9 @@ export const Sidebar = memo(function Sidebar({
   uiProfile = 'studio',
   canMutate = false,
   onDropEntriesOnFolder,
+  googleDriveConnected = false,
+  onDropEntriesOnGoogleDrive,
+  onDropExternalFilesOnGoogleDrive,
   shortcuts,
   onOpenBatchRename,
   onOpenBatchFindReplace,
@@ -266,6 +272,7 @@ export const Sidebar = memo(function Sidebar({
   const [openPinned, setOpenPinned] = useState(false);
   const [openStorage, setOpenStorage] = useState(false);
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
+  const [dropTargetGoogleDrive, setDropTargetGoogleDrive] = useState(false);
 
   const parseDraggedPaths = (e: React.DragEvent): string[] => {
     try {
@@ -311,6 +318,40 @@ export const Sidebar = memo(function Sidebar({
       targetDirPath,
       e.altKey || e.ctrlKey ? 'copy' : 'move'
     );
+  };
+
+  const handleGoogleDriveDragOver = (e: React.DragEvent) => {
+    const types = Array.from(e.dataTransfer.types ?? []);
+    const hasLocal =
+      types.includes('application/x-localdrive-paths') &&
+      Boolean(onDropEntriesOnGoogleDrive);
+    const hasExternal =
+      types.includes('Files') && Boolean(onDropExternalFilesOnGoogleDrive);
+    if (!hasLocal && !hasExternal) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    if (!dropTargetGoogleDrive) setDropTargetGoogleDrive(true);
+  };
+
+  const handleGoogleDriveDragLeave = () => {
+    if (dropTargetGoogleDrive) setDropTargetGoogleDrive(false);
+  };
+
+  const handleGoogleDriveDrop = (e: React.DragEvent) => {
+    setDropTargetGoogleDrive(false);
+    const paths = parseDraggedPaths(e);
+    if (paths.length > 0 && onDropEntriesOnGoogleDrive) {
+      e.preventDefault();
+      e.stopPropagation();
+      onDropEntriesOnGoogleDrive(paths);
+      return;
+    }
+    const types = Array.from(e.dataTransfer.types ?? []);
+    if (types.includes('Files') && onDropExternalFilesOnGoogleDrive) {
+      e.preventDefault();
+      e.stopPropagation();
+      onDropExternalFilesOnGoogleDrive(e);
+    }
   };
 
   const hdFolderTree = useMemo(
@@ -536,23 +577,39 @@ export const Sidebar = memo(function Sidebar({
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeSection === item.id && !activeTagId;
+          const isGoogleDriveItem = item.id === 'google-drive';
           return (
             <button
               key={item.id}
               type="button"
+              onDragOver={isGoogleDriveItem ? handleGoogleDriveDragOver : undefined}
+              onDragLeave={isGoogleDriveItem ? handleGoogleDriveDragLeave : undefined}
+              onDrop={isGoogleDriveItem ? handleGoogleDriveDrop : undefined}
               onClick={() => {
                 onSelectTag(null);
                 onSelectSection(item.id);
               }}
-              title={item.label}
+              title={
+                isGoogleDriveItem
+                  ? `${item.label} (arraste arquivos aqui para enviar)`
+                  : item.label
+              }
               aria-label={item.label}
-              className={`w-10 h-10 rounded-lg flex items-center justify-center ld-nav-item ${
-                active
-                  ? 'ld-nav-item-active'
-                  : 'text-slate-600 dark:text-slate-400'
+              className={`relative w-10 h-10 rounded-lg flex items-center justify-center ld-nav-item ${
+                isGoogleDriveItem && dropTargetGoogleDrive
+                  ? 'bg-blue-100/90 dark:bg-blue-900/70 text-blue-700 dark:text-blue-200 ring-2 ring-blue-500'
+                  : active
+                    ? 'ld-nav-item-active'
+                    : 'text-slate-600 dark:text-slate-400'
               }`}
             >
               <Icon className="w-4 h-4" />
+              {isGoogleDriveItem && googleDriveConnected && (
+                <span
+                  className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500"
+                  aria-hidden="true"
+                />
+              )}
             </button>
           );
         })}
@@ -892,27 +949,46 @@ export const Sidebar = memo(function Sidebar({
             const Icon = item.icon;
             const active = activeSection === item.id && !activeTagId;
             const isDriveItem = item.id === 'drive';
+            const isGoogleDriveItem = item.id === 'google-drive';
             return (
               <div key={item.id}>
                 <div className="flex items-center gap-0.5">
                   <button
                     type="button"
                     onDragOver={
-                      isDriveItem ? (e) => handleFolderDragOver(e, '') : undefined
+                      isDriveItem
+                        ? (e) => handleFolderDragOver(e, '')
+                        : isGoogleDriveItem
+                          ? handleGoogleDriveDragOver
+                          : undefined
                     }
                     onDragLeave={
-                      isDriveItem ? () => handleFolderDragLeave('') : undefined
+                      isDriveItem
+                        ? () => handleFolderDragLeave('')
+                        : isGoogleDriveItem
+                          ? handleGoogleDriveDragLeave
+                          : undefined
                     }
                     onDrop={
-                      isDriveItem ? (e) => handleFolderDrop(e, '') : undefined
+                      isDriveItem
+                        ? (e) => handleFolderDrop(e, '')
+                        : isGoogleDriveItem
+                          ? handleGoogleDriveDrop
+                          : undefined
                     }
                     onClick={() => {
                       onSelectTag(null);
                       onSelectSection(item.id);
                       onCloseMobile();
                     }}
+                    title={
+                      isGoogleDriveItem
+                        ? 'Google Drive (opcional · arraste arquivos ou pastas aqui para enviar)'
+                        : undefined
+                    }
                     className={`flex-1 flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium ld-nav-item min-w-0 ${
-                      isDriveItem && dropTargetPath === ''
+                      (isDriveItem && dropTargetPath === '') ||
+                      (isGoogleDriveItem && dropTargetGoogleDrive)
                         ? 'bg-blue-100/90 dark:bg-blue-900/70 text-blue-800 dark:text-blue-200 ring-1 ring-blue-500'
                         : active && (!isDriveItem || !currentPath)
                           ? 'ld-nav-item-active'
@@ -923,8 +999,18 @@ export const Sidebar = memo(function Sidebar({
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <Icon className="w-4 h-4 shrink-0" />
-                      <span className="truncate">{item.label}</span>
+                      <span className="truncate">
+                        {isGoogleDriveItem && dropTargetGoogleDrive
+                          ? 'Soltar p/ enviar ao Drive'
+                          : item.label}
+                      </span>
                     </span>
+                    {isGoogleDriveItem && googleDriveConnected && !dropTargetGoogleDrive && (
+                      <span
+                        className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+                        title="Google Drive conectado"
+                      />
+                    )}
                     {typeof item.count === 'number' && item.count > 0 && (
                       <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                         {item.count}

@@ -3,10 +3,13 @@ import { createPortal } from 'react-dom';
 import {
   Check,
   ChevronDown,
+  Cloud,
   Folder,
   FolderHeart,
   FolderOpen,
   HardDrive,
+  Loader2,
+  RefreshCw,
   Search,
   X,
 } from 'lucide-react';
@@ -22,6 +25,10 @@ interface MediaFolderPickerProps {
   pinnedFolderPath: string;
   /** Optional dedicated external OS folder name when using a standalone folder */
   dedicatedFolderName?: string | null;
+  /** Optional linked Google Drive folder name */
+  driveFolderName?: string | null;
+  /** True while indexing files inside the linked Google Drive folder */
+  driveLoading?: boolean;
   /** Folders available in the connected HD with media item counts */
   folderOptions: MediaFolderOption[];
   /** Total media files across the connected HD */
@@ -31,6 +38,9 @@ interface MediaFolderPickerProps {
   onSelectSubfolder: (folderPath: string) => void;
   onPickDedicatedOsFolder?: () => void;
   onClearDedicatedOsFolder?: () => void;
+  onPickDriveFolder?: () => void;
+  onClearDriveFolder?: () => void;
+  onRefreshDriveFolder?: () => void;
   /** Visual accent theme */
   accent?: 'netflix' | 'spotify';
   /** Compact button style for topbar */
@@ -41,12 +51,17 @@ export function MediaFolderPicker({
   kind,
   pinnedFolderPath,
   dedicatedFolderName,
+  driveFolderName,
+  driveLoading = false,
   folderOptions,
   totalMediaCount,
   rootName,
   onSelectSubfolder,
   onPickDedicatedOsFolder,
   onClearDedicatedOsFolder,
+  onPickDriveFolder,
+  onClearDriveFolder,
+  onRefreshDriveFolder,
   accent = 'netflix',
   compact = false,
 }: MediaFolderPickerProps) {
@@ -118,12 +133,14 @@ export function MediaFolderPicker({
     return list.filter((f) => f.path.toLowerCase().includes(q)).slice(0, 60);
   }, [filter, folderOptions]);
 
-  const isPinned = Boolean(dedicatedFolderName || pinnedFolderPath);
-  const shortLabel = dedicatedFolderName
-    ? dedicatedFolderName
-    : pinnedFolderPath
-      ? pinnedFolderPath.split('/').pop() || pinnedFolderPath
-      : 'Todo o HD';
+  const isPinned = Boolean(driveFolderName || dedicatedFolderName || pinnedFolderPath);
+  const shortLabel = driveFolderName
+    ? `Drive: ${driveFolderName}`
+    : dedicatedFolderName
+      ? dedicatedFolderName
+      : pinnedFolderPath
+        ? pinnedFolderPath.split('/').pop() || pinnedFolderPath
+        : 'Todo o HD';
 
   const mediaWord = kind === 'video' ? 'vídeos' : 'músicas';
   const accentText =
@@ -142,11 +159,13 @@ export function MediaFolderPicker({
         aria-haspopup="menu"
         aria-expanded={open}
         title={
-          dedicatedFolderName
-            ? `Pasta fixa dedicada: ${dedicatedFolderName}`
-            : pinnedFolderPath
-              ? `Pasta fixa: /${pinnedFolderPath}`
-              : `Lendo ${mediaWord} de todo o HD (${rootName || 'workspace'})`
+          driveFolderName
+            ? `Pasta do Google Drive associada: ${driveFolderName}`
+            : dedicatedFolderName
+              ? `Pasta fixa dedicada: ${dedicatedFolderName}`
+              : pinnedFolderPath
+                ? `Pasta fixa: /${pinnedFolderPath}`
+                : `Lendo ${mediaWord} de todo o HD (${rootName || 'workspace'})`
         }
         className={`inline-flex items-center gap-1.5 rounded-full border text-xs font-medium transition-colors ${
           compact ? 'h-8 px-2.5' : 'h-9 px-3'
@@ -156,10 +175,16 @@ export function MediaFolderPicker({
             : 'border-white/15 bg-black/45 hover:bg-white/10 text-zinc-200'
         }`}
       >
-        <FolderHeart
-          className={`w-3.5 h-3.5 shrink-0 ${isPinned ? accentText : 'text-zinc-300'}`}
-        />
-        <span className="max-w-[120px] sm:max-w-[160px] truncate">
+        {driveLoading ? (
+          <Loader2 className={`w-3.5 h-3.5 shrink-0 animate-spin ${accentText}`} />
+        ) : driveFolderName ? (
+          <Cloud className={`w-3.5 h-3.5 shrink-0 ${accentText}`} />
+        ) : (
+          <FolderHeart
+            className={`w-3.5 h-3.5 shrink-0 ${isPinned ? accentText : 'text-zinc-300'}`}
+          />
+        )}
+        <span className="max-w-[130px] sm:max-w-[180px] truncate">
           {shortLabel}
         </span>
         <ChevronDown className="w-3.5 h-3.5 opacity-70 shrink-0" />
@@ -184,6 +209,7 @@ export function MediaFolderPicker({
                 <button
                   type="button"
                   onClick={() => {
+                    onClearDriveFolder?.();
                     onClearDedicatedOsFolder?.();
                     onSelectSubfolder('');
                     setOpen(false);
@@ -196,7 +222,7 @@ export function MediaFolderPicker({
               )}
             </div>
             <p className="text-[11px] text-zinc-400 mt-0.5">
-              Escolha uma pasta específica para não ler todos os arquivos do HD.
+              Escolha uma pasta do PC ou associe uma pasta do Google Drive.
             </p>
           </div>
 
@@ -217,7 +243,52 @@ export function MediaFolderPicker({
 
           {/* Options list */}
           <div className="max-h-64 overflow-y-auto py-1.5">
-            {dedicatedFolderName && (
+            {driveFolderName && (
+              <div className="mx-2 mb-1.5 px-2.5 py-2 rounded-lg bg-white/10 border border-white/15 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Cloud className={`w-4 h-4 shrink-0 ${accentText}`} />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white truncate">
+                      {driveFolderName}
+                    </div>
+                    <div className="text-[10px] text-zinc-400">
+                      {driveLoading
+                        ? 'Sincronizando lista do Drive...'
+                        : 'Pasta do Google Drive (ativa)'}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {onRefreshDriveFolder && (
+                    <button
+                      type="button"
+                      disabled={driveLoading}
+                      onClick={() => onRefreshDriveFolder()}
+                      title="Atualizar arquivos do Drive"
+                      className="p-1 rounded bg-white/10 hover:bg-white/20 text-zinc-200 disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`w-3 h-3 ${driveLoading ? 'animate-spin' : ''}`}
+                      />
+                    </button>
+                  )}
+                  {onClearDriveFolder && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearDriveFolder();
+                        setOpen(false);
+                      }}
+                      className="text-[11px] px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-zinc-200"
+                    >
+                      Sair
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {dedicatedFolderName && !driveFolderName && (
               <div className="mx-2 mb-1.5 px-2.5 py-2 rounded-lg bg-white/10 border border-white/15 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <FolderOpen className={`w-4 h-4 shrink-0 ${accentText}`} />
@@ -249,6 +320,7 @@ export function MediaFolderPicker({
             <button
               type="button"
               onClick={() => {
+                onClearDriveFolder?.();
                 onClearDedicatedOsFolder?.();
                 onSelectSubfolder('');
                 setOpen(false);
@@ -273,12 +345,15 @@ export function MediaFolderPicker({
 
             {filteredFolders.map((opt) => {
               const active =
-                !dedicatedFolderName && pinnedFolderPath === opt.path;
+                !driveFolderName &&
+                !dedicatedFolderName &&
+                pinnedFolderPath === opt.path;
               return (
                 <button
                   key={opt.path}
                   type="button"
                   onClick={() => {
+                    onClearDriveFolder?.();
                     onClearDedicatedOsFolder?.();
                     onSelectSubfolder(opt.path);
                     setOpen(false);
@@ -309,24 +384,39 @@ export function MediaFolderPicker({
 
             {filteredFolders.length === 0 && (
               <p className="px-3 py-4 text-center text-xs text-zinc-500">
-                Nenhuma pasta com {mediaWord} encontrada.
+                Nenhuma pasta local com {mediaWord} encontrada.
               </p>
             )}
           </div>
 
-          {onPickDedicatedOsFolder && (
-            <div className="p-2 border-t border-white/10 bg-black/30">
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  onPickDedicatedOsFolder();
-                }}
-                className="w-full h-8 px-3 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-white inline-flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <FolderOpen className={`w-3.5 h-3.5 ${accentText}`} />
-                <span>Escolher outra pasta fixa no PC...</span>
-              </button>
+          {(onPickDedicatedOsFolder || onPickDriveFolder) && (
+            <div className="p-2 border-t border-white/10 bg-black/30 space-y-1.5">
+              {onPickDriveFolder && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onPickDriveFolder();
+                  }}
+                  className="w-full h-8 px-3 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-white inline-flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Cloud className={`w-3.5 h-3.5 ${accentText}`} />
+                  <span>Associar pasta do Google Drive...</span>
+                </button>
+              )}
+              {onPickDedicatedOsFolder && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    onPickDedicatedOsFolder();
+                  }}
+                  className="w-full h-8 px-3 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-white inline-flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <FolderOpen className={`w-3.5 h-3.5 ${accentText}`} />
+                  <span>Escolher outra pasta fixa no PC...</span>
+                </button>
+              )}
             </div>
           )}
         </div>,
@@ -335,3 +425,4 @@ export function MediaFolderPicker({
     </div>
   );
 }
+

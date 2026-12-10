@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Cloud,
   Columns2,
   Database,
   Download,
@@ -187,6 +188,15 @@ interface EditorModalProps {
   onChangeSecondaryEntry?: (entry: LocalEntry | null) => void;
   onSwapSplitEntries?: () => void;
   allWorkspaceFiles?: LocalEntry[];
+  isGoogleDriveEntry?: boolean;
+  onSaveToGoogleDrive?: (
+    entry: LocalEntry,
+    payload: Blob | Uint8Array | string
+  ) => Promise<boolean>;
+  onSendCopyToGoogleDrive?: (
+    entry: LocalEntry,
+    payload: Blob | Uint8Array | string
+  ) => void;
 }
 
 const EDITABLE_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
@@ -239,6 +249,9 @@ export function EditorModal({
   onChangeSecondaryEntry,
   onSwapSplitEntries,
   allWorkspaceFiles = [],
+  isGoogleDriveEntry = false,
+  onSaveToGoogleDrive,
+  onSendCopyToGoogleDrive,
 }: EditorModalProps) {
   const editorRef = useRef<EditorHandle>(null);
   const secondaryPaneRef = useRef<SecondaryEditorPaneHandle>(null);
@@ -640,6 +653,23 @@ export function EditorModal({
     }
   }, [entry, isEditable, onNotify]);
 
+  const handleSendCurrentCopyToDrive = useCallback(async () => {
+    if (!onSendCopyToGoogleDrive) return;
+    try {
+      const payload =
+        isEditable && editorRef.current
+          ? await editorRef.current.getPayload()
+          : await readEntryFile(entry);
+      onSendCopyToGoogleDrive(entry, payload);
+    } catch (err) {
+      onNotify({
+        type: 'error',
+        title: 'Falha ao preparar arquivo para o Google Drive',
+        description: err instanceof Error ? err.message : 'Erro inesperado.',
+      });
+    }
+  }, [entry, isEditable, onNotify, onSendCopyToGoogleDrive]);
+
   const commitWriteToDisk = useCallback(
     async (payload: Blob | Uint8Array | string, silentToast = false) => {
       try {
@@ -721,6 +751,27 @@ export function EditorModal({
         return;
       }
 
+      if (isGoogleDriveEntry && onSaveToGoogleDrive) {
+        try {
+          const saved = await onSaveToGoogleDrive(entry, payload);
+          if (saved) {
+            setIsDirty(false);
+            setJustSaved(true);
+            setTimeout(() => setJustSaved(false), 2000);
+          }
+        } catch (err) {
+          onNotify({
+            type: 'error',
+            title: 'Erro ao salvar no Google Drive',
+            description:
+              err instanceof Error ? err.message : 'Falha ao gravar na nuvem.',
+          });
+        } finally {
+          setIsSaving(false);
+        }
+        return;
+      }
+
       if (!canWriteDirect) {
         downloadBlobAsFile(payload, entry.name, entry.mimeType);
         setIsSaving(false);
@@ -755,12 +806,22 @@ export function EditorModal({
 
       await commitWriteToDisk(payload, Boolean(opts?.silentToast));
     },
-    [canWriteDirect, commitWriteToDisk, entry, isEditable, isSaving, onNotify]
+    [
+      canWriteDirect,
+      commitWriteToDisk,
+      entry,
+      isEditable,
+      isGoogleDriveEntry,
+      isSaving,
+      onNotify,
+      onSaveToGoogleDrive,
+    ]
   );
 
-  // Optional debounced auto-save (4 seconds after last change)
+  // Optional debounced auto-save (4 seconds after last change — disabled for Google Drive so writes always require confirmation)
   useEffect(() => {
     if (
+      isGoogleDriveEntry ||
       !autoSaveEnabled ||
       !canWriteDirect ||
       !isDirty ||
@@ -781,6 +842,7 @@ export function EditorModal({
     externalConflict,
     handleSaveToDisk,
     isDirty,
+    isGoogleDriveEntry,
     isSaving,
   ]);
 
@@ -1573,7 +1635,7 @@ export function EditorModal({
           )}
 
           {/* In copy mode the primary button already downloads the edited file, so this one would duplicate it. */}
-          {(!isEditable || canWriteDirect) && (
+          {(!isEditable || canWriteDirect || isGoogleDriveEntry) && (
             <button
               type="button"
               onClick={handleDownloadCopy}
@@ -1586,18 +1648,39 @@ export function EditorModal({
             </button>
           )}
 
+          {!isGoogleDriveEntry && onSendCopyToGoogleDrive && (
+            <button
+              type="button"
+              onClick={() => void handleSendCurrentCopyToDrive()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:text-blue-700 dark:hover:text-blue-300 hover:border-blue-200 dark:hover:border-blue-800 transition-colors whitespace-nowrap shrink-0"
+              title="Enviar cópia deste arquivo para o Google Drive (opcional)"
+              aria-label="Enviar ao Google Drive"
+            >
+              <Cloud className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              <span className="hidden xl:inline">Enviar ao Drive</span>
+            </button>
+          )}
+
           {isEditable && (
             <button
               type="button"
               onClick={() => void handleSaveToDisk()}
               disabled={isSaving}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg ld-btn-primary disabled:opacity-60 whitespace-nowrap shrink-0"
-              title={canWriteDirect ? 'Salvar alterações no arquivo (Ctrl+S)' : 'Modo cópia: baixa o arquivo com as alterações (Ctrl+S)'}
+              title={
+                isGoogleDriveEntry && onSaveToGoogleDrive
+                  ? 'Salvar alterações no Google Drive (pede confirmação · Ctrl+S)'
+                  : canWriteDirect
+                    ? 'Salvar alterações no arquivo (Ctrl+S)'
+                    : 'Modo cópia: baixa o arquivo com as alterações (Ctrl+S)'
+              }
             >
               {isSaving ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : justSaved ? (
                 <Check className="w-3.5 h-3.5" />
+              ) : isGoogleDriveEntry ? (
+                <Cloud className="w-3.5 h-3.5" />
               ) : (
                 <Save className="w-3.5 h-3.5" />
               )}
@@ -1608,14 +1691,18 @@ export function EditorModal({
                     : 'Salvando...'
                   : justSaved
                     ? 'Salvo'
-                    : canWriteDirect
-                      ? 'Salvar'
-                      : 'Baixar com alterações'}
+                    : isGoogleDriveEntry && onSaveToGoogleDrive
+                      ? 'Salvar no Drive'
+                      : canWriteDirect
+                        ? 'Salvar'
+                        : 'Baixar com alterações'}
               </span>
             </button>
           )}
 
-          {permissionMode === 'granted' && onRequestDeleteEntry && (
+          {permissionMode === 'granted' &&
+            !isGoogleDriveEntry &&
+            onRequestDeleteEntry && (
             <button
               type="button"
               onClick={() => onRequestDeleteEntry(entry)}

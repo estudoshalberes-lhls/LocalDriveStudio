@@ -2,13 +2,17 @@ const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
 
 export const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
+export const DRIVE_SHORTCUT_MIME = 'application/vnd.google-apps.shortcut';
 
 export type DriveSection =
   | 'my-drive'
+  | 'shared-drives'
   | 'shared'
   | 'starred'
   | 'recent'
   | 'trash';
+
+export type DriveSearchMode = 'name' | 'fullText';
 
 export type DriveFileCategory =
   | 'all'
@@ -54,21 +58,54 @@ export interface DriveCapabilities {
   canMoveItemWithinDrive?: boolean;
 }
 
+export interface DriveShortcutDetails {
+  targetId?: string;
+  targetMimeType?: string;
+}
+
 export interface DriveFile {
   id: string;
   name: string;
   mimeType: string;
   size?: string;
+  createdTime?: string;
   modifiedTime?: string;
   viewedByMeTime?: string;
+  fileExtension?: string;
+  md5Checksum?: string;
+  description?: string;
   starred?: boolean;
   trashed?: boolean;
   parents?: string[];
+  driveId?: string;
+  shortcutDetails?: DriveShortcutDetails;
   webViewLink?: string;
   iconLink?: string;
   thumbnailLink?: string;
   owners?: DriveOwner[];
   capabilities?: DriveCapabilities;
+}
+
+export interface SharedDriveInfo {
+  id: string;
+  name: string;
+  colorRgb?: string;
+  backgroundImageLink?: string;
+  createdTime?: string;
+}
+
+export interface DriveRevision {
+  id: string;
+  modifiedTime?: string;
+  mimeType?: string;
+  size?: string;
+  originalFilename?: string;
+  keepForever?: boolean;
+  lastModifyingUser?: {
+    displayName?: string;
+    emailAddress?: string;
+    photoLink?: string;
+  };
 }
 
 export interface DriveQuota {
@@ -115,17 +152,40 @@ export class DriveApiError extends Error {
 }
 
 const FILE_FIELDS =
-  'id,name,mimeType,size,modifiedTime,viewedByMeTime,starred,trashed,parents,webViewLink,iconLink,thumbnailLink,owners(displayName,emailAddress),capabilities(canEdit,canDelete,canTrash,canRename,canMoveItemWithinDrive)';
+  'id,name,mimeType,size,createdTime,modifiedTime,viewedByMeTime,fileExtension,md5Checksum,description,starred,trashed,parents,driveId,shortcutDetails(targetId,targetMimeType),webViewLink,iconLink,thumbnailLink,owners(displayName,emailAddress),capabilities(canEdit,canDelete,canTrash,canRename,canMoveItemWithinDrive)';
 
-export function isDriveFolder(fileOrMime: Pick<DriveFile, 'mimeType'> | string): boolean {
+export function isDriveShortcut(
+  fileOrMime: Pick<DriveFile, 'mimeType'> | string
+): boolean {
   const mime = typeof fileOrMime === 'string' ? fileOrMime : fileOrMime.mimeType;
+  return mime === DRIVE_SHORTCUT_MIME;
+}
+
+export function getEffectiveDriveMime(
+  fileOrMime: Pick<DriveFile, 'mimeType' | 'shortcutDetails'> | string
+): string {
+  if (typeof fileOrMime === 'string') return fileOrMime;
+  if (
+    fileOrMime.mimeType === DRIVE_SHORTCUT_MIME &&
+    fileOrMime.shortcutDetails?.targetMimeType
+  ) {
+    return fileOrMime.shortcutDetails.targetMimeType;
+  }
+  return fileOrMime.mimeType;
+}
+
+export function isDriveFolder(
+  fileOrMime: Pick<DriveFile, 'mimeType' | 'shortcutDetails'> | string
+): boolean {
+  const mime = getEffectiveDriveMime(fileOrMime);
   return mime === DRIVE_FOLDER_MIME;
 }
 
 export function isGoogleWorkspaceDoc(mimeType: string): boolean {
   return (
     mimeType.startsWith('application/vnd.google-apps.') &&
-    mimeType !== DRIVE_FOLDER_MIME
+    mimeType !== DRIVE_FOLDER_MIME &&
+    mimeType !== DRIVE_SHORTCUT_MIME
   );
 }
 
@@ -270,11 +330,13 @@ export function buildDriveListQuery(opts: {
   section: DriveSection;
   folderId?: string;
   search?: string;
+  searchMode?: DriveSearchMode;
   category?: DriveFileCategory;
 }): string {
   const parts: string[] = [];
   const trimmedSearch = (opts.search ?? '').trim();
   const folderId = opts.folderId || 'root';
+  const searchMode: DriveSearchMode = opts.searchMode ?? 'name';
 
   if (trimmedSearch) {
     const safeSearch = escapeDriveQueryValue(trimmedSearch);
@@ -288,10 +350,15 @@ export function buildDriveListQuery(opts: {
         parts.push('starred = true');
       }
     }
-    parts.push(`name contains '${safeSearch}'`);
+    if (searchMode === 'fullText') {
+      parts.push(`(name contains '${safeSearch}' or fullText contains '${safeSearch}')`);
+    } else {
+      parts.push(`name contains '${safeSearch}'`);
+    }
   } else {
     switch (opts.section) {
       case 'my-drive':
+      case 'shared-drives':
         parts.push(`'${escapeDriveQueryValue(folderId)}' in parents`);
         parts.push('trashed = false');
         break;
@@ -459,12 +526,42 @@ export async function fetchDriveAbout(token: string): Promise<DriveAbout> {
   };
 }
 
+export async function listSharedDrives(
+  token: string
+): Promise<SharedDriveInfo[]> {
+  const params = new URLSearchParams({
+    pageSize: '50',
+    fields: 'drives(id,name,colorRgb,backgroundImageLink,createdTime)',
+  });
+  const data = await driveFetchJson<{ drives?: SharedDriveInfo[] }>(
+    token,
+    `${DRIVE_API_BASE}/drives?${params.toString()}`
+  );
+  return data.drives ?? [];
+}
+
+export async function getDriveFileMetadata(
+  token: string,
+  fileId: string
+): Promise<DriveFile> {
+  const params = new URLSearchParams({
+    fields: FILE_FIELDS,
+    supportsAllDrives: 'true',
+  });
+  return driveFetchJson<DriveFile>(
+    token,
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?${params.toString()}`
+  );
+}
+
 export async function listDriveFiles(
   token: string,
   opts: {
     section: DriveSection;
     folderId?: string;
+    driveId?: string;
     search?: string;
+    searchMode?: DriveSearchMode;
     category?: DriveFileCategory;
     sort?: DriveSortOption;
     pageSize?: number;
@@ -475,6 +572,7 @@ export async function listDriveFiles(
     section: opts.section,
     folderId: opts.folderId,
     search: opts.search,
+    searchMode: opts.searchMode,
     category: opts.category,
   });
 
@@ -484,7 +582,14 @@ export async function listDriveFiles(
     fields: `nextPageToken,files(${FILE_FIELDS})`,
     orderBy: buildDriveOrderBy(opts.sort ?? 'folder_name', opts.section),
     spaces: 'drive',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
   });
+
+  if (opts.driveId) {
+    params.set('corpora', 'drive');
+    params.set('driveId', opts.driveId);
+  }
 
   if (opts.pageToken) {
     params.set('pageToken', opts.pageToken);
@@ -503,15 +608,22 @@ export async function listDriveFiles(
 
 export async function listDriveFolders(
   token: string,
-  parentId = 'root'
+  parentId = 'root',
+  driveId?: string
 ): Promise<DriveFile[]> {
   const q = `'${escapeDriveQueryValue(parentId)}' in parents and mimeType = '${DRIVE_FOLDER_MIME}' and trashed = false`;
   const params = new URLSearchParams({
     q,
     pageSize: '100',
-    fields: 'files(id,name,mimeType,parents)',
+    fields: 'files(id,name,mimeType,parents,driveId)',
     orderBy: 'name_natural',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
   });
+  if (driveId) {
+    params.set('corpora', 'drive');
+    params.set('driveId', driveId);
+  }
   const data = await driveFetchJson<{ files?: DriveFile[] }>(
     token,
     `${DRIVE_API_BASE}/files?${params.toString()}`
@@ -524,7 +636,10 @@ export async function createDriveFolder(
   name: string,
   parentId = 'root'
 ): Promise<DriveFile> {
-  const params = new URLSearchParams({ fields: FILE_FIELDS });
+  const params = new URLSearchParams({
+    fields: FILE_FIELDS,
+    supportsAllDrives: 'true',
+  });
   return driveFetchJson<DriveFile>(
     token,
     `${DRIVE_API_BASE}/files?${params.toString()}`,
@@ -540,12 +655,263 @@ export async function createDriveFolder(
   );
 }
 
+const RESUMABLE_THRESHOLD_BYTES = 4 * 1024 * 1024; // 4 MB
+const RESUMABLE_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB (multiple of 256 KB)
+
+export interface DriveUploadOptions {
+  signal?: AbortSignal;
+  onBytesProgress?: (sentBytes: number, totalBytes: number) => void;
+}
+
+function createAbortError(): Error {
+  const err = new Error('Envio cancelado pelo usuário.');
+  err.name = 'AbortError';
+  return err;
+}
+
+async function queryResumableOffset(
+  uploadUri: string,
+  totalSize: number,
+  signal?: AbortSignal
+): Promise<number> {
+  const res = await fetch(uploadUri, {
+    method: 'PUT',
+    headers: {
+      'Content-Range': `bytes */${totalSize}`,
+    },
+    signal,
+  });
+  if (res.status === 308) {
+    const range = res.headers.get('Range');
+    if (range) {
+      const match = /bytes=0-(\d+)/i.exec(range);
+      if (match) return Number(match[1]) + 1;
+    }
+    return 0;
+  }
+  if (res.status === 401) throw new DriveAuthError();
+  if (res.status === 404 || res.status === 410) {
+    throw new DriveApiError(
+      res.status,
+      'Sessão de envio retomável expirou. Tente enviar novamente.'
+    );
+  }
+  return 0;
+}
+
+function sendChunkWithXhr(opts: {
+  uploadUri: string;
+  chunk: Blob;
+  start: number;
+  end: number;
+  total: number;
+  mimeType: string;
+  signal?: AbortSignal;
+  onChunkProgress?: (loadedInChunk: number) => void;
+}): Promise<{ status: number; responseText: string; rangeHeader: string | null }> {
+  return new Promise((resolve, reject) => {
+    if (opts.signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    const onAbort = () => {
+      xhr.abort();
+      reject(createAbortError());
+    };
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+
+    const cleanup = () => {
+      opts.signal?.removeEventListener('abort', onAbort);
+    };
+
+    xhr.open('PUT', opts.uploadUri);
+    xhr.setRequestHeader('Content-Type', opts.mimeType);
+    xhr.setRequestHeader(
+      'Content-Range',
+      `bytes ${opts.start}-${opts.end}/${opts.total}`
+    );
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) {
+        opts.onChunkProgress?.(ev.loaded);
+      }
+    };
+
+    xhr.onload = () => {
+      cleanup();
+      resolve({
+        status: xhr.status,
+        responseText: xhr.responseText,
+        rangeHeader: xhr.getResponseHeader('Range'),
+      });
+    };
+
+    xhr.onerror = () => {
+      cleanup();
+      reject(new DriveApiError(0, 'Oscilação de rede durante envio de bloco.'));
+    };
+
+    xhr.onabort = () => {
+      cleanup();
+      reject(createAbortError());
+    };
+
+    xhr.send(opts.chunk);
+  });
+}
+
+async function uploadDriveFileResumable(
+  token: string,
+  file: File,
+  parentId: string,
+  onProgress?: (percent: number) => void,
+  opts?: DriveUploadOptions
+): Promise<DriveFile> {
+  const signal = opts?.signal;
+  if (signal?.aborted) throw createAbortError();
+
+  const mimeType = file.type || 'application/octet-stream';
+  const initParams = new URLSearchParams({
+    uploadType: 'resumable',
+    fields: FILE_FIELDS,
+    supportsAllDrives: 'true',
+  });
+
+  const initRes = await fetch(
+    `${DRIVE_UPLOAD_BASE}/files?${initParams.toString()}`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': mimeType,
+        'X-Upload-Content-Length': String(file.size),
+      },
+      body: JSON.stringify({
+        name: file.name,
+        parents: [parentId],
+      }),
+      signal,
+    }
+  );
+
+  if (!initRes.ok) {
+    await parseErrorResponse(initRes);
+  }
+
+  const uploadUri = initRes.headers.get('Location');
+  if (!uploadUri) {
+    throw new DriveApiError(
+      500,
+      'O Google Drive não retornou o endereço de envio retomável.'
+    );
+  }
+
+  const total = file.size;
+  let offset = 0;
+  let consecutiveRetries = 0;
+
+  while (offset < total) {
+    if (signal?.aborted) throw createAbortError();
+
+    const endExclusive = Math.min(offset + RESUMABLE_CHUNK_BYTES, total);
+    const chunk = file.slice(offset, endExclusive);
+
+    try {
+      const result = await sendChunkWithXhr({
+        uploadUri,
+        chunk,
+        start: offset,
+        end: endExclusive - 1,
+        total,
+        mimeType,
+        signal,
+        onChunkProgress: (loadedInChunk) => {
+          const sent = Math.min(total, offset + loadedInChunk);
+          opts?.onBytesProgress?.(sent, total);
+          onProgress?.(Math.min(99, Math.round((sent / total) * 100)));
+        },
+      });
+
+      if (result.status === 200 || result.status === 201) {
+        opts?.onBytesProgress?.(total, total);
+        onProgress?.(100);
+        return JSON.parse(result.responseText) as DriveFile;
+      }
+
+      if (result.status === 308) {
+        consecutiveRetries = 0;
+        if (result.rangeHeader) {
+          const m = /bytes=0-(\d+)/i.exec(result.rangeHeader);
+          offset = m ? Number(m[1]) + 1 : endExclusive;
+        } else {
+          offset = endExclusive;
+        }
+        opts?.onBytesProgress?.(offset, total);
+        onProgress?.(Math.min(99, Math.round((offset / total) * 100)));
+        continue;
+      }
+
+      if (result.status === 401) {
+        throw new DriveAuthError();
+      }
+
+      if (
+        (result.status >= 500 || result.status === 429) &&
+        consecutiveRetries < 3
+      ) {
+        consecutiveRetries += 1;
+        await new Promise((r) => setTimeout(r, 800 * consecutiveRetries));
+        offset = await queryResumableOffset(uploadUri, total, signal);
+        continue;
+      }
+
+      let msg = `Falha no envio retomável (HTTP ${result.status}).`;
+      try {
+        const parsed = JSON.parse(result.responseText) as {
+          error?: { message?: string };
+        };
+        if (parsed?.error?.message) msg = parsed.error.message;
+      } catch {
+        // ignore
+      }
+      throw new DriveApiError(result.status, msg);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') throw err;
+      if (err instanceof DriveAuthError) throw err;
+      if (err instanceof DriveApiError && err.status >= 400 && err.status < 500 && err.status !== 429) {
+        throw err;
+      }
+      if (consecutiveRetries < 3) {
+        consecutiveRetries += 1;
+        await new Promise((r) => setTimeout(r, 1000 * consecutiveRetries));
+        offset = await queryResumableOffset(uploadUri, total, signal);
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw new DriveApiError(500, 'Envio concluído sem resposta final do Google Drive.');
+}
+
 export async function uploadDriveFile(
   token: string,
   file: File,
   parentId = 'root',
-  onProgress?: (percent: number) => void
+  onProgress?: (percent: number) => void,
+  opts?: DriveUploadOptions
 ): Promise<DriveFile> {
+  if (opts?.signal?.aborted) throw createAbortError();
+
+  // Use Resumable chunked uploads for files >= 4 MB so large videos/backups
+  // can survive network hiccups and be cancelled cleanly.
+  if (file.size >= RESUMABLE_THRESHOLD_BYTES) {
+    return uploadDriveFileResumable(token, file, parentId, onProgress, opts);
+  }
+
   const metadata = {
     name: file.name,
     parents: [parentId],
@@ -567,10 +933,20 @@ export async function uploadDriveFile(
   const params = new URLSearchParams({
     uploadType: 'multipart',
     fields: FILE_FIELDS,
+    supportsAllDrives: 'true',
   });
 
   return new Promise<DriveFile>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    const onAbort = () => {
+      xhr.abort();
+      reject(createAbortError());
+    };
+    opts?.signal?.addEventListener('abort', onAbort, { once: true });
+    const cleanup = () => {
+      opts?.signal?.removeEventListener('abort', onAbort);
+    };
+
     xhr.open('POST', `${DRIVE_UPLOAD_BASE}/files?${params.toString()}`);
     xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     xhr.setRequestHeader(
@@ -579,17 +955,21 @@ export async function uploadDriveFile(
     );
 
     xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable && onProgress) {
-        onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+      if (ev.lengthComputable) {
+        const sent = Math.min(file.size, ev.loaded);
+        opts?.onBytesProgress?.(sent, file.size);
+        onProgress?.(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
       }
     };
 
     xhr.onload = () => {
+      cleanup();
       if (xhr.status === 401) {
         reject(new DriveAuthError());
         return;
       }
       if (xhr.status >= 200 && xhr.status < 300) {
+        opts?.onBytesProgress?.(file.size, file.size);
         onProgress?.(100);
         try {
           resolve(JSON.parse(xhr.responseText) as DriveFile);
@@ -611,7 +991,13 @@ export async function uploadDriveFile(
     };
 
     xhr.onerror = () => {
+      cleanup();
       reject(new DriveApiError(0, 'Erro de rede ao enviar arquivo para o Google Drive.'));
+    };
+
+    xhr.onabort = () => {
+      cleanup();
+      reject(createAbortError());
     };
 
     xhr.send(body);
@@ -621,7 +1007,11 @@ export async function uploadDriveFile(
 export async function downloadDriveFileBlob(
   token: string,
   file: DriveFile,
-  preferredExport?: WorkspaceExportOption
+  preferredExport?: WorkspaceExportOption,
+  opts?: {
+    signal?: AbortSignal;
+    onProgress?: (loadedBytes: number, totalBytes: number) => void;
+  }
 ): Promise<{ blob: Blob; filename: string; mimeType: string }> {
   const isWorkspace = isGoogleWorkspaceDoc(file.mimeType);
   let url: string;
@@ -641,15 +1031,41 @@ export async function downloadDriveFileBlob(
     filename = sanitizeDownloadFilename(file.name, target.extension);
     targetMime = target.mimeType;
   } else {
-    url = `${DRIVE_API_BASE}/files/${encodeURIComponent(file.id)}?alt=media`;
+    url = `${DRIVE_API_BASE}/files/${encodeURIComponent(file.id)}?alt=media&supportsAllDrives=true`;
   }
 
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
+    signal: opts?.signal,
   });
 
   if (!res.ok) {
     await parseErrorResponse(res);
+  }
+
+  const contentLength =
+    Number(res.headers.get('Content-Length')) || Number(file.size ?? 0) || 0;
+
+  if (opts?.onProgress && res.body) {
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let loaded = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        loaded += value.byteLength;
+        opts.onProgress(loaded, contentLength);
+      }
+    }
+    const blobParts = chunks.map((chunk) => chunk.slice().buffer);
+    const mime = res.headers.get('Content-Type') || targetMime;
+    return {
+      blob: new Blob(blobParts, { type: mime }),
+      filename,
+      mimeType: mime,
+    };
   }
 
   const blob = await res.blob();
@@ -660,12 +1076,48 @@ export async function downloadDriveFileBlob(
   };
 }
 
+export async function listDriveFileRevisions(
+  token: string,
+  fileId: string
+): Promise<DriveRevision[]> {
+  const params = new URLSearchParams({
+    pageSize: '100',
+    fields:
+      'revisions(id,modifiedTime,mimeType,size,originalFilename,keepForever,lastModifyingUser(displayName,emailAddress,photoLink))',
+  });
+  const data = await driveFetchJson<{ revisions?: DriveRevision[] }>(
+    token,
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/revisions?${params.toString()}`
+  );
+  return (data.revisions ?? []).slice().reverse();
+}
+
+export async function downloadDriveRevisionBlob(
+  token: string,
+  fileId: string,
+  revisionId: string,
+  fallbackMime = 'application/octet-stream'
+): Promise<Blob> {
+  const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/revisions/${encodeURIComponent(revisionId)}?alt=media`;
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    await parseErrorResponse(res);
+  }
+  const blob = await res.blob();
+  return blob.type ? blob : new Blob([blob], { type: fallbackMime });
+}
+
 export async function renameDriveFile(
   token: string,
   fileId: string,
   newName: string
 ): Promise<DriveFile> {
-  const params = new URLSearchParams({ fields: FILE_FIELDS });
+  const params = new URLSearchParams({
+    fields: FILE_FIELDS,
+    supportsAllDrives: 'true',
+  });
   return driveFetchJson<DriveFile>(
     token,
     `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?${params.toString()}`,
@@ -682,7 +1134,10 @@ export async function toggleDriveStar(
   fileId: string,
   starred: boolean
 ): Promise<DriveFile> {
-  const params = new URLSearchParams({ fields: FILE_FIELDS });
+  const params = new URLSearchParams({
+    fields: FILE_FIELDS,
+    supportsAllDrives: 'true',
+  });
   return driveFetchJson<DriveFile>(
     token,
     `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?${params.toString()}`,
@@ -703,6 +1158,7 @@ export async function moveDriveFile(
   const params = new URLSearchParams({
     addParents: targetParentId,
     fields: FILE_FIELDS,
+    supportsAllDrives: 'true',
   });
   const removeList = currentParents.filter((id) => id !== targetParentId);
   if (removeList.length > 0) {
@@ -725,7 +1181,10 @@ export async function trashDriveFile(
   fileId: string,
   trashed: boolean
 ): Promise<DriveFile> {
-  const params = new URLSearchParams({ fields: FILE_FIELDS });
+  const params = new URLSearchParams({
+    fields: FILE_FIELDS,
+    supportsAllDrives: 'true',
+  });
   return driveFetchJson<DriveFile>(
     token,
     `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?${params.toString()}`,
@@ -743,7 +1202,7 @@ export async function permanentlyDeleteDriveFile(
 ): Promise<void> {
   await driveFetchJson<void>(
     token,
-    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`,
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
     {
       method: 'DELETE',
     }
@@ -755,3 +1214,235 @@ export async function emptyDriveTrash(token: string): Promise<void> {
     method: 'DELETE',
   });
 }
+
+export async function copyDriveFile(
+  token: string,
+  fileId: string,
+  opts?: { name?: string; parentId?: string }
+): Promise<DriveFile> {
+  const params = new URLSearchParams({
+    fields: FILE_FIELDS,
+    supportsAllDrives: 'true',
+  });
+  const body: Record<string, unknown> = {};
+  if (opts?.name?.trim()) body.name = opts.name.trim();
+  if (opts?.parentId) body.parents = [opts.parentId];
+
+  return driveFetchJson<DriveFile>(
+    token,
+    `${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}/copy?${params.toString()}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }
+  );
+}
+
+/**
+ * Ensures a nested relative folder path (e.g. "PDFs/2026") exists under rootParentId,
+ * reusing existing subfolders case-insensitively and caching lookups.
+ */
+export async function ensureDriveFolderPath(
+  token: string,
+  rootParentId: string,
+  relativeSubpath: string,
+  folderCache: Map<string, string>
+): Promise<string> {
+  const clean = relativeSubpath
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((seg) => seg.trim())
+    .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+
+  if (clean.length === 0) return rootParentId;
+
+  let currentParentId = rootParentId;
+  for (const segment of clean) {
+    const cacheKey = `${currentParentId}::${segment.toLowerCase()}`;
+    const cached = folderCache.get(cacheKey);
+    if (cached) {
+      currentParentId = cached;
+      continue;
+    }
+
+    const children = await listDriveFolders(token, currentParentId);
+    for (const child of children) {
+      folderCache.set(`${currentParentId}::${child.name.toLowerCase()}`, child.id);
+    }
+
+    const existing = folderCache.get(cacheKey);
+    if (existing) {
+      currentParentId = existing;
+      continue;
+    }
+
+    const created = await createDriveFolder(token, segment, currentParentId);
+    folderCache.set(cacheKey, created.id);
+    currentParentId = created.id;
+  }
+
+  return currentParentId;
+}
+
+/**
+ * Fetches up to `maxFiles` non-trashed files owned/accessible in Drive
+ * for duplicate detection and storage breakdown analysis, reporting live progress.
+ */
+export async function listDriveFilesForAudit(
+  token: string,
+  opts?: {
+    folderId?: string;
+    maxFiles?: number;
+    signal?: AbortSignal;
+    onProgress?: (scannedCount: number) => void;
+  }
+): Promise<DriveFile[]> {
+  const maxFiles = Math.min(1500, Math.max(50, opts?.maxFiles ?? 1200));
+  const collected: DriveFile[] = [];
+  let pageToken: string | undefined;
+
+  const queryParts = [`trashed = false`, `mimeType != '${DRIVE_FOLDER_MIME}'`];
+  if (opts?.folderId) {
+    queryParts.unshift(`'${escapeDriveQueryValue(opts.folderId)}' in parents`);
+  }
+  const q = queryParts.join(' and ');
+
+  while (collected.length < maxFiles) {
+    if (opts?.signal?.aborted) break;
+    const pageSize = Math.min(100, maxFiles - collected.length);
+    const params = new URLSearchParams({
+      q,
+      pageSize: String(pageSize),
+      fields: `nextPageToken,files(${FILE_FIELDS})`,
+      orderBy: 'quotaBytesUsed desc',
+      spaces: 'drive',
+      supportsAllDrives: 'true',
+      includeItemsFromAllDrives: 'true',
+    });
+    if (pageToken) params.set('pageToken', pageToken);
+
+    const data = await driveFetchJson<{
+      files?: DriveFile[];
+      nextPageToken?: string;
+    }>(token, `${DRIVE_API_BASE}/files?${params.toString()}`, {
+      signal: opts?.signal,
+    });
+
+    const batch = data.files ?? [];
+    collected.push(...batch);
+    opts?.onProgress?.(collected.length);
+    pageToken = data.nextPageToken;
+    if (!pageToken || batch.length === 0) break;
+  }
+
+  return collected;
+}
+
+/**
+ * Updates the binary/text content of an existing Google Drive file (PATCH media upload).
+ * Must ONLY be invoked after explicit user confirmation.
+ */
+export async function updateDriveFileContent(
+  token: string,
+  fileId: string,
+  content: Blob | Uint8Array | string,
+  mimeType = 'application/octet-stream'
+): Promise<DriveFile> {
+  const blob =
+    content instanceof Blob
+      ? content
+      : content instanceof Uint8Array
+        ? new Blob([content.slice().buffer], { type: mimeType })
+        : new Blob([content], { type: mimeType });
+
+  const params = new URLSearchParams({
+    uploadType: 'media',
+    fields: FILE_FIELDS,
+    supportsAllDrives: 'true',
+  });
+
+  const res = await fetch(
+    `${DRIVE_UPLOAD_BASE}/files/${encodeURIComponent(fileId)}?${params.toString()}`,
+    {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': blob.type || mimeType,
+      },
+      body: blob,
+    }
+  );
+
+  if (!res.ok) {
+    await parseErrorResponse(res);
+  }
+  return (await res.json()) as DriveFile;
+}
+
+/**
+ * Uploads a Blob/File with an explicit filename and optional relative subfolder path
+ * inside Google Drive, automatically creating any intermediate folders.
+ */
+export async function uploadDriveFileWithPath(
+  token: string,
+  file: File,
+  baseParentId: string,
+  relativePath?: string,
+  folderCache?: Map<string, string>,
+  onProgress?: (percent: number) => void,
+  opts?: DriveUploadOptions
+): Promise<DriveFile> {
+  let targetParentId = baseParentId;
+  if (relativePath) {
+    const normalized = relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const parts = normalized.split('/').filter(Boolean);
+    if (parts.length > 1) {
+      const folderSubpath = parts.slice(0, -1).join('/');
+      targetParentId = await ensureDriveFolderPath(
+        token,
+        baseParentId,
+        folderSubpath,
+        folderCache ?? new Map<string, string>()
+      );
+    }
+  }
+  return uploadDriveFile(token, file, targetParentId, onProgress, opts);
+}
+
+/**
+ * Finds non-trashed files matching an exact name inside a given Drive parent folder.
+ */
+export async function findDriveFilesInFolder(
+  token: string,
+  parentId: string,
+  opts?: { namePrefix?: string; exactName?: string }
+): Promise<DriveFile[]> {
+  const parts = [
+    `'${escapeDriveQueryValue(parentId)}' in parents`,
+    'trashed = false',
+    `mimeType != '${DRIVE_FOLDER_MIME}'`,
+  ];
+  if (opts?.exactName) {
+    parts.push(`name = '${escapeDriveQueryValue(opts.exactName)}'`);
+  } else if (opts?.namePrefix) {
+    parts.push(`name contains '${escapeDriveQueryValue(opts.namePrefix)}'`);
+  }
+
+  const params = new URLSearchParams({
+    q: parts.join(' and '),
+    pageSize: '50',
+    fields: `files(${FILE_FIELDS})`,
+    orderBy: 'modifiedTime desc',
+    spaces: 'drive',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
+  });
+
+  const data = await driveFetchJson<{ files?: DriveFile[] }>(
+    token,
+    `${DRIVE_API_BASE}/files?${params.toString()}`
+  );
+  return data.files ?? [];
+}
+

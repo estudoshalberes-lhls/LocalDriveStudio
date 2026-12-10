@@ -162,7 +162,7 @@ export function ViewOptionsMenu({
               left: coords.left,
               maxHeight: coords.maxHeight,
             }}
-            className="fixed w-60 p-1.5 rounded-xl border ld-glass-popover ld-animate-pop z-[80] overflow-y-auto"
+            className="fixed w-60 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 ld-glass-popover ld-animate-pop z-[95] overflow-y-auto shadow-2xl"
           >
             <p className="px-3 pt-1 pb-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
               Layout

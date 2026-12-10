@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { LocalEntry } from '../types/files';
 import { readEntryFile } from '../services/fileSystem';
+import { getCachedDriveMediaFile } from '../services/driveMediaCache';
+import { getDriveStreamUrl } from '../services/driveStreamService';
 import { recordAudioTrackPlay } from '../components/editors/MediaPlayerProTools';
 
 const CROSSFADE_STORAGE_KEY = 'ld-spotify-crossfade-sec';
@@ -188,12 +190,42 @@ export function useIsolatedSpotifyPlayer(
       setDuration(0);
 
       try {
-        const file = await readEntryFile(entry);
-        if (seq !== loadSeqRef.current) return;
+        let targetSrc: string | null = null;
+        let createdObjectUrl: string | null = null;
+
+        if (!entry.fallbackFile && entry.driveFileId) {
+          const cached = await getCachedDriveMediaFile(
+            entry.driveFileId,
+            entry.size,
+            entry.lastModified
+          );
+          if (seq !== loadSeqRef.current) return;
+          if (cached) {
+            entry.fallbackFile = cached;
+            createdObjectUrl = URL.createObjectURL(cached);
+            targetSrc = createdObjectUrl;
+          } else {
+            const streamUrl = getDriveStreamUrl(entry.driveFileId, entry.name);
+            if (streamUrl) {
+              targetSrc = streamUrl;
+              // Warm the smart cache in background for instant offline-like replay (< 25 MB)
+              if (entry.size > 0 && entry.size <= 25 * 1024 * 1024) {
+                void readEntryFile(entry).catch(() => {});
+              }
+            }
+          }
+        }
+
+        if (!targetSrc) {
+          const file = await readEntryFile(entry);
+          if (seq !== loadSeqRef.current) return;
+          createdObjectUrl = URL.createObjectURL(file);
+          targetSrc = createdObjectUrl;
+        }
+
         revokeUrl();
-        const url = URL.createObjectURL(file);
-        objectUrlRef.current = url;
-        audio.src = url;
+        objectUrlRef.current = createdObjectUrl;
+        audio.src = targetSrc;
         audio.loop = stateRef.current.loopTrack;
         audio.volume = stateRef.current.volume;
         audio.muted = stateRef.current.muted;

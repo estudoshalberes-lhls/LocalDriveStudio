@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import type { LocalEntry, MediaResumeRecord } from '../types/files';
 import { readEntryAsArrayBuffer, readEntryFile } from '../services/fileSystem';
+import { getDriveStreamUrl } from '../services/driveStreamService';
 import {
   releaseUniversalVideoStream,
   requestUniversalVideoStream,
@@ -176,11 +177,14 @@ export function StreamingVideoPlayer({
   }, []);
 
   // Load video source ONLY when entry.path actually changes (never on resume/watched metadata updates!)
+  const usingDriveStreamRef = useRef(false);
+
   useEffect(() => {
     let cancelled = false;
     cleanupMediaSource();
     appliedInitialSeekRef.current = false;
     usingTranscodeRef.current = false;
+    usingDriveStreamRef.current = false;
     markedWatchedRef.current = latestItemRef.current.watched;
     playbackPosRef.current = {
       currentTime: 0,
@@ -202,6 +206,20 @@ export function StreamingVideoPlayer({
     );
 
     const activeEntry = latestEntryRef.current;
+    const driveStreamUrl =
+      !activeEntry.fallbackFile && activeEntry.driveFileId
+        ? getDriveStreamUrl(activeEntry.driveFileId, activeEntry.name)
+        : null;
+
+    if (driveStreamUrl) {
+      usingDriveStreamRef.current = true;
+      setVideoSrc(driveStreamUrl);
+      return () => {
+        cancelled = true;
+        cleanupMediaSource();
+      };
+    }
+
     void (async () => {
       try {
         const file = await readEntryFile(activeEntry);
@@ -689,6 +707,28 @@ export function StreamingVideoPlayer({
             }
           }}
           onError={() => {
+            if (usingDriveStreamRef.current) {
+              usingDriveStreamRef.current = false;
+              const activeEntry = latestEntryRef.current;
+              const requestedPath = activeEntry.path;
+              setLoading(true);
+              void readEntryFile(activeEntry)
+                .then((file) => {
+                  if (latestEntryRef.current.path !== requestedPath) return;
+                  if (objectUrlRef.current) {
+                    URL.revokeObjectURL(objectUrlRef.current);
+                  }
+                  const url = URL.createObjectURL(file);
+                  objectUrlRef.current = url;
+                  setVideoSrc(url);
+                })
+                .catch(() => {
+                  if (latestEntryRef.current.path === requestedPath) {
+                    void startServerTranscode();
+                  }
+                });
+              return;
+            }
             void startServerTranscode();
           }}
           className="w-full h-full object-contain bg-black"

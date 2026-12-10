@@ -594,6 +594,8 @@ export function buildFallbackTreeFromFiles(fileList: FileList): FallbackTree {
   return { rootName, directories, allEntries };
 }
 
+const externalLoadInFlight = new WeakMap<LocalEntry, Promise<File>>();
+
 export async function readEntryFile(entry: LocalEntry): Promise<File> {
   if (entry.handle && entry.handle.kind === 'file') {
     const fileHandle = entry.handle as ExtendedFileSystemFileHandle;
@@ -601,6 +603,21 @@ export async function readEntryFile(entry: LocalEntry): Promise<File> {
   }
   if (entry.fallbackFile) {
     return entry.fallbackFile;
+  }
+  if (entry.externalFileLoader) {
+    const existing = externalLoadInFlight.get(entry);
+    if (existing) return existing;
+    const loader = entry.externalFileLoader;
+    const promise = loader()
+      .then((file) => {
+        entry.fallbackFile = file;
+        return file;
+      })
+      .finally(() => {
+        externalLoadInFlight.delete(entry);
+      });
+    externalLoadInFlight.set(entry, promise);
+    return await promise;
   }
   throw new Error('Handle do arquivo indisponível.');
 }

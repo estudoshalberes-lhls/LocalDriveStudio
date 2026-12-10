@@ -5,6 +5,9 @@ import {
   CalendarClock,
   CalendarDays,
   ChevronDown,
+  Cloud,
+  CloudDownload,
+  CloudUpload,
   Columns3,
   FolderOpen,
   GraduationCap,
@@ -17,7 +20,15 @@ import {
   Repeat2,
   Settings2,
   Table2,
+  X,
 } from 'lucide-react';
+import {
+  downloadDriveFileBlob,
+  DriveAuthError,
+  listDriveFiles,
+  type DriveFile,
+} from '../services/googleDriveApi';
+import { useGoogleDriveSession } from '../services/googleDriveSession';
 import type { ExtendedFileSystemDirectoryHandle } from '../types/files';
 import {
   folderPermission,
@@ -86,8 +97,73 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
   const [wide, setWide] = useState(() => typeof window === 'undefined' || window.matchMedia('(min-width: 1024px)').matches);
   const [tab, setTab] = useState<BoardTab>('board');
   const [studySubTab, setStudySubTab] = useState<StudySubTab>('schedule');
-  const [popover, setPopover] = useState<'views' | 'filter' | 'menu' | 'boards' | 'settings' | null>(null);
+  const [popover, setPopover] = useState<'views' | 'filter' | 'menu' | 'boards' | 'settings' | 'drive' | null>(null);
   const [filter, setFilter] = useState<CardFilter>(EMPTY_FILTER);
+  const gdrive = useGoogleDriveSession();
+  const [driveBackupsModalOpen, setDriveBackupsModalOpen] = useState(false);
+  const [driveBackups, setDriveBackups] = useState<DriveFile[]>([]);
+  const [driveBackupsLoading, setDriveBackupsLoading] = useState(false);
+  const [selectedRestoreBackup, setSelectedRestoreBackup] = useState<DriveFile | null>(null);
+  const [restoringDriveBackup, setRestoringDriveBackup] = useState(false);
+
+  const handleBackupOrganizerToDrive = useCallback(() => {
+    if (!data) return;
+    setPopover(null);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const fileName = `LocalDrive_Organizador_Editais_${stamp}.json`;
+    const file = new File([JSON.stringify(data, null, 2)], fileName, {
+      type: 'application/json',
+    });
+    gdrive.requestDriveUpload(
+      [
+        {
+          file,
+          relativePath: `LocalDrive Studio Backups/${fileName}`,
+        },
+      ],
+      {
+        defaultFolderId: 'root',
+        defaultFolderName: 'Meu Drive',
+        title: 'Enviar backup do Organizador e Editais ao Google Drive',
+      }
+    );
+  }, [data, gdrive]);
+
+  const loadOrganizerDriveBackups = useCallback(async (tokenOverride?: string) => {
+    const token = tokenOverride ?? gdrive.accessToken;
+    if (!token) return;
+    setDriveBackupsLoading(true);
+    try {
+      const res = await listDriveFiles(token, {
+        section: 'my-drive',
+        search: 'LocalDrive_Organizador',
+        sort: 'modified_desc',
+        pageSize: 25,
+      });
+      setDriveBackups(res.files.filter((f) => f.name.toLowerCase().endsWith('.json')));
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        gdrive.handleAuthExpired(err.message);
+      } else {
+        onNotify({
+          type: 'error',
+          title: 'Não foi possível buscar backups no Google Drive',
+          description: err instanceof Error ? err.message : 'Erro inesperado.',
+        });
+      }
+    } finally {
+      setDriveBackupsLoading(false);
+    }
+  }, [gdrive, onNotify]);
+
+  const handleOpenDriveRestoreModal = useCallback(() => {
+    setPopover(null);
+    setSelectedRestoreBackup(null);
+    setDriveBackupsModalOpen(true);
+    if (gdrive.accessToken) {
+      void loadOrganizerDriveBackups(gdrive.accessToken);
+    }
+  }, [gdrive.accessToken, loadOrganizerDriveBackups]);
   const [openCard, setOpenCard] = useState<string | null>(null);
 
   const handleSummaryJump = useCallback((target: OrganizerSectionTarget) => {
@@ -577,6 +653,22 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
                   )}
                   <button
                     type="button"
+                    onClick={() => setPopover(popover === 'drive' ? null : 'drive')}
+                    aria-label="Backup opcional no Google Drive"
+                    title="Backup opcional no Google Drive (Editais, Provas e Tarefas)"
+                    aria-expanded={popover === 'drive'}
+                    className="relative h-8 w-8 rounded-lg hover:bg-white/20 flex items-center justify-center"
+                  >
+                    <Cloud className="w-4 h-4" />
+                    {gdrive.isConnected && (
+                      <span
+                        className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-400"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setPopover(popover === 'settings' ? null : 'settings')}
                     aria-label="Lembretes, modelos, automações e senha"
                     title="Lembretes, modelos, automações e senha"
@@ -594,6 +686,25 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
                   >
                     <MoreHorizontal className="w-4 h-4" />
                   </button>
+                  {popover === 'drive' && (
+                    <Popover title="Google Drive (opcional)" onClose={() => setPopover(null)} className="right-12 top-12 w-64">
+                      <MenuItem
+                        icon={<CloudUpload className="w-4 h-4 text-blue-600 dark:text-blue-400" />}
+                        onClick={handleBackupOrganizerToDrive}
+                      >
+                        Salvar backup no Drive
+                      </MenuItem>
+                      <MenuItem
+                        icon={<CloudDownload className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />}
+                        onClick={handleOpenDriveRestoreModal}
+                      >
+                        Restaurar backup do Drive...
+                      </MenuItem>
+                      <p className="px-2.5 pt-2 pb-1 text-[11px] text-slate-500 dark:text-slate-400 border-t border-slate-100 dark:border-slate-800 mt-1">
+                        Seus dados continuam salvos localmente. O Google Drive é 100% opcional.
+                      </p>
+                    </Popover>
+                  )}
                   {popover === 'views' && (
                     <Popover title="Seções do organizador" onClose={() => setPopover(null)} className="left-3 top-12">
                       {workspaceTabs.map((item) => (
@@ -713,6 +824,145 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
         )}
 
         {card && <CardDialog key={card.id} card={card} data={data} folder={folder} update={update} notify={onNotify} onClose={() => setOpenCard(null)} />}
+
+        {driveBackupsModalOpen && (
+          <div
+            className="fixed inset-0 z-[70] bg-slate-950/55 backdrop-blur-[2px] flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Restaurar backup do Google Drive"
+          >
+            <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 shadow-2xl">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Restaurar Organizador e Editais do Google Drive
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Mescla os dados do backup selecionado com seus dados locais sem apagar itens mais recentes.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDriveBackupsModalOpen(false)}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {!gdrive.accessToken ? (
+                <div className="mt-4 p-4 rounded-xl border border-blue-200 dark:border-blue-800/80 bg-blue-50/70 dark:bg-blue-950/40 text-xs space-y-3">
+                  <p className="text-slate-700 dark:text-slate-200">
+                    Conecte sua conta do Google para listar seus backups salvos na nuvem.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={gdrive.authBusy}
+                    onClick={() => {
+                      void gdrive.signIn().then((session) => {
+                        if (session) void loadOrganizerDriveBackups(session.accessToken);
+                      });
+                    }}
+                    className="inline-flex items-center gap-2 h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium disabled:opacity-50"
+                  >
+                    {gdrive.authBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cloud className="w-3.5 h-3.5" />}
+                    <span>Entrar com o Google</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="mt-4 space-y-3">
+                  <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+                    {driveBackupsLoading ? (
+                      <div className="p-6 flex items-center justify-center gap-2 text-xs text-slate-400">
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Procurando backups no Google Drive...</span>
+                      </div>
+                    ) : driveBackups.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                        Nenhum backup do Organizador encontrado ainda no Google Drive.
+                      </div>
+                    ) : (
+                      driveBackups.map((backup) => {
+                        const active = selectedRestoreBackup?.id === backup.id;
+                        return (
+                          <button
+                            key={backup.id}
+                            type="button"
+                            onClick={() => setSelectedRestoreBackup(backup)}
+                            className={`w-full px-3 py-2.5 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                              active
+                                ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 font-medium'
+                                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <span className="truncate">{backup.name}</span>
+                            <span className="text-[11px] text-slate-400 shrink-0 tabular-nums">
+                              {backup.modifiedTime
+                                ? new Date(backup.modifiedTime).toLocaleDateString('pt-BR')
+                                : ''}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDriveBackupsModalOpen(false)}
+                      disabled={restoringDriveBackup}
+                      className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!selectedRestoreBackup || restoringDriveBackup}
+                      onClick={async () => {
+                        if (!selectedRestoreBackup || !gdrive.accessToken) return;
+                        setRestoringDriveBackup(true);
+                        try {
+                          const { blob } = await downloadDriveFileBlob(
+                            gdrive.accessToken,
+                            selectedRestoreBackup
+                          );
+                          const parsed = JSON.parse(await blob.text()) as OrgData;
+                          if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.boards)) {
+                            throw new Error('O arquivo selecionado não é um backup válido do Organizador.');
+                          }
+                          update((cur) => mergeOrganizer(cur, parsed, 0));
+                          setDriveBackupsModalOpen(false);
+                          onNotify({
+                            type: 'success',
+                            title: 'Backup do Google Drive restaurado',
+                            description: `Dados mesclados a partir de "${selectedRestoreBackup.name}".`,
+                          });
+                        } catch (err) {
+                          onNotify({
+                            type: 'error',
+                            title: 'Erro ao restaurar backup',
+                            description: err instanceof Error ? err.message : 'Arquivo inválido.',
+                          });
+                        } finally {
+                          setRestoringDriveBackup(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium disabled:opacity-40"
+                    >
+                      {restoringDriveBackup ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CloudDownload className="w-3.5 h-3.5" />
+                      )}
+                      <span>Confirmar restauração</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </FolderContext.Provider>
   );
