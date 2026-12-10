@@ -31,6 +31,12 @@ export type DriveSortOption =
   | 'name_asc'
   | 'size_desc';
 
+export type DriveModifiedPeriod = 'all' | 'today' | '7d' | '30d' | 'year';
+
+export type DriveOwnerFilter = 'all' | 'me' | 'others';
+
+export type GoogleWorkspaceCreateKind = 'doc' | 'sheet' | 'slide';
+
 export type DriveKind =
   | 'folder'
   | 'document'
@@ -326,12 +332,46 @@ export function escapeDriveQueryValue(raw: string): string {
   return raw.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 }
 
+export function computeDriveModifiedCutoffIso(
+  period: DriveModifiedPeriod,
+  nowMs = Date.now()
+): string | null {
+  if (period === 'all') return null;
+  const base = new Date(nowMs);
+  if (period === 'today') {
+    const startOfToday = new Date(
+      base.getFullYear(),
+      base.getMonth(),
+      base.getDate(),
+      0,
+      0,
+      0,
+      0
+    );
+    return new Date(startOfToday.getTime() - 1).toISOString();
+  }
+  if (period === '7d') {
+    return new Date(nowMs - 7 * 24 * 60 * 60 * 1000).toISOString();
+  }
+  if (period === '30d') {
+    return new Date(nowMs - 30 * 24 * 60 * 60 * 1000).toISOString();
+  }
+  if (period === 'year') {
+    const startOfYear = new Date(base.getFullYear(), 0, 1, 0, 0, 0, 0);
+    return new Date(startOfYear.getTime() - 1).toISOString();
+  }
+  return null;
+}
+
 export function buildDriveListQuery(opts: {
   section: DriveSection;
   folderId?: string;
   search?: string;
   searchMode?: DriveSearchMode;
   category?: DriveFileCategory;
+  modifiedPeriod?: DriveModifiedPeriod;
+  ownerFilter?: DriveOwnerFilter;
+  nowMs?: number;
 }): string {
   const parts: string[] = [];
   const trimmedSearch = (opts.search ?? '').trim();
@@ -414,6 +454,19 @@ export function buildDriveListQuery(opts: {
     case 'all':
     default:
       break;
+  }
+
+  if (opts.modifiedPeriod && opts.modifiedPeriod !== 'all') {
+    const cutoff = computeDriveModifiedCutoffIso(opts.modifiedPeriod, opts.nowMs);
+    if (cutoff) {
+      parts.push(`modifiedTime > '${cutoff}'`);
+    }
+  }
+
+  if (opts.ownerFilter === 'me') {
+    parts.push("'me' in owners");
+  } else if (opts.ownerFilter === 'others') {
+    parts.push("not 'me' in owners");
   }
 
   return parts.join(' and ');
@@ -563,6 +616,8 @@ export async function listDriveFiles(
     search?: string;
     searchMode?: DriveSearchMode;
     category?: DriveFileCategory;
+    modifiedPeriod?: DriveModifiedPeriod;
+    ownerFilter?: DriveOwnerFilter;
     sort?: DriveSortOption;
     pageSize?: number;
     pageToken?: string;
@@ -574,6 +629,8 @@ export async function listDriveFiles(
     search: opts.search,
     searchMode: opts.searchMode,
     category: opts.category,
+    modifiedPeriod: opts.modifiedPeriod,
+    ownerFilter: opts.ownerFilter,
   });
 
   const params = new URLSearchParams({
@@ -653,6 +710,126 @@ export async function createDriveFolder(
       }),
     }
   );
+}
+
+const WORKSPACE_MIME_BY_KIND: Record<GoogleWorkspaceCreateKind, string> = {
+  doc: 'application/vnd.google-apps.document',
+  sheet: 'application/vnd.google-apps.spreadsheet',
+  slide: 'application/vnd.google-apps.presentation',
+};
+
+export async function createGoogleWorkspaceFile(
+  token: string,
+  opts: {
+    name: string;
+    kind: GoogleWorkspaceCreateKind;
+    parentId?: string;
+  }
+): Promise<DriveFile> {
+  const params = new URLSearchParams({
+    fields: FILE_FIELDS,
+    supportsAllDrives: 'true',
+  });
+  return driveFetchJson<DriveFile>(
+    token,
+    `${DRIVE_API_BASE}/files?${params.toString()}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: opts.name.trim(),
+        mimeType: WORKSPACE_MIME_BY_KIND[opts.kind],
+        parents: [opts.parentId || 'root'],
+      }),
+    }
+  );
+}
+
+export interface DriveCollectedTreeFile {
+  file: DriveFile;
+  /** Relative folder path inside the downloaded bundle (empty string at root, or "Subpasta/Aninhada"). */
+  relativeDir: string;
+}
+
+/**
+ * Recursively collects files inside selected Drive files and folders so whole
+ * folders can be exported into a structured `.ZIP` archive.
+ */
+export async function collectDriveFilesRecursive(
+  token: string,
+  rootItems: DriveFile[],
+  opts?: {
+    maxFiles?: number;
+    driveId?: string;
+    signal?: AbortSignal;
+    onProgress?: (scannedCount: number, currentFolderName: string) => void;
+  }
+): Promise<DriveCollectedTreeFile[]> {
+  const maxFiles = Math.min(1000, Math.max(10, opts?.maxFiles ?? 500));
+  const results: DriveCollectedTreeFile[] = [];
+  const visitedFolders = new Set<string>();
+
+  const sanitizeSegment = (raw: string): string =>
+    raw.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'pasta';
+
+  const walkFolder = async (
+    folderId: string,
+    folderName: string,
+    relDir: string,
+    driveId?: string
+  ): Promise<void> => {
+    if (opts?.signal?.aborted || results.length >= maxFiles) return;
+    if (visitedFolders.has(folderId)) return;
+    visitedFolders.add(folderId);
+
+    let pageToken: string | undefined;
+    do {
+      if (opts?.signal?.aborted || results.length >= maxFiles) break;
+      const res = await listDriveFiles(token, {
+        section: driveId ? 'shared-drives' : 'my-drive',
+        folderId,
+        driveId,
+        sort: 'folder_name',
+        pageSize: 100,
+        pageToken,
+      });
+
+      for (const item of res.files) {
+        if (opts?.signal?.aborted || results.length >= maxFiles) break;
+        if (item.trashed) continue;
+        if (isDriveFolder(item)) {
+          const targetId = item.shortcutDetails?.targetId || item.id;
+          const nextDir = relDir
+            ? `${relDir}/${sanitizeSegment(item.name)}`
+            : sanitizeSegment(item.name);
+          await walkFolder(targetId, item.name, nextDir, item.driveId || driveId);
+        } else {
+          results.push({ file: item, relativeDir: relDir });
+          opts?.onProgress?.(results.length, folderName);
+        }
+      }
+      pageToken = res.nextPageToken;
+    } while (pageToken);
+  };
+
+  for (const item of rootItems) {
+    if (opts?.signal?.aborted || results.length >= maxFiles) break;
+    if (item.trashed) continue;
+    if (isDriveFolder(item)) {
+      const targetId = item.shortcutDetails?.targetId || item.id;
+      await walkFolder(
+        targetId,
+        item.name,
+        sanitizeSegment(item.name),
+        item.driveId || opts?.driveId
+      );
+    } else {
+      results.push({ file: item, relativeDir: '' });
+      opts?.onProgress?.(results.length, item.name);
+    }
+  }
+
+  return results;
 }
 
 const RESUMABLE_THRESHOLD_BYTES = 4 * 1024 * 1024; // 4 MB

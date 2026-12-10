@@ -1,16 +1,23 @@
-// Dedicated on-demand Google Drive Range-streaming Service Worker.
+// Google Drive Range-streaming Service Worker handler.
 // Strictly intercepts ONLY `/__gdrive_stream/<fileId>/...` requests.
-// Never caches application HTML/JS/CSS assets; token lives strictly in RAM.
+// Loaded via Workbox `importScripts` inside `/sw.js` in production (avoiding
+// scope `/` collisions with the PWA Service Worker) and optionally standalone in dev.
 
 let activeDriveToken = null;
 
-self.addEventListener('install', (event) => {
-  event.waitUntil(self.skipWaiting());
-});
+if (
+  typeof self !== 'undefined' &&
+  self.location &&
+  self.location.pathname.endsWith('/gdrive-stream-sw.js')
+) {
+  self.addEventListener('install', (event) => {
+    event.waitUntil(self.skipWaiting());
+  });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
-});
+  self.addEventListener('activate', (event) => {
+    event.waitUntil(self.clients.claim());
+  });
+}
 
 self.addEventListener('message', (event) => {
   const data = event.data;

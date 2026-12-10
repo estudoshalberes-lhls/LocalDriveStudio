@@ -17,6 +17,7 @@ import {
   Check,
   CheckSquare,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ClipboardPaste,
   Clock,
@@ -76,8 +77,10 @@ import {
 } from 'lucide-react';
 import {
   classifyDriveMime,
+  collectDriveFilesRecursive,
   copyDriveFile,
   createDriveFolder,
+  createGoogleWorkspaceFile,
   downloadDriveFileBlob,
   DriveApiError,
   DriveAuthError,
@@ -101,13 +104,17 @@ import {
   toggleDriveStar,
   trashDriveFile,
   uploadDriveFile,
+  uploadDriveFileWithPath,
   type DriveAbout,
   type DriveFile,
   type DriveFileCategory,
   type DriveKind,
+  type DriveModifiedPeriod,
+  type DriveOwnerFilter,
   type DriveSearchMode,
   type DriveSection,
   type DriveSortOption,
+  type GoogleWorkspaceCreateKind,
   type SharedDriveInfo,
   type WorkspaceExportOption,
 } from '../services/googleDriveApi';
@@ -265,6 +272,32 @@ const MIN_SIZE_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 10 * 1024 * 1024, label: '> 10 MB' },
   { value: 50 * 1024 * 1024, label: '> 50 MB' },
 ];
+
+const MODIFIED_PERIOD_OPTIONS: Array<{ value: DriveModifiedPeriod; label: string }> = [
+  { value: 'all', label: 'Qualquer data' },
+  { value: 'today', label: 'Hoje' },
+  { value: '7d', label: 'Últimos 7 dias' },
+  { value: '30d', label: 'Últimos 30 dias' },
+  { value: 'year', label: 'Este ano' },
+];
+
+const OWNER_FILTER_OPTIONS: Array<{ value: DriveOwnerFilter; label: string }> = [
+  { value: 'all', label: 'Qualquer dono' },
+  { value: 'me', label: 'Meus arquivos' },
+  { value: 'others', label: 'De outras pessoas' },
+];
+
+function isZipArchiveFile(file: DriveFile): boolean {
+  if (isDriveFolder(file)) return false;
+  const name = file.name.toLowerCase();
+  const mime = getEffectiveDriveMime(file).toLowerCase();
+  return (
+    name.endsWith('.zip') ||
+    mime === 'application/zip' ||
+    mime === 'application/x-zip-compressed' ||
+    mime === 'multipart/x-zip'
+  );
+}
 
 const SORT_OPTIONS: Array<{ value: DriveSortOption; label: string }> = [
   { value: 'folder_name', label: 'Pastas primeiro' },
@@ -427,6 +460,8 @@ export function GoogleDriveView({
   const [searchMode, setSearchMode] = useState<DriveSearchMode>('name');
   const [category, setCategory] = useState<DriveFileCategory>('all');
   const [minSizeBytes, setMinSizeBytes] = useState<number>(0);
+  const [modifiedPeriod, setModifiedPeriod] = useState<DriveModifiedPeriod>('all');
+  const [ownerFilter, setOwnerFilter] = useState<DriveOwnerFilter>('all');
   const [sortOption, setSortOption] = useState<DriveSortOption>('folder_name');
   const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [density, setDensity] = useState<ListDensity>('comfortable');
@@ -483,8 +518,15 @@ export function GoogleDriveView({
   // Modals & explicit confirmation dialogs
   const [createFolderOpen, setCreateFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
-  const [createFileModalType, setCreateFileModalType] = useState<NewFileType | null>(null);
+  const [createFileModalType, setCreateFileModalType] = useState<
+    NewFileType | GoogleWorkspaceCreateKind | null
+  >(null);
   const [newFileName, setNewFileName] = useState('');
+  const [createdWorkspaceFile, setCreatedWorkspaceFile] = useState<DriveFile | null>(null);
+  const [extractZipModal, setExtractZipModal] = useState<{
+    file: DriveFile;
+    createSubfolder: boolean;
+  } | null>(null);
   const [renameTarget, setRenameTarget] = useState<DriveFile | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [confirmAction, setConfirmAction] = useState<ConfirmActionState>(null);
@@ -723,6 +765,8 @@ export function GoogleDriveView({
           search: debouncedSearch,
           searchMode,
           category,
+          modifiedPeriod,
+          ownerFilter,
           sort: sortOption,
           pageSize: 60,
           pageToken: isAppend ? opts?.pageToken : undefined,
@@ -755,6 +799,8 @@ export function GoogleDriveView({
       currentFolder.id,
       debouncedSearch,
       handleDriveError,
+      modifiedPeriod,
+      ownerFilter,
       searchMode,
       section,
       sortOption,
@@ -1016,55 +1062,89 @@ export function GoogleDriveView({
     void executeDownloadOrSave(file, destination);
   };
 
-  const handleBatchDownloadZip = async () => {
+  const handleBatchDownloadZip = async (overrideTargets?: DriveFile[]) => {
     if (!accessToken) return;
-    const downloadable = selectedFiles.filter((f) => !isDriveFolder(f));
-    if (downloadable.length === 0) {
+    const targets = overrideTargets && overrideTargets.length > 0 ? overrideTargets : selectedFiles;
+    if (targets.length === 0) {
       onNotify({
         type: 'warning',
-        title: 'Selecione ao menos um arquivo',
-        description: 'Pastas não são compactadas diretamente em lote no Drive.',
+        title: 'Selecione ao menos um arquivo ou pasta',
+        description: 'Marque arquivos ou pastas para baixar compactados em .ZIP.',
       });
       return;
     }
     setExportingZip(true);
     setBatchProgress({
-      label: 'Compactando arquivos do Google Drive (.ZIP)...',
+      label: 'Mapeando arquivos e subpastas do Google Drive...',
       current: 0,
-      total: downloadable.length,
+      total: targets.length,
     });
     try {
-      const zip = new JSZip();
-      const usedNames = new Set<string>();
-      for (let i = 0; i < downloadable.length; i += 1) {
-        const file = downloadable[i];
-        setBatchProgress({
-          label: `Baixando para .ZIP: ${file.name}`,
-          current: i + 1,
-          total: downloadable.length,
+      const collected = await collectDriveFilesRecursive(accessToken, targets, {
+        maxFiles: 500,
+        driveId: activeDriveId || undefined,
+        onProgress: (count, folderName) => {
+          setBatchProgress({
+            label: `Mapeando "${folderName}" (${count} arquivo(s))...`,
+            current: Math.min(count, 500),
+            total: 500,
+          });
+        },
+      });
+
+      if (collected.length === 0) {
+        onNotify({
+          type: 'info',
+          title: 'Nenhum arquivo encontrado',
+          description: 'As pastas selecionadas não contêm arquivos para compactar.',
         });
-        const { blob, filename } = await downloadDriveFileBlob(accessToken, file);
-        let unique = filename;
+        return;
+      }
+
+      const zip = new JSZip();
+      const usedPaths = new Set<string>();
+      for (let i = 0; i < collected.length; i += 1) {
+        const entry = collected[i];
+        setBatchProgress({
+          label: `Baixando para .ZIP: ${entry.relativeDir ? `${entry.relativeDir}/` : ''}${entry.file.name}`,
+          current: i + 1,
+          total: collected.length,
+        });
+        const { blob, filename } = await downloadDriveFileBlob(accessToken, entry.file);
+        const rawPath = entry.relativeDir ? `${entry.relativeDir}/${filename}` : filename;
+        let unique = rawPath;
         let suffix = 2;
-        while (usedNames.has(unique.toLowerCase())) {
-          const dot = filename.lastIndexOf('.');
+        while (usedPaths.has(unique.toLowerCase())) {
+          const lastSlash = rawPath.lastIndexOf('/');
+          const dirPart = lastSlash >= 0 ? rawPath.slice(0, lastSlash + 1) : '';
+          const namePart = lastSlash >= 0 ? rawPath.slice(lastSlash + 1) : rawPath;
+          const dot = namePart.lastIndexOf('.');
           unique =
             dot > 0
-              ? `${filename.slice(0, dot)} (${suffix})${filename.slice(dot)}`
-              : `${filename} (${suffix})`;
+              ? `${dirPart}${namePart.slice(0, dot)} (${suffix})${namePart.slice(dot)}`
+              : `${dirPart}${namePart} (${suffix})`;
           suffix += 1;
         }
-        usedNames.add(unique.toLowerCase());
+        usedPaths.add(unique.toLowerCase());
         zip.file(unique, blob);
       }
 
+      setBatchProgress({
+        label: 'Gerando arquivo .ZIP...',
+        current: collected.length,
+        total: collected.length,
+      });
       const zipBlob = await zip.generateAsync({ type: 'blob' });
-      const archiveName = `${currentFolder.name.replace(/[\\/:*?"<>|]+/g, '_') || 'google-drive'}.zip`;
+      const baseTitle =
+        targets.length === 1
+          ? targets[0].name
+          : currentFolder.name || 'google-drive';
+      const archiveName = `${baseTitle.replace(/[\\/:*?"<>|]+/g, '_') || 'google-drive'}.zip`;
       downloadBlobAsFile(zipBlob, archiveName);
       onNotify({
         type: 'success',
         title: 'Arquivo .ZIP baixado',
-        description: `${downloadable.length} arquivos compactados em ${archiveName}.`,
+        description: `${collected.length} arquivo(s) compactados em ${archiveName}.`,
       });
     } catch (err) {
       handleDriveError(err, 'Erro ao gerar arquivo .ZIP do Google Drive');
@@ -1074,98 +1154,191 @@ export function GoogleDriveView({
     }
   };
 
-  const handleOpenPreview = async (file: DriveFile) => {
-    if (!accessToken || isDriveFolder(file)) return;
-
-    if (preview?.objectUrl) {
-      URL.revokeObjectURL(preview.objectUrl);
-    }
-
-    const { kind } = classifyDriveMime(file.mimeType);
-    const isWorkspace = isGoogleWorkspaceDoc(file.mimeType);
-    const pdfOption = isWorkspace
-      ? getWorkspaceExportOptions(file.mimeType).find(
-          (o) => o.mimeType === 'application/pdf'
-        )
-      : undefined;
-
-    setPreview({
-      file,
-      loading: true,
-      error: null,
-      objectUrl: null,
-      textContent: null,
-      mimeType: file.mimeType,
-      filename: file.name,
-      blob: null,
+  const handleConfirmExtractZip = async () => {
+    if (!accessToken || !extractZipModal) return;
+    const { file, createSubfolder } = extractZipModal;
+    setExtractZipModal(null);
+    setMutationBusy(true);
+    setBatchProgress({
+      label: `Baixando "${file.name}" para extrair...`,
+      current: 0,
+      total: 1,
     });
-
     try {
-      const { blob, filename, mimeType } = await downloadDriveFileBlob(
-        accessToken,
-        file,
-        pdfOption
+      const { blob } = await downloadDriveFileBlob(accessToken, file);
+      const archive = await JSZip.loadAsync(blob);
+      const zipEntries = Object.values(archive.files).filter(
+        (entry) =>
+          !entry.dir &&
+          !entry.name.startsWith('__MACOSX/') &&
+          !entry.name.endsWith('/.DS_Store') &&
+          entry.name !== '.DS_Store'
       );
 
-      const isTextLike =
-        kind === 'code' ||
-        mimeType.startsWith('text/') ||
-        mimeType === 'application/json';
-
-      if (isTextLike && blob.size <= 1_500_000) {
-        const text = await blob.text();
-        setPreview({
-          file,
-          loading: false,
-          error: null,
-          objectUrl: null,
-          textContent: text,
-          mimeType,
-          filename,
-          blob,
+      if (zipEntries.length === 0) {
+        onNotify({
+          type: 'info',
+          title: 'Arquivo .ZIP vazio',
+          description: `"${file.name}" não possui arquivos para extrair.`,
         });
         return;
       }
 
-      const objectUrl = URL.createObjectURL(blob);
-      setPreview({
-        file,
-        loading: false,
-        error: null,
-        objectUrl,
-        textContent: null,
-        mimeType,
-        filename,
-        blob,
-      });
-    } catch (err) {
-      if (err instanceof DriveAuthError) {
-        setPreview(null);
-        handleDriveError(err, 'Sessão expirada');
-        return;
+      const currentParentId =
+        section === 'my-drive' || (section === 'shared-drives' && activeDriveId)
+          ? currentFolder.id
+          : 'root';
+
+      let extractRootId = currentParentId;
+      let destLabel =
+        section === 'my-drive' || (section === 'shared-drives' && activeDriveId)
+          ? currentFolder.name
+          : 'Meu Drive';
+
+      if (createSubfolder) {
+        const folderBaseName =
+          file.name.replace(/\.zip$/i, '').trim() || 'Extraído';
+        const createdFolder = await createDriveFolder(
+          accessToken,
+          folderBaseName,
+          currentParentId
+        );
+        extractRootId = createdFolder.id;
+        destLabel = `${destLabel} / ${createdFolder.name}`;
       }
+
+      const folderCache = new Map<string, string>();
+      for (let i = 0; i < zipEntries.length; i += 1) {
+        const entry = zipEntries[i];
+        const cleanRel = entry.name
+          .replace(/\\/g, '/')
+          .replace(/^\/+/, '')
+          .split('/')
+          .filter((seg) => seg && seg !== '.' && seg !== '..')
+          .join('/');
+        if (!cleanRel) continue;
+        const filename = cleanRel.split('/').pop() || 'arquivo';
+        setBatchProgress({
+          label: `Extraindo (${i + 1}/${zipEntries.length}): ${cleanRel}`,
+          current: i + 1,
+          total: zipEntries.length,
+        });
+        const fileBlob = await entry.async('blob');
+        const uploadFileObj = new globalThis.File([fileBlob], filename, {
+          type: fileBlob.type || 'application/octet-stream',
+        });
+        await uploadDriveFileWithPath(
+          accessToken,
+          uploadFileObj,
+          extractRootId,
+          cleanRel,
+          folderCache
+        );
+      }
+
+      onNotify({
+        type: 'success',
+        title: '.ZIP extraído no Google Drive',
+        description: `${zipEntries.length} arquivo(s) enviados para "${destLabel}".`,
+      });
+      await loadFiles();
+      await loadAbout(accessToken);
+    } catch (err) {
+      handleDriveError(err, 'Não foi possível extrair o arquivo .ZIP no Drive');
+    } finally {
+      setMutationBusy(false);
+      setBatchProgress(null);
+    }
+  };
+
+  const handleOpenPreview = useCallback(
+    async (file: DriveFile) => {
+      if (!accessToken || isDriveFolder(file)) return;
+
+      const { kind } = classifyDriveMime(file.mimeType);
+      const isWorkspace = isGoogleWorkspaceDoc(file.mimeType);
+      const pdfOption = isWorkspace
+        ? getWorkspaceExportOptions(file.mimeType).find(
+            (o) => o.mimeType === 'application/pdf'
+          )
+        : undefined;
+
       setPreview({
         file,
-        loading: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível pré-visualizar este arquivo.',
+        loading: true,
+        error: null,
         objectUrl: null,
         textContent: null,
         mimeType: file.mimeType,
         filename: file.name,
         blob: null,
       });
-    }
-  };
 
-  const closePreview = () => {
-    if (preview?.objectUrl) {
-      URL.revokeObjectURL(preview.objectUrl);
-    }
+      try {
+        const { blob, filename, mimeType } = await downloadDriveFileBlob(
+          accessToken,
+          file,
+          pdfOption
+        );
+
+        const isTextLike =
+          kind === 'code' ||
+          mimeType.startsWith('text/') ||
+          mimeType === 'application/json';
+
+        if (isTextLike && blob.size <= 1_500_000) {
+          const text = await blob.text();
+          setPreview({
+            file,
+            loading: false,
+            error: null,
+            objectUrl: null,
+            textContent: text,
+            mimeType,
+            filename,
+            blob,
+          });
+          return;
+        }
+
+        const objectUrl = URL.createObjectURL(blob);
+        setPreview({
+          file,
+          loading: false,
+          error: null,
+          objectUrl,
+          textContent: null,
+          mimeType,
+          filename,
+          blob,
+        });
+      } catch (err) {
+        if (err instanceof DriveAuthError) {
+          setPreview(null);
+          handleDriveError(err, 'Sessão expirada');
+          return;
+        }
+        setPreview({
+          file,
+          loading: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Não foi possível pré-visualizar este arquivo.',
+          objectUrl: null,
+          textContent: null,
+          mimeType: file.mimeType,
+          filename: file.name,
+          blob: null,
+        });
+      }
+    },
+    [accessToken, handleDriveError]
+  );
+
+  const closePreview = useCallback(() => {
     setPreview(null);
-  };
+  }, []);
 
   // Run Automatic Folder Organization inside Google Drive
   const handleRunDriveOrganize = async (
@@ -1378,7 +1551,38 @@ export function GoogleDriveView({
     if (!trimmed) return;
     setMutationBusy(true);
     try {
-      const parentId = section === 'my-drive' ? currentFolder.id : 'root';
+      const parentId =
+        section === 'my-drive' || (section === 'shared-drives' && activeDriveId)
+          ? currentFolder.id
+          : 'root';
+      const destLabel =
+        section === 'my-drive' || (section === 'shared-drives' && activeDriveId)
+          ? currentFolder.name
+          : 'Meu Drive';
+
+      if (
+        createFileModalType === 'doc' ||
+        createFileModalType === 'sheet' ||
+        createFileModalType === 'slide'
+      ) {
+        const created = await createGoogleWorkspaceFile(accessToken, {
+          name: trimmed,
+          kind: createFileModalType,
+          parentId,
+        });
+        setCreateFileModalType(null);
+        setNewFileName('');
+        setCreatedWorkspaceFile(created);
+        onNotify({
+          type: 'success',
+          title: 'Documento Google criado',
+          description: `"${created.name}" adicionado em ${destLabel}.`,
+        });
+        await loadFiles();
+        await loadAbout(accessToken);
+        return;
+      }
+
       const file = await createBlankFileForDrive(createFileModalType, trimmed);
       const created = await uploadDriveFile(accessToken, file, parentId);
       setCreateFileModalType(null);
@@ -1386,7 +1590,7 @@ export function GoogleDriveView({
       onNotify({
         type: 'success',
         title: 'Arquivo criado no Google Drive',
-        description: `"${created.name}" adicionado em ${section === 'my-drive' ? currentFolder.name : 'Meu Drive'}.`,
+        description: `"${created.name}" adicionado em ${destLabel}.`,
       });
       await loadFiles();
       await loadAbout(accessToken);
@@ -2143,6 +2347,190 @@ export function GoogleDriveView({
     () => visibleFiles.filter((f) => !isDriveFolder(f)).length,
     [visibleFiles]
   );
+
+  const previewableFiles = useMemo(
+    () => visibleFiles.filter((f) => !isDriveFolder(f)),
+    [visibleFiles]
+  );
+
+  const previewIndex = useMemo(
+    () =>
+      preview
+        ? previewableFiles.findIndex((f) => f.id === preview.file.id)
+        : -1,
+    [preview, previewableFiles]
+  );
+
+  const handleStepPreview = useCallback(
+    (delta: -1 | 1) => {
+      if (previewIndex < 0) return;
+      const nextFile = previewableFiles[previewIndex + delta];
+      if (!nextFile) return;
+      void handleOpenPreview(nextFile);
+    },
+    [handleOpenPreview, previewIndex, previewableFiles]
+  );
+
+  // Keyboard navigation inside Preview modal (Escape + Left/Right gallery arrows)
+  useEffect(() => {
+    if (!preview) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closePreview();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleStepPreview(-1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleStepPreview(1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [closePreview, handleStepPreview, preview]);
+
+  // Explorer-style keyboard shortcuts on the Drive file list
+  useEffect(() => {
+    if (!accessToken) return;
+    const hasBlockingOverlay = Boolean(
+      contextMenu ||
+        organizerOpen ||
+        batchRenameOpen ||
+        auditOpen ||
+        revisionsFile ||
+        createFolderOpen ||
+        createFileModalType ||
+        createdWorkspaceFile ||
+        extractZipModal ||
+        renameTarget ||
+        confirmAction ||
+        moveTargets.length > 0 ||
+        exportModalFile ||
+        preview
+    );
+    if (hasBlockingOverlay) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      const activeTargets =
+        selectedFiles.length > 0
+          ? selectedFiles
+          : focusedFile
+            ? [focusedFile]
+            : [];
+
+      if (mod && e.key.toLowerCase() === 'a') {
+        if (visibleFiles.length === 0) return;
+        e.preventDefault();
+        setSelectedIds(new Set(visibleFiles.map((f) => f.id)));
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'c') {
+        const copyable = activeTargets.filter((f) => !isDriveFolder(f));
+        if (section === 'trash' || copyable.length === 0) return;
+        e.preventDefault();
+        setClipboard({ mode: 'copy', files: copyable });
+        onNotify({
+          type: 'info',
+          title: `${copyable.length} item(ns) copiado(s)`,
+          description: 'Abra a pasta destino e pressione Ctrl+V ou "Colar aqui".',
+        });
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'x') {
+        if (section === 'trash' || activeTargets.length === 0) return;
+        e.preventDefault();
+        setClipboard({ mode: 'cut', files: activeTargets });
+        onNotify({
+          type: 'info',
+          title: `${activeTargets.length} item(ns) recortado(s)`,
+          description: 'Abra a pasta destino e pressione Ctrl+V ou "Colar aqui".',
+        });
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'v') {
+        const canPasteHere =
+          Boolean(clipboard) &&
+          (section === 'my-drive' ||
+            (section === 'shared-drives' && Boolean(activeDriveId)));
+        if (!canPasteHere || !clipboard) return;
+        e.preventDefault();
+        setConfirmAction({
+          kind: 'paste',
+          clipboard,
+          targetFolder: currentFolder,
+        });
+        return;
+      }
+
+      if (e.key === 'F2') {
+        if (section === 'trash' || activeTargets.length !== 1) return;
+        e.preventDefault();
+        setRenameTarget(activeTargets[0]);
+        setRenameValue(activeTargets[0].name);
+        return;
+      }
+
+      if (e.key === 'Delete') {
+        if (activeTargets.length === 0) return;
+        e.preventDefault();
+        setConfirmAction({
+          kind: section === 'trash' ? 'delete-permanent' : 'trash',
+          files: activeTargets,
+        });
+        return;
+      }
+
+      if (e.key === 'Enter' && focusedFile && section !== 'trash') {
+        // Only trigger when not already pressing a focused button/link
+        if (tag === 'BUTTON' || tag === 'A') return;
+        e.preventDefault();
+        handleActivateDriveFile(focusedFile);
+        return;
+      }
+
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && visibleFiles.length > 0) {
+        e.preventDefault();
+        const currentIdx = focusedFile
+          ? visibleFiles.findIndex((f) => f.id === focusedFile.id)
+          : -1;
+        const nextIdx =
+          e.key === 'ArrowDown'
+            ? currentIdx < 0
+              ? 0
+              : Math.min(visibleFiles.length - 1, currentIdx + 1)
+            : currentIdx < 0
+              ? 0
+              : Math.max(0, currentIdx - 1);
+        const nextFile = visibleFiles[nextIdx];
+        if (nextFile) {
+          setFocusedFileId(nextFile.id);
+          setSelectedIds(new Set([nextFile.id]));
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   // Unauthenticated / Reconnect screen
   if (!authReady) {
@@ -2943,6 +3331,27 @@ export function GoogleDriveView({
                       <FolderPlus className="w-3.5 h-3.5 text-amber-500" />
                       <span>Nova pasta</span>
                     </button>
+                    {(
+                      [
+                        ['doc', 'Documento Google', 'Novo Documento'],
+                        ['sheet', 'Planilha Google', 'Nova Planilha'],
+                        ['slide', 'Apresentação Google', 'Nova Apresentação'],
+                      ] as const
+                    ).map(([kind, label, defName]) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        onClick={() => {
+                          setNewMenuOpen(false);
+                          setNewFileName(defName);
+                          setCreateFileModalType(kind);
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
+                        <span>{label}</span>
+                      </button>
+                    ))}
                     <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                     {(
                       [
@@ -3346,6 +3755,51 @@ export function GoogleDriveView({
           </select>
 
           <select
+            value={modifiedPeriod}
+            onChange={(e) => setModifiedPeriod(e.target.value as DriveModifiedPeriod)}
+            aria-label="Filtrar por data de modificação"
+            className="h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 hidden lg:block"
+          >
+            {MODIFIED_PERIOD_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={ownerFilter}
+            onChange={(e) => setOwnerFilter(e.target.value as DriveOwnerFilter)}
+            aria-label="Filtrar por proprietário"
+            className="h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500 hidden xl:block"
+          >
+            {OWNER_FILTER_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          {(category !== 'all' ||
+            minSizeBytes > 0 ||
+            modifiedPeriod !== 'all' ||
+            ownerFilter !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setCategory('all');
+                setMinSizeBytes(0);
+                setModifiedPeriod('all');
+                setOwnerFilter('all');
+              }}
+              className="h-8 px-2 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 whitespace-nowrap"
+              title="Limpar filtros de tipo, tamanho, data e proprietário"
+            >
+              Limpar filtros
+            </button>
+          )}
+
+          <select
             value={sortOption}
             onChange={(e) => setSortOption(e.target.value as DriveSortOption)}
             aria-label="Ordenar arquivos"
@@ -3729,7 +4183,11 @@ export function GoogleDriveView({
                 <Cloud className="w-6 h-6 text-slate-400" />
               </div>
               <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-                {debouncedSearch || minSizeBytes > 0
+                {debouncedSearch ||
+                minSizeBytes > 0 ||
+                category !== 'all' ||
+                modifiedPeriod !== 'all' ||
+                ownerFilter !== 'all'
                   ? 'Nenhum arquivo corresponde aos filtros ativos'
                   : section === 'trash'
                     ? 'A lixeira do Google Drive está vazia'
@@ -4009,6 +4467,21 @@ export function GoogleDriveView({
                         <Download className="w-3.5 h-3.5" />
                         <span>Baixar / Exportar</span>
                       </button>
+                      {isZipArchiveFile(focusedFile) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExtractZipModal({
+                              file: focusedFile,
+                              createSubfolder: true,
+                            })
+                          }
+                          className="w-full h-8 px-3 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-xs font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 inline-flex items-center justify-center gap-1.5"
+                        >
+                          <Archive className="w-3.5 h-3.5" />
+                          <span>Extrair .ZIP no Drive</span>
+                        </button>
+                      )}
                       {!isGoogleWorkspaceDoc(focusedFile.mimeType) && (
                         <button
                           type="button"
@@ -4032,6 +4505,17 @@ export function GoogleDriveView({
                         </button>
                       )}
                     </>
+                  )}
+                  {isDriveFolder(focusedFile) && section !== 'trash' && (
+                    <button
+                      type="button"
+                      disabled={exportingZip}
+                      onClick={() => void handleBatchDownloadZip([focusedFile])}
+                      className="w-full h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-1.5 disabled:opacity-40"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                      <span>Baixar pasta (.ZIP)</span>
+                    </button>
                   )}
                   {focusedFile.webViewLink && (
                     <a
@@ -4132,7 +4616,21 @@ export function GoogleDriveView({
                     : 'Pré-visualização rápida'}
                 </span>
               </button>
-              {!isDriveFolder(contextMenu.file) && (
+              {isDriveFolder(contextMenu.file) ? (
+                <button
+                  type="button"
+                  disabled={exportingZip}
+                  onClick={() => {
+                    const f = contextMenu.file;
+                    setContextMenu(null);
+                    void handleBatchDownloadZip([f]);
+                  }}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                >
+                  <Archive className="w-3.5 h-3.5 text-amber-500" />
+                  <span>Baixar pasta (.ZIP)</span>
+                </button>
+              ) : (
                 <>
                   <button
                     type="button"
@@ -4146,6 +4644,20 @@ export function GoogleDriveView({
                     <Download className="w-3.5 h-3.5 text-slate-400" />
                     <span>Baixar / Exportar</span>
                   </button>
+                  {isZipArchiveFile(contextMenu.file) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const f = contextMenu.file;
+                        setContextMenu(null);
+                        setExtractZipModal({ file: f, createSubfolder: true });
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                    >
+                      <Archive className="w-3.5 h-3.5 text-amber-500" />
+                      <span>Extrair .ZIP no Drive</span>
+                    </button>
+                  )}
                   {!isGoogleWorkspaceDoc(contextMenu.file.mimeType) && (
                     <button
                       type="button"
@@ -4654,14 +5166,26 @@ export function GoogleDriveView({
         >
           <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 shadow-2xl">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Novo arquivo (.{createFileModalType}) no Google Drive
+              {createFileModalType === 'doc'
+                ? 'Novo Documento Google'
+                : createFileModalType === 'sheet'
+                  ? 'Nova Planilha Google'
+                  : createFileModalType === 'slide'
+                    ? 'Nova Apresentação Google'
+                    : `Novo arquivo (.${createFileModalType}) no Google Drive`}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
               Será criado em{' '}
               <span className="font-medium text-slate-700 dark:text-slate-200">
-                {section === 'my-drive' ? currentFolder.name : 'Meu Drive'}
-              </span>{' '}
-              e aberto direto no editor do Studio.
+                {section === 'my-drive' || (section === 'shared-drives' && activeDriveId)
+                  ? currentFolder.name
+                  : 'Meu Drive'}
+              </span>
+              {createFileModalType === 'doc' ||
+              createFileModalType === 'sheet' ||
+              createFileModalType === 'slide'
+                ? ' na sua conta Google.'
+                : ' e aberto direto no editor do Studio.'}
             </p>
             <form
               onSubmit={(e) => {
@@ -4675,7 +5199,13 @@ export function GoogleDriveView({
                 autoFocus
                 value={newFileName}
                 onChange={(e) => setNewFileName(e.target.value)}
-                placeholder={`Nome do arquivo (.${createFileModalType})...`}
+                placeholder={
+                  createFileModalType === 'doc' ||
+                  createFileModalType === 'sheet' ||
+                  createFileModalType === 'slide'
+                    ? 'Nome do documento...'
+                    : `Nome do arquivo (.${createFileModalType})...`
+                }
                 className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
               <div className="flex items-center justify-end gap-2">
@@ -4697,6 +5227,117 @@ export function GoogleDriveView({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Newly Created Google Workspace Document Link Modal */}
+      {createdWorkspaceFile && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Documento Google criado"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 shadow-2xl">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Documento criado no Google Drive
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1 break-words">
+              <span className="font-medium text-slate-900 dark:text-slate-100">
+                {createdWorkspaceFile.name}
+              </span>{' '}
+              já está salvo na pasta atual.
+            </p>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCreatedWorkspaceFile(null)}
+                className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Fechar
+              </button>
+              {createdWorkspaceFile.webViewLink && (
+                <a
+                  href={createdWorkspaceFile.webViewLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => setCreatedWorkspaceFile(null)}
+                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg ld-btn-primary text-xs font-medium"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Abrir no Google</span>
+                </a>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Extract .ZIP Inside Google Drive Confirmation Modal */}
+      {extractZipModal && (
+        <div
+          className="fixed inset-0 z-[60] bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Extrair arquivo ZIP no Google Drive"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                <Archive className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Extrair arquivo .ZIP no Google Drive?
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 break-words">
+                  Os arquivos dentro de{' '}
+                  <span className="font-medium text-slate-700 dark:text-slate-200">
+                    {extractZipModal.file.name}
+                  </span>{' '}
+                  serão extraídos diretamente para{' '}
+                  <span className="font-medium text-slate-700 dark:text-slate-200">
+                    {currentFolder.name}
+                  </span>
+                  .
+                </p>
+              </div>
+            </div>
+
+            <label className="mt-4 flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={extractZipModal.createSubfolder}
+                onChange={(e) =>
+                  setExtractZipModal((prev) =>
+                    prev ? { ...prev, createSubfolder: e.target.checked } : prev
+                  )
+                }
+                className="rounded border-slate-300 dark:border-slate-600"
+              />
+              <span>
+                Criar pasta "{extractZipModal.file.name.replace(/\.zip$/i, '') || 'Extraído'}" para organizar os arquivos
+              </span>
+            </label>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setExtractZipModal(null)}
+                className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmExtractZip()}
+                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg ld-btn-primary text-xs font-medium"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                <span>Extrair no Drive</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -4936,7 +5577,48 @@ export function GoogleDriveView({
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                {previewableFiles.length > 1 && previewIndex >= 0 && (
+                  <div className="inline-flex items-center gap-1 mr-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 p-0.5">
+                    <button
+                      type="button"
+                      disabled={previewIndex <= 0}
+                      onClick={() => handleStepPreview(-1)}
+                      className="h-7 w-7 rounded-md inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 disabled:opacity-35"
+                      title="Arquivo anterior (←)"
+                      aria-label="Arquivo anterior"
+                    >
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <span className="px-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 tabular-nums">
+                      {previewIndex + 1} / {previewableFiles.length}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={previewIndex >= previewableFiles.length - 1}
+                      onClick={() => handleStepPreview(1)}
+                      className="h-7 w-7 rounded-md inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 disabled:opacity-35"
+                      title="Próximo arquivo (→)"
+                      aria-label="Próximo arquivo"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+                {isZipArchiveFile(preview.file) && section !== 'trash' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = preview.file;
+                      closePreview();
+                      setExtractZipModal({ file: target, createSubfolder: true });
+                    }}
+                    className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-xs font-medium text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 whitespace-nowrap"
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    <span>Extrair no Drive</span>
+                  </button>
+                )}
                 {onOpenEntryInStudio && (
                   <button
                     type="button"

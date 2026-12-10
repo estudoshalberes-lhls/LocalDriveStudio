@@ -4,6 +4,7 @@ import {
   buildDriveListQuery,
   buildDriveOrderBy,
   classifyDriveMime,
+  computeDriveModifiedCutoffIso,
   DRIVE_FOLDER_MIME,
   escapeDriveQueryValue,
   formatDriveQuotaPercent,
@@ -70,6 +71,31 @@ describe('googleDriveApi helpers', () => {
         section: 'starred',
       }),
       'starred = true and trashed = false'
+    );
+
+    const fixedNow = Date.UTC(2026, 5, 15, 14, 0, 0);
+    const cutoff7d = computeDriveModifiedCutoffIso('7d', fixedNow);
+    assert.equal(cutoff7d, new Date(fixedNow - 7 * 86_400_000).toISOString());
+
+    const filteredQuery = buildDriveListQuery({
+      section: 'my-drive',
+      folderId: 'root',
+      modifiedPeriod: '7d',
+      ownerFilter: 'me',
+      nowMs: fixedNow,
+    });
+    assert.equal(
+      filteredQuery,
+      `'root' in parents and trashed = false and modifiedTime > '${cutoff7d}' and 'me' in owners`
+    );
+
+    const othersQuery = buildDriveListQuery({
+      section: 'shared',
+      ownerFilter: 'others',
+    });
+    assert.equal(
+      othersQuery,
+      "sharedWithMe = true and trashed = false and not 'me' in owners"
     );
   });
 

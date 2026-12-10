@@ -17,7 +17,14 @@ if (import.meta.env.PROD) {
 } else if ('serviceWorker' in navigator) {
   void navigator.serviceWorker.getRegistrations().then((registrations) => {
     for (const registration of registrations) {
-      void registration.unregister();
+      const scriptUrl =
+        registration.active?.scriptURL ||
+        registration.waiting?.scriptURL ||
+        registration.installing?.scriptURL ||
+        '';
+      if (!scriptUrl.endsWith('/gdrive-stream-sw.js')) {
+        void registration.unregister();
+      }
     }
   });
 }

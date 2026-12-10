@@ -47,7 +47,8 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//, /^\/remoto\/parear\//, /^\/remoto\/certificado/, /^\/lan\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/__gdrive_stream\//, /^\/remoto\/parear\//, /^\/remoto\/certificado/, /^\/lan\//],
+          importScripts: ['/gdrive-stream-sw.js'],
           globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2}'],
         },
         devOptions: {
