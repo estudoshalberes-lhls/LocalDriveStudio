@@ -14,6 +14,7 @@ import { promisify } from 'node:util';
 import { PDFDocument } from 'pdf-lib';
 import type SharpModule from 'sharp';
 import * as XLSX from 'xlsx';
+import { registerGoogleDriveOAuth } from './server/googleDriveOAuth.ts';
 import { registerLanTransfer } from './server/lanTransfer.ts';
 import { registerRemoteAccess } from './server/remoteAccess.ts';
 import { registerSubtitles } from './server/subtitles.ts';
@@ -2406,6 +2407,9 @@ async function createApp() {
 
   // "Baixar legenda" in the video player (OpenSubtitles, user's own key)
   registerSubtitles(app);
+
+  // Persistent Google Drive OAuth 2.0 (Authorization Code + refresh_token)
+  registerGoogleDriveOAuth(app, lightApiLimiter);
 
   // Phone access to shared folders (turned on only by the desktop app)
   const desktopHooks = (globalThis as { __localDriveHooks?: { trashItem?: (p: string) => Promise<void> } }).__localDriveHooks;

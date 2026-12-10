@@ -8,18 +8,28 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { User } from 'firebase/auth';
 import {
   clearGoogleDriveToken,
   GoogleDriveAuthError,
   googleDriveSignIn,
   googleDriveSignOut,
   initGoogleDriveAuth,
+  refreshGoogleDriveSession,
   type GoogleDriveAuthFailureReason,
+  type GoogleDriveAuthMode,
+  type GoogleDriveUser,
 } from './googleDriveAuth';
 import type { DriveFile } from './googleDriveApi';
 import { syncDriveStreamToken } from './driveStreamService';
 import type { ToastItem } from '../types/files';
+
+const SILENT_REFRESH_LEAD_MS = 8 * 60_000;
+const SILENT_REFRESH_RETRY_MS = 60_000;
+
+function computeTokenExpiresAt(expiresInSec: number): number {
+  const safeSec = Math.max(120, Math.floor(expiresInSec || 3600) - 60);
+  return Date.now() + safeSec * 1000;
+}
 
 export interface DrivePendingUploadItem {
   file: File;
@@ -45,7 +55,9 @@ export interface DriveOriginRecord {
 
 export interface GoogleDriveSessionValue {
   authReady: boolean;
-  user: User | null;
+  authMode: GoogleDriveAuthMode | null;
+  autoRefreshEnabled: boolean;
+  user: GoogleDriveUser | null;
   accessToken: string | null;
   isConnected: boolean;
   authFailureReason: GoogleDriveAuthFailureReason | null;
@@ -56,8 +68,10 @@ export interface GoogleDriveSessionValue {
   setCurrentDriveFolder: (folder: { id: string; name: string }) => void;
   driveRefreshTick: number;
   triggerDriveRefresh: () => void;
-  signIn: (opts?: { loginHint?: string | null }) => Promise<{ user: User; accessToken: string } | null>;
-  reconnectSmoothly: () => Promise<{ user: User; accessToken: string } | null>;
+  signIn: (opts?: {
+    loginHint?: string | null;
+  }) => Promise<{ user: GoogleDriveUser; accessToken: string } | null>;
+  reconnectSmoothly: () => Promise<{ user: GoogleDriveUser; accessToken: string } | null>;
   sessionExpiringSoon: boolean;
   sessionMinutesLeft: number | null;
   signOut: () => Promise<void>;
@@ -90,7 +104,9 @@ export function GoogleDriveSessionProvider({
   onNotify: (toast: Omit<ToastItem, 'id'>) => void;
 }) {
   const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
+  const [authMode, setAuthMode] = useState<GoogleDriveAuthMode | null>(null);
+  const [silentRefreshFailed, setSilentRefreshFailed] = useState(false);
+  const [user, setUser] = useState<GoogleDriveUser | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [authFailureReason, setAuthFailureReason] =
     useState<GoogleDriveAuthFailureReason | null>(null);
@@ -113,6 +129,10 @@ export function GoogleDriveSessionProvider({
   const originMapRef = useRef<Map<string, DriveOriginRecord>>(new Map());
   const currentDriveFolderRef = useRef(currentDriveFolder);
   currentDriveFolderRef.current = currentDriveFolder;
+  const authModeRef = useRef(authMode);
+  authModeRef.current = authMode;
+  const tokenExpiresAtRef = useRef(tokenExpiresAt);
+  tokenExpiresAtRef.current = tokenExpiresAt;
   const onNotifyRef = useRef(onNotify);
   onNotifyRef.current = onNotify;
 
@@ -141,40 +161,25 @@ export function GoogleDriveSessionProvider({
     return Math.max(0, Math.ceil(diffMs / 60_000));
   }, [accessToken, nowTick, tokenExpiresAt]);
 
+  const autoRefreshEnabled = authMode === 'oauth-refresh';
+
+  // In OAuth refresh mode, background silent refresh renews automatically ~8 min before expiry.
+  // Only surface the expiry warning modal in Firebase fallback mode or if silent refresh failed.
   const sessionExpiringSoon =
     Boolean(accessToken) &&
     sessionMinutesLeft !== null &&
-    sessionMinutesLeft <= 7;
-
-  useEffect(() => {
-    const unsub = initGoogleDriveAuth(
-      (session) => {
-        setUser(session.user);
-        setAccessToken(session.accessToken);
-        setTokenExpiresAt((prev) => prev ?? Date.now() + 55 * 60_000);
-        setAuthFailureReason(null);
-        setAuthError(null);
-        setAuthReady(true);
-      },
-      (reason, cachedUser) => {
-        setUser(cachedUser);
-        setAccessToken(null);
-        setTokenExpiresAt(null);
-        setAuthFailureReason(reason);
-        setAuthReady(true);
-      }
-    );
-    return unsub;
-  }, []);
+    sessionMinutesLeft <= 7 &&
+    (!autoRefreshEnabled || silentRefreshFailed);
 
   const triggerDriveRefresh = useCallback(() => {
     setDriveRefreshTick((t) => t + 1);
   }, []);
 
-  const handleAuthExpired = useCallback((message?: string) => {
+  const disconnectExpired = useCallback((message?: string) => {
     clearGoogleDriveToken();
     setAccessToken(null);
     setTokenExpiresAt(null);
+    setSilentRefreshFailed(false);
     setAuthFailureReason('token-expired');
     if (message) setAuthError(message);
     onNotifyRef.current({
@@ -184,16 +189,152 @@ export function GoogleDriveSessionProvider({
     });
   }, []);
 
+  const performSilentRefresh = useCallback(
+    async (opts?: { notifyOnRevoked?: boolean; triggerListRefresh?: boolean }): Promise<boolean> => {
+      if (authModeRef.current !== 'oauth-refresh') return false;
+      const result = await refreshGoogleDriveSession();
+      if (result.ok) {
+        setUser(result.session.user);
+        setAccessToken(result.session.accessToken);
+        setTokenExpiresAt(computeTokenExpiresAt(result.session.expiresIn));
+        setNowTick(Date.now());
+        setSilentRefreshFailed(false);
+        setAuthFailureReason(null);
+        setAuthError(null);
+        if (opts?.triggerListRefresh) {
+          setDriveRefreshTick((t) => t + 1);
+        }
+        return true;
+      }
+
+      if (result.reason === 'revoked' || result.reason === 'no-session') {
+        if (result.user) setUser(result.user);
+        if (opts?.notifyOnRevoked) {
+          disconnectExpired(result.error);
+        } else {
+          clearGoogleDriveToken();
+          setAccessToken(null);
+          setTokenExpiresAt(null);
+          setAuthFailureReason('token-expired');
+          if (result.error) setAuthError(result.error);
+        }
+        return false;
+      }
+
+      // Transient network/server issue: keep current session alive and let the retry/modal handle it.
+      setSilentRefreshFailed(true);
+      return false;
+    },
+    [disconnectExpired]
+  );
+
+  // Automatic background refresh ~8 min before expiry + retry if a transient failure happened.
+  useEffect(() => {
+    if (authMode !== 'oauth-refresh' || !accessToken || !tokenExpiresAt) return;
+    let cancelled = false;
+    let timerId: number | null = null;
+
+    const schedule = () => {
+      const remainingMs = tokenExpiresAt - Date.now();
+      const delayMs = silentRefreshFailed
+        ? SILENT_REFRESH_RETRY_MS
+        : Math.max(15_000, remainingMs - SILENT_REFRESH_LEAD_MS);
+
+      timerId = window.setTimeout(() => {
+        if (cancelled) return;
+        void performSilentRefresh({ notifyOnRevoked: true });
+      }, delayMs);
+    };
+
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [accessToken, authMode, performSilentRefresh, silentRefreshFailed, tokenExpiresAt]);
+
+  // Refresh immediately when returning to the tab or regaining connectivity (e.g. after sleep).
+  useEffect(() => {
+    if (authMode !== 'oauth-refresh' || !accessToken) return;
+
+    const maybeRefreshNow = () => {
+      const expiresAt = tokenExpiresAtRef.current;
+      if (!expiresAt) return;
+      if (expiresAt - Date.now() <= SILENT_REFRESH_LEAD_MS) {
+        void performSilentRefresh({ notifyOnRevoked: true });
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        maybeRefreshNow();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('online', maybeRefreshNow);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('online', maybeRefreshNow);
+    };
+  }, [accessToken, authMode, performSilentRefresh]);
+
+  useEffect(() => {
+    const unsub = initGoogleDriveAuth(
+      (session) => {
+        setAuthMode(session.mode);
+        setUser(session.user);
+        setAccessToken(session.accessToken);
+        setTokenExpiresAt(computeTokenExpiresAt(session.expiresIn));
+        setNowTick(Date.now());
+        setSilentRefreshFailed(false);
+        setAuthFailureReason(null);
+        setAuthError(null);
+        setAuthReady(true);
+      },
+      (reason, cachedUser, mode) => {
+        setAuthMode(mode);
+        setUser(cachedUser);
+        setAccessToken(null);
+        setTokenExpiresAt(null);
+        setSilentRefreshFailed(false);
+        setAuthFailureReason(reason);
+        setAuthReady(true);
+      }
+    );
+    return unsub;
+  }, []);
+
+  const handleAuthExpired = useCallback(
+    (message?: string) => {
+      if (authModeRef.current === 'oauth-refresh') {
+        void performSilentRefresh({
+          notifyOnRevoked: true,
+          triggerListRefresh: true,
+        }).then((ok) => {
+          if (!ok && message) {
+            setAuthError(message);
+          }
+        });
+        return;
+      }
+      disconnectExpired(message);
+    },
+    [disconnectExpired, performSilentRefresh]
+  );
+
   const signIn = useCallback(async (opts?: { loginHint?: string | null }) => {
     setAuthBusy(true);
     setAuthError(null);
     setUnauthorizedDomainInfo(null);
     try {
       const session = await googleDriveSignIn(opts);
+      setAuthMode(session.mode);
       setUser(session.user);
       setAccessToken(session.accessToken);
-      setTokenExpiresAt(Date.now() + 55 * 60_000);
+      setTokenExpiresAt(computeTokenExpiresAt(session.expiresIn));
       setNowTick(Date.now());
+      setSilentRefreshFailed(false);
       setAuthFailureReason(null);
       onNotifyRef.current({
         type: 'success',
@@ -231,7 +372,28 @@ export function GoogleDriveSessionProvider({
     }
   }, []);
 
-  const reconnectSmoothly = useCallback(() => {
+  const reconnectSmoothly = useCallback(async () => {
+    if (authModeRef.current === 'oauth-refresh') {
+      const result = await refreshGoogleDriveSession();
+      if (result.ok) {
+        setUser(result.session.user);
+        setAccessToken(result.session.accessToken);
+        setTokenExpiresAt(computeTokenExpiresAt(result.session.expiresIn));
+        setNowTick(Date.now());
+        setSilentRefreshFailed(false);
+        setAuthFailureReason(null);
+        setAuthError(null);
+        onNotifyRef.current({
+          type: 'success',
+          title: 'Sessão do Google Drive renovada',
+          description:
+            result.session.user.email ||
+            result.session.user.displayName ||
+            undefined,
+        });
+        return result.session;
+      }
+    }
     return signIn({ loginHint: user?.email ?? null });
   }, [signIn, user?.email]);
 
@@ -242,6 +404,7 @@ export function GoogleDriveSessionProvider({
       setUser(null);
       setAccessToken(null);
       setTokenExpiresAt(null);
+      setSilentRefreshFailed(false);
       setAuthFailureReason('signed-out');
       setCurrentDriveFolder({ id: 'root', name: 'Meu Drive' });
       originMapRef.current.clear();
@@ -306,6 +469,8 @@ export function GoogleDriveSessionProvider({
   const value = useMemo<GoogleDriveSessionValue>(
     () => ({
       authReady,
+      authMode,
+      autoRefreshEnabled,
       user,
       accessToken,
       isConnected: Boolean(accessToken),
@@ -335,7 +500,9 @@ export function GoogleDriveSessionProvider({
       authBusy,
       authError,
       authFailureReason,
+      authMode,
       authReady,
+      autoRefreshEnabled,
       clearDriveOrigin,
       clearPendingUploadRequest,
       currentDriveFolder,
