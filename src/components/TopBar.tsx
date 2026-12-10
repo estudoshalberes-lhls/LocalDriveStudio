@@ -55,6 +55,7 @@ interface TopBarProps {
   onChangeAppearancePrefs?: (patch: Partial<AppearancePrefs>) => void;
   canCreateInActiveDir: boolean;
   onRequestNewFolder: () => void;
+  onRequestBatchFolders?: () => void;
   onRequestNewFile: (type: NewFileType) => void;
   onOpenCommandPalette: () => void;
   onOpenMobileMenu: () => void;
@@ -115,6 +116,7 @@ export function TopBar({
   onChangeAppearancePrefs,
   canCreateInActiveDir,
   onRequestNewFolder,
+  onRequestBatchFolders,
   onRequestNewFile,
   onOpenCommandPalette,
   onOpenMobileMenu,
@@ -582,6 +584,19 @@ export function TopBar({
                 <FolderPlus className="w-4 h-4 text-slate-500" />
                 <span>Nova pasta</span>
               </button>
+              {onRequestBatchFolders && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onRequestBatchFolders();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+                >
+                  <FolderPlus className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  <span>Criar várias pastas...</span>
+                </button>
+              )}
 
               <div className="my-1.5 border-t border-slate-200 dark:border-slate-800" />
 

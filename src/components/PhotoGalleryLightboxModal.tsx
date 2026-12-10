@@ -10,6 +10,7 @@ import {
   Pause,
   Play,
   ShieldCheck,
+  Sparkles,
   Star,
   X,
   ZoomIn,
@@ -20,6 +21,7 @@ import { sanitizeFileMetadata } from '../services/privacySanitizer';
 import type { LocalEntry } from '../types/files';
 import { parseJpegExif, type ExifMetadata } from '../utils/exifTools';
 import { formatBytes, formatDate } from '../utils/fileHelpers';
+import { FluidPhotoViewer } from './PhotoLibrary';
 
 interface PhotoTriageMeta {
   rating: number; // 0-5
@@ -106,6 +108,7 @@ export function PhotoGalleryLightboxModal({
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
   const [slideshow, setSlideshow] = useState(false);
   const [strippingExif, setStrippingExif] = useState(false);
+  const [enhanceStudioOpen, setEnhanceStudioOpen] = useState(false);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const thumbsRef = useRef<Record<string, string>>({});
 
@@ -413,6 +416,18 @@ export function PhotoGalleryLightboxModal({
 
         {/* Right controls */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {current && (
+            <button
+              type="button"
+              onClick={() => setEnhanceStudioOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+              title="Melhorar nitidez, iluminação, cores e resolução HD"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Melhorar qualidade</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setSlideshow((s) => !s)}
@@ -771,6 +786,21 @@ export function PhotoGalleryLightboxModal({
           );
         })}
       </div>
+
+      {enhanceStudioOpen && filteredImages.length > 0 && (
+        <FluidPhotoViewer
+          images={filteredImages}
+          initialIndex={safeIdx}
+          favorites={new Set()}
+          canWriteDirect={canWriteDirect}
+          onToggleFavorite={() => {}}
+          onSaveEnhanced={async (entry, blob, _mode, suggestedName) => {
+            await onSaveCleanImage(suggestedName, blob, entry.parentPath);
+          }}
+          onClose={() => setEnhanceStudioOpen(false)}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 }

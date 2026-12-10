@@ -1,4 +1,5 @@
 import {
+  Fragment,
   forwardRef,
   useCallback,
   useEffect,
@@ -73,8 +74,10 @@ import { MenuBar, type MenuBarMenu } from './MenuBar';
 import {
   computeAllColumnWidthsPx,
   computeColumnAutoWidthPx,
+  generateAutoFillValues,
   pxToXlsxWch,
   SHEET_DEFAULT_COL_WIDTH,
+  SHEET_FORMULA_SUGGESTIONS,
   SHEET_MAX_EXPLICIT_FIT_WIDTH,
   SHEET_MAX_MANUAL_COL_WIDTH,
   SHEET_MIN_COL_WIDTH,
@@ -105,7 +108,6 @@ interface CondFmtRule {
   tone: 'green' | 'amber' | 'red';
 }
 
-const ROWS_PER_PAGE = 200;
 const CHART_COLORS = ['#2563eb', '#10b981', '#f59e0b', '#8b5cf6'];
 
 function getColumnLabel(index: number): string {
@@ -926,6 +928,22 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
       width: number;
     } | null>(null);
     const [pageIndex, setPageIndex] = useState(0);
+    const [showGridlines, setShowGridlines] = useState(true);
+    const [zoomPct, setZoomPct] = useState<75 | 90 | 100 | 125 | 150>(100);
+    const [formulaBarFocused, setFormulaBarFocused] = useState(false);
+    const [virtualScroll, setVirtualScroll] = useState({ scrollTop: 0, viewportHeight: 720 });
+    const scrollRafRef = useRef<number | null>(null);
+    const [fillDrag, setFillDrag] = useState<{
+      source: { rMin: number; rMax: number; cMin: number; cMax: number };
+      targetRow: number;
+      targetCol: number;
+    } | null>(null);
+    const fillDragRef = useRef<{
+      source: { rMin: number; rMax: number; cMin: number; cMax: number };
+      targetRow: number;
+      targetCol: number;
+    } | null>(null);
+    fillDragRef.current = fillDrag;
 
     // Undo / Redo history
     const [historyPast, setHistoryPast] = useState<SheetData[][]>([]);
@@ -1193,6 +1211,69 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
       },
       [onDirtyChange]
     );
+
+    const commitFillHandle = useCallback(() => {
+      const drag = fillDragRef.current;
+      if (!drag) return;
+      setFillDrag(null);
+      const { source, targetRow, targetCol } = drag;
+      const downExtra = targetRow - source.rMax;
+      const rightExtra = targetCol - source.cMax;
+      if (downExtra <= 0 && rightExtra <= 0) return;
+
+      const fillDown = downExtra >= rightExtra;
+      commitSheets((prev) =>
+        prev.map((sheet, sIdx) => {
+          if (sIdx !== activeSheetIdx) return sheet;
+          const nextRows = sheet.rows.map((r) => [...r]);
+          if (fillDown) {
+            for (let c = source.cMin; c <= source.cMax; c++) {
+              const srcVals: string[] = [];
+              for (let r = source.rMin; r <= source.rMax; r++) {
+                srcVals.push(nextRows[r]?.[c] ?? '');
+              }
+              const generated = generateAutoFillValues(srcVals, downExtra, 'down');
+              for (let i = 0; i < generated.length; i++) {
+                const destRow = source.rMax + 1 + i;
+                if (nextRows[destRow] && c < nextRows[destRow].length) {
+                  nextRows[destRow][c] = generated[i];
+                }
+              }
+            }
+          } else {
+            for (let r = source.rMin; r <= source.rMax; r++) {
+              const srcVals: string[] = [];
+              for (let c = source.cMin; c <= source.cMax; c++) {
+                srcVals.push(nextRows[r]?.[c] ?? '');
+              }
+              const generated = generateAutoFillValues(srcVals, rightExtra, 'right');
+              for (let i = 0; i < generated.length; i++) {
+                const destCol = source.cMax + 1 + i;
+                if (nextRows[r] && destCol < nextRows[r].length) {
+                  nextRows[r][destCol] = generated[i];
+                }
+              }
+            }
+          }
+          return { ...sheet, rows: nextRows };
+        })
+      );
+
+      setSelectionRange({
+        start: { row: source.rMin, col: source.cMin },
+        end: {
+          row: fillDown ? targetRow : source.rMax,
+          col: fillDown ? source.cMax : targetCol,
+        },
+      });
+    }, [activeSheetIdx, commitSheets]);
+
+    useEffect(() => {
+      if (!fillDrag) return;
+      const onUp = () => commitFillHandle();
+      window.addEventListener('pointerup', onUp);
+      return () => window.removeEventListener('pointerup', onUp);
+    }, [commitFillHandle, fillDrag]);
 
     const handleUndo = useCallback(() => {
       setHistoryPast((past) => {
@@ -2008,18 +2089,64 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
       [condRules]
     );
 
-    const totalPages = Math.max(1, Math.ceil(visibleRowIndices.length / ROWS_PER_PAGE));
-    const safePageIdx = Math.min(pageIndex, totalPages - 1);
+    // Smooth continuous row virtualization (Google Sheets style: scroll thousands of rows at 60fps without pagination jumps)
+    const VIRTUAL_ROW_HEIGHT = 34;
+    const VIRTUAL_OVERSCAN = 14;
+    const totalPages = 1;
+    const safePageIdx = Math.min(pageIndex, 0);
+
+    const virtualWindow = useMemo(() => {
+      const hasFrozenHeader = freezeFirstRow && visibleRowIndices[0] === 0;
+      const bodyRows = hasFrozenHeader
+        ? visibleRowIndices.slice(1)
+        : visibleRowIndices;
+
+      if (bodyRows.length <= 90) {
+        return {
+          frozenRowIdx: hasFrozenHeader ? 0 : null,
+          rows: bodyRows,
+          topSpacerPx: 0,
+          bottomSpacerPx: 0,
+        };
+      }
+
+      const scale = zoomPct / 100;
+      const effectiveScrollTop = Math.max(0, virtualScroll.scrollTop / scale);
+      const effectiveViewportH = Math.max(360, virtualScroll.viewportHeight / scale);
+
+      const startIdx = Math.max(
+        0,
+        Math.floor(effectiveScrollTop / VIRTUAL_ROW_HEIGHT) - VIRTUAL_OVERSCAN
+      );
+      const visibleCount =
+        Math.ceil(effectiveViewportH / VIRTUAL_ROW_HEIGHT) + VIRTUAL_OVERSCAN * 2;
+      const endIdx = Math.min(bodyRows.length, startIdx + visibleCount);
+
+      return {
+        frozenRowIdx: hasFrozenHeader ? 0 : null,
+        rows: bodyRows.slice(startIdx, endIdx),
+        topSpacerPx: startIdx * VIRTUAL_ROW_HEIGHT,
+        bottomSpacerPx: Math.max(0, (bodyRows.length - endIdx) * VIRTUAL_ROW_HEIGHT),
+      };
+    }, [freezeFirstRow, virtualScroll.scrollTop, virtualScroll.viewportHeight, visibleRowIndices, zoomPct]);
 
     const pagedRowIndices = useMemo(() => {
-      if (visibleRowIndices.length <= ROWS_PER_PAGE + 50) return visibleRowIndices;
-      const start = safePageIdx * ROWS_PER_PAGE;
-      const slice = visibleRowIndices.slice(start, start + ROWS_PER_PAGE);
-      if (freezeFirstRow && visibleRowIndices[0] === 0 && !slice.includes(0)) {
-        return [0, ...slice];
-      }
-      return slice;
-    }, [freezeFirstRow, safePageIdx, visibleRowIndices]);
+      return virtualWindow.frozenRowIdx !== null
+        ? [virtualWindow.frozenRowIdx, ...virtualWindow.rows]
+        : virtualWindow.rows;
+    }, [virtualWindow]);
+
+    // Formula autocomplete suggestions matching current '=...' prefix
+    const formulaSuggestions = useMemo(() => {
+      if (!formulaBarFocused) return [];
+      const activeRaw = activeSheet?.rows[selectedCell.row]?.[selectedCell.col] ?? '';
+      const match = /^=([A-ZÀ-Úa-zà-ú.]{1,14})$/.exec(activeRaw.trim());
+      if (!match) return [];
+      const token = match[1].toUpperCase();
+      return SHEET_FORMULA_SUGGESTIONS.filter((item) =>
+        item.name.startsWith(token)
+      ).slice(0, 6);
+    }, [activeSheet, formulaBarFocused, selectedCell.col, selectedCell.row]);
 
     // Quick Chart auto-series extraction
     const chartModel = useMemo(() => {
@@ -2335,8 +2462,15 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
         label: 'Ver',
         items: [
           { label: 'Congelar a primeira linha', checked: freezeFirstRow, onSelect: () => setFreezeFirstRow((v) => !v) },
+          { label: 'Mostrar linhas de grade', checked: showGridlines, onSelect: () => setShowGridlines((v) => !v) },
           { label: 'Quebrar texto nas células', checked: wrapTextGlobal, onSelect: () => setWrapTextGlobal((v) => !v) },
           { label: 'Autoajustar todas as colunas ao texto', onSelect: autoFitAllColumns },
+          'separator',
+          ...([75, 90, 100, 125, 150] as const).map((z) => ({
+            label: `Zoom ${z}%`,
+            checked: zoomPct === z,
+            onSelect: () => setZoomPct(z),
+          })),
           'separator',
           { label: 'Gráfico', checked: showChart, onSelect: () => setShowChart((v) => !v) },
         ],
@@ -2871,7 +3005,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
         )}
 
         {/* Formula Bar */}
-        <div className="flex items-start gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
+        <div className="relative flex items-start gap-2 px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
           <div className="min-w-16 px-2 text-center text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 py-1 rounded border border-slate-200 dark:border-slate-700 tabular-nums shrink-0">
             {normRange.rMin !== normRange.rMax || normRange.cMin !== normRange.cMax
               ? `${getColumnLabel(normRange.cMin)}${normRange.rMin + 1}:${getColumnLabel(normRange.cMax)}${normRange.rMax + 1}`
@@ -2884,6 +3018,7 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             <textarea
               value={activeCellRaw}
               rows={formulaBarExpanded ? 3 : 2}
+              onFocus={() => setFormulaBarFocused(true)}
               onChange={(e) => {
                 updateCell(selectedCell.row, selectedCell.col, e.target.value);
                 if (
@@ -2895,19 +3030,21 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 }
               }}
               onBlur={() => {
+                setFormulaBarFocused(false);
                 if (!activeCellRaw.startsWith('=')) {
                   maybeExpandColumnForValue(selectedCell.col, activeCellRaw);
                 } else {
                   maybeExpandColumnForValue(selectedCell.col, activeCellEvaluated);
                 }
               }}
-              placeholder="Valor ou fórmula (=SOMA, =MÉDIA, =SE, =SOMA.SE, =CONT.SE, =ARRED, =CONCAT, aba!A1)..."
+              placeholder="Valor ou fórmula (=SOMA, =MÉDIA, =SE, =SOMASE, =CONT.SE, =ARRED, =CONCAT, aba!A1)..."
               className="flex-1 px-2.5 py-1 text-xs font-mono bg-slate-50/60 dark:bg-slate-800/40 text-slate-900 dark:text-slate-100 focus:outline-none focus:bg-slate-50 dark:focus:bg-slate-800/70 rounded resize-y min-h-[28px]"
             />
           ) : (
             <input
               type="text"
               value={activeCellRaw}
+              onFocus={() => setFormulaBarFocused(true)}
               onChange={(e) => {
                 updateCell(selectedCell.row, selectedCell.col, e.target.value);
                 if (
@@ -2919,8 +3056,15 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 }
               }}
               onKeyDown={(e) => {
+                if (e.key === 'Tab' && formulaSuggestions.length > 0) {
+                  e.preventDefault();
+                  const chosen = `=${formulaSuggestions[0].name}(`;
+                  updateCell(selectedCell.row, selectedCell.col, chosen);
+                  return;
+                }
                 if (e.key === 'Enter') {
                   e.preventDefault();
+                  setFormulaBarFocused(false);
                   maybeExpandColumnForValue(
                     selectedCell.col,
                     activeCellRaw.startsWith('=') ? activeCellEvaluated : activeCellRaw
@@ -2929,12 +3073,13 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                 }
               }}
               onBlur={() => {
+                setFormulaBarFocused(false);
                 maybeExpandColumnForValue(
                   selectedCell.col,
                   activeCellRaw.startsWith('=') ? activeCellEvaluated : activeCellRaw
                 );
               }}
-              placeholder="Valor ou fórmula (=SOMA, =MÉDIA, =SE, =SOMA.SE, =CONT.SE, =ARRED, =CONCAT, aba!A1)..."
+              placeholder="Valor ou fórmula (=SOMA, =MÉDIA, =SE, =SOMASE, =CONT.SE, =ARRED, =CONCAT, aba!A1)..."
               className="flex-1 px-2.5 py-1 text-xs font-mono bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none focus:bg-slate-50 dark:focus:bg-slate-800/60 rounded"
             />
           )}
@@ -2956,6 +3101,38 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
               <Maximize2 className="w-3.5 h-3.5" />
             )}
           </button>
+
+          {formulaSuggestions.length > 0 && (
+            <div
+              role="listbox"
+              aria-label="Sugestões de fórmulas"
+              className="absolute left-24 top-full mt-1 z-40 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1 overflow-hidden"
+            >
+              {formulaSuggestions.map((s) => (
+                <button
+                  key={s.name}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    updateCell(selectedCell.row, selectedCell.col, `=${s.name}(`);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors flex flex-col gap-0.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-mono font-semibold text-blue-700 dark:text-blue-300">
+                      {s.name}
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400 truncate">
+                      {s.syntax}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {s.desc}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Quick Chart Drawer */}
@@ -3135,6 +3312,22 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
         <div
           ref={gridContainerRef}
           tabIndex={0}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            if (scrollRafRef.current !== null) return;
+            scrollRafRef.current = window.requestAnimationFrame(() => {
+              scrollRafRef.current = null;
+              setVirtualScroll((prev) =>
+                Math.abs(prev.scrollTop - el.scrollTop) < 8 &&
+                Math.abs(prev.viewportHeight - el.clientHeight) < 8
+                  ? prev
+                  : {
+                      scrollTop: el.scrollTop,
+                      viewportHeight: el.clientHeight || 720,
+                    }
+              );
+            });
+          }}
           onKeyDown={(e) => {
             if (!activeSheet || editingCell) return;
             const target = e.target as HTMLElement | null;
@@ -3188,7 +3381,11 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
             return (
               <table
                 className="border-collapse table-fixed"
-                style={{ width: `${totalTableWidth}px`, minWidth: `${totalTableWidth}px` }}
+                style={{
+                  width: `${totalTableWidth}px`,
+                  minWidth: `${totalTableWidth}px`,
+                  ...(zoomPct !== 100 ? { zoom: zoomPct / 100 } : {}),
+                }}
               >
                 <colgroup>
                   <col style={{ width: '48px', minWidth: '48px' }} />
@@ -3428,13 +3625,18 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                   </tr>
                 </thead>
                 <tbody>
-                  {pagedRowIndices.map((rIdx) => {
+                  {pagedRowIndices.map((rIdx, mapPos) => {
                     const row = activeSheet!.rows[rIdx];
                     const isFrozenRow = freezeFirstRow && rIdx === 0;
+                    const showTopSpacerBefore =
+                      virtualWindow.topSpacerPx > 0 &&
+                      ((virtualWindow.frozenRowIdx !== null && mapPos === 1) ||
+                        (virtualWindow.frozenRowIdx === null && mapPos === 0));
                     const inSelectedRows =
                       rIdx >= normRange.rMin && rIdx <= normRange.rMax;
                     const customRowHeight = rowHeights[rIdx];
-                    return (
+
+                    const rowEl = (
                       <tr
                         key={rIdx}
                         style={customRowHeight ? { height: `${customRowHeight}px` } : undefined}
@@ -3482,6 +3684,30 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                             rIdx <= normRange.rMax &&
                             cIdx >= normRange.cMin &&
                             cIdx <= normRange.cMax;
+                          const isRangeBottomRight =
+                            rIdx === normRange.rMax && cIdx === normRange.cMax;
+                          const isInFillPreview = Boolean(
+                            fillDrag &&
+                              (() => {
+                                const downExtra = fillDrag.targetRow - fillDrag.source.rMax;
+                                const rightExtra = fillDrag.targetCol - fillDrag.source.cMax;
+                                if (downExtra <= 0 && rightExtra <= 0) return false;
+                                if (downExtra >= rightExtra) {
+                                  return (
+                                    rIdx > fillDrag.source.rMax &&
+                                    rIdx <= fillDrag.targetRow &&
+                                    cIdx >= fillDrag.source.cMin &&
+                                    cIdx <= fillDrag.source.cMax
+                                  );
+                                }
+                                return (
+                                  cIdx > fillDrag.source.cMax &&
+                                  cIdx <= fillDrag.targetCol &&
+                                  rIdx >= fillDrag.source.rMin &&
+                                  rIdx <= fillDrag.source.rMax
+                                );
+                              })()
+                          );
                           const isEditing =
                             editingCell?.row === rIdx && editingCell?.col === cIdx;
                           const displayVal =
@@ -3539,6 +3765,12 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                                 gridContainerRef.current?.focus({ preventScroll: true });
                               }}
                               onMouseEnter={() => {
+                                if (fillDragRef.current) {
+                                  setFillDrag((prev) =>
+                                    prev ? { ...prev, targetRow: rIdx, targetCol: cIdx } : null
+                                  );
+                                  return;
+                                }
                                 if (isDraggingRangeRef.current) {
                                   didDragRangeRef.current = true;
                                   setSelectionRange((prev) => ({
@@ -3551,14 +3783,20 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                                 e.stopPropagation();
                                 startEditingCell(rIdx, cIdx);
                               }}
-                              className={`p-0 border-b border-r border-slate-200 dark:border-slate-800 align-top ${
+                              className={`p-0 align-top ${
+                                showGridlines
+                                  ? 'border-b border-r border-slate-200 dark:border-slate-800'
+                                  : 'border-b border-r border-transparent'
+                              } ${
                                 isPrimarySelected
                                   ? 'ring-2 ring-inset ring-blue-500 z-10 relative'
-                                  : isInRange
-                                    ? 'bg-blue-50/70 dark:bg-blue-950/40'
-                                    : isFrozenRow
-                                      ? 'bg-slate-50 dark:bg-slate-900/95'
-                                      : condFmtClass || 'bg-white dark:bg-slate-950'
+                                  : isInFillPreview
+                                    ? 'bg-blue-50/85 dark:bg-blue-950/50 outline outline-1 outline-dashed outline-blue-500 -outline-offset-1'
+                                    : isInRange
+                                      ? 'bg-blue-50/70 dark:bg-blue-950/40 relative'
+                                      : isFrozenRow
+                                        ? 'bg-slate-50 dark:bg-slate-900/95'
+                                        : condFmtClass || 'bg-white dark:bg-slate-950'
                               }`}
                             >
                               {isEditing ? (
@@ -3633,12 +3871,50 @@ export const SheetEditor = forwardRef<EditorHandle, BaseEditorProps>(
                                   {displayVal || '\u00A0'}
                                 </div>
                               )}
+                              {/* Google Sheets Fill Handle (bottom-right blue square) */}
+                              {isRangeBottomRight && !isEditing && (
+                                <div
+                                  role="presentation"
+                                  title="Arraste para autopreencher séries, datas ou fórmulas"
+                                  onMouseDown={(e) => {
+                                    e.stopPropagation();
+                                    e.preventDefault();
+                                    setFillDrag({
+                                      source: { ...normRange },
+                                      targetRow: rIdx,
+                                      targetCol: cIdx,
+                                    });
+                                  }}
+                                  className="absolute -right-[4px] -bottom-[4px] w-2.5 h-2.5 bg-blue-600 border border-white dark:border-slate-900 rounded-[1px] cursor-crosshair z-20 hover:scale-125 transition-transform"
+                                />
+                              )}
                             </td>
                           );
                         })}
                       </tr>
                     );
+
+                    if (!showTopSpacerBefore) return rowEl;
+                    return (
+                      <Fragment key={`vwrap-${rIdx}`}>
+                        <tr aria-hidden="true">
+                          <td
+                            colSpan={colCount + 1}
+                            style={{ height: `${virtualWindow.topSpacerPx}px`, padding: 0, border: 0 }}
+                          />
+                        </tr>
+                        {rowEl}
+                      </Fragment>
+                    );
                   })}
+                  {virtualWindow.bottomSpacerPx > 0 && (
+                    <tr aria-hidden="true">
+                      <td
+                        colSpan={colCount + 1}
+                        style={{ height: `${virtualWindow.bottomSpacerPx}px`, padding: 0, border: 0 }}
+                      />
+                    </tr>
+                  )}
                 </tbody>
               </table>
             );

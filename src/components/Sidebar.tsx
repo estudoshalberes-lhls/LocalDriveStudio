@@ -132,6 +132,7 @@ interface SidebarProps {
   onOpenToolsHub?: () => void;
   onOpenMusicLibrary?: () => void;
   onOpenVideoLibrary?: () => void;
+  onOpenPhotoLibrary?: () => void;
 }
 
 interface HdFolderTreeNode {
@@ -260,6 +261,7 @@ export const Sidebar = memo(function Sidebar({
   onOpenToolsHub,
   onOpenMusicLibrary,
   onOpenVideoLibrary,
+  onOpenPhotoLibrary,
 }: SidebarProps) {
   const [openQuickAccess, setOpenQuickAccess] = useState(true);
   const [openHdSubfolders, setOpenHdSubfolders] = useState(true);
@@ -645,6 +647,17 @@ export const Sidebar = memo(function Sidebar({
             className="w-10 h-10 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
           >
             <Clapperboard className="w-4 h-4" />
+          </button>
+        )}
+        {onOpenPhotoLibrary && (
+          <button
+            type="button"
+            onClick={onOpenPhotoLibrary}
+            title="Fotos"
+            aria-label="Fotos"
+            className="w-10 h-10 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
+          >
+            <ImageIcon className="w-4 h-4" />
           </button>
         )}
 
@@ -1075,7 +1088,7 @@ export const Sidebar = memo(function Sidebar({
           })}
         </div>
 
-        {(onOpenMusicLibrary || onOpenVideoLibrary) && (
+        {(onOpenMusicLibrary || onOpenVideoLibrary || onOpenPhotoLibrary) && (
           <div className="space-y-0.5">
             <p className="px-3 pt-2 pb-1 text-xs font-medium text-slate-500 dark:text-slate-400">Mídia</p>
             {onOpenMusicLibrary && (
@@ -1102,6 +1115,19 @@ export const Sidebar = memo(function Sidebar({
               >
                 <Clapperboard className="w-4 h-4 shrink-0" />
                 <span>Vídeos</span>
+              </button>
+            )}
+            {onOpenPhotoLibrary && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenPhotoLibrary();
+                  onCloseMobile();
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors"
+              >
+                <ImageIcon className="w-4 h-4 shrink-0" />
+                <span>Fotos</span>
               </button>
             )}
           </div>

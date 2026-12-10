@@ -135,6 +135,7 @@ import {
   materializeDriveFileAsLocalEntry,
 } from '../services/googleDriveBridge';
 import { useGoogleDriveSession } from '../services/googleDriveSession';
+import { CreateFoldersDialog } from './Dialogs';
 import {
   driveFileToLocalEntry,
   filterDriveFilesByMinSize,
@@ -1690,8 +1691,8 @@ export function GoogleDriveView({
   };
 
   // Explicit confirmation handlers for mutations
-  const handleConfirmCreateFolder = async () => {
-    const trimmed = newFolderName.trim();
+  const handleConfirmCreateFolder = async (overrideName?: string) => {
+    const trimmed = (overrideName ?? newFolderName).trim();
     if (!accessToken || !trimmed) return;
     setMutationBusy(true);
     try {
@@ -1708,6 +1709,54 @@ export function GoogleDriveView({
       await loadAbout(accessToken);
     } catch (err) {
       handleDriveError(err, 'Não foi possível criar a pasta');
+    } finally {
+      setMutationBusy(false);
+    }
+  };
+
+  const handleConfirmCreateFoldersBatch = async (folderPaths: string[]) => {
+    if (!accessToken || folderPaths.length === 0) return;
+    setMutationBusy(true);
+    try {
+      const rootParentId = writableFolderId;
+      // Cache intermediate created folder IDs so nested paths like "2026/Jan" and "2026/Fev" share "2026".
+      const createdByPath = new Map<string, string>();
+      // Seed with already visible folders in the current directory to avoid unnecessary duplicates.
+      for (const f of files) {
+        if (f.mimeType === 'application/vnd.google-apps.folder' && !f.trashed) {
+          createdByPath.set(f.name.toLowerCase(), f.id);
+        }
+      }
+      let createdCount = 0;
+      for (const rawPath of folderPaths) {
+        const segments = rawPath.split('/').filter(Boolean);
+        let parentId = rootParentId;
+        let accPath = '';
+        for (const seg of segments) {
+          accPath = accPath ? `${accPath}/${seg}` : seg;
+          const key = accPath.toLowerCase();
+          const existingId = createdByPath.get(key);
+          if (existingId) {
+            parentId = existingId;
+          } else {
+            const created = await createDriveFolder(accessToken, seg, parentId);
+            createdByPath.set(key, created.id);
+            parentId = created.id;
+            createdCount += 1;
+          }
+        }
+      }
+      setCreateFolderOpen(false);
+      setNewFolderName('');
+      onNotify({
+        type: 'success',
+        title: `${createdCount} ${createdCount === 1 ? 'pasta criada' : 'pastas criadas'} no Google Drive`,
+        description: `Criadas dentro de ${writableFolderName}.`,
+      });
+      await loadFiles();
+      await loadAbout(accessToken);
+    } catch (err) {
+      handleDriveError(err, 'Não foi possível criar as pastas');
     } finally {
       setMutationBusy(false);
     }
@@ -6089,61 +6138,15 @@ export function GoogleDriveView({
         />
       )}
 
-      {/* Create Folder Modal (Explicit Confirmation) */}
+      {/* Create Folder Modal (Single or Batch) */}
       {createFolderOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Criar nova pasta no Google Drive"
-        >
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 shadow-2xl">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Nova pasta no Google Drive
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Será criada dentro de{' '}
-              <span className="font-medium text-slate-700 dark:text-slate-200">
-                {writableFolderName}
-              </span>
-              .
-            </p>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleConfirmCreateFolder();
-              }}
-              className="mt-4 space-y-4"
-            >
-              <input
-                type="text"
-                autoFocus
-                value={newFolderName}
-                onChange={(e) => setNewFolderName(e.target.value)}
-                placeholder="Nome da pasta..."
-                className="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCreateFolderOpen(false)}
-                  disabled={mutationBusy}
-                  className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={mutationBusy || !newFolderName.trim()}
-                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg ld-btn-primary text-xs font-medium disabled:opacity-40"
-                >
-                  {mutationBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  <span>Confirmar criação</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <CreateFoldersDialog
+          title="Nova pasta no Google Drive"
+          destinationLabel={writableFolderName}
+          onCreateSingle={handleConfirmCreateFolder}
+          onCreateBatch={handleConfirmCreateFoldersBatch}
+          onCancel={() => setCreateFolderOpen(false)}
+        />
       )}
 
       {/* Rename Modal (Explicit Confirmation) */}

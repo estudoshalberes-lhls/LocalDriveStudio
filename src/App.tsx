@@ -7,6 +7,7 @@ import {
   Columns2,
   Edit3,
   FileStack,
+  FolderPlus,
   FolderSync,
   FolderTree,
   Image as ImageIcon,
@@ -50,6 +51,7 @@ import {
 import {
   ConfirmBatchDeleteDialog,
   ConfirmDeleteDialog,
+  CreateFoldersDialog,
   FolderPickerDialog,
   NamePromptDialog,
   type FolderPickerExternalTarget,
@@ -384,6 +386,7 @@ const ToolsHubModal = lazyNamed(() => import('./components/ToolsHubModal'), 'Too
 const MusicLibrary = lazyNamed(() => import('./components/MusicLibrary'), 'MusicLibrary');
 const NowPlayingView = lazyNamed(() => import('./components/NowPlayingView'), 'NowPlayingView');
 const VideoLibrary = lazyNamed(() => import('./components/VideoLibrary'), 'VideoLibrary');
+const PhotoLibrary = lazyNamed(() => import('./components/PhotoLibrary'), 'PhotoLibrary');
 const VaultCryptoModal = lazyNamed(() => import('./components/VaultCryptoModal'), 'VaultCryptoModal');
 const FileCompareModal = lazy(() =>
   import('./components/FileCompareModal').then((m) => ({
@@ -1106,6 +1109,7 @@ function AppContent({
   const [openSplitPickerOnMount, setOpenSplitPickerOnMount] = useState(false);
   const [openEditorTabs, setOpenEditorTabs] = useState<LocalEntry[]>([]);
   const [creatingFolder, setCreatingFolder] = useState(false);
+  const [creatingFolderMode, setCreatingFolderMode] = useState<'single' | 'batch'>('single');
   const [creatingProject, setCreatingProject] = useState(false);
   const [creatingFileType, setCreatingFileType] = useState<NewFileType | null>(
     null
@@ -1129,6 +1133,7 @@ function AppContent({
   const [musicLibraryOpen, setMusicLibraryOpen] = useState(false);
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [videoLibraryOpen, setVideoLibraryOpen] = useState(false);
+  const [photoLibraryOpen, setPhotoLibraryOpen] = useState(false);
   const [remoteAccessOpen, setRemoteAccessOpen] = useState(false);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [lanTransfer, setLanTransfer] = useState<{
@@ -3307,6 +3312,63 @@ function AppContent({
       updateTask(taskId, {
         status: 'error',
         detail: err instanceof Error ? err.message : 'Falha ao criar pasta.',
+      });
+      throw err;
+    }
+  };
+
+  // Create multiple (and nested) folders at once in active local HD directory
+  const handleCreateFoldersBatch = async (folderPaths: string[]) => {
+    if (!rootHandle || permissionMode !== 'granted' || folderPaths.length === 0) return;
+    const { taskId } = createTask(
+      `Criando ${folderPaths.length} ${folderPaths.length === 1 ? 'pasta' : 'pastas'}`,
+      false
+    );
+    try {
+      const baseDir = await resolveDirectoryByPath(rootHandle, currentPath);
+      let createdCount = 0;
+      for (let i = 0; i < folderPaths.length; i++) {
+        const relPath = folderPaths[i];
+        updateTask(taskId, {
+          progress: Math.round(((i + 1) / folderPaths.length) * 90),
+          currentItemName: relPath,
+        });
+        const segments = relPath.split('/').filter(Boolean);
+        let curDir = baseDir;
+        let curRel = currentPath;
+        for (const seg of segments) {
+          curDir = await curDir.getDirectoryHandle(seg, { create: true });
+          curRel = curRel ? `${curRel}/${seg}` : seg;
+        }
+        recordFileActivity(curRel, 'created', 'Pasta criada em lote no HD local');
+        createdCount += 1;
+      }
+      setCreatingFolder(false);
+      await loadDirectoryContents(currentPath);
+      void refreshRecursiveIndex(rootHandle);
+      publishFsSyncEvent({
+        type: 'mutated',
+        sourceTabId: activeTabIdRef.current,
+        workspaceId: activeWorkspaceIdRef.current,
+        workspaceName: rootHandle.name,
+        action: 'created',
+        affectedParentPaths: [currentPath],
+      });
+      updateTask(taskId, {
+        status: 'done',
+        progress: 100,
+        currentItemName: undefined,
+        detail: `${createdCount} ${createdCount === 1 ? 'pasta criada' : 'pastas criadas'} em "${currentPath || rootHandle.name}"`,
+      });
+      addToast({
+        type: 'success',
+        title: `${createdCount} ${createdCount === 1 ? 'pasta criada' : 'pastas criadas'} no HD local`,
+        description: `Adicionadas em "${currentPath || rootHandle.name}".`,
+      });
+    } catch (err) {
+      updateTask(taskId, {
+        status: 'error',
+        detail: err instanceof Error ? err.message : 'Falha ao criar pastas.',
       });
       throw err;
     }
@@ -12911,6 +12973,160 @@ function AppContent({
     workspacePlaylistFiles,
   ]);
 
+  // Photo Library dedicated/pinned folder scope & save handler
+  const [pinnedPhotoFolder, setPinnedPhotoFolder] = useState<string>(() =>
+    loadPinnedMediaFolder(workspaceKey, 'photo')
+  );
+  const [dedicatedPhotoScope, setDedicatedPhotoScope] = useState<{
+    name: string;
+    dirHandle: ExtendedFileSystemDirectoryHandle;
+    entries: LocalEntry[];
+  } | null>(null);
+
+  useEffect(() => {
+    setPinnedPhotoFolder(loadPinnedMediaFolder(workspaceKey, 'photo'));
+  }, [workspaceKey]);
+
+  const loadDedicatedPhotoDir = useCallback(
+    async (
+      dirHandle: ExtendedFileSystemDirectoryHandle,
+      allowPrompt: boolean
+    ) => {
+      const perm = allowPrompt
+        ? await requestHandlePermission(dirHandle, 'read')
+        : await checkHandlePermission(dirHandle, 'read');
+      if (perm !== 'granted') return false;
+      const indexed = await indexDirectoryRecursive(dirHandle, 8, 8000);
+      const photos = indexed
+        .filter((item) => item.kind === 'file' && isImageExtension(item.extension))
+        .sort((a, b) => b.lastModified - a.lastModified);
+      setDedicatedPhotoScope({
+        name: dirHandle.name,
+        dirHandle,
+        entries: photos,
+      });
+      return true;
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!photoLibraryOpen || dedicatedPhotoScope) return;
+    let cancelled = false;
+    void loadDedicatedMediaDirHandle('photo').then((handle) => {
+      if (!cancelled && handle) {
+        void loadDedicatedPhotoDir(handle, false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [dedicatedPhotoScope, loadDedicatedPhotoDir, photoLibraryOpen]);
+
+  const allWorkspacePhotoEntries = useMemo(() => {
+    const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
+    return source
+      .filter((item) => item.kind === 'file' && isImageExtension(item.extension))
+      .sort((a, b) => b.lastModified - a.lastModified);
+  }, [currentEntries, indexedEntries]);
+
+  const scopedPhotoEntries = useMemo(() => {
+    if (dedicatedPhotoScope) return dedicatedPhotoScope.entries;
+    return filterEntriesByPinnedFolder(allWorkspacePhotoEntries, pinnedPhotoFolder);
+  }, [allWorkspacePhotoEntries, dedicatedPhotoScope, pinnedPhotoFolder]);
+
+  const photoFolderOptions = useMemo(
+    () => countMediaEntriesByFolder(allWorkspacePhotoEntries, allFolderPaths),
+    [allFolderPaths, allWorkspacePhotoEntries]
+  );
+
+  const handleSelectPinnedPhotoFolder = useCallback(
+    (folderPath: string) => {
+      setPinnedPhotoFolder(folderPath);
+      savePinnedMediaFolder(workspaceKey, 'photo', folderPath);
+    },
+    [workspaceKey]
+  );
+
+  const handlePickDedicatedPhotoFolder = useCallback(async () => {
+    try {
+      const { handle: picked } = await pickLocalDirectory();
+      const ok = await loadDedicatedPhotoDir(picked, true);
+      if (ok) {
+        await saveDedicatedMediaDirHandle('photo', picked);
+        addToast({
+          type: 'success',
+          title: 'Pasta de Fotos conectada',
+          description: `Mostrando fotos de "${picked.name}".`,
+        });
+      }
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
+      addToast({
+        type: 'error',
+        title: 'Não foi possível abrir a pasta de Fotos',
+        description: err instanceof Error ? err.message : undefined,
+      });
+    }
+  }, [addToast, loadDedicatedPhotoDir]);
+
+  const handleClearDedicatedPhotoFolder = useCallback(async () => {
+    setDedicatedPhotoScope(null);
+    await saveDedicatedMediaDirHandle('photo', null);
+  }, []);
+
+  const handleSaveEnhancedPhoto = useCallback(
+    async (
+      entry: LocalEntry,
+      blob: Blob,
+      mode: 'copy' | 'overwrite',
+      suggestedName: string
+    ) => {
+      const activeRoot = dedicatedPhotoScope?.dirHandle ?? rootHandle;
+      if (!activeRoot) {
+        downloadBlobAsFile(blob, suggestedName);
+        return;
+      }
+      const perm = await requestHandlePermission(activeRoot, 'readwrite');
+      if (perm !== 'granted') {
+        downloadBlobAsFile(blob, suggestedName);
+        addToast({
+          type: 'info',
+          title: 'Imagem melhorada baixada',
+          description: `Sem permissão de escrita direta; "${suggestedName}" foi baixado.`,
+        });
+        return;
+      }
+      const targetDir = await resolveDirectoryByPath(activeRoot, entry.parentPath || '');
+      const targetName = mode === 'overwrite' ? entry.name : suggestedName;
+      const fh = await targetDir.getFileHandle(targetName, { create: true });
+      const writable = await fh.createWritable();
+      await writable.write(blob);
+      await writable.close();
+
+      if (dedicatedPhotoScope) {
+        await loadDedicatedPhotoDir(dedicatedPhotoScope.dirHandle, false);
+      } else {
+        await loadDirectoryContents(currentPath);
+        if (rootHandle) void refreshRecursiveIndex(rootHandle);
+      }
+      addToast({
+        type: 'success',
+        title: mode === 'overwrite' ? 'Foto atualizada em alta qualidade' : 'Cópia HD salva na pasta',
+        description: targetName,
+      });
+    },
+    [
+      addToast,
+      currentPath,
+      dedicatedPhotoScope,
+      loadDedicatedPhotoDir,
+      loadDirectoryContents,
+      refreshRecursiveIndex,
+      rootHandle,
+    ]
+  );
+
   // Open isolated sidebar streaming apps without conflicting with the explorer's players
   const openMusicLibraryExclusive = useCallback(() => {
     if (musicState.isPlaying) {
@@ -12919,6 +13135,7 @@ function AppContent({
     setVideoPip(null);
     setNowPlayingOpen(false);
     setVideoLibraryOpen(false);
+    setPhotoLibraryOpen(false);
     setMusicLibraryOpen(true);
   }, [musicControls, musicState.isPlaying]);
 
@@ -12929,8 +13146,15 @@ function AppContent({
     setVideoPip(null);
     setNowPlayingOpen(false);
     setMusicLibraryOpen(false);
+    setPhotoLibraryOpen(false);
     setVideoLibraryOpen(true);
   }, [musicControls, musicState.isPlaying]);
+
+  const openPhotoLibraryExclusive = useCallback(() => {
+    setMusicLibraryOpen(false);
+    setVideoLibraryOpen(false);
+    setPhotoLibraryOpen(true);
+  }, []);
 
   const handleBrowseAudioDirectory = useCallback(
     async (dirPath: string): Promise<LocalEntry[]> => {
@@ -13116,6 +13340,7 @@ function AppContent({
         onOpenToolsHub={() => setToolsHubOpen(true)}
         onOpenMusicLibrary={openMusicLibraryExclusive}
         onOpenVideoLibrary={openVideoLibraryExclusive}
+        onOpenPhotoLibrary={openPhotoLibraryExclusive}
         googleDriveConnected={gdrive.isConnected}
         onDropEntriesOnGoogleDrive={(paths) =>
           void handleDropEntriesOnSidebarGoogleDrive(paths)
@@ -13153,6 +13378,12 @@ function AppContent({
           canCreateInActiveDir={permissionMode === 'granted'}
           onRequestNewFolder={() => {
             setActiveSection('drive');
+            setCreatingFolderMode('single');
+            setCreatingFolder(true);
+          }}
+          onRequestBatchFolders={() => {
+            setActiveSection('drive');
+            setCreatingFolderMode('batch');
             setCreatingFolder(true);
           }}
           onRequestNewFile={(type) => {
@@ -14381,6 +14612,34 @@ function AppContent({
         />
       )}
 
+      {photoLibraryOpen && (
+        <PhotoLibrary
+          open
+          onClose={() => setPhotoLibraryOpen(false)}
+          workspaceKey={
+            dedicatedPhotoScope
+              ? `dedicated-photo::${dedicatedPhotoScope.name}`
+              : workspaceKey
+          }
+          entries={scopedPhotoEntries}
+          pinnedFolderPath={pinnedPhotoFolder}
+          dedicatedFolderName={dedicatedPhotoScope?.name ?? null}
+          folderOptions={photoFolderOptions}
+          totalHdPhotoCount={allWorkspacePhotoEntries.length}
+          rootName={rootName || ''}
+          canWriteDirect={Boolean(dedicatedPhotoScope) || permissionMode === 'granted'}
+          onSelectPinnedFolder={handleSelectPinnedPhotoFolder}
+          onPickDedicatedOsFolder={
+            fsApiSupported ? () => void handlePickDedicatedPhotoFolder() : undefined
+          }
+          onClearDedicatedOsFolder={
+            dedicatedPhotoScope ? () => void handleClearDedicatedPhotoFolder() : undefined
+          }
+          onSaveEnhancedImage={handleSaveEnhancedPhoto}
+          onNotify={addToast}
+        />
+      )}
+
       {/* Optional Google Drive Folder Picker for Music & Video libraries */}
       {driveMediaPickerKind && (
         <GoogleDriveFolderPickerModal
@@ -14426,6 +14685,7 @@ function AppContent({
                 : 'Precisa de gravação direta; a pasta está em modo cópia.';
             const ic = 'w-4 h-4';
             const items: ToolsHubItem[] = [
+              { id: 'batch-folders', category: 'Organizar', label: 'Criar várias pastas de uma vez', desc: 'Crie listas de pastas, subpastas aninhadas ou sequências numeradas em lote.', keywords: 'criar varias pastas lote multiplas subpastas sequencia', icon: <FolderPlus className={ic} />, unavailableReason: needWrite, onRun: () => { setActiveSection('drive'); setCreatingFolderMode('batch'); setCreatingFolder(true); } },
               { id: 'organizer', category: 'Organizar', label: 'Organizar arquivos', desc: 'Cria pastas por tipo, extensão ou data e move os arquivos.', keywords: 'organizer regras pastas vigiadas', icon: <FolderTree className={ic} />, unavailableReason: needWrite, onRun: () => { setActiveSection('drive'); setFolderOrganizerOpen(true); } },
               { id: 'rename', category: 'Organizar', label: 'Renomear vários arquivos', desc: 'Prefixo, sufixo, numeração e troca de texto nos nomes.', keywords: 'batch rename lote', icon: <Edit3 className={ic} />, unavailableReason: needWrite, onRun: handleLaunchBatchRename },
               { id: 'find-replace', category: 'Organizar', label: 'Buscar e substituir em vários arquivos', desc: 'Troca um texto ou regex dentro de muitos arquivos de uma vez.', keywords: 'batch find replace regex', icon: <Replace className={ic} />, unavailableReason: needWrite, onRun: handleLaunchBatchFindReplace },
@@ -14441,6 +14701,7 @@ function AppContent({
               { id: 'privacy', category: 'Privacidade e segurança', label: 'Remover metadados e localização', desc: 'Limpa dados de câmera, GPS e autor de fotos, PDFs e DOCX.', keywords: 'exif gps sanitizar privacidade', icon: <ShieldOff className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchPrivacySanitizer() },
               { id: 'integrity', category: 'Privacidade e segurança', label: 'Verificar integridade dos arquivos', desc: 'Gera ou confere códigos SHA-256 para detectar alterações.', keywords: 'sha-256 hash checksum', icon: <ShieldCheck className={ic} />, unavailableReason: needFolder, onRun: () => setIntegrityModalEntries(displayedEntries.filter((e) => e.kind === 'file')) },
               { id: 'video-library', category: 'Estudar e criar', label: 'Biblioteca de vídeos (Streaming)', desc: 'Séries, animes por temporada, filmes e continuar assistindo.', keywords: 'vídeo filme série anime episódio temporada assistir streaming netflix', icon: <Clapperboard className={ic} />, unavailableReason: needFolder, onRun: openVideoLibraryExclusive },
+              { id: 'photo-library', category: 'Estudar e criar', label: 'Fotos (Galeria fluida e melhoria HD)', desc: 'Linha do tempo, álbuns, zoom fluido e melhoria de nitidez/qualidade integrada.', keywords: 'fotos imagens galeria melhorar qualidade hd nitidez upscale', icon: <ImageIcon className={ic} />, onRun: openPhotoLibraryExclusive },
               { id: 'music-library', category: 'Estudar e criar', label: 'Biblioteca de músicas (Spotify)', desc: 'Artistas, discografia, álbuns, gêneros, Daily Mixes e playlists.', keywords: 'música player artista álbum playlist m3u spotify streaming', icon: <Music2 className={ic} />, unavailableReason: needFolder, onRun: openMusicLibraryExclusive },
               { id: 'google-drive', category: 'Enviar e receber', label: 'Google Drive', desc: 'Conecte sua conta Google para visualizar, enviar, baixar e organizar arquivos na nuvem.', keywords: 'google drive nuvem cloud conta sincronizar gdrive', icon: <Cloud className={ic} />, onRun: () => setActiveSection('google-drive') },
               { id: 'organizer', category: 'Estudar e criar', label: 'Organizador', desc: 'Calendário e quadro de tarefas salvos numa pasta só para isso.', keywords: 'organizador calendario agenda trello kanban tarefas datas importantes', icon: <CalendarDays className={ic} />, onRun: () => setActiveSection('organizer') },
@@ -14926,14 +15187,14 @@ function AppContent({
         </Suspense>
       )}
 
-      {/* Create New Folder Dialog */}
+      {/* Create New Folder(s) Dialog */}
       {creatingFolder && (
-        <NamePromptDialog
+        <CreateFoldersDialog
           title="Nova pasta no HD local"
-          description={`Será criada dentro de "${currentPath || rootName}".`}
-          placeholder="Nome da pasta"
-          confirmLabel="Criar pasta"
-          onConfirm={handleCreateFolder}
+          destinationLabel={currentPath || rootName || 'Pasta atual'}
+          initialMode={creatingFolderMode}
+          onCreateSingle={handleCreateFolder}
+          onCreateBatch={handleCreateFoldersBatch}
           onCancel={() => setCreatingFolder(false)}
         />
       )}

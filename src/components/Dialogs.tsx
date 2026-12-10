@@ -15,6 +15,11 @@ import type {
   WorkspaceRecord,
 } from '../types/files';
 import { validateEntryName } from '../utils/fileHelpers';
+import {
+  BATCH_FOLDER_PRESETS,
+  generateNumberedFolders,
+  parseBatchFolderInput,
+} from '../utils/batchFolders';
 
 interface NamePromptDialogProps {
   title: string;
@@ -717,6 +722,344 @@ export function FolderPickerDialog({
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+interface CreateFoldersDialogProps {
+  title: string;
+  destinationLabel: string;
+  initialMode?: 'single' | 'batch';
+  onCreateSingle: (folderName: string) => Promise<void> | void;
+  onCreateBatch: (folderPaths: string[]) => Promise<void> | void;
+  onCancel: () => void;
+}
+
+export function CreateFoldersDialog({
+  title,
+  destinationLabel,
+  initialMode = 'single',
+  onCreateSingle,
+  onCreateBatch,
+  onCancel,
+}: CreateFoldersDialogProps) {
+  const [mode, setMode] = useState<'single' | 'batch'>(initialMode);
+  const [singleName, setSingleName] = useState('');
+  const [batchText, setBatchText] = useState('');
+  const [seqPrefix, setSeqPrefix] = useState('Aula');
+  const [seqStart, setSeqStart] = useState(1);
+  const [seqCount, setSeqCount] = useState(10);
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) onCancel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onCancel, submitting]);
+
+  const parsedBatch = useMemo(() => parseBatchFolderInput(batchText), [batchText]);
+
+  const appendBatchLines = (lines: string[]) => {
+    setBatchText((prev) => {
+      const base = prev.trim();
+      const joined = lines.join('\n');
+      return base ? `${base}\n${joined}` : joined;
+    });
+    setError(null);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (mode === 'single') {
+      const validationErr = validateEntryName(singleName);
+      if (validationErr) {
+        setError(validationErr);
+        return;
+      }
+      setError(null);
+      setSubmitting(true);
+      try {
+        await onCreateSingle(singleName.trim());
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Erro ao criar pasta.');
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (parsedBatch.errors.length > 0) {
+      setError(parsedBatch.errors[0]);
+      return;
+    }
+    if (parsedBatch.paths.length === 0) {
+      setError('Digite pelo menos um nome de pasta (uma por linha).');
+      return;
+    }
+    setError(null);
+    setSubmitting(true);
+    try {
+      await onCreateBatch(parsedBatch.paths);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao criar pastas.');
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs ld-animate-backdrop p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+    >
+      <form
+        onSubmit={handleSubmit}
+        className={`w-full ${mode === 'batch' ? 'max-w-lg' : 'max-w-md'} rounded-2xl border ld-glass-popover ld-animate-modal p-6 transition-all`}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <FolderPlus className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <span>{title}</span>
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Destino:{' '}
+              <span className="font-medium text-slate-700 dark:text-slate-200">
+                {destinationLabel}
+              </span>
+            </p>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Modo de criação de pastas"
+            className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700 shrink-0"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'single'}
+              onClick={() => {
+                setMode('single');
+                setError(null);
+              }}
+              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+                mode === 'single'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              Uma pasta
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'batch'}
+              onClick={() => {
+                setMode('batch');
+                setError(null);
+              }}
+              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+                mode === 'batch'
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              Várias pastas
+            </button>
+          </div>
+        </div>
+
+        {mode === 'single' ? (
+          <div className="mt-4">
+            <input
+              type="text"
+              autoFocus
+              value={singleName}
+              onChange={(e) => {
+                setSingleName(e.target.value);
+                setError(null);
+              }}
+              placeholder="Nome da pasta"
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <p className="mt-2 text-[11px] text-slate-500 dark:text-slate-400">
+              Precisa criar várias pastas de uma vez? Alterne para{' '}
+              <button
+                type="button"
+                onClick={() => {
+                  if (singleName.trim()) setBatchText(singleName.trim());
+                  setMode('batch');
+                  setError(null);
+                }}
+                className="text-blue-600 dark:text-blue-400 font-medium hover:underline"
+              >
+                Várias pastas
+              </button>
+              .
+            </p>
+          </div>
+        ) : (
+          <div className="mt-4 space-y-3">
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label
+                  htmlFor="ld-batch-folders-input"
+                  className="text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Uma pasta por linha (aceita subpastas com <code className="font-mono">/</code>)
+                </label>
+                <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400 tabular-nums">
+                  {parsedBatch.paths.length}{' '}
+                  {parsedBatch.paths.length === 1 ? 'pasta' : 'pastas'}
+                </span>
+              </div>
+              <textarea
+                id="ld-batch-folders-input"
+                autoFocus
+                rows={6}
+                value={batchText}
+                onChange={(e) => {
+                  setBatchText(e.target.value);
+                  setError(null);
+                }}
+                placeholder={'Matemática\nFísica\nQuímica\nBiologia/Genética\nBiologia/Ecologia'}
+                className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-y"
+              />
+            </div>
+
+            {/* Quick numbered sequence generator */}
+            <div className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/40 p-2.5 space-y-2">
+              <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                Gerar sequência numerada
+              </div>
+              <div className="grid grid-cols-[1fr_72px_72px_auto] gap-1.5 items-end">
+                <label className="block">
+                  <span className="block text-[10px] text-slate-500 dark:text-slate-400 mb-0.5">
+                    Prefixo
+                  </span>
+                  <input
+                    type="text"
+                    value={seqPrefix}
+                    onChange={(e) => setSeqPrefix(e.target.value)}
+                    placeholder="Ex.: Aula"
+                    className="w-full h-8 px-2 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  />
+                </label>
+                <label className="block">
+                  <span className="block text-[10px] text-slate-500 dark:text-slate-400 mb-0.5">
+                    Início
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={999}
+                    value={seqStart}
+                    onChange={(e) => setSeqStart(Number(e.target.value) || 0)}
+                    className="w-full h-8 px-2 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 tabular-nums focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  />
+                </label>
+                <label className="block">
+                  <span className="block text-[10px] text-slate-500 dark:text-slate-400 mb-0.5">
+                    Qtd.
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={seqCount}
+                    onChange={(e) => setSeqCount(Math.max(1, Math.min(100, Number(e.target.value) || 1)))}
+                    className="w-full h-8 px-2 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 tabular-nums focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    appendBatchLines(
+                      generateNumberedFolders(seqPrefix, seqStart, seqCount, 2)
+                    )
+                  }
+                  className="h-8 px-2.5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium hover:opacity-90 whitespace-nowrap"
+                >
+                  + Inserir
+                </button>
+              </div>
+            </div>
+
+            {/* One-click presets */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  Modelos prontos
+                </span>
+                {batchText.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBatchText('');
+                      setError(null);
+                    }}
+                    className="text-[11px] text-slate-500 hover:text-red-600 dark:hover:text-red-400"
+                  >
+                    Limpar lista
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {BATCH_FOLDER_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    title={preset.description}
+                    onClick={() => appendBatchLines(preset.lines)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-blue-400 dark:hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+                  >
+                    + {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {error && (
+          <p className="mt-3 text-xs text-red-600 dark:text-red-400">{error}</p>
+        )}
+        {mode === 'batch' && !error && parsedBatch.errors.length > 0 && (
+          <p className="mt-3 text-xs text-amber-600 dark:text-amber-400">
+            {parsedBatch.errors[0]}
+          </p>
+        )}
+
+        <div className="mt-6 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={onCancel}
+            className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            disabled={
+              submitting ||
+              (mode === 'batch' &&
+                (parsedBatch.paths.length === 0 || parsedBatch.errors.length > 0))
+            }
+            className="px-4 py-2 text-xs font-medium rounded-lg ld-btn-primary disabled:opacity-50"
+          >
+            {submitting
+              ? 'Criando...'
+              : mode === 'single'
+                ? 'Criar pasta'
+                : `Criar ${parsedBatch.paths.length || ''} ${parsedBatch.paths.length === 1 ? 'pasta' : 'pastas'}`}
+          </button>
+        </div>
+      </form>
     </div>
   );
 }

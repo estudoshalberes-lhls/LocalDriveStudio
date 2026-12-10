@@ -6,8 +6,10 @@ import {
   SHEET_MIN_COL_WIDTH,
   computeAllColumnWidthsPx,
   computeColumnAutoWidthPx,
+  generateAutoFillValues,
   measureSheetTextWidthPx,
   pxToXlsxWch,
+  shiftFormulaReferences,
   xlsxColInfoToPx,
 } from '../src/components/editors/sheetUtils';
 
@@ -56,5 +58,20 @@ describe('planilhas: auto-ajuste e medidas de coluna', () => {
     );
     assert.ok(map[0] >= 150);
     assert.ok(map[1] > map[0]);
+  });
+});
+
+describe('planilhas: alça de preenchimento (Google Sheets Fill Handle)', () => {
+  it('ajusta referências relativas em fórmulas respeitando travas $', () => {
+    assert.equal(shiftFormulaReferences('=SOMA(A1:B1)+$C$1', 2, 0), '=SOMA(A3:B3)+$C$1');
+    assert.equal(shiftFormulaReferences('=A1*B$1', 1, 2), '=C2*D$1');
+  });
+
+  it('gera progressões numéricas, datas, meses, rótulos numerados e fórmulas', () => {
+    assert.deepEqual(generateAutoFillValues(['10', '20'], 3, 'down'), ['30', '40', '50']);
+    assert.deepEqual(generateAutoFillValues(['01/12/2026'], 2, 'down'), ['02/12/2026', '03/12/2026']);
+    assert.deepEqual(generateAutoFillValues(['Nov'], 3, 'right'), ['Dez', 'Jan', 'Fev']);
+    assert.deepEqual(generateAutoFillValues(['Aula 01'], 2, 'down'), ['Aula 02', 'Aula 03']);
+    assert.deepEqual(generateAutoFillValues(['=A1+B1'], 2, 'down'), ['=A2+B2', '=A3+B3']);
   });
 });

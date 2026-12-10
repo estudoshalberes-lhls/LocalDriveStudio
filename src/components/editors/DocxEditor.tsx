@@ -1382,6 +1382,11 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
     // Google Docs Studio UI controls
     const [showOutline, setShowOutline] = useState(true);
     const [showRuler, setShowRuler] = useState(true);
+    const [pagelessMode, setPagelessMode] = useState(false);
+    const editRevisionRef = useRef(0);
+    const faithfulRenderedRevRef = useRef(-1);
+    const statsDebounceRef = useRef<number | null>(null);
+    const selectionRafRef = useRef<number | null>(null);
     const [focusMode, setFocusMode] = useState(false);
     const [zoomPct, setZoomPct] = useState<(typeof ZOOM_LEVELS)[number]>(100);
     const [marginsPreset, setMarginsPreset] = useState<MarginPreset>('normal');
@@ -1424,7 +1429,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       left: number;
     }>({ open: false, query: '', selectedIndex: 0, top: 0, left: 0 });
 
-    const updateDocumentStats = useCallback(() => {
+    const computeDocumentStatsNow = useCallback(() => {
       const root = editorRef.current;
       if (!root) return;
       const text = root.innerText ?? '';
@@ -1434,7 +1439,8 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
       const blocks = root.querySelectorAll('p, h1, h2, h3, h4, li, blockquote');
       setParagraphCount(blocks.length);
-      setPageBreaksCount(root.querySelectorAll('hr[data-page-break="true"]').length);
+      const breakCount = root.querySelectorAll('hr[data-page-break="true"]').length;
+      setPageBreaksCount(breakCount);
 
       const headings = Array.from(root.querySelectorAll('h1, h2, h3, h4'));
       const nextOutline: OutlineItem[] = headings
@@ -1448,9 +1454,37 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         })
         .filter((item) => item.text.length > 0);
       setOutline(nextOutline);
-      const breakCount = root.querySelectorAll('hr[data-page-break="true"]').length;
       const heightPages = Math.max(1, Math.ceil(root.scrollHeight / 960));
       setTotalPagesCount(Math.max(heightPages, breakCount + 1));
+    }, []);
+
+    const updateDocumentStats = useCallback(
+      (immediate = false) => {
+        if (statsDebounceRef.current !== null) {
+          window.clearTimeout(statsDebounceRef.current);
+          statsDebounceRef.current = null;
+        }
+        if (immediate) {
+          computeDocumentStatsNow();
+          return;
+        }
+        statsDebounceRef.current = window.setTimeout(() => {
+          statsDebounceRef.current = null;
+          computeDocumentStatsNow();
+        }, 220);
+      },
+      [computeDocumentStatsNow]
+    );
+
+    useEffect(() => {
+      return () => {
+        if (statsDebounceRef.current !== null) {
+          window.clearTimeout(statsDebounceRef.current);
+        }
+        if (selectionRafRef.current !== null) {
+          window.cancelAnimationFrame(selectionRafRef.current);
+        }
+      };
     }, []);
 
     const syncFormattingState = useCallback(() => {
@@ -1521,20 +1555,40 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         // Ignore queryCommandState exceptions in restricted contexts
       }
 
-      setFmt({
-        blockTag,
-        bold,
-        italic,
-        underline,
-        strike,
-        subscript,
-        superscript,
-        align,
-        fontFamily: matchedFont,
-        fontSizePt: detectedPt,
-        lineHeight: lhStyle,
-        firstLineIndent,
-        inTable: Boolean(el.closest('table')),
+      const inTable = Boolean(el.closest('table'));
+      setFmt((prev) => {
+        if (
+          prev.blockTag === blockTag &&
+          prev.bold === bold &&
+          prev.italic === italic &&
+          prev.underline === underline &&
+          prev.strike === strike &&
+          prev.subscript === subscript &&
+          prev.superscript === superscript &&
+          prev.align === align &&
+          prev.fontFamily === matchedFont &&
+          prev.fontSizePt === detectedPt &&
+          prev.lineHeight === lhStyle &&
+          prev.firstLineIndent === firstLineIndent &&
+          prev.inTable === inTable
+        ) {
+          return prev;
+        }
+        return {
+          blockTag,
+          bold,
+          italic,
+          underline,
+          strike,
+          subscript,
+          superscript,
+          align,
+          fontFamily: matchedFont,
+          fontSizePt: detectedPt,
+          lineHeight: lhStyle,
+          firstLineIndent,
+          inTable,
+        };
       });
 
       // Update current A4 page number based on caret vertical position
@@ -1543,35 +1597,47 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       const rootRect = root.getBoundingClientRect();
       if (rect.height > 0 || rect.top > 0) {
         const relY = Math.max(0, rect.top - rootRect.top);
-        setCurrentPageNum(Math.max(1, Math.floor(relY / 960) + 1));
+        const nextPage = Math.max(1, Math.floor(relY / 960) + 1);
+        setCurrentPageNum((prev) => (prev === nextPage ? prev : nextPage));
       }
 
       // Floating Selection Bubble Toolbar positioning
       if (!sel.isCollapsed && sel.toString().trim().length > 0) {
         const selRect = range.getBoundingClientRect();
         if (selRect.width > 0) {
-          setBubbleMenu({
-            visible: true,
-            top: Math.max(56, selRect.top - 46),
-            left: Math.min(
-              window.innerWidth - 220,
-              Math.max(200, selRect.left + selRect.width / 2)
-            ),
-          });
+          const nextTop = Math.max(56, selRect.top - 46);
+          const nextLeft = Math.min(
+            window.innerWidth - 220,
+            Math.max(200, selRect.left + selRect.width / 2)
+          );
+          setBubbleMenu((prev) =>
+            prev.visible && Math.abs(prev.top - nextTop) < 2 && Math.abs(prev.left - nextLeft) < 2
+              ? prev
+              : { visible: true, top: nextTop, left: nextLeft }
+          );
         }
       } else {
         setBubbleMenu((prev) => (prev.visible ? { ...prev, visible: false } : prev));
       }
     }, []);
 
-    // Track live selection changes inside the editor
+    // Track live selection changes inside the editor (rAF-throttled for 60fps typing)
     useEffect(() => {
       const onSelectionChange = () => {
-        syncFormattingState();
+        if (selectionRafRef.current !== null) return;
+        selectionRafRef.current = window.requestAnimationFrame(() => {
+          selectionRafRef.current = null;
+          syncFormattingState();
+        });
       };
       document.addEventListener('selectionchange', onSelectionChange);
-      return () =>
+      return () => {
         document.removeEventListener('selectionchange', onSelectionChange);
+        if (selectionRafRef.current !== null) {
+          window.cancelAnimationFrame(selectionRafRef.current);
+          selectionRafRef.current = null;
+        }
+      };
     }, [syncFormattingState]);
 
     const hydrateEditableMammoth = useCallback(
@@ -1644,6 +1710,8 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
         hydratedHtmlRef.current = '<p><br></p>';
         editHydratedRef.current = false;
         hasEditedInSessionRef.current = false;
+        editRevisionRef.current = 0;
+        faithfulRenderedRevRef.current = -1;
         undoStackRef.current = [];
         redoStackRef.current = [];
         lastSnapshotHtmlRef.current = '<p><br></p>';
@@ -1755,11 +1823,18 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
       return await Packer.toBlob(doc);
     }, [footerText, headerText, marginsPreset, showHeaderFooter]);
 
-    // Render faithful .docx layout via docx-preview whenever Read mode is active (regenerates live if edited)
+    // Render faithful .docx layout via docx-preview whenever Read mode is active (cached when unchanged)
     useEffect(() => {
       if (docMode !== 'read' || loading) return;
       const container = faithfulPreviewRef.current;
       if (!container) return;
+      const targetRev = editRevisionRef.current;
+      if (
+        faithfulRenderedRevRef.current === targetRev &&
+        container.childElementCount > 0
+      ) {
+        return;
+      }
       let cancelled = false;
       container.innerHTML = '';
 
@@ -1782,11 +1857,33 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
             useBase64URL: true,
           });
           if (cancelled) return;
+          faithfulRenderedRevRef.current = targetRev;
           const text = container.innerText ?? '';
           const trimmed = text.trim();
           setCharCount(text.length);
           setWordCount(trimmed ? trimmed.split(/\s+/).length : 0);
           setParagraphCount(container.querySelectorAll('p').length);
+          const renderedPages = container.querySelectorAll('section.docx').length;
+          if (renderedPages > 0) setTotalPagesCount(renderedPages);
+
+          // Extract outline headings from faithful preview as well
+          const headings = Array.from(
+            container.querySelectorAll('h1, h2, h3, h4, p[class*="heading"], p[class*="Heading"], p[class*="titulo"], p[class*="Titulo"]')
+          );
+          if (headings.length > 0) {
+            const nextOutline: OutlineItem[] = headings
+              .map((h, idx) => {
+                const tagLevel = /^H([1-4])$/i.exec(h.tagName);
+                const clsLevel = /(\d)/.exec(h.className || '');
+                const level = Math.max(
+                  1,
+                  Math.min(4, Number(tagLevel?.[1] ?? clsLevel?.[1] ?? 1))
+                ) as 1 | 2 | 3 | 4;
+                return { index: idx, level, text: (h.textContent ?? '').trim() };
+              })
+              .filter((it) => it.text.length > 0);
+            if (nextOutline.length > 0) setOutline(nextOutline);
+          }
         } catch {
           if (!cancelled && rawArrayBufferRef.current) {
             void hydrateEditableMammoth(rawArrayBufferRef.current).then(() => {
@@ -1818,6 +1915,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
 
     const markEdited = useCallback(() => {
       hasEditedInSessionRef.current = true;
+      editRevisionRef.current += 1;
       onDirtyChange(true);
     }, [onDirtyChange]);
 
@@ -2902,9 +3000,13 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
     };
 
     const scrollToHeading = (headingIndex: number) => {
-      const root = editorRef.current;
+      const root = docMode === 'read' ? faithfulPreviewRef.current : editorRef.current;
       if (!root) return;
-      const headings = root.querySelectorAll('h1, h2, h3, h4');
+      const selector =
+        docMode === 'read'
+          ? 'h1, h2, h3, h4, p[class*="heading"], p[class*="Heading"], p[class*="titulo"], p[class*="Titulo"]'
+          : 'h1, h2, h3, h4';
+      const headings = root.querySelectorAll(selector);
       const target = headings[headingIndex] as HTMLElement | undefined;
       if (target) {
         target.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -3083,6 +3185,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
           'separator',
           { label: 'Estrutura do documento', checked: showOutline, onSelect: () => setShowOutline((v) => !v) },
           { label: 'Régua', checked: showRuler, onSelect: () => setShowRuler((v) => !v) },
+          { label: 'Modo sem páginas (leitura fluida)', checked: pagelessMode, onSelect: () => setPagelessMode((v) => !v) },
           { label: 'Modo foco', checked: focusMode, onSelect: () => setFocusMode((v) => !v) },
           { label: 'Máquina de escrever (linha centralizada)', checked: typewriterMode, onSelect: () => setTypewriterMode((v) => !v) },
           'separator',
@@ -4224,9 +4327,9 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
           </div>
         )}
 
-        {/* Main Workspace: Google Docs Left Document Outline + A4 Paper Sheet */}
+        {/* Main Workspace: Google Docs Left Document Outline + A4/Pageless Paper Sheet */}
         <div className="flex-1 flex min-h-0 overflow-hidden">
-          {docMode === 'edit' && showOutline && !focusMode && !loading && (
+          {showOutline && !focusMode && !loading && (
             <aside className="hidden lg:flex flex-col w-56 shrink-0 bg-slate-50 dark:bg-slate-950 border-r border-slate-200/80 dark:border-slate-800 overflow-y-auto p-3.5">
               <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-2 px-1">
                 Estrutura do documento
@@ -4447,7 +4550,7 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
             {/* Faithful Read Mode Container (always mounted so refs are never null) */}
             <div
               className={
-                docMode === 'read' ? 'mx-auto max-w-5xl block' : 'hidden'
+                docMode === 'read' ? 'mx-auto max-w-6xl block' : 'hidden'
               }
             >
               {loading ? (
@@ -4458,17 +4561,26 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
               ) : null}
               <div
                 ref={faithfulPreviewRef}
-                className={`overflow-x-auto [&_.docx-wrapper]:bg-transparent [&_.docx-wrapper]:p-0 [&_section.docx]:mx-auto [&_section.docx]:shadow-md [&_section.docx]:mb-6 [&_section.docx]:bg-white [&_section.docx]:text-slate-900 ${
+                style={
+                  zoomPct !== 100
+                    ? { zoom: zoomPct / 100 }
+                    : undefined
+                }
+                className={`overflow-x-auto [&_.docx-wrapper]:bg-transparent [&_.docx-wrapper]:p-0 [&_section.docx]:mx-auto [&_section.docx]:shadow-md [&_section.docx]:mb-6 [&_section.docx]:bg-white [&_section.docx]:text-slate-900 [&_section.docx]:rounded-[2px] ${
                   loading ? 'hidden' : 'block'
                 }`}
               />
             </div>
 
-            {/* Editable A4 Paper Sheet (always mounted so editorRef.current is never null and edits persist across mode toggles) */}
+            {/* Editable A4 / Pageless Paper Sheet (always mounted so editorRef.current is never null and edits persist across mode toggles) */}
             <div
               className={`${
                 docMode === 'edit' ? 'flex' : 'hidden'
-              } relative mx-auto min-h-[1056px] flex-col border shadow-[0_1px_3px_rgba(15,23,42,0.08),0_4px_16px_rgba(15,23,42,0.04)] rounded-[2px] ${
+              } relative mx-auto ${
+                pagelessMode
+                  ? 'min-h-[820px] rounded-xl border-transparent shadow-none'
+                  : 'min-h-[1056px] border shadow-[0_1px_3px_rgba(15,23,42,0.08),0_4px_16px_rgba(15,23,42,0.04)] rounded-[2px]'
+              } flex-col ${
                 paperTheme === 'sepia'
                   ? 'bg-[#fbf7ee] border-[#e6dcc6] text-[#2c2216]'
                   : paperTheme === 'night'
@@ -4477,12 +4589,14 @@ export const DocxEditor = forwardRef<EditorHandle, BaseEditorProps>(
               } ${MARGIN_PRESETS[marginsPreset].paperPadClass} transition-all`}
               style={{
                 width: '100%',
-                maxWidth: `${pageWidthPx}px`,
+                maxWidth: pagelessMode
+                  ? `${Math.round((1120 * zoomPct) / 100)}px`
+                  : `${pageWidthPx}px`,
                 fontSize: `${zoomPct}%`,
-                paddingLeft: `${scaledMarginPx}px`,
-                paddingRight: `${scaledMarginPx}px`,
+                paddingLeft: pagelessMode ? '32px' : `${scaledMarginPx}px`,
+                paddingRight: pagelessMode ? '32px' : `${scaledMarginPx}px`,
                 backgroundImage:
-                  totalPagesCount > 1
+                  !pagelessMode && totalPagesCount > 1
                     ? 'repeating-linear-gradient(to bottom, transparent 0px, transparent 1054px, rgba(148, 163, 184, 0.22) 1055px, transparent 1056px)'
                     : undefined,
               }}

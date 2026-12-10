@@ -1,6 +1,6 @@
 import type { ExtendedFileSystemDirectoryHandle, LocalEntry } from '../types/files';
 
-export type MediaLibraryKind = 'video' | 'music';
+export type MediaLibraryKind = 'video' | 'music' | 'photo';
 
 const PINNED_FOLDER_PREFIX = 'localdrive_media_pinned_folder_v1::';
 const VIDEO_MYLIST_PREFIX = 'localdrive_video_mylist_v1::';
