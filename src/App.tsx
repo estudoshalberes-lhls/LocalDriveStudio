@@ -71,6 +71,7 @@ import {
   GoogleDriveUploadModal,
   type DriveBackgroundUploadJob,
 } from './components/GoogleDriveUploadModal';
+import { GoogleDriveSessionExpiryModal } from './components/GoogleDriveSessionExpiryModal';
 import { TaskCenter } from './components/TaskCenter';
 import { ToastContainer } from './components/ToastContainer';
 import {
@@ -15446,6 +15447,9 @@ function AppContent({
         onNotify={addToast}
         onStartBackgroundUpload={handleStartDriveBackgroundUpload}
       />
+
+      {/* Global Pop-Up Warning Before 1h Google Drive Session Expires */}
+      <GoogleDriveSessionExpiryModal />
 
       {/* Explicit Confirmation Modal Before Saving Edited Drive File Back to Google Drive */}
       {pendingDriveSave && (
