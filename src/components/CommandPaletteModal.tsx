@@ -757,19 +757,19 @@ export function CommandPaletteModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] bg-slate-950/50 p-4"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] bg-slate-950/45 backdrop-blur-xs ld-animate-backdrop p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Paleta de comandos"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+        className="w-full max-w-xl rounded-2xl border ld-glass-popover ld-animate-modal overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
         {/* Search bar */}
-        <div className="flex items-center gap-2.5 px-4 h-13 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex items-center gap-2.5 px-4 h-13 border-b border-slate-200/75 dark:border-white/[0.08]">
           <Search className="w-4 h-4 text-slate-400 shrink-0" />
           <input
             ref={inputRef}
@@ -829,10 +829,10 @@ export function CommandPaletteModal({
                       onClose();
                       item.onRun();
                     }}
-                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-left transition-colors ${
+                    className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left ld-nav-item ${
                       active
-                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-900 dark:text-blue-100'
-                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        ? 'ld-nav-item-active'
+                        : 'text-slate-700 dark:text-slate-200'
                     }`}
                   >
                     <span className="shrink-0">{item.icon}</span>
@@ -847,7 +847,7 @@ export function CommandPaletteModal({
                       )}
                     </div>
                     {item.shortcut && (
-                      <kbd className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0 tabular-nums">
+                      <kbd className="px-1.5 py-0.5 rounded border border-slate-200/90 dark:border-white/[0.1] bg-white/70 dark:bg-white/[0.06] text-[11px] font-semibold text-slate-600 dark:text-slate-300 shrink-0 tabular-nums">
                         {item.shortcut}
                       </kbd>
                     )}
@@ -859,7 +859,7 @@ export function CommandPaletteModal({
         </div>
 
         {/* Footer keyboard hints */}
-        <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+        <div className="px-4 py-2 border-t border-slate-200/75 dark:border-white/[0.08] bg-slate-50/60 dark:bg-white/[0.025] flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
           <span>↑↓ navegar · Enter executar · Esc fechar</span>
           <span className="font-mono">{shortcuts.commandPalette}</span>
         </div>

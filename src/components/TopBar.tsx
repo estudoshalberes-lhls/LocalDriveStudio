@@ -36,6 +36,10 @@ import {
 } from '../utils/smartSearchParser';
 import { PWAInstallButton } from './PWAControls';
 import type { ShortcutMap } from '../utils/appShortcuts';
+import {
+  ACCENT_PRESET_OPTIONS,
+  type AppearancePrefs,
+} from '../utils/appearancePrefs';
 
 interface TopBarProps {
   searchQuery: string;
@@ -47,6 +51,8 @@ interface TopBarProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   onSelectTheme?: (mode: ThemeMode) => void;
+  appearancePrefs?: AppearancePrefs;
+  onChangeAppearancePrefs?: (patch: Partial<AppearancePrefs>) => void;
   canCreateInActiveDir: boolean;
   onRequestNewFolder: () => void;
   onRequestNewFile: (type: NewFileType) => void;
@@ -105,6 +111,8 @@ export function TopBar({
   theme,
   onToggleTheme,
   onSelectTheme,
+  appearancePrefs,
+  onChangeAppearancePrefs,
   canCreateInActiveDir,
   onRequestNewFolder,
   onRequestNewFile,
@@ -212,19 +220,19 @@ export function TopBar({
   };
 
   return (
-    <header className="h-16 px-4 sm:px-6 border-b border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-3 sm:gap-4 shrink-0">
+    <header className="h-16 px-4 sm:px-6 border-b ld-glass-topbar flex items-center justify-between gap-3 sm:gap-4 shrink-0 relative z-20">
       <div className="flex items-center gap-2.5 flex-1 max-w-2xl min-w-0">
         <button
           type="button"
           onClick={onOpenMobileMenu}
-          className="hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+          className="hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-900/5 dark:hover:bg-white/[0.06] shrink-0"
           aria-label="Abrir navegação"
         >
           <Menu className="w-5 h-5" />
         </button>
 
         <div className="relative flex-1 min-w-0">
-          <div className="flex items-center rounded-xl bg-slate-100/90 dark:bg-slate-800/80 border border-slate-200/60 dark:border-slate-700/60 focus-within:border-blue-500 focus-within:bg-white dark:focus-within:bg-slate-900 transition-colors">
+          <div className="flex items-center rounded-xl border ld-search-glass">
             <Search className="w-4 h-4 text-slate-400 ml-3.5 shrink-0 pointer-events-none" />
             <input
               ref={searchInputRef}
@@ -310,7 +318,7 @@ export function TopBar({
           {searchFocused && (
             <div
               onMouseDown={(e) => e.preventDefault()}
-              className="absolute left-0 right-0 top-full mt-1.5 z-40 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg px-3 py-2.5 space-y-2"
+              className="absolute left-0 right-0 top-full mt-1.5 z-40 rounded-xl border ld-glass-popover ld-animate-pop px-3 py-2.5 space-y-2"
             >
               {parsedSearch.chips.length > 0 && searchMode === 'name' && (
                 <div className="flex flex-wrap items-center gap-1.5 pb-1.5 border-b border-slate-100 dark:border-slate-800">
@@ -409,10 +417,10 @@ export function TopBar({
           <button
             type="button"
             onClick={onToggleFocusMode}
-            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border transition-all whitespace-nowrap ${
               focusMode
-                ? 'border-blue-400 dark:border-blue-600 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-200 dark:hover:border-slate-700'
+                ? 'ld-nav-item-active border-transparent'
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-900/5 dark:hover:bg-white/[0.06] hover:border-slate-200/70 dark:hover:border-white/[0.08]'
             }`}
             title={
               focusMode
@@ -440,10 +448,10 @@ export function TopBar({
           <button
             type="button"
             onClick={() => setHistoryOpen((o) => !o)}
-            className={`relative p-2.5 rounded-lg border transition-colors ${
+            className={`relative p-2.5 rounded-lg border transition-all ${
               historyOpen
-                ? 'border-blue-400 dark:border-blue-600 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-200 dark:hover:border-slate-700'
+                ? 'ld-nav-item-active border-transparent'
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-900/5 dark:hover:bg-white/[0.06] hover:border-slate-200/70 dark:hover:border-white/[0.08]'
             }`}
             title={`Histórico de operações (${operationHistory.length})`}
             aria-label="Histórico de operações"
@@ -457,8 +465,8 @@ export function TopBar({
           </button>
 
           {historyOpen && (
-            <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl z-40 overflow-hidden">
-              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800">
+            <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-xl border ld-glass-popover ld-animate-pop z-40 overflow-hidden">
+              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-slate-50/70 dark:bg-white/[0.03] border-b border-slate-200/70 dark:border-white/[0.07]">
                 <div className="flex items-center gap-2 min-w-0">
                   <History className="w-4 h-4 shrink-0 text-slate-500 dark:text-slate-400" />
                   <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
@@ -550,7 +558,7 @@ export function TopBar({
             type="button"
             disabled={!canCreateInActiveDir}
             onClick={() => setMenuOpen((o) => !o)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium rounded-lg ld-btn-primary disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
             title={
               canCreateInActiveDir
                 ? 'Criar novo arquivo ou pasta na pasta ativa'
@@ -562,7 +570,7 @@ export function TopBar({
           </button>
 
           {menuOpen && (
-            <div className="absolute right-0 mt-2 w-56 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg py-1.5 z-30">
+            <div className="absolute right-0 mt-2 w-56 rounded-xl border ld-glass-popover ld-animate-pop py-1.5 z-30">
               <button
                 type="button"
                 onClick={() => {
@@ -660,11 +668,11 @@ export function TopBar({
 
           {themeMenuOpen && onSelectTheme && (
             <div
-              className="absolute right-0 mt-2 w-52 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl py-1.5 z-40"
+              className="absolute right-0 mt-2 w-60 border ld-glass-popover ld-animate-pop rounded-xl p-1.5 z-40"
               role="menu"
               aria-label="Escolher tema"
             >
-              <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-400 dark:text-slate-400">
+              <div className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-400 dark:text-slate-400">
                 Aparência
               </div>
               {(
@@ -672,17 +680,17 @@ export function TopBar({
                   {
                     id: 'light' as ThemeMode,
                     label: 'Claro',
-                    desc: 'Papel claro, destaque azul',
-                    swatchBg: '#f6f8f8',
+                    desc: 'Vidro translúcido claro',
+                    swatchBg: '#f3f5fa',
                     swatchAccent: '#2f5bd3',
                     swatchBorder: '#c3ced1',
                   },
                   {
                     id: 'dark' as ThemeMode,
                     label: 'Escuro',
-                    desc: 'Grafite, para pouca luz',
-                    swatchBg: '#11181c',
-                    swatchAccent: '#4ea7b5',
+                    desc: 'Grafite translúcido',
+                    swatchBg: '#0b0e14',
+                    swatchAccent: '#6f8fe6',
                     swatchBorder: '#263137',
                   },
                 ] as const
@@ -696,12 +704,11 @@ export function TopBar({
                     aria-checked={active}
                     onClick={() => {
                       onSelectTheme(opt.id);
-                      setThemeMenuOpen(false);
                     }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 text-left transition-colors ${
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left ld-nav-item ${
                       active
-                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        ? 'ld-nav-item-active'
+                        : 'text-slate-700 dark:text-slate-200'
                     }`}
                   >
                     <span
@@ -725,30 +732,111 @@ export function TopBar({
                       </p>
                     </div>
                     {active && (
-                      <Check className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <Check className="w-3.5 h-3.5 shrink-0" />
                     )}
                   </button>
                 );
               })}
 
+              {appearancePrefs && onChangeAppearancePrefs && (
+                <>
+                  <div className="my-1.5 border-t border-slate-200/80 dark:border-white/[0.08]" />
+                  <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400 dark:text-slate-400">
+                    Cor de destaque
+                  </div>
+                  <div
+                    className="px-2 pb-1.5 flex items-center justify-between gap-1.5"
+                    role="radiogroup"
+                    aria-label="Cor de destaque"
+                  >
+                    {ACCENT_PRESET_OPTIONS.map((preset) => {
+                      const active = appearancePrefs.accent === preset.id;
+                      const swatch =
+                        theme === 'dark' ? preset.swatchDark : preset.swatchLight;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() =>
+                            onChangeAppearancePrefs({ accent: preset.id })
+                          }
+                          title={preset.label}
+                          aria-label={`Destaque ${preset.label}`}
+                          className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ${
+                            active
+                              ? 'ring-2 ring-offset-2 ring-slate-900/70 dark:ring-white/80 dark:ring-offset-slate-900 scale-105'
+                              : 'hover:scale-105 opacity-85 hover:opacity-100'
+                          }`}
+                          style={{ backgroundColor: swatch }}
+                        >
+                          {active && (
+                            <Check className="w-3.5 h-3.5 text-white drop-shadow-xs stroke-[2.75]" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-400">
+                    Superfície
+                  </div>
+                  <div className="px-2 pb-1">
+                    <div
+                      className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100/90 dark:bg-white/[0.06]"
+                      role="group"
+                      aria-label="Estilo de superfície"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeAppearancePrefs({ surface: 'glass' })
+                        }
+                        className={`px-2 py-1.5 text-[11px] font-semibold rounded-md transition-all ${
+                          appearancePrefs.surface === 'glass'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        Translúcido
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeAppearancePrefs({ surface: 'solid' })
+                        }
+                        className={`px-2 py-1.5 text-[11px] font-semibold rounded-md transition-all ${
+                          appearancePrefs.surface === 'solid'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        Sólido
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+
               {onChangeUiProfile && (
                 <>
-                  <div className="my-1.5 border-t border-slate-200 dark:border-slate-800" />
-                  <div className="px-3 py-1 text-[11px] font-semibold text-slate-400 dark:text-slate-400">
+                  <div className="my-1.5 border-t border-slate-200/80 dark:border-white/[0.08]" />
+                  <div className="px-2.5 py-1 text-[11px] font-semibold text-slate-400 dark:text-slate-400">
                     Perfil de interface
                   </div>
-                  <div className="px-2.5 pb-1.5 space-y-1">
+                  <div className="px-2 pb-1.5 space-y-1">
                     <div
-                      className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800"
+                      className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100/90 dark:bg-white/[0.06]"
                       role="group"
                       aria-label="Perfil de interface"
                     >
                       <button
                         type="button"
                         onClick={() => onChangeUiProfile('essential')}
-                        className={`px-2 py-1.5 text-[11px] font-semibold rounded-md transition-colors ${
+                        className={`px-2 py-1.5 text-[11px] font-semibold rounded-md transition-all ${
                           uiProfile === 'essential'
-                            ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 shadow-2xs'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
                             : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                         }`}
                       >
@@ -757,9 +845,9 @@ export function TopBar({
                       <button
                         type="button"
                         onClick={() => onChangeUiProfile('studio')}
-                        className={`px-2 py-1.5 text-[11px] font-semibold rounded-md transition-colors ${
+                        className={`px-2 py-1.5 text-[11px] font-semibold rounded-md transition-all ${
                           uiProfile === 'studio'
-                            ? 'bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 shadow-2xs'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
                             : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                         }`}
                       >

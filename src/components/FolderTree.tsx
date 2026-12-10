@@ -238,12 +238,12 @@ export function FolderTree({
                 onDragOver={onDragOverFolder ? (e) => onDragOverFolder(e, node.path) : undefined}
                 onDragLeave={onDragLeaveFolder ? () => onDragLeaveFolder(node.path) : undefined}
                 onDrop={onDropOnFolder ? (e) => onDropOnFolder(e, node.path) : undefined}
-                className={`group relative flex items-center gap-1.5 h-8 pr-1.5 rounded-lg text-[13px] cursor-pointer select-none ${
+                className={`group relative flex items-center gap-1.5 h-8 pr-1.5 rounded-lg text-[13px] cursor-pointer select-none ld-nav-item ${
                   isDrop
-                    ? 'bg-blue-100 dark:bg-blue-900/70 text-blue-800 dark:text-blue-200 ring-1 ring-blue-500'
+                    ? 'bg-blue-100/90 dark:bg-blue-900/70 text-blue-800 dark:text-blue-200 ring-1 ring-blue-500'
                     : isCurrent
-                      ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-200 font-medium'
-                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                      ? 'ld-nav-item-active font-medium'
+                      : 'text-slate-700 dark:text-slate-300'
                 }`}
                 style={{ paddingLeft: 4 + depth * 16 }}
                 title={node.path}

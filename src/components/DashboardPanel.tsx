@@ -153,7 +153,7 @@ function DonutTooltip({
   const item = payload[0].payload;
   const pct = totalBytes > 0 ? Math.round((item.bytes / totalBytes) * 1000) / 10 : 0;
   return (
-    <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 py-2 shadow-sm text-xs">
+    <div className="rounded-xl border ld-glass-popover px-3 py-2 text-xs">
       <div className="font-semibold text-slate-900 dark:text-slate-100">{item.label}</div>
       <div className="text-slate-600 dark:text-slate-300 tabular-nums mt-0.5">
         {formatBytes(item.bytes)} · {pct}% · {item.count} {item.count === 1 ? 'arquivo' : 'arquivos'}
@@ -418,9 +418,9 @@ export const DashboardPanel = memo(function DashboardPanel({
 
   if (!rootName) {
     return (
-      <div className="flex-1 overflow-y-auto bg-white dark:bg-slate-950">
+      <div className="flex-1 overflow-y-auto ld-glass-main ld-animate-view">
         <div className="max-w-3xl mx-auto px-6 py-16">
-          <div className="border border-slate-200 dark:border-slate-800 rounded-2xl p-8 sm:p-10 bg-slate-50/60 dark:bg-slate-900/40">
+          <div className="border rounded-2xl p-8 sm:p-10 ld-card-surface">
             <div className="w-11 h-11 rounded-xl bg-blue-600/10 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center mb-5">
               <HardDrive className="w-5 h-5" />
             </div>
@@ -434,7 +434,7 @@ export const DashboardPanel = memo(function DashboardPanel({
               <button
                 type="button"
                 onClick={onConnectFolder}
-                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-xl bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-xl ld-btn-primary whitespace-nowrap"
               >
                 <FolderPlus className="w-4 h-4 shrink-0" />
                 <span>Conectar pasta local</span>
@@ -442,7 +442,7 @@ export const DashboardPanel = memo(function DashboardPanel({
               <button
                 type="button"
                 onClick={onFallbackFolder}
-                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium rounded-xl border border-slate-200/80 dark:border-white/[0.1] bg-white/75 dark:bg-white/[0.05] text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-white/[0.1] transition-colors whitespace-nowrap"
               >
                 <FolderOpen className="w-4 h-4 shrink-0" />
                 <span>Abrir via seleção</span>
@@ -469,10 +469,10 @@ export const DashboardPanel = memo(function DashboardPanel({
   const topFolder = diskStats.topFolders[0];
 
   return (
-    <div className="flex-1 overflow-y-auto bg-white dark:bg-slate-950">
+    <div className="flex-1 overflow-y-auto ld-glass-main ld-animate-view">
       <div className="max-w-7xl mx-auto px-5 sm:px-8 py-6 space-y-8">
         {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-slate-200/75 dark:border-white/[0.08]">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <span>Painel</span>
@@ -496,7 +496,7 @@ export const DashboardPanel = memo(function DashboardPanel({
             <button
               type="button"
               onClick={onRefresh}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200/80 dark:border-white/[0.09] bg-white/75 dark:bg-white/[0.05] text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-white/[0.1] transition-colors whitespace-nowrap shrink-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${indexing ? 'animate-spin' : ''}`} />
               <span>{indexing ? 'Atualizando...' : 'Atualizar índice'}</span>
@@ -504,7 +504,7 @@ export const DashboardPanel = memo(function DashboardPanel({
             <button
               type="button"
               onClick={onOpenDiskTreemap}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200/80 dark:border-white/[0.09] bg-white/75 dark:bg-white/[0.05] text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-white/[0.1] transition-colors whitespace-nowrap shrink-0"
             >
               <LayoutGrid className="w-3.5 h-3.5" />
               <span>Mapa de disco</span>
@@ -512,7 +512,7 @@ export const DashboardPanel = memo(function DashboardPanel({
             <button
               type="button"
               onClick={onOpenStorageAnalyzer}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg ld-btn-primary whitespace-nowrap shrink-0"
             >
               <ScanSearch className="w-3.5 h-3.5" />
               <span>Analisar duplicados</span>
@@ -520,10 +520,10 @@ export const DashboardPanel = memo(function DashboardPanel({
           </div>
         </div>
 
-        {/* KPI strip: one surface split by hairlines */}
+        {/* KPI strip: frosted cards */}
         <section aria-label="Estatísticas principais do disco">
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-px rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-200 dark:bg-slate-800">
-            <div className="bg-white dark:bg-slate-900 p-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            <div className="rounded-xl border ld-card-surface p-4">
               <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
                 Espaço indexado no diretório
               </div>
@@ -542,7 +542,7 @@ export const DashboardPanel = memo(function DashboardPanel({
               type="button"
               onClick={() => topFolder && onNavigateToFolder(topFolder.path)}
               disabled={!topFolder}
-              className="text-left bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60 p-4 transition-colors disabled:opacity-60"
+              className="text-left rounded-xl border ld-card-surface p-4 disabled:opacity-60"
             >
               <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
                 <span>Pasta com maior volume</span>
@@ -565,7 +565,7 @@ export const DashboardPanel = memo(function DashboardPanel({
             <button
               type="button"
               onClick={() => onOpenStudyNotes()}
-              className="text-left bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60 p-4 transition-colors"
+              className="text-left rounded-xl border ld-card-surface p-4"
             >
               <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
                 <span>Notas de estudo no HD</span>
@@ -584,7 +584,7 @@ export const DashboardPanel = memo(function DashboardPanel({
             <button
               type="button"
               onClick={onOpenTrash}
-              className="text-left bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/60 p-4 transition-colors"
+              className="text-left rounded-xl border ld-card-surface p-4"
             >
               <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
                 <span>Alterados (7 dias) e lixeira</span>
@@ -605,8 +605,8 @@ export const DashboardPanel = memo(function DashboardPanel({
         {/* Middle 2-Column Section: Disk Breakdown + Top 5 Heaviest Files */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
           {/* Disk Usage Distribution */}
-          <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 p-5 flex flex-col">
-            <div className="flex items-baseline justify-between gap-2 pb-4 border-b border-slate-100 dark:border-slate-800/80">
+          <div className="lg:col-span-5 rounded-xl border border-slate-200/75 dark:border-white/[0.08] bg-white/70 dark:bg-white/[0.03] backdrop-blur-sm p-5 flex flex-col">
+            <div className="flex items-baseline justify-between gap-2 pb-4 border-b border-slate-200/60 dark:border-white/[0.06]">
               <div>
                 <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
                   Distribuição por categoria
@@ -728,8 +728,8 @@ export const DashboardPanel = memo(function DashboardPanel({
           </div>
 
           {/* Top 5 Heaviest Files */}
-          <div className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 p-5 flex flex-col">
-            <div className="flex items-baseline justify-between gap-2 pb-4 border-b border-slate-100 dark:border-slate-800/80">
+          <div className="lg:col-span-7 rounded-xl border border-slate-200/75 dark:border-white/[0.08] bg-white/70 dark:bg-white/[0.03] backdrop-blur-sm p-5 flex flex-col">
+            <div className="flex items-baseline justify-between gap-2 pb-4 border-b border-slate-200/60 dark:border-white/[0.06]">
               <div>
                 <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
                   Os 5 arquivos mais pesados
@@ -881,8 +881,8 @@ export const DashboardPanel = memo(function DashboardPanel({
         </section>
 
         {/* Bottom Section: Recent Activity Timeline */}
-        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/40 p-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800/80">
+        <section className="rounded-xl border border-slate-200/75 dark:border-white/[0.08] bg-white/70 dark:bg-white/[0.03] backdrop-blur-sm p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200/60 dark:border-white/[0.06]">
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
                 Timeline de atividades recentes

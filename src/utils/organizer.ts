@@ -7,6 +7,77 @@
  * attachments, list limits/collapse and the on-call schedule (plantões).
  * Version 1 files are converted on read.
  */
+import {
+  EXAM_STATUS_LABEL,
+  MASTERY_LABEL,
+  MASTERY_ORDER,
+  MASTERY_WEIGHT,
+  PRIORITY_LABEL,
+  REVIEW_INTERVALS,
+  SHIFT_KIND_LABEL,
+  computeSwapBalances,
+  countdownLabel,
+  createSpacedReviews,
+  daysUntil,
+  examProgress,
+  formatStudyMinutes,
+  isOvernightShift,
+  studyStreakDays,
+  suggestWeeklyStudyBlocks,
+  weeklyMinutesBySubject,
+  weeklyStudyMinutes,
+  type ExamProgress,
+  type ExamShiftConflict,
+  type ExamStatus,
+  type ExamTopic,
+  type OrgExam,
+  type ReviewInterval,
+  type ShiftKind,
+  type SpacedReview,
+  type StudyBlock,
+  type StudySession,
+  type StudySessionMode,
+  type StudySubject,
+  type SubjectPriority,
+  type SwapBalance,
+  type TopicMastery,
+} from './organizerAcademic';
+
+export {
+  EXAM_STATUS_LABEL,
+  MASTERY_LABEL,
+  MASTERY_ORDER,
+  MASTERY_WEIGHT,
+  PRIORITY_LABEL,
+  REVIEW_INTERVALS,
+  SHIFT_KIND_LABEL,
+  computeSwapBalances,
+  countdownLabel,
+  createSpacedReviews,
+  daysUntil,
+  examProgress,
+  formatStudyMinutes,
+  isOvernightShift,
+  studyStreakDays,
+  suggestWeeklyStudyBlocks,
+  weeklyMinutesBySubject,
+  weeklyStudyMinutes,
+  type ExamProgress,
+  type ExamShiftConflict,
+  type ExamStatus,
+  type ExamTopic,
+  type OrgExam,
+  type ReviewInterval,
+  type ShiftKind,
+  type SpacedReview,
+  type StudyBlock,
+  type StudySession,
+  type StudySessionMode,
+  type StudySubject,
+  type SubjectPriority,
+  type SwapBalance,
+  type TopicMastery,
+};
 
 export type RepeatRule = 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly';
 export type PresetColor = 'blue' | 'green' | 'amber' | 'red' | 'violet' | 'pink' | 'teal' | 'slate';
@@ -141,8 +212,13 @@ export interface OrgLabel {
  * removes them (swaps, holidays).
  */
 export interface ShiftSchedule {
+  id?: string;
   enabled: boolean;
   name: string;
+  location?: string;
+  kind?: ShiftKind;
+  /** Marks the next day as post-shift recovery (defaults to true for overnight/24h). */
+  postShiftRest?: boolean;
   cycleStart: string;
   weeks: number[][];
   startTime?: string;
@@ -151,7 +227,7 @@ export interface ShiftSchedule {
   extra: string[];
   skip: string[];
   color: LabelColor;
-  /** Pay per on-call day (R$), for the monthly summary. */
+  /** Legacy optional field retained only for backward-compatible parsing; not displayed in UI. */
   rate?: number;
   /** Minutes before the start (start time, or 07:00) to notify. */
   reminder?: number;
@@ -165,6 +241,18 @@ export interface OrgData {
   cards: OrgCard[];
   labels: OrgLabel[];
   shifts: ShiftSchedule;
+  /** Multi-location / multi-shift schedules (index 0 stays synced with `shifts`). */
+  shiftSchedules?: ShiftSchedule[];
+  /** Academic subjects with weekly study goals. */
+  subjects?: StudySubject[];
+  /** Dedicated exams with countdowns, syllabus topics, and shift conflict alerts. */
+  exams?: OrgExam[];
+  /** Recurring weekly study blocks (time-blocking). */
+  studyBlocks?: StudyBlock[];
+  /** Spaced repetition reviews (1 / 7 / 15 / 30 days). */
+  studyReviews?: SpacedReview[];
+  /** Logged study sessions from timer or manual entry. */
+  studySessions?: StudySession[];
   templates: OrgTemplate[];
   updatedAt: number;
 }
@@ -175,8 +263,20 @@ export function newId(): string {
   return (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`).slice(0, 18);
 }
 
-export function defaultShifts(): ShiftSchedule {
-  return { enabled: false, name: 'Plantão', cycleStart: toIsoDate(new Date()), weeks: [[1, 3, 5], [2, 4]], extra: [], skip: [], color: 'violet', swaps: [] };
+export function defaultShifts(overrides: Partial<ShiftSchedule> = {}): ShiftSchedule {
+  return {
+    id: 'shift-primary',
+    enabled: false,
+    name: 'Plantão',
+    kind: 'noturno',
+    cycleStart: toIsoDate(new Date()),
+    weeks: [[1, 3, 5], [2, 4]],
+    extra: [],
+    skip: [],
+    color: 'violet',
+    swaps: [],
+    ...overrides,
+  };
 }
 
 export function createBoard(name: string, background: BoardBackground = 'ocean', now = Date.now()): OrgBoard {
@@ -207,6 +307,11 @@ export function createDefaultData(now = Date.now()): OrgData {
       { id: 'urgente', name: 'Urgente', color: 'red' },
     ],
     shifts: defaultShifts(),
+    subjects: [],
+    exams: [],
+    studyBlocks: [],
+    studyReviews: [],
+    studySessions: [],
     templates: [],
     updatedAt: now,
   };
@@ -234,15 +339,22 @@ function parseColumns(raw: unknown): OrgColumn[] {
   }));
 }
 
-function parseShifts(raw: unknown): ShiftSchedule {
-  const d = defaultShifts();
+const SHIFT_KINDS: ShiftKind[] = ['diurno', 'noturno', '24h', 'sobreaviso', 'outro'];
+
+function parseShifts(raw: unknown, fallbackId = 'shift-primary'): ShiftSchedule {
+  const d = defaultShifts({ id: fallbackId });
   if (!isObj(raw)) return d;
   const weeks = Array.isArray(raw.weeks)
     ? raw.weeks.filter(Array.isArray).map((w) => [...new Set((w as unknown[]).map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6))].sort()).slice(0, 8)
     : d.weeks;
+  const kind = SHIFT_KINDS.includes(raw.kind as ShiftKind) ? (raw.kind as ShiftKind) : undefined;
   return {
+    id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.slice(0, 40) : fallbackId,
     enabled: Boolean(raw.enabled),
     name: str(raw.name, 60) || d.name,
+    ...(str(raw.location, 80) ? { location: str(raw.location, 80) } : {}),
+    ...(kind ? { kind } : {}),
+    ...(typeof raw.postShiftRest === 'boolean' ? { postShiftRest: raw.postShiftRest } : {}),
     cycleStart: DATE_RE.test(str(raw.cycleStart)) ? str(raw.cycleStart) : d.cycleStart,
     weeks: weeks.length ? weeks : d.weeks,
     ...(TIME_RE.test(str(raw.startTime)) ? { startTime: str(raw.startTime) } : {}),
@@ -264,6 +376,117 @@ function parseShifts(raw: unknown): ShiftSchedule {
         })).filter((w) => w.gave || w.took)
       : [],
   };
+}
+
+function parseSubjects(raw: unknown): StudySubject[] {
+  if (!Array.isArray(raw)) return [];
+  const priorities: SubjectPriority[] = ['alta', 'media', 'baixa'];
+  return raw
+    .filter(isObj)
+    .filter((s) => typeof s.id === 'string' && str(s.name, 100))
+    .map((s) => ({
+      id: String(s.id),
+      name: str(s.name, 100),
+      color: color(s.color, 'blue'),
+      weeklyGoalMinutes: Math.max(30, Math.min(60 * 60, Math.round(Number(s.weeklyGoalMinutes) || 180))),
+      priority: priorities.includes(s.priority as SubjectPriority) ? (s.priority as SubjectPriority) : 'media',
+      ...(str(s.notes, 1000) ? { notes: str(s.notes, 1000) } : {}),
+      createdAt: Number(s.createdAt) || Date.now(),
+    }));
+}
+
+function parseExams(raw: unknown, subjectIds: Set<string>): OrgExam[] {
+  if (!Array.isArray(raw)) return [];
+  const statuses: ExamStatus[] = ['agendada', 'em_revisao', 'concluida'];
+  return raw
+    .filter(isObj)
+    .filter((e) => typeof e.id === 'string' && DATE_RE.test(str(e.date)))
+    .map((e) => {
+      const subjectId = typeof e.subjectId === 'string' && subjectIds.has(e.subjectId) ? e.subjectId : undefined;
+      const topics: ExamTopic[] = Array.isArray(e.topics)
+        ? e.topics
+            .filter(isObj)
+            .map((t) => ({
+              id: typeof t.id === 'string' ? t.id : newId(),
+              title: str(t.title, 200) || 'Tópico',
+              mastery: MASTERY_ORDER.includes(t.mastery as TopicMastery) ? (t.mastery as TopicMastery) : 'nao_visto',
+              ...(Number(t.questionsDone) > 0 ? { questionsDone: Math.floor(Number(t.questionsDone)) } : {}),
+              ...(Number(t.questionsCorrect) >= 0 && Number(t.questionsDone) > 0
+                ? { questionsCorrect: Math.min(Math.floor(Number(t.questionsDone)), Math.floor(Number(t.questionsCorrect))) }
+                : {}),
+            }))
+        : [];
+      return {
+        id: String(e.id),
+        title: str(e.title, 200) || 'Prova',
+        ...(subjectId ? { subjectId } : {}),
+        date: str(e.date),
+        ...(TIME_RE.test(str(e.time)) ? { time: str(e.time) } : {}),
+        ...(str(e.location, 120) ? { location: str(e.location, 120) } : {}),
+        ...(Number.isFinite(Number(e.weight)) && Number(e.weight) > 0 ? { weight: Math.round(Number(e.weight) * 100) / 100 } : {}),
+        ...(e.grade !== undefined && e.grade !== '' && Number.isFinite(Number(e.grade)) ? { grade: Math.round(Number(e.grade) * 100) / 100 } : {}),
+        ...(Number.isFinite(Number(e.maxGrade)) && Number(e.maxGrade) > 0 ? { maxGrade: Math.round(Number(e.maxGrade) * 100) / 100 } : {}),
+        status: statuses.includes(e.status as ExamStatus) ? (e.status as ExamStatus) : 'agendada',
+        ...(str(e.notes, 4000) ? { notes: str(e.notes, 4000) } : {}),
+        ...(reminderMinutes(e.reminder) !== undefined ? { reminder: reminderMinutes(e.reminder) } : {}),
+        topics,
+        createdAt: Number(e.createdAt) || Date.now(),
+        updatedAt: Number(e.updatedAt) || Date.now(),
+      };
+    });
+}
+
+function parseStudyBlocks(raw: unknown, subjectIds: Set<string>): StudyBlock[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(isObj)
+    .filter((b) => typeof b.id === 'string' && typeof b.subjectId === 'string' && subjectIds.has(b.subjectId))
+    .map((b) => ({
+      id: String(b.id),
+      subjectId: String(b.subjectId),
+      weekday: Number.isInteger(Number(b.weekday)) && Number(b.weekday) >= 0 && Number(b.weekday) <= 6 ? Number(b.weekday) : 1,
+      startTime: TIME_RE.test(str(b.startTime)) ? str(b.startTime) : '19:00',
+      durationMinutes: Math.max(15, Math.min(600, Math.round(Number(b.durationMinutes) || 60))),
+      ...(str(b.title, 120) ? { title: str(b.title, 120) } : {}),
+      active: b.active !== false,
+    }));
+}
+
+function parseStudyReviews(raw: unknown, subjectIds: Set<string>, examIds: Set<string>): SpacedReview[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(isObj)
+    .filter((r) => typeof r.id === 'string' && DATE_RE.test(str(r.dueDate)) && str(r.topic, 200))
+    .map((r) => ({
+      id: String(r.id),
+      ...(typeof r.subjectId === 'string' && subjectIds.has(r.subjectId) ? { subjectId: r.subjectId } : {}),
+      ...(typeof r.examId === 'string' && examIds.has(r.examId) ? { examId: r.examId } : {}),
+      topic: str(r.topic, 200),
+      studiedOn: DATE_RE.test(str(r.studiedOn)) ? str(r.studiedOn) : str(r.dueDate),
+      intervalDays: REVIEW_INTERVALS.includes(Number(r.intervalDays) as ReviewInterval) ? (Number(r.intervalDays) as ReviewInterval) : 1,
+      dueDate: str(r.dueDate),
+      done: Boolean(r.done),
+      ...(DATE_RE.test(str(r.doneOn)) ? { doneOn: str(r.doneOn) } : {}),
+      ...(r.accuracyPct !== undefined && Number.isFinite(Number(r.accuracyPct)) ? { accuracyPct: Math.max(0, Math.min(100, Math.round(Number(r.accuracyPct)))) } : {}),
+    }));
+}
+
+function parseStudySessions(raw: unknown, subjectIds: Set<string>, examIds: Set<string>): StudySession[] {
+  if (!Array.isArray(raw)) return [];
+  const modes: StudySessionMode[] = ['pomodoro', 'livre', 'manual'];
+  return raw
+    .filter(isObj)
+    .filter((s) => typeof s.id === 'string' && DATE_RE.test(str(s.date)) && Number(s.minutes) > 0)
+    .map((s) => ({
+      id: String(s.id),
+      ...(typeof s.subjectId === 'string' && subjectIds.has(s.subjectId) ? { subjectId: s.subjectId } : {}),
+      ...(typeof s.examId === 'string' && examIds.has(s.examId) ? { examId: s.examId } : {}),
+      ...(str(s.topic, 200) ? { topic: str(s.topic, 200) } : {}),
+      date: str(s.date),
+      minutes: Math.max(1, Math.min(1440, Math.round(Number(s.minutes)))),
+      mode: modes.includes(s.mode as StudySessionMode) ? (s.mode as StudySessionMode) : 'manual',
+      createdAt: Number(s.createdAt) || Date.now(),
+    }));
 }
 
 const reminderMinutes = (v: unknown) => (v === undefined || v === null || v === '' ? undefined : Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 60 * 24 * 14 ? Math.round(Number(v)) : undefined);
@@ -379,7 +602,37 @@ export function parseOrganizerData(raw: unknown): OrgData {
         ...(t.cover ? { cover: color(t.cover) } : {}),
       }))
     : [];
-  return { version: 2, boards, activeBoardId, cards, labels, shifts: parseShifts(raw.shifts), templates, updatedAt: Number(raw.updatedAt) || Date.now() };
+  const primaryShift = parseShifts(raw.shifts, 'shift-primary');
+  const parsedMulti = Array.isArray(raw.shiftSchedules)
+    ? raw.shiftSchedules.filter(isObj).map((item, idx) => parseShifts(item, idx === 0 ? 'shift-primary' : `shift-${idx + 1}`)).slice(0, 10)
+    : [];
+  const shiftSchedules = parsedMulti.length > 1 ? [primaryShift, ...parsedMulti.slice(1)] : [primaryShift];
+  const shifts = primaryShift;
+
+  const subjects = parseSubjects(raw.subjects);
+  const subjectIds = new Set(subjects.map((s) => s.id));
+  const exams = parseExams(raw.exams, subjectIds);
+  const examIds = new Set(exams.map((e) => e.id));
+  const studyBlocks = parseStudyBlocks(raw.studyBlocks, subjectIds);
+  const studyReviews = parseStudyReviews(raw.studyReviews, subjectIds, examIds);
+  const studySessions = parseStudySessions(raw.studySessions, subjectIds, examIds);
+
+  return {
+    version: 2,
+    boards,
+    activeBoardId,
+    cards,
+    labels,
+    shifts,
+    shiftSchedules,
+    subjects,
+    exams,
+    studyBlocks,
+    studyReviews,
+    studySessions,
+    templates,
+    updatedAt: Number(raw.updatedAt) || Date.now(),
+  };
 }
 
 // ---------------------------------------------------------------- dates
@@ -560,6 +813,62 @@ export function toggleShiftDay(s: ShiftSchedule, iso: string): ShiftSchedule {
   return s.extra.includes(iso) ? { ...s, extra: s.extra.filter((d) => d !== iso) } : { ...s, extra: [...s.extra, iso].sort() };
 }
 
+/** Normalized list of all shift schedules (keeps primary `data.shifts` as authoritative slot 0). */
+export function allShiftSchedules(data: Pick<OrgData, 'shifts' | 'shiftSchedules'>): ShiftSchedule[] {
+  if (data.shiftSchedules && data.shiftSchedules.length > 1) {
+    return [data.shifts, ...data.shiftSchedules.slice(1)];
+  }
+  return [data.shifts];
+}
+
+/** Updates the multi-schedule array while keeping `data.shifts` synced with index 0. */
+export function setShiftSchedules(data: OrgData, schedules: ShiftSchedule[], now = Date.now()): OrgData {
+  const safe = schedules.length > 0 ? schedules : [defaultShifts()];
+  return { ...data, shifts: safe[0], shiftSchedules: safe, updatedAt: now };
+}
+
+/** Returns every schedule that has an on-call shift on `iso`. */
+export function shiftsOnDay(schedules: ShiftSchedule[], iso: string): ShiftSchedule[] {
+  return schedules.filter((s) => isShiftDay(s, iso));
+}
+
+/** True if at least one schedule has a shift on `iso`. */
+export function isAnyShiftDay(schedules: ShiftSchedule[], iso: string): boolean {
+  return schedules.some((s) => isShiftDay(s, iso));
+}
+
+/** Returns the overnight/24h shift from the previous day that makes `iso` a post-shift recovery day. */
+export function postShiftOnDay(schedules: ShiftSchedule[], iso: string): ShiftSchedule | null {
+  const prev = addDays(iso, -1);
+  for (const s of schedules) {
+    if (isOvernightShift(s) && isShiftDay(s, prev)) return s;
+  }
+  return null;
+}
+
+/** Map of ISO day → active ShiftSchedules across all schedules in `[from, to]`. */
+export function allShiftDaysInRange(schedules: ShiftSchedule[], from: string, to: string): Map<string, ShiftSchedule[]> {
+  const map = new Map<string, ShiftSchedule[]>();
+  for (let d = from, guard = 0; d <= to && guard < 800; d = addDays(d, 1), guard += 1) {
+    const active = shiftsOnDay(schedules, d);
+    if (active.length > 0) map.set(d, active);
+  }
+  return map;
+}
+
+/** Detects whether an exam collides with a shift on the same day or immediately after an overnight/24h shift. */
+export function examShiftConflict(exam: Pick<OrgExam, 'date'>, schedules: ShiftSchedule[]): ExamShiftConflict | null {
+  const sameDay = shiftsOnDay(schedules, exam.date);
+  if (sameDay.length > 0) {
+    return { kind: 'mesmo_dia', shiftName: sameDay[0].name, location: sameDay[0].location };
+  }
+  const post = postShiftOnDay(schedules, exam.date);
+  if (post) {
+    return { kind: 'pos_plantao', shiftName: post.name, location: post.location };
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------- boards & cards
 export function activeBoard(data: OrgData): OrgBoard {
   return data.boards.find((b) => b.id === data.activeBoardId) ?? data.boards[0];
@@ -722,17 +1031,35 @@ export function toIcs(data: OrgData, now = new Date()): string {
     lines.push('END:VEVENT');
   }
   const today = toIsoDate(now);
-  for (const day of shiftDaysInRange(data.shifts, addDays(today, -30), addDays(today, 365))) {
-    const d = day.replace(/-/g, '');
-    lines.push('BEGIN:VEVENT', `UID:plantao-${d}@localdrive`, `DTSTAMP:${stamp}`);
-    if (data.shifts.startTime) {
-      const end = data.shifts.endTime ?? data.shifts.startTime;
-      const endDay = end <= data.shifts.startTime ? addDays(day, 1) : day; // overnight
-      lines.push(`DTSTART:${d}T${data.shifts.startTime.replace(':', '')}00`, `DTEND:${endDay.replace(/-/g, '')}T${end.replace(':', '')}00`);
-    } else {
-      lines.push(`DTSTART;VALUE=DATE:${d}`, `DTEND;VALUE=DATE:${addDays(day, 1).replace(/-/g, '')}`);
+  const schedules = allShiftSchedules(data);
+  schedules.forEach((sched, idx) => {
+    const uidPrefix = idx === 0 ? 'plantao' : `plantao-${sched.id ?? idx}`;
+    for (const day of shiftDaysInRange(sched, addDays(today, -30), addDays(today, 365))) {
+      const d = day.replace(/-/g, '');
+      lines.push('BEGIN:VEVENT', `UID:${uidPrefix}-${d}@localdrive`, `DTSTAMP:${stamp}`);
+      if (sched.startTime) {
+        const end = sched.endTime ?? sched.startTime;
+        const endDay = end <= sched.startTime ? addDays(day, 1) : day; // overnight
+        lines.push(`DTSTART:${d}T${sched.startTime.replace(':', '')}00`, `DTEND:${endDay.replace(/-/g, '')}T${end.replace(':', '')}00`);
+      } else {
+        lines.push(`DTSTART;VALUE=DATE:${d}`, `DTEND;VALUE=DATE:${addDays(day, 1).replace(/-/g, '')}`);
+      }
+      const label = sched.location ? `${sched.name} (${sched.location})` : sched.name;
+      lines.push(`SUMMARY:${icsEscape(label)}`, 'END:VEVENT');
     }
-    lines.push(`SUMMARY:${icsEscape(data.shifts.name)}`, 'END:VEVENT');
+  });
+  for (const exam of data.exams ?? []) {
+    const d = exam.date.replace(/-/g, '');
+    lines.push('BEGIN:VEVENT', `UID:prova-${exam.id}@localdrive`, `DTSTAMP:${stamp}`);
+    if (exam.time) {
+      const t = exam.time.replace(':', '') + '00';
+      lines.push(`DTSTART:${d}T${t}`, `DTEND:${d}T${t}`);
+    } else {
+      lines.push(`DTSTART;VALUE=DATE:${d}`, `DTEND;VALUE=DATE:${addDays(exam.date, 1).replace(/-/g, '')}`);
+    }
+    lines.push(`SUMMARY:${icsEscape(`Prova: ${exam.title}`)}`);
+    if (exam.location) lines.push(`LOCATION:${icsEscape(exam.location)}`);
+    lines.push('END:VEVENT');
   }
   lines.push('END:VCALENDAR');
   return lines.join('\r\n') + '\r\n';
@@ -789,6 +1116,44 @@ export function shiftsCsv(s: ShiftSchedule, from: string, to: string): string {
   return '﻿' + rows.join('\r\n') + '\r\n';
 }
 
+/** Non-financial schedule CSV exporting all shift scales (date, weekday, scale, location, shift kind, times, hours, notes). */
+export function schedulesCsv(schedules: ShiftSchedule[], from: string, to: string): string {
+  const cell = (v: string) => (/[;"\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+  const rows = [['Data', 'Dia da semana', 'Escala', 'Local', 'Turno', 'Início', 'Fim', 'Horas', 'Observação'].join(';')];
+  let totalCount = 0;
+  let totalHours = 0;
+  const byDay = allShiftDaysInRange(schedules, from, to);
+  for (const day of [...byDay.keys()].sort()) {
+    for (const s of byDay.get(day)!) {
+      const hours = shiftHours(s);
+      totalCount += 1;
+      totalHours += hours;
+      const swap = s.swaps.find((w) => w.took === day);
+      const isExtra = s.extra.includes(day);
+      const obs = swap
+        ? `Troca com ${swap.with}${swap.note ? ` – ${swap.note}` : ''}`
+        : isExtra
+          ? 'Plantão extra'
+          : '';
+      rows.push(
+        [
+          formatShortDate(day),
+          WEEKDAY_LONG[fromIsoDate(day).getDay()],
+          cell(s.name),
+          cell(s.location ?? ''),
+          s.kind ? SHIFT_KIND_LABEL[s.kind] : '',
+          s.startTime ?? '',
+          s.endTime ?? '',
+          hours ? String(hours).replace('.', ',') : '',
+          cell(obs),
+        ].join(';')
+      );
+    }
+  }
+  rows.push(['Total', `${totalCount} ${totalCount === 1 ? 'plantão' : 'plantões'}`, '', '', '', '', '', String(Math.round(totalHours * 100) / 100).replace('.', ','), ''].join(';'));
+  return '﻿' + rows.join('\r\n') + '\r\n';
+}
+
 export function addSwap(s: ShiftSchedule, swap: Omit<ShiftSwap, 'id' | 'createdAt'>, now = Date.now()): ShiftSchedule {
   if (!swap.gave && !swap.took) return s;
   return { ...s, swaps: [...s.swaps, { ...swap, id: newId(), createdAt: now }] };
@@ -842,13 +1207,30 @@ export function upcomingReminders(data: OrgData, now = Date.now(), horizonDays =
       out.push({ key: `c:${c.id}:${day}:${c.reminder}`, at: when, title: c.title, body: `${formatLongDate(day)}${c.time ? ` às ${c.time}` : ''}`, cardId: c.id });
     }
   }
-  const s = data.shifts;
-  if (s.reminder !== undefined) {
+  allShiftSchedules(data).forEach((s, idx) => {
+    if (s.reminder === undefined) return;
     for (const day of shiftDaysInRange(s, from, to)) {
       const when = at(day, s.startTime ?? '07:00') - s.reminder * 60000;
       if (when < min || when > max) continue;
-      out.push({ key: `s:${day}:${s.reminder}`, at: when, title: s.name, body: `${formatLongDate(day)}${s.startTime ? ` às ${s.startTime}` : ''}${s.endTime ? ` até ${s.endTime}` : ''}` });
+      const key = idx === 0 ? `s:${day}:${s.reminder}` : `s:${s.id ?? idx}:${day}:${s.reminder}`;
+      out.push({
+        key,
+        at: when,
+        title: s.location ? `${s.name} · ${s.location}` : s.name,
+        body: `${formatLongDate(day)}${s.startTime ? ` às ${s.startTime}` : ''}${s.endTime ? ` até ${s.endTime}` : ''}`,
+      });
     }
+  });
+  for (const exam of data.exams ?? []) {
+    if (exam.reminder === undefined || exam.status === 'concluida') continue;
+    const when = at(exam.date, exam.time ?? '08:00') - exam.reminder * 60000;
+    if (when < min || when > max) continue;
+    out.push({
+      key: `e:${exam.id}:${exam.date}:${exam.reminder}`,
+      at: when,
+      title: `Prova: ${exam.title}`,
+      body: `${formatLongDate(exam.date)}${exam.time ? ` às ${exam.time}` : ''}${exam.location ? ` · ${exam.location}` : ''}`,
+    });
   }
   return out.sort((a, b) => a.at - b.at);
 }
@@ -967,5 +1349,26 @@ export function mergeOrganizer(mine: OrgData, theirs: OrgData, base: number): Or
     const cur = byId.get(c.id);
     if (!cur || c.updatedAt > cur.updatedAt) byId.set(c.id, c);
   }
-  return { ...newer, cards: [...byId.values()], updatedAt: Math.max(mine.updatedAt, theirs.updatedAt) };
+  // Merge exams by id keeping newest edit
+  const examById = new Map<string, OrgExam>();
+  const myExams = mine.exams ?? [];
+  const theirExams = theirs.exams ?? [];
+  const keepExam = (e: OrgExam, other: OrgExam[]) => other.some((x) => x.id === e.id) || e.createdAt > base || e.updatedAt > base;
+  for (const e of myExams) if (keepExam(e, theirExams)) examById.set(e.id, e);
+  for (const e of theirExams) {
+    if (!keepExam(e, myExams)) continue;
+    const cur = examById.get(e.id);
+    if (!cur || e.updatedAt > cur.updatedAt) examById.set(e.id, e);
+  }
+  // Union study sessions by id so focus logs from phone and PC never vanish
+  const sessionById = new Map<string, StudySession>();
+  for (const s of [...(mine.studySessions ?? []), ...(theirs.studySessions ?? [])]) sessionById.set(s.id, s);
+
+  return {
+    ...newer,
+    cards: [...byId.values()],
+    exams: [...examById.values()],
+    studySessions: [...sessionById.values()],
+    updatedAt: Math.max(mine.updatedAt, theirs.updatedAt),
+  };
 }

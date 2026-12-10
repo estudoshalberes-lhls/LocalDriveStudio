@@ -517,11 +517,11 @@ export function DetailsPanel({
     <aside
       className={`${
         wideMode ? 'w-96 xl:w-[460px]' : 'w-80'
-      } shrink-0 border-l border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950 flex flex-col min-h-0 transition-[width] duration-150`}
+      } shrink-0 border-l ld-glass-panel-right flex flex-col min-h-0 transition-[width] duration-150`}
       aria-label="Detalhes, pré-visualização e atividade"
     >
       {/* Header */}
-      <div className="flex items-center justify-between gap-1.5 px-3.5 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
+      <div className="flex items-center justify-between gap-1.5 px-3.5 py-3 border-b border-slate-200/75 dark:border-white/[0.07] shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <FileTypeIcon
             category={entry.category}

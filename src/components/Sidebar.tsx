@@ -464,11 +464,11 @@ export const Sidebar = memo(function Sidebar({
 
   // Compact desktop icon rail when sidebar is collapsed
   const collapsedRail = (
-    <div className="flex flex-col items-center h-full w-[68px] bg-slate-50 dark:bg-slate-950 border-r border-slate-200/90 dark:border-slate-800 py-3 gap-2">
+    <div className="flex flex-col items-center h-full w-[68px] ld-glass-sidebar border-r py-3 gap-2">
       <button
         type="button"
         onClick={onToggleCollapse}
-        className="w-10 h-10 rounded-xl bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center transition-colors"
+        className="w-10 h-10 rounded-xl ld-btn-primary flex items-center justify-center"
         title="Expandir barra lateral"
         aria-label="Expandir barra lateral"
       >
@@ -478,7 +478,7 @@ export const Sidebar = memo(function Sidebar({
       <button
         type="button"
         onClick={onConnectFolder}
-        className="w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 flex items-center justify-center transition-colors"
+        className="w-10 h-10 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/70 dark:bg-white/[0.04] text-blue-600 dark:text-blue-400 hover:bg-blue-50/80 dark:hover:bg-blue-950/50 hover:border-blue-300/70 dark:hover:border-blue-500/40 flex items-center justify-center transition-all"
         title="Conectar pasta local"
         aria-label="Conectar pasta local"
       >
@@ -544,10 +544,10 @@ export const Sidebar = memo(function Sidebar({
               }}
               title={item.label}
               aria-label={item.label}
-              className={`w-10 h-10 rounded-lg flex items-center justify-center transition-colors ${
+              className={`w-10 h-10 rounded-lg flex items-center justify-center ld-nav-item ${
                 active
-                  ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300'
-                  : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800'
+                  ? 'ld-nav-item-active'
+                  : 'text-slate-600 dark:text-slate-400'
               }`}
             >
               <Icon className="w-4 h-4" />
@@ -604,10 +604,10 @@ export const Sidebar = memo(function Sidebar({
               }}
               title={item.label}
               aria-label={item.label}
-              className={`w-10 h-9 rounded-lg flex items-center justify-center transition-colors ${
+              className={`w-10 h-9 rounded-lg flex items-center justify-center ld-nav-item ${
                 active
-                  ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
-                  : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/70'
+                  ? 'ld-nav-item-active'
+                  : 'text-slate-500 dark:text-slate-400'
               }`}
             >
               <Icon className="w-4 h-4" />
@@ -661,7 +661,7 @@ export const Sidebar = memo(function Sidebar({
   );
 
   const sidebarContent = (
-    <div className="flex flex-col h-full w-64 bg-slate-50 dark:bg-slate-950 border-r border-slate-200/90 dark:border-slate-800">
+    <div className="flex flex-col h-full w-64 ld-glass-sidebar border-r">
       {/* Brand header */}
       <div className="flex items-center justify-between px-4 h-16 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -804,10 +804,10 @@ export const Sidebar = memo(function Sidebar({
                   return (
                     <div
                       key={qa.id}
-                      className={`group flex items-center justify-between gap-1 px-2 py-1.5 rounded-lg text-xs transition-colors ${
+                      className={`group flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg text-xs ld-nav-item ${
                         isActive
-                          ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 font-medium'
-                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                          ? 'ld-nav-item-active font-medium'
+                          : 'text-slate-700 dark:text-slate-300'
                       }`}
                     >
                       <button
@@ -909,14 +909,14 @@ export const Sidebar = memo(function Sidebar({
                       onSelectSection(item.id);
                       onCloseMobile();
                     }}
-                    className={`flex-1 flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors min-w-0 ${
+                    className={`flex-1 flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium ld-nav-item min-w-0 ${
                       isDriveItem && dropTargetPath === ''
-                        ? 'bg-blue-100 dark:bg-blue-900/70 text-blue-800 dark:text-blue-200 ring-1 ring-blue-500'
+                        ? 'bg-blue-100/90 dark:bg-blue-900/70 text-blue-800 dark:text-blue-200 ring-1 ring-blue-500'
                         : active && (!isDriveItem || !currentPath)
-                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                          ? 'ld-nav-item-active'
                           : active
-                            ? 'bg-blue-50/50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300'
-                            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                            ? 'bg-blue-500/8 dark:bg-blue-400/10 text-blue-700 dark:text-blue-300'
+                            : 'text-slate-700 dark:text-slate-300'
                     }`}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
@@ -1048,10 +1048,10 @@ export const Sidebar = memo(function Sidebar({
                     onCloseMobile();
                   }}
                   aria-current={active ? 'page' : undefined}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium ld-nav-item ${
                     active
-                      ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70'
+                      ? 'ld-nav-item-active'
+                      : 'text-slate-700 dark:text-slate-300'
                   }`}
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
@@ -1095,10 +1095,10 @@ export const Sidebar = memo(function Sidebar({
                       onSelectFilter(item.id);
                       onCloseMobile();
                     }}
-                    className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-sm transition-colors ${
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-sm ld-nav-item ${
                       active
-                        ? 'bg-slate-200/80 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-medium'
-                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-200'
+                        ? 'ld-nav-item-active font-medium'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                     }`}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
@@ -1157,10 +1157,10 @@ export const Sidebar = memo(function Sidebar({
                         onSelectTag(active ? null : tag.id);
                         onCloseMobile();
                       }}
-                      className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs transition-colors ${
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs ld-nav-item ${
                         active
-                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium'
-                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/60'
+                          ? 'ld-nav-item-active font-medium'
+                          : 'text-slate-600 dark:text-slate-400'
                       }`}
                     >
                       <span className="flex items-center gap-2 min-w-0">

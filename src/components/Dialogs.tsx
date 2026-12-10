@@ -68,13 +68,13 @@ export function NamePromptDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs ld-animate-backdrop p-4"
       role="dialog"
       aria-modal="true"
     >
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xl"
+        className="w-full max-w-md rounded-2xl border ld-glass-popover ld-animate-modal p-6"
       >
         <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
           {title}
@@ -118,7 +118,7 @@ export function NamePromptDialog({
           <button
             type="submit"
             disabled={submitting}
-            className="px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white"
+            className="px-4 py-2 text-xs font-medium rounded-lg ld-btn-primary disabled:opacity-60"
           >
             {submitting ? 'Salvando...' : confirmLabel}
           </button>
@@ -155,11 +155,11 @@ export function ConfirmDeleteDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/55 p-4"
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/55 backdrop-blur-xs ld-animate-backdrop p-4"
       role="dialog"
       aria-modal="true"
     >
-      <div className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xl">
+      <div className="w-full max-w-md rounded-2xl border ld-glass-popover ld-animate-modal p-6">
         <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
           Remover {isFolder ? 'pasta' : 'arquivo'} do HD local?
         </h3>
@@ -214,7 +214,7 @@ export function ConfirmDeleteDialog({
                   setDeletingMode(null);
                 }
               }}
-              className="px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white"
+              className="px-4 py-2 text-xs font-medium rounded-lg ld-btn-primary disabled:opacity-60"
             >
               {deletingMode === 'trash' ? 'Movendo...' : 'Mover para Lixeira'}
             </button>
@@ -250,11 +250,11 @@ export function ConfirmBatchDeleteDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/55 p-4"
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/55 backdrop-blur-xs ld-animate-backdrop p-4"
       role="dialog"
       aria-modal="true"
     >
-      <div className="w-full max-w-md rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-xl">
+      <div className="w-full max-w-md rounded-2xl border ld-glass-popover ld-animate-modal p-6">
         <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
           Remover {count} {count === 1 ? 'item' : 'itens'} do HD local?
         </h3>
@@ -304,7 +304,7 @@ export function ConfirmBatchDeleteDialog({
                   setDeletingMode(null);
                 }
               }}
-              className="px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white"
+              className="px-4 py-2 text-xs font-medium rounded-lg ld-btn-primary disabled:opacity-60"
             >
               {deletingMode === 'trash' ? 'Movendo...' : `Mover ${count} para Lixeira`}
             </button>
@@ -430,7 +430,7 @@ export function FolderPickerDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/55 backdrop-blur-xs p-4"
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/55 backdrop-blur-xs ld-animate-backdrop p-4"
       role="dialog"
       aria-modal="true"
       onClick={() => {
@@ -438,7 +438,7 @@ export function FolderPickerDialog({
       }}
     >
       <div
-        className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-2xl"
+        className="w-full max-w-lg rounded-2xl border ld-glass-popover ld-animate-modal p-5"
         onClick={(e) => e.stopPropagation()}
       >
         <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -706,7 +706,7 @@ export function FolderPickerDialog({
                   setSubmitting(false);
                 }
               }}
-              className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white"
+              className="px-4 py-2 text-xs font-semibold rounded-lg ld-btn-primary disabled:opacity-60"
             >
               {submitting
                 ? 'Processando...'

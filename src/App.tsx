@@ -191,9 +191,16 @@ import {
   saveWorkspaceIndexCache,
   upsertWorkspace,
 } from './services/storage';
+import { useClickRipple } from './hooks/useClickRipple';
 import { useTabKeyboardShortcuts } from './hooks/useTabKeyboardShortcuts';
 import { normalizeThemeMode, useThemeClasses } from './hooks/useThemeClasses';
 import { useToasts } from './hooks/useToasts';
+import {
+  applyAppearancePrefs,
+  loadAppearancePrefs,
+  saveAppearancePrefs,
+  type AppearancePrefs,
+} from './utils/appearancePrefs';
 import { MODE_LABELS } from './services/folderOrganizer';
 import {
   createFolderLockRecord,
@@ -457,7 +464,17 @@ const INITIAL_NAV_LOCATION: NavLocation = {
 export default function App() {
   // Preferences & UI state
   const [theme, setTheme] = useState<ThemeMode>('light');
+  const [appearancePrefs, setAppearancePrefs] = useState<AppearancePrefs>(() =>
+    loadAppearancePrefs()
+  );
   const [uiProfile, setUiProfile] = useState<UiProfileMode>('studio');
+
+  useClickRipple();
+
+  useEffect(() => {
+    applyAppearancePrefs(appearancePrefs);
+    saveAppearancePrefs(appearancePrefs);
+  }, [appearancePrefs]);
   const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [density, setDensity] = useState<ListDensity>('comfortable');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -12056,7 +12073,7 @@ export default function App() {
   );
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <div className="h-screen w-screen overflow-hidden flex flex-col ld-app-backdrop text-slate-900 dark:text-slate-100">
       <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
       {/* Hidden fallback file inputs */}
       <input
@@ -12228,6 +12245,10 @@ export default function App() {
             setTheme(next);
             persistPrefs({ theme: next });
           }}
+          appearancePrefs={appearancePrefs}
+          onChangeAppearancePrefs={(patch) =>
+            setAppearancePrefs((prev) => ({ ...prev, ...patch }))
+          }
           canCreateInActiveDir={permissionMode === 'granted'}
           onRequestNewFolder={() => {
             setActiveSection('drive');
@@ -12305,7 +12326,7 @@ export default function App() {
         {/* Persistent Open File Tabs Strip in Main Explorer (always visible when any file tab is open) */}
         {openEditorTabs.length > 0 && (
           <div
-            className="flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-100/90 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 shrink-0"
+            className="flex items-center justify-between gap-2 px-3 py-1.5 ld-glass-strip border-b shrink-0"
             role="navigation"
             aria-label="Guias de arquivos abertos"
           >
@@ -12324,10 +12345,10 @@ export default function App() {
                 return (
                   <div
                     key={tab.path}
-                    className={`group inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-lg border text-xs font-medium transition-colors shrink-0 max-w-[240px] ${
+                    className={`group inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-lg border text-xs font-medium transition-all shrink-0 max-w-[240px] ${
                       isCurrentlyOpen
-                        ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-500/60 text-blue-700 dark:text-blue-300 shadow-2xs'
-                        : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-400 dark:hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-300 shadow-2xs'
+                        ? 'ld-tab-active font-semibold'
+                        : 'bg-white/65 dark:bg-slate-800/60 border-slate-200/80 dark:border-white/[0.08] text-slate-700 dark:text-slate-200 hover:bg-white/90 dark:hover:bg-slate-800/90 hover:border-blue-400/50 dark:hover:border-blue-400/40 hover:text-blue-700 dark:hover:text-blue-300'
                     }`}
                   >
                     <button

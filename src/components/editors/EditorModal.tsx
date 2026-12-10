@@ -1080,7 +1080,7 @@ export function EditorModal({
     >
       {/* Always-accessible Open File Tabs Bar (visible even with 1 open file) */}
       {openTabs && openTabs.length >= 1 && (
-        <div className="flex items-center justify-between gap-2 px-3 pt-1.5 pb-1 bg-slate-100 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 shrink-0">
+        <div className="flex items-center justify-between gap-2 px-3 pt-1.5 pb-1 ld-glass-strip border-b shrink-0">
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1">
             <button
               type="button"
@@ -1091,7 +1091,7 @@ export function EditorModal({
                   requestClose();
                 }
               }}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-2xs transition-colors shrink-0 mr-1"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg ld-btn-primary text-xs font-semibold shrink-0 mr-1"
               title="Voltar para o explorador de pastas mantendo todas as guias abertas no topo"
             >
               <FolderOpen className="w-3.5 h-3.5 shrink-0" />
@@ -1118,12 +1118,12 @@ export function EditorModal({
                     e.stopPropagation();
                     setTabCtxMenu({ tab, x: e.clientX, y: e.clientY });
                   }}
-                  className={`group inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-lg border text-xs font-medium transition-colors shrink-0 max-w-[260px] ${
+                  className={`group inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1.5 rounded-lg border text-xs font-medium transition-all shrink-0 max-w-[260px] ${
                     isActive
-                      ? 'bg-white dark:bg-slate-900 border-blue-500/60 dark:border-blue-500/60 text-blue-600 dark:text-blue-400 shadow-xs ring-1 ring-blue-500/20'
+                      ? 'ld-tab-active font-semibold'
                       : isRightPaneTab
-                        ? 'bg-white dark:bg-slate-900 border-slate-400/70 dark:border-slate-500/70 text-slate-800 dark:text-slate-200 shadow-xs'
-                        : 'bg-slate-200/70 dark:bg-slate-900/50 border-slate-300/70 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
+                        ? 'bg-white/85 dark:bg-slate-800/80 border-slate-400/60 dark:border-slate-500/60 text-slate-800 dark:text-slate-100 shadow-xs'
+                        : 'bg-white/50 dark:bg-white/[0.04] border-slate-200/75 dark:border-white/[0.07] text-slate-700 dark:text-slate-300 hover:bg-white/85 dark:hover:bg-white/[0.08]'
                   }`}
                 >
                   <button
@@ -1236,7 +1236,7 @@ export function EditorModal({
               left: Math.min(tabCtxMenu.x, Math.max(12, window.innerWidth - 224)),
               top: Math.min(tabCtxMenu.y, Math.max(12, window.innerHeight - 190)),
             }}
-            className="fixed z-[70] w-52 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl py-1 text-xs"
+            className="fixed z-[70] w-52 rounded-xl border ld-glass-popover ld-animate-pop py-1 text-xs"
             role="menu"
           >
             <div className="px-3 py-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500 truncate border-b border-slate-100 dark:border-slate-800 mb-0.5">
@@ -1341,7 +1341,7 @@ export function EditorModal({
       })()}
 
       {/* Top editor header */}
-      <header className="flex items-center justify-between gap-4 px-4 sm:px-6 h-14 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
+      <header className="flex items-center justify-between gap-4 px-4 sm:px-6 h-14 border-b ld-glass-topbar shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           {renderIcon()}
           <div className="min-w-0">
@@ -1591,7 +1591,7 @@ export function EditorModal({
               type="button"
               onClick={() => void handleSaveToDisk()}
               disabled={isSaving}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg ld-btn-primary disabled:opacity-60 whitespace-nowrap shrink-0"
               title={canWriteDirect ? 'Salvar alterações no arquivo (Ctrl+S)' : 'Modo cópia: baixa o arquivo com as alterações (Ctrl+S)'}
             >
               {isSaving ? (
@@ -2037,14 +2037,20 @@ export function EditorModal({
               aria-label="Redimensionar documentos lado a lado"
               onMouseDown={() => setIsResizingSplit(true)}
               onDoubleClick={() => setSplitLeftWidthPct(50)}
-              className={`shrink-0 cursor-row-resize md:cursor-col-resize h-1.5 w-full md:h-auto md:w-1.5 transition-colors flex items-center justify-center group ${
+              className={`shrink-0 cursor-row-resize md:cursor-col-resize h-2 w-full md:h-auto md:w-2 transition-all duration-150 flex items-center justify-center group ${
                 isResizingSplit
-                  ? 'bg-blue-500/80'
-                  : 'bg-slate-200 dark:bg-slate-800 hover:bg-blue-400/70 dark:hover:bg-blue-500/60'
+                  ? 'bg-blue-500/75 dark:bg-blue-500/70'
+                  : 'bg-slate-200/70 dark:bg-slate-800/80 hover:bg-blue-500/25 dark:hover:bg-blue-500/30'
               }`}
               title="Arraste para redimensionar os dois documentos (duplo clique para 50/50)"
             >
-              <div className="w-8 h-0.5 md:w-0.5 md:h-8 rounded-full bg-slate-400/70 group-hover:bg-white transition-colors" />
+              <div
+                className={`w-10 h-1 md:w-1 md:h-10 rounded-full transition-all duration-150 ${
+                  isResizingSplit
+                    ? 'bg-white scale-110'
+                    : 'bg-slate-400/75 dark:bg-slate-500/80 group-hover:bg-blue-500 dark:group-hover:bg-blue-400 group-hover:scale-y-110'
+                }`}
+              />
             </div>
             <div
               style={{
@@ -2577,7 +2583,7 @@ export function EditorModal({
             left: Math.min(contentCtxMenu.x, Math.max(12, window.innerWidth - 236)),
             top: Math.min(contentCtxMenu.y, Math.max(12, window.innerHeight - 210)),
           }}
-          className="fixed z-[65] w-56 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-1.5 text-xs"
+          className="fixed z-[65] w-56 rounded-xl border ld-glass-popover ld-animate-pop p-1.5 text-xs"
           role="menu"
         >
           <div className="px-2.5 py-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500 truncate border-b border-slate-100 dark:border-slate-800 mb-1">

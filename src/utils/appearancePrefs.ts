@@ -1,0 +1,100 @@
+export type AccentPreset = 'cobalt' | 'graphite' | 'emerald' | 'violet' | 'amber';
+export type SurfaceStyle = 'glass' | 'solid';
+
+export interface AppearancePrefs {
+  accent: AccentPreset;
+  surface: SurfaceStyle;
+}
+
+export interface AccentPresetOption {
+  id: AccentPreset;
+  label: string;
+  swatchLight: string;
+  swatchDark: string;
+}
+
+export const ACCENT_PRESET_OPTIONS: AccentPresetOption[] = [
+  {
+    id: 'cobalt',
+    label: 'Cobalto',
+    swatchLight: '#2f5bd3',
+    swatchDark: '#6f8fe6',
+  },
+  {
+    id: 'graphite',
+    label: 'Grafite',
+    swatchLight: '#334155',
+    swatchDark: '#94a3b8',
+  },
+  {
+    id: 'emerald',
+    label: 'Esmeralda',
+    swatchLight: '#0f8a5f',
+    swatchDark: '#34d399',
+  },
+  {
+    id: 'violet',
+    label: 'Violeta',
+    swatchLight: '#6344d4',
+    swatchDark: '#a78bfa',
+  },
+  {
+    id: 'amber',
+    label: 'Âmbar',
+    swatchLight: '#c26d12',
+    swatchDark: '#f59e0b',
+  },
+];
+
+const STORAGE_KEY = 'localdrive_appearance_prefs_v1';
+
+const VALID_ACCENTS = new Set<AccentPreset>([
+  'cobalt',
+  'graphite',
+  'emerald',
+  'violet',
+  'amber',
+]);
+
+const VALID_SURFACES = new Set<SurfaceStyle>(['glass', 'solid']);
+
+export const DEFAULT_APPEARANCE_PREFS: AppearancePrefs = {
+  accent: 'cobalt',
+  surface: 'glass',
+};
+
+export function loadAppearancePrefs(): AppearancePrefs {
+  if (typeof window === 'undefined') return DEFAULT_APPEARANCE_PREFS;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return DEFAULT_APPEARANCE_PREFS;
+    const parsed = JSON.parse(raw) as Partial<AppearancePrefs>;
+    const accent =
+      parsed.accent && VALID_ACCENTS.has(parsed.accent)
+        ? parsed.accent
+        : DEFAULT_APPEARANCE_PREFS.accent;
+    const surface =
+      parsed.surface && VALID_SURFACES.has(parsed.surface)
+        ? parsed.surface
+        : DEFAULT_APPEARANCE_PREFS.surface;
+    return { accent, surface };
+  } catch {
+    return DEFAULT_APPEARANCE_PREFS;
+  }
+}
+
+export function saveAppearancePrefs(prefs: AppearancePrefs): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage quota or private mode failures
+  }
+}
+
+export function applyAppearancePrefs(prefs: AppearancePrefs): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  root.setAttribute('data-accent', prefs.accent);
+  root.setAttribute('data-surface', prefs.surface);
+}

@@ -27,7 +27,7 @@ export function MobileBottomNav({
   return (
     <nav
       aria-label="Navegação principal"
-      className="lg:hidden shrink-0 grid grid-cols-5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 pb-[env(safe-area-inset-bottom)]"
+      className="lg:hidden shrink-0 grid grid-cols-5 border-t ld-glass-topbar pb-[env(safe-area-inset-bottom)] px-1"
     >
       {items.map(({ key, label, icon: Icon, active, onClick }) => (
         <button
@@ -35,9 +35,9 @@ export function MobileBottomNav({
           type="button"
           onClick={onClick}
           aria-current={active ? 'page' : undefined}
-          className={`h-14 flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+          className={`h-14 my-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ld-nav-item ${
             active
-              ? 'text-blue-700 dark:text-blue-300'
+              ? 'ld-nav-item-active font-semibold'
               : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
           }`}
         >

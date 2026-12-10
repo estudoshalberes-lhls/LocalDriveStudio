@@ -918,7 +918,7 @@ function HoverMediaPreviewPortal({
 
   return createPortal(
     <div
-      className="pointer-events-none fixed z-50 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 shadow-2xl p-2.5 select-none"
+      className="pointer-events-none fixed z-50 rounded-xl border ld-glass-popover ld-animate-pop p-2.5 select-none"
       style={{ top: anchor.top, left: anchor.left, width: anchor.width }}
       role="tooltip"
     >
@@ -1253,14 +1253,14 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           onContextMenu(e, entry);
         }}
         onDoubleClick={() => onOpenEntry(entry)}
-        className={`group flex items-center h-full w-full border-b border-slate-100 dark:border-slate-800/70 cursor-pointer transition-colors select-none rounded-md ${
+        className={`group flex items-center h-full w-full border-b border-slate-200/50 dark:border-white/[0.045] cursor-pointer ld-row-base select-none rounded-lg ${
           isDropTarget
-            ? 'bg-blue-50 dark:bg-blue-950/60 ring-2 ring-inset ring-blue-500'
+            ? 'bg-blue-50/90 dark:bg-blue-950/70 ring-2 ring-inset ring-blue-500'
             : isSelected
-              ? 'bg-blue-50/80 dark:bg-blue-950/45'
+              ? 'ld-row-selected border-b-transparent'
               : isFocused
-                ? 'bg-slate-100/85 dark:bg-slate-800/70 ring-1 ring-inset ring-blue-500/35'
-                : 'hover:bg-slate-50/90 dark:hover:bg-slate-800/50'
+                ? 'ld-row-focused'
+                : 'ld-row-hover'
         } ${isDragging || isTransferring ? 'opacity-45' : ''}`}
       >
         {/* Checkbox */}
@@ -1276,14 +1276,14 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         >
           <button
             type="button"
-            className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${
+            className={`w-4 h-4 rounded-[5px] border flex items-center justify-center transition-all ${
               isSelected
-                ? 'bg-blue-600 border-blue-600 text-white'
-                : 'border-slate-300 dark:border-slate-600 opacity-0 group-hover:opacity-100 hover:border-blue-500'
+                ? 'ld-checkbox-checked'
+                : 'border-slate-300/90 dark:border-slate-600 bg-white/70 dark:bg-slate-900/50 opacity-0 group-hover:opacity-100 hover:border-blue-500'
             }`}
             aria-label={`Selecionar ${entry.name}`}
           >
-            {isSelected && <Check className="w-3 h-3" />}
+            {isSelected && <Check className="w-3 h-3 stroke-[2.5]" />}
           </button>
         </div>
 
@@ -1307,7 +1307,11 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 min-w-0">
               <span
-                className={`${isCompact ? 'text-[13px]' : 'text-sm'} font-medium text-slate-900 dark:text-slate-100 truncate`}
+                className={`${isCompact ? 'text-[13px]' : 'text-sm'} font-medium truncate ${
+                  isSelected
+                    ? 'text-blue-950 dark:text-blue-100'
+                    : 'text-slate-900 dark:text-slate-100'
+                }`}
               >
                 {entry.name}
               </span>
@@ -1449,7 +1453,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
                 }
               >
                 <Star
-                  className={`w-4 h-4 ${isFavorite ? 'fill-amber-500' : ''}`}
+                  className={`w-4 h-4 ${isFavorite ? 'fill-amber-500 ld-star-pop' : ''}`}
                 />
               </button>
             )}
@@ -1475,12 +1479,14 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         onClick={(e) => onItemClick(e, entry)}
         onContextMenu={(e) => onContextMenu(e, entry)}
         onDoubleClick={() => onOpenEntry(entry)}
-        className={`group flex items-center justify-between gap-2 ${isCompact ? 'px-3 py-2' : 'px-3.5 py-2.5'} rounded-xl border cursor-pointer transition-colors h-full select-none ${
+        className={`group flex items-center justify-between gap-2 ${isCompact ? 'px-3 py-2' : 'px-3.5 py-2.5'} rounded-xl border cursor-pointer h-full select-none ${
           isDropTarget
-            ? 'border-blue-500 bg-blue-50 dark:bg-blue-950/60 ring-2 ring-blue-500/40'
-            : isSelected || isFocused
-              ? 'border-blue-400 dark:border-blue-600 bg-blue-50/70 dark:bg-blue-950/40'
-              : 'border-slate-200/90 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-100/80 dark:hover:bg-slate-800/70'
+            ? 'border-blue-500 bg-blue-50/90 dark:bg-blue-950/70 ring-2 ring-blue-500/40'
+            : isSelected
+              ? 'ld-card-selected'
+              : isFocused
+                ? 'ld-card-surface ring-1 ring-blue-500/45 border-blue-400/60 dark:border-blue-400/50'
+                : 'ld-card-surface'
         } ${isDragging || isTransferring ? 'opacity-45' : ''}`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
@@ -1493,14 +1499,14 @@ export const FileExplorerItem = memo(function FileExplorerItem({
                 ctrlOrMeta: true,
               });
             }}
-            className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+            className={`w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 transition-all ${
               isSelected
-                ? 'bg-blue-600 border-blue-600 text-white'
-                : 'border-slate-300 dark:border-slate-600 opacity-0 group-hover:opacity-100 hover:border-blue-500'
+                ? 'ld-checkbox-checked'
+                : 'border-slate-300/90 dark:border-slate-600 bg-white/70 dark:bg-slate-900/50 opacity-0 group-hover:opacity-100 hover:border-blue-500'
             }`}
             aria-label={`Selecionar ${entry.name}`}
           >
-            {isSelected && <Check className="w-3 h-3" />}
+            {isSelected && <Check className="w-3 h-3 stroke-[2.5]" />}
           </button>
           {isTransferring ? (
             <Loader2 className="w-5 h-5 text-blue-600 dark:text-blue-400 animate-spin shrink-0" />
@@ -1563,10 +1569,12 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         onContextMenu(e, entry);
       }}
       onDoubleClick={() => onOpenEntry(entry)}
-      className={`group flex flex-col justify-between ${isCompact ? 'p-3' : 'p-3.5'} rounded-xl border cursor-pointer transition-colors h-full select-none ${
-        isSelected || isFocused
-          ? 'border-blue-400 dark:border-blue-600 bg-blue-50/60 dark:bg-blue-950/35'
-          : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-50/70 dark:hover:bg-slate-800/50'
+      className={`group flex flex-col justify-between ${isCompact ? 'p-3' : 'p-3.5'} rounded-xl border cursor-pointer h-full select-none ${
+        isSelected
+          ? 'ld-card-selected'
+          : isFocused
+            ? 'ld-card-surface ring-1 ring-blue-500/45 border-blue-400/60 dark:border-blue-400/50'
+            : 'ld-card-surface'
       } ${isDragging || isTransferring ? 'opacity-45' : ''}`}
     >
       <div className="flex items-start justify-between gap-2">
@@ -1580,17 +1588,17 @@ export const FileExplorerItem = memo(function FileExplorerItem({
                 ctrlOrMeta: true,
               });
             }}
-            className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+            className={`w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 transition-all ${
               isSelected
-                ? 'bg-blue-600 border-blue-600 text-white'
-                : 'border-slate-300 dark:border-slate-600 opacity-0 group-hover:opacity-100 hover:border-blue-500'
+                ? 'ld-checkbox-checked'
+                : 'border-slate-300/90 dark:border-slate-600 bg-white/70 dark:bg-slate-900/50 opacity-0 group-hover:opacity-100 hover:border-blue-500'
             }`}
             aria-label={`Selecionar ${entry.name}`}
           >
-            {isSelected && <Check className="w-3 h-3" />}
+            {isSelected && <Check className="w-3 h-3 stroke-[2.5]" />}
           </button>
           <div
-            className={`${isCompact ? 'w-8 h-8' : 'w-9 h-9'} rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0`}
+            className={`${isCompact ? 'w-8 h-8' : 'w-9 h-9'} rounded-lg bg-slate-100/80 dark:bg-white/[0.06] flex items-center justify-center shrink-0`}
           >
             {isTransferring ? (
               <Loader2 className="w-4 h-4 text-blue-600 dark:text-blue-400 animate-spin" />
@@ -1632,7 +1640,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
             aria-label={`Favoritar ${entry.name}`}
           >
             <Star
-              className={`w-4 h-4 ${isFavorite ? 'fill-amber-500' : ''}`}
+              className={`w-4 h-4 ${isFavorite ? 'fill-amber-500 ld-star-pop' : ''}`}
             />
           </button>
           {menuButton}

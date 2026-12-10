@@ -58,12 +58,12 @@ export function ToolsHubModal({ tools, onClose }: ToolsHubModalProps) {
 
   return (
     <div className="fixed inset-0 z-[70] flex items-start sm:items-center justify-center p-0 sm:p-6">
-      <div className="absolute inset-0 bg-slate-950/40" onClick={onClose} aria-hidden="true" />
+      <div className="absolute inset-0 bg-slate-950/45 backdrop-blur-xs ld-animate-backdrop" onClick={onClose} aria-hidden="true" />
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="ld-tools-title"
-        className="relative w-full sm:max-w-3xl h-full sm:h-auto sm:max-h-[85vh] flex flex-col bg-white dark:bg-slate-900 sm:rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl"
+        className="relative w-full sm:max-w-3xl h-full sm:h-auto sm:max-h-[85vh] flex flex-col sm:rounded-2xl border ld-glass-popover ld-animate-modal overflow-hidden"
       >
         <div className="flex items-center gap-3 px-5 pt-5 pb-3">
           <h2 id="ld-tools-title" className="font-display text-xl font-semibold text-slate-900 dark:text-slate-50">
@@ -72,7 +72,7 @@ export function ToolsHubModal({ tools, onClose }: ToolsHubModalProps) {
           <button
             type="button"
             onClick={onClose}
-            className="ml-auto p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="ml-auto p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100/80 dark:hover:bg-white/[0.08] transition-colors"
             aria-label="Fechar ferramentas"
           >
             <X className="w-4 h-4" />
@@ -88,7 +88,7 @@ export function ToolsHubModal({ tools, onClose }: ToolsHubModalProps) {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Buscar ferramenta (ex.: PDF, renomear, duplicados)"
-              className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/60 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+              className="w-full h-10 pl-9 pr-3 rounded-xl border ld-search-glass text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
             />
           </label>
         </div>
@@ -103,7 +103,7 @@ export function ToolsHubModal({ tools, onClose }: ToolsHubModalProps) {
                 <section key={g.cat} aria-labelledby={`ld-tools-${g.cat}`}>
                   <h3
                     id={`ld-tools-${g.cat}`}
-                    className="pb-1.5 mb-1 border-b border-slate-100 dark:border-slate-800 text-sm font-semibold text-slate-900 dark:text-slate-100"
+                    className="pb-1.5 mb-1 border-b border-slate-200/70 dark:border-white/[0.08] text-sm font-semibold text-slate-900 dark:text-slate-100"
                   >
                     {g.cat}
                   </h3>
@@ -117,7 +117,7 @@ export function ToolsHubModal({ tools, onClose }: ToolsHubModalProps) {
                             onClose();
                             t.onRun();
                           }}
-                          className="group w-full flex items-start gap-3 -mx-2 px-2 py-2 rounded-lg text-left hover:bg-slate-50 dark:hover:bg-slate-800/70 disabled:hover:bg-transparent disabled:cursor-not-allowed"
+                          className="group w-full flex items-start gap-3 -mx-2 px-2.5 py-2 rounded-lg text-left ld-nav-item disabled:hover:bg-transparent disabled:cursor-not-allowed"
                         >
                           <span className="mt-0.5 shrink-0 text-slate-500 group-hover:text-blue-600 dark:group-hover:text-blue-400 group-disabled:opacity-50">
                             {t.icon}

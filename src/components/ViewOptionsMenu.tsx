@@ -73,7 +73,11 @@ export function ViewOptionsMenu({
       role={role}
       aria-checked={checked}
       onClick={onSelect}
-      className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+      className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left text-[13px] ld-nav-item ${
+        checked
+          ? 'ld-nav-item-active font-medium'
+          : 'text-slate-700 dark:text-slate-200'
+      }`}
     >
       <Check
         className={`w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400 ${checked ? '' : 'invisible'}`}
@@ -112,7 +116,7 @@ export function ViewOptionsMenu({
         <div
           role="menu"
           aria-label="Opções de exibição"
-          className="absolute right-0 mt-1.5 w-60 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl z-40"
+          className="absolute right-0 mt-1.5 w-60 p-1.5 rounded-xl border ld-glass-popover ld-animate-pop z-40"
         >
           <p className="px-3 pt-1 pb-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
             Layout

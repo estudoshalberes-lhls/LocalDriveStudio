@@ -1,20 +1,39 @@
 import { useMemo, useState } from 'react';
-import { CalendarDays, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Circle, ListFilter, MoreHorizontal, Plus } from 'lucide-react';
+import {
+  CalendarDays,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Circle,
+  GraduationCap,
+  ListFilter,
+  Moon,
+  MoreHorizontal,
+  Plus,
+  RotateCcw,
+} from 'lucide-react';
 import {
   MONTHS,
   WEEKDAY_SHORT,
   activeBoard,
   addDays,
+  allShiftSchedules,
   cardsByDay,
   fromIsoDate,
-  isShiftDay,
+  isAnyShiftDay,
   monthGrid,
   newCard,
+  postShiftOnDay,
+  shiftsOnDay,
   sortedColumns,
   upsertCard,
   weekDays,
   type OrgCard,
   type OrgData,
+  type OrgExam,
+  type ShiftSchedule,
+  type SpacedReview,
 } from '../../utils/organizer';
 import { coverClass, DND_CARD, fieldClass, hasType, MenuItem, Popover, softClass, type Update } from './shared';
 
@@ -36,7 +55,10 @@ function dayTitle(day: string, today: string): { strong: string; rest: string } 
   if (day === today) return { strong: 'Hoje', rest: `${WEEKDAY_ABBR[d.getDay()]} ${rest}` };
   if (day === addDays(today, 1)) return { strong: 'Amanhã', rest: `${WEEKDAY_ABBR[d.getDay()]} ${rest}` };
   if (day === addDays(today, -1)) return { strong: 'Ontem', rest: `${WEEKDAY_ABBR[d.getDay()]} ${rest}` };
-  return { strong: WEEKDAY_ABBR[d.getDay()], rest: `${rest}${d.getFullYear() !== fromIsoDate(today).getFullYear() ? ` de ${d.getFullYear()}` : ''}` };
+  return {
+    strong: WEEKDAY_ABBR[d.getDay()],
+    rest: `${rest}${d.getFullYear() !== fromIsoDate(today).getFullYear() ? ` de ${d.getFullYear()}` : ''}`,
+  };
 }
 
 export function Planner({ data, visible, today, update, onOpenCard }: Props) {
@@ -47,6 +69,8 @@ export function Planner({ data, visible, today, update, onOpenCard }: Props) {
   const [pickerMonth, setPickerMonth] = useState(today.slice(0, 7));
   const [showShifts, setShowShifts] = useState(true);
   const [showDone, setShowDone] = useState(true);
+
+  const schedules = useMemo(() => allShiftSchedules(data), [data]);
 
   const days = useMemo(() => {
     if (view === 'day') return [cursor];
@@ -63,8 +87,34 @@ export function Planner({ data, visible, today, update, onOpenCard }: Props) {
     return { from: days[0], to: days[days.length - 1] };
   }, [cursor, days, view]);
 
-  const cards = useMemo(() => data.cards.filter((c) => !c.archived && visible(c) && (showDone || !c.done)), [data.cards, showDone, visible]);
+  const cards = useMemo(
+    () => data.cards.filter((c) => !c.archived && visible(c) && (showDone || !c.done)),
+    [data.cards, showDone, visible]
+  );
   const byDay = useMemo(() => cardsByDay(cards, range.from, range.to), [cards, range]);
+
+  const examsByDay = useMemo(() => {
+    const m = new Map<string, OrgExam[]>();
+    for (const ex of data.exams ?? []) {
+      if (ex.status === 'concluida') continue;
+      const list = m.get(ex.date) ?? [];
+      list.push(ex);
+      m.set(ex.date, list);
+    }
+    return m;
+  }, [data.exams]);
+
+  const reviewsByDay = useMemo(() => {
+    const m = new Map<string, SpacedReview[]>();
+    for (const r of data.studyReviews ?? []) {
+      if (r.done) continue;
+      const list = m.get(r.dueDate) ?? [];
+      list.push(r);
+      m.set(r.dueDate, list);
+    }
+    return m;
+  }, [data.studyReviews]);
+
   const listName = useMemo(() => {
     const m = new Map<string, string>();
     for (const b of data.boards) for (const c of b.columns) m.set(`${b.id}/${c.id}`, `${b.name} · ${c.title}`);
@@ -79,7 +129,6 @@ export function Planner({ data, visible, today, update, onOpenCard }: Props) {
     } else setCursor(addDays(cursor, (view === 'agenda' ? 7 : view === 'week' ? 7 : 1) * dir));
   };
 
-  // Adding on a day creates the card on the board, already on that day.
   const addOn = (day: string, title: string) => {
     const board = activeBoard(data);
     const col = sortedColumns(board)[0];
@@ -92,8 +141,10 @@ export function Planner({ data, visible, today, update, onOpenCard }: Props) {
     update((d) => {
       const card = d.cards.find((c) => c.id === id);
       if (!card) return d;
-      const span2 = card.date && card.endDate ? Math.round((fromIsoDate(card.endDate).getTime() - fromIsoDate(card.date).getTime()) / 86400000) : 0;
-      // Cards from the inbox go to the board when they get a day.
+      const span2 =
+        card.date && card.endDate
+          ? Math.round((fromIsoDate(card.endDate).getTime() - fromIsoDate(card.date).getTime()) / 86400000)
+          : 0;
       let next = card;
       if (card.columnId === 'inbox') {
         const board = activeBoard(d);
@@ -106,26 +157,58 @@ export function Planner({ data, visible, today, update, onOpenCard }: Props) {
   const monthLabel = `${MONTHS[fromIsoDate(cursor).getMonth()].slice(0, 3).toLowerCase()}.`;
 
   return (
-    <div className="h-full flex flex-col rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm min-w-0">
-      <div className="relative flex items-center gap-1 p-2 border-b border-slate-200 dark:border-slate-800">
-        <button type="button" onClick={() => setPopover(popover === 'date' ? null : 'date')} aria-expanded={popover === 'date'} className="inline-flex items-center gap-1 h-8 px-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-medium" aria-label="Selecionar data">
+    <div className="ld-glass-main h-full flex flex-col rounded-xl shadow-sm min-w-0">
+      <div className="relative flex items-center gap-1 p-2 border-b border-slate-200/75 dark:border-slate-800/75">
+        <button
+          type="button"
+          onClick={() => setPopover(popover === 'date' ? null : 'date')}
+          aria-expanded={popover === 'date'}
+          className="inline-flex items-center gap-1 h-8 px-2 rounded-lg hover:bg-slate-100/80 dark:hover:bg-slate-800/80 text-sm font-medium"
+          aria-label="Selecionar data"
+        >
           <CalendarDays className="w-4 h-4" aria-hidden="true" /> {monthLabel} <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
-        <button type="button" onClick={() => step(-1)} aria-label="Anterior" className="h-8 w-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800">
+        <button
+          type="button"
+          onClick={() => step(-1)}
+          aria-label="Anterior"
+          className="h-8 w-8 rounded-lg border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-center hover:bg-slate-100/80 dark:hover:bg-slate-800/80"
+        >
           <ChevronLeft className="w-4 h-4" />
         </button>
-        <button type="button" onClick={() => setCursor(today)} className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-sm hover:bg-slate-100 dark:hover:bg-slate-800">
+        <button
+          type="button"
+          onClick={() => setCursor(today)}
+          className="h-8 px-2.5 rounded-lg border border-slate-200/80 dark:border-slate-700/80 text-sm hover:bg-slate-100/80 dark:hover:bg-slate-800/80"
+        >
           Hoje
         </button>
-        <button type="button" onClick={() => step(1)} aria-label="Próximo" className="h-8 w-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800">
+        <button
+          type="button"
+          onClick={() => step(1)}
+          aria-label="Próximo"
+          className="h-8 w-8 rounded-lg border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-center hover:bg-slate-100/80 dark:hover:bg-slate-800/80"
+        >
           <ChevronRight className="w-4 h-4" />
         </button>
         <span className="flex-1" />
-        <button type="button" onClick={() => setPopover(popover === 'view' ? null : 'view')} aria-label="Alterar visualização" aria-expanded={popover === 'view'} className="h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 inline-flex items-center gap-0.5 hover:bg-slate-100 dark:hover:bg-slate-800">
+        <button
+          type="button"
+          onClick={() => setPopover(popover === 'view' ? null : 'view')}
+          aria-label="Alterar visualização"
+          aria-expanded={popover === 'view'}
+          className="h-8 px-2 rounded-lg border border-slate-200/80 dark:border-slate-700/80 inline-flex items-center gap-0.5 hover:bg-slate-100/80 dark:hover:bg-slate-800/80"
+        >
           <ListFilter className="w-4 h-4" aria-hidden="true" />
           <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
-        <button type="button" onClick={() => setPopover(popover === 'more' ? null : 'more')} aria-label="Mais opções do planejador" aria-expanded={popover === 'more'} className="h-8 w-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800">
+        <button
+          type="button"
+          onClick={() => setPopover(popover === 'more' ? null : 'more')}
+          aria-label="Mais opções do planejador"
+          aria-expanded={popover === 'more'}
+          className="h-8 w-8 rounded-lg border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-center hover:bg-slate-100/80 dark:hover:bg-slate-800/80"
+        >
           <MoreHorizontal className="w-4 h-4" />
         </button>
 
@@ -136,7 +219,7 @@ export function Planner({ data, visible, today, update, onOpenCard }: Props) {
               onMonth={setPickerMonth}
               today={today}
               selected={cursor}
-              marks={(d) => isShiftDay(data.shifts, d)}
+              marks={(d) => isAnyShiftDay(schedules, d)}
               onPick={(d) => {
                 setCursor(d);
                 setPopover(null);
@@ -187,7 +270,8 @@ export function Planner({ data, visible, today, update, onOpenCard }: Props) {
               ))}
               {monthGrid(fromIsoDate(cursor).getFullYear(), fromIsoDate(cursor).getMonth()).map((d) => {
                 const items = byDay.get(d) ?? [];
-                const shift = showShifts && isShiftDay(data.shifts, d);
+                const dayShifts = showShifts ? shiftsOnDay(schedules, d) : [];
+                const hasExam = (examsByDay.get(d)?.length ?? 0) > 0;
                 const inMonth = fromIsoDate(d).getMonth() === fromIsoDate(cursor).getMonth();
                 return (
                   <button
@@ -199,11 +283,23 @@ export function Planner({ data, visible, today, update, onOpenCard }: Props) {
                     }}
                     onDragOver={(e) => hasType(e, DND_CARD) && e.preventDefault()}
                     onDrop={(e) => dropOn(e, d)}
-                    aria-label={`${d.split('-').reverse().join('/')}${shift ? `, ${data.shifts.name}` : ''}${items.length ? `, ${items.length} itens` : ''}`}
-                    className={`relative h-12 rounded-md text-xs border ${d === today ? 'border-blue-500 font-bold' : 'border-transparent'} ${shift ? softClass(data.shifts.color) : inMonth ? 'hover:bg-slate-100 dark:hover:bg-slate-800' : 'text-slate-400'}`}
+                    aria-label={`${d.split('-').reverse().join('/')}${dayShifts.length ? `, ${dayShifts.map((s) => s.name).join(', ')}` : ''}${hasExam ? ', prova' : ''}${items.length ? `, ${items.length} itens` : ''}`}
+                    className={`relative h-12 rounded-md text-xs tabular-nums border ${d === today ? 'border-blue-500 font-bold' : 'border-transparent'} ${
+                      hasExam
+                        ? 'bg-amber-100 text-amber-950 dark:bg-amber-500/25 dark:text-amber-100'
+                        : dayShifts.length > 0
+                          ? softClass(dayShifts[0].color)
+                          : inMonth
+                            ? 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                            : 'text-slate-400'
+                    }`}
                   >
                     {fromIsoDate(d).getDate()}
-                    {items.length > 0 && <span className="absolute bottom-1 left-1/2 -translate-x-1/2 text-[10px] font-semibold text-blue-700 dark:text-blue-300">{items.length}</span>}
+                    {items.length > 0 && (
+                      <span className="absolute bottom-1 left-1/2 -translate-x-1/2 text-[10px] font-semibold text-blue-700 dark:text-blue-300">
+                        {items.length}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -214,7 +310,10 @@ export function Planner({ data, visible, today, update, onOpenCard }: Props) {
             {days.map((day) => {
               const t = dayTitle(day, today);
               const items = byDay.get(day) ?? [];
-              const shift = showShifts && isShiftDay(data.shifts, day);
+              const dayShifts = showShifts ? shiftsOnDay(schedules, day) : [];
+              const dayPost = showShifts && dayShifts.length === 0 ? postShiftOnDay(schedules, day) : null;
+              const dayExams = examsByDay.get(day) ?? [];
+              const dayReviews = reviewsByDay.get(day) ?? [];
               return (
                 <DaySection
                   key={day}
@@ -222,7 +321,10 @@ export function Planner({ data, visible, today, update, onOpenCard }: Props) {
                   title={t}
                   items={items}
                   isToday={day === today}
-                  shift={shift ? data.shifts : null}
+                  shifts={dayShifts}
+                  postShift={dayPost}
+                  exams={dayExams}
+                  reviews={dayReviews}
                   listName={listName}
                   onOpen={onOpenCard}
                   onToggle={(c) => update((d) => upsertCard(d, { ...c, done: !c.done }))}
@@ -232,7 +334,7 @@ export function Planner({ data, visible, today, update, onOpenCard }: Props) {
               );
             })}
             {view === 'agenda' && (
-              <button type="button" onClick={() => setSpan(span + 14)} className="w-full py-3 text-sm text-blue-700 dark:text-blue-300 hover:bg-slate-50 dark:hover:bg-slate-800">
+              <button type="button" onClick={() => setSpan(span + 14)} className="w-full py-3 text-sm text-blue-700 dark:text-blue-300 hover:bg-slate-50/80 dark:hover:bg-slate-800/80">
                 Mostrar mais dias
               </button>
             )}
@@ -248,7 +350,10 @@ function DaySection({
   title,
   items,
   isToday,
-  shift,
+  shifts,
+  postShift,
+  exams,
+  reviews,
   listName,
   onOpen,
   onToggle,
@@ -259,7 +364,10 @@ function DaySection({
   title: { strong: string; rest: string };
   items: OrgCard[];
   isToday: boolean;
-  shift: OrgData['shifts'] | null;
+  shifts: ShiftSchedule[];
+  postShift: ShiftSchedule | null;
+  exams: OrgExam[];
+  reviews: SpacedReview[];
   listName: Map<string, string>;
   onOpen: (id: string) => void;
   onToggle: (c: OrgCard) => void;
@@ -270,6 +378,8 @@ function DaySection({
   const [text, setText] = useState('');
   const [over, setOver] = useState(false);
   const id = `ld-plan-${day}`;
+  const hasAnything = items.length > 0 || exams.length > 0 || reviews.length > 0 || shifts.length > 0 || Boolean(postShift);
+
   return (
     <section
       aria-labelledby={id}
@@ -284,17 +394,24 @@ function DaySection({
         setOver(false);
         onDrop(e);
       }}
-      className={`group px-3 py-3 border-b border-slate-100 dark:border-slate-800 ${over ? 'bg-blue-50 dark:bg-blue-950/40' : ''}`}
+      className={`group px-3 py-3 border-b border-slate-100/80 dark:border-slate-800/80 ${over ? 'bg-blue-50/80 dark:bg-blue-950/40' : ''}`}
     >
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
         <h3 id={id} className="text-sm">
-          <span className={`font-semibold ${isToday ? 'text-blue-700 dark:text-blue-300' : 'text-slate-900 dark:text-slate-100'}`}>{title.strong}</span>{' '}
+          <span className={`font-semibold ${isToday ? 'text-blue-700 dark:text-blue-300' : 'text-slate-900 dark:text-slate-100'}`}>
+            {title.strong}
+          </span>{' '}
           <span className="text-slate-600 dark:text-slate-300">{title.rest}</span>
         </h3>
-        {shift && (
-          <span className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${softClass(shift.color)}`}>
-            {shift.name}
-            {shift.startTime ? ` ${shift.startTime}${shift.endTime ? `–${shift.endTime}` : ''}` : ''}
+        {shifts.map((sh) => (
+          <span key={sh.id} className={`text-[11px] font-semibold px-1.5 py-0.5 rounded ${softClass(sh.color)}`}>
+            {sh.name}
+            {sh.startTime ? ` ${sh.startTime}${sh.endTime ? `–${sh.endTime}` : ''}` : ''}
+          </span>
+        ))}
+        {postShift && (
+          <span className="inline-flex items-center gap-0.5 text-[11px] font-medium px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200">
+            <Moon className="w-3 h-3" aria-hidden="true" /> Pós-plantão
           </span>
         )}
         <button
@@ -306,7 +423,34 @@ function DaySection({
           <Plus className="w-4 h-4" />
         </button>
       </div>
-      {items.length === 0 && !adding && <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{isToday ? 'Nada planejado para hoje' : 'Nada planejado'}</p>}
+
+      {exams.length > 0 && (
+        <ul className="mt-1.5 space-y-1">
+          {exams.map((ex) => (
+            <li key={ex.id} className="flex items-center gap-1.5 rounded-lg px-2 py-1 bg-amber-50 dark:bg-amber-500/15 text-xs text-amber-950 dark:text-amber-100 font-medium">
+              <GraduationCap className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {ex.time ? `${ex.time} ` : ''}
+                {ex.title}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {reviews.length > 0 && (
+        <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 dark:text-teal-300 tabular-nums">
+          <RotateCcw className="w-3 h-3 shrink-0" aria-hidden="true" />
+          {reviews.length} {reviews.length === 1 ? 'revisão espaçada' : 'revisões espaçadas'}
+        </p>
+      )}
+
+      {!hasAnything && !adding && (
+        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+          {isToday ? 'Nada planejado para hoje' : 'Nada planejado'}
+        </p>
+      )}
+
       {items.length > 0 && (
         <ul className="mt-1.5 space-y-1">
           {items.map((c) => (
@@ -317,18 +461,26 @@ function DaySection({
                 e.dataTransfer.setData(DND_CARD, c.id);
                 e.dataTransfer.effectAllowed = 'move';
               }}
-              className="flex items-start gap-1.5 rounded-lg px-1.5 py-1 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="flex items-start gap-1.5 rounded-lg px-1.5 py-1 hover:bg-slate-100/80 dark:hover:bg-slate-800/80"
             >
               {c.cover && <span className={`mt-1 w-1 self-stretch rounded ${coverClass(c.cover)}`} aria-hidden="true" />}
-              <button type="button" onClick={() => onToggle(c)} aria-pressed={c.done} aria-label={c.done ? `Marcar “${c.title}” como não concluído` : `Marcar “${c.title}” como concluído`} className={`mt-0.5 shrink-0 ${c.done ? 'text-emerald-600' : 'text-slate-400 hover:text-slate-600'}`}>
+              <button
+                type="button"
+                onClick={() => onToggle(c)}
+                aria-pressed={c.done}
+                aria-label={c.done ? `Marcar “${c.title}” como não concluído` : `Marcar “${c.title}” como concluído`}
+                className={`mt-0.5 shrink-0 ${c.done ? 'text-emerald-600' : 'text-slate-400 hover:text-slate-600'}`}
+              >
                 {c.done ? <CheckCircle2 className="w-4 h-4" /> : <Circle className="w-4 h-4" />}
               </button>
               <button type="button" onClick={() => onOpen(c.id)} className="min-w-0 flex-1 text-left">
                 <span className={`block text-sm ${c.done ? 'line-through text-slate-500' : 'text-slate-900 dark:text-slate-100'}`}>
-                  {c.time && <span className="font-semibold">{c.time} </span>}
+                  {c.time && <span className="font-semibold tabular-nums">{c.time} </span>}
                   {c.title}
                 </span>
-                <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">{listName.get(`${c.boardId}/${c.columnId}`) ?? 'Caixa de entrada'}</span>
+                <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {listName.get(`${c.boardId}/${c.columnId}`) ?? 'Caixa de entrada'}
+                </span>
               </button>
             </li>
           ))}
@@ -346,7 +498,16 @@ function DaySection({
           <label htmlFor={`${id}-add`} className="sr-only">
             Novo item em {title.strong} {title.rest}
           </label>
-          <input id={`${id}-add`} autoFocus value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setAdding(false)} onBlur={() => !text && setAdding(false)} placeholder="O que vai fazer?" className={`${fieldClass} min-w-0 flex-1`} />
+          <input
+            id={`${id}-add`}
+            autoFocus
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => e.key === 'Escape' && setAdding(false)}
+            onBlur={() => !text && setAdding(false)}
+            placeholder="O que vai fazer?"
+            className={`${fieldClass} min-w-0 flex-1`}
+          />
           <button type="submit" className="h-9 px-3 rounded-lg bg-blue-600 text-white text-sm font-medium">
             Adicionar
           </button>
@@ -404,7 +565,15 @@ export function MiniMonth({
               onClick={() => onPick(d)}
               aria-label={d.split('-').reverse().join('/')}
               aria-pressed={d === selected}
-              className={`h-8 rounded-md ${d === selected ? 'bg-blue-600 text-white' : d === today ? 'ring-1 ring-blue-500' : marks?.(d) ? 'bg-violet-100 dark:bg-violet-500/25' : ''} ${inMonth ? '' : 'text-slate-400'} hover:bg-slate-100 dark:hover:bg-slate-800`}
+              className={`h-8 rounded-md tabular-nums ${
+                d === selected
+                  ? 'bg-blue-600 text-white'
+                  : d === today
+                    ? 'ring-1 ring-blue-500'
+                    : marks?.(d)
+                      ? 'bg-violet-100 dark:bg-violet-500/25'
+                      : ''
+              } ${inMonth ? '' : 'text-slate-400'} hover:bg-slate-100 dark:hover:bg-slate-800`}
             >
               {fromIsoDate(d).getDate()}
             </button>

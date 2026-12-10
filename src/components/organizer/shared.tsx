@@ -226,11 +226,11 @@ export function Popover({
       ref={ref}
       role="dialog"
       aria-label={title}
-      className={`absolute z-50 w-72 max-w-[calc(100vw-1rem)] max-h-[70vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-3 text-slate-900 dark:text-slate-100 ${className}`}
+      className={`ld-glass-popover ld-animate-pop absolute z-50 w-72 max-w-[calc(100vw-1rem)] max-h-[70vh] overflow-y-auto rounded-xl shadow-2xl p-3 text-slate-900 dark:text-slate-100 ${className}`}
     >
       <div className="flex items-center mb-2">
         <p className="flex-1 text-center text-sm font-semibold text-slate-600 dark:text-slate-300">{title}</p>
-        <button type="button" onClick={onClose} aria-label="Fechar" className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800">
+        <button type="button" onClick={onClose} aria-label="Fechar" className="p-1 rounded-lg hover:bg-slate-100/80 dark:hover:bg-slate-800/80 transition-colors">
           <X className="w-4 h-4" />
         </button>
       </div>
@@ -244,7 +244,7 @@ export function MenuItem({ icon, children, onClick, danger }: { icon?: ReactNode
     <button
       type="button"
       onClick={onClick}
-      className={`w-full flex items-center gap-3 px-2 py-2 rounded-lg text-sm text-left hover:bg-slate-100 dark:hover:bg-slate-800 ${danger ? 'text-red-600 dark:text-red-400' : ''}`}
+      className={`ld-nav-item w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-sm text-left hover:bg-slate-100/80 dark:hover:bg-slate-800/80 transition-colors ${danger ? 'text-red-600 dark:text-red-400' : ''}`}
     >
       {icon && <span className="w-4 h-4 shrink-0 flex items-center justify-center text-slate-500 dark:text-slate-400">{icon}</span>}
       {children}
@@ -279,7 +279,7 @@ export function CardTile({
         e.dataTransfer.setData(DND_CARD, card.id);
         e.dataTransfer.effectAllowed = 'move';
       }}
-      className="group relative rounded-lg bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 shadow-sm hover:ring-2 hover:ring-blue-500 cursor-pointer overflow-hidden"
+      className="group relative rounded-lg bg-white/95 dark:bg-slate-800/95 border border-slate-200/80 dark:border-slate-700/80 shadow-sm hover:shadow-md hover:ring-2 hover:ring-blue-500/80 transition-all cursor-pointer overflow-hidden"
     >
       <TileCover card={card} />
       <button type="button" onClick={onOpen} className="absolute inset-0 w-full h-full z-0" aria-label={`Abrir cartão ${card.title}`} />

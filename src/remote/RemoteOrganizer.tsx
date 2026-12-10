@@ -10,6 +10,8 @@ import {
   INBOX,
   activeBoard,
   addDays,
+  allShiftDaysInRange,
+  allShiftSchedules,
   applyAutomations,
   cardsByDay,
   formatLongDate,
@@ -17,8 +19,7 @@ import {
   newCard,
   parseOrganizerData,
   removeCard,
-  shiftDaysInRange,
-  shiftSummary,
+  shiftHours,
   sortedColumns,
   toIsoDate,
   upsertCard,
@@ -117,13 +118,30 @@ export function RemoteOrganizer({ notify }: { notify: (t: string, e?: boolean) =
     const open = d.cards.filter((c) => !c.archived);
     const to = addDays(today, 13);
     const byDay = cardsByDay(open, today, to);
-    const shifts = shiftDaysInRange(d.shifts, today, to);
+    const schedules = allShiftSchedules(d);
+    const shiftMap = allShiftDaysInRange(schedules, today, to);
     const days = Array.from({ length: 14 }, (_, i) => addDays(today, i));
     const overdue = open.filter((c) => !c.done && c.repeat === 'none' && (c.endDate ?? c.date ?? '9999') < today);
     const undated = open.filter((c) => !c.done && !c.date);
     const month = today.slice(0, 7);
-    const sum = shiftSummary(d.shifts, `${month}-01`, toIsoDate(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)));
-    return { byDay, shifts, days, overdue, undated, sum };
+    const monthEnd = toIsoDate(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0));
+    const monthShiftMap = allShiftDaysInRange(schedules, `${month}-01`, monthEnd);
+    let shiftCount = 0;
+    let shiftTotalHours = 0;
+    for (const list of monthShiftMap.values()) {
+      shiftCount += list.length;
+      for (const s of list) shiftTotalHours += shiftHours(s);
+    }
+    const hasAnyShiftConfig = schedules.some((s) => s.enabled || s.extra.length > 0 || s.swaps.length > 0);
+    return {
+      byDay,
+      shiftMap,
+      days,
+      overdue,
+      undated,
+      sum: { count: shiftCount, hours: Math.round(shiftTotalHours * 100) / 100 },
+      hasAnyShiftConfig,
+    };
   }, [state, today]);
 
   if (phase === 'loading') {
@@ -179,7 +197,6 @@ export function RemoteOrganizer({ notify }: { notify: (t: string, e?: boolean) =
   const d = state.data;
   const board = activeBoard(d);
   const editCard = editing ? d.cards.find((c) => c.id === editing) ?? null : null;
-  const brl = (n: number) => n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
   const Row = ({ card, day }: { card: OrgCard; day?: string }) => (
     <li className="flex items-center gap-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-2">
@@ -214,16 +231,16 @@ export function RemoteOrganizer({ notify }: { notify: (t: string, e?: boolean) =
         </button>
       </div>
 
-      {d.shifts.enabled || d.shifts.extra.length || d.shifts.swaps.length ? (
+      {view.hasAnyShiftConfig ? (
         <section aria-label="Plantões do mês" className="rounded-xl bg-violet-50 dark:bg-violet-500/10 border border-violet-200 dark:border-violet-500/30 p-3 text-sm">
-          <p className="font-semibold text-violet-900 dark:text-violet-200">
-            {view.sum.count} {view.sum.count === 1 ? d.shifts.name.toLowerCase() : 'plantões'} este mês
+          <p className="font-semibold text-violet-900 dark:text-violet-200 tabular-nums">
+            {view.sum.count} {view.sum.count === 1 ? 'plantão' : 'plantões'} este mês
             {view.sum.hours ? ` · ${view.sum.hours.toLocaleString('pt-BR')} h` : ''}
-            {d.shifts.rate ? ` · ${brl(view.sum.total)}` : ''}
           </p>
           <p className="text-violet-800 dark:text-violet-300">
             Próximos:{' '}
-            {[...view.shifts]
+            {[...view.shiftMap.keys()]
+              .sort()
               .slice(0, 5)
               .map((x) => new Date(x + 'T12:00').toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' }))
               .join(', ') || 'nenhum nas próximas 2 semanas'}
@@ -246,18 +263,18 @@ export function RemoteOrganizer({ notify }: { notify: (t: string, e?: boolean) =
 
       {view.days.map((day) => {
         const cards = view.byDay.get(day) ?? [];
-        const shift = view.shifts.has(day);
-        if (!cards.length && !shift && day !== today) return null;
+        const dayShifts = view.shiftMap.get(day) ?? [];
+        if (!cards.length && !dayShifts.length && day !== today) return null;
         return (
           <section key={day} aria-label={formatLongDate(day)}>
-            <h3 className="text-sm font-semibold mb-1 flex items-center gap-2">
+            <h3 className="text-sm font-semibold mb-1 flex flex-wrap items-center gap-1.5">
               <span className={day === today ? 'text-blue-700 dark:text-blue-300' : 'text-slate-700 dark:text-slate-200'}>{day === today ? 'Hoje' : day === addDays(today, 1) ? 'Amanhã' : formatLongDate(day).replace(/ de \d{4}$/, '')}</span>
-              {shift && (
-                <span className="text-xs font-medium rounded-full px-2 py-0.5 bg-violet-600 text-white">
-                  {d.shifts.name}
-                  {d.shifts.startTime ? ` ${d.shifts.startTime}` : ''}
+              {dayShifts.map((sh) => (
+                <span key={sh.id} className="text-xs font-medium rounded-full px-2 py-0.5 bg-violet-600 text-white">
+                  {sh.name}
+                  {sh.startTime ? ` ${sh.startTime}` : ''}
                 </span>
-              )}
+              ))}
             </h3>
             {cards.length ? (
               <ul className="space-y-1.5">

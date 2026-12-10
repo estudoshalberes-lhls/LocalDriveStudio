@@ -184,7 +184,7 @@ export function AppShortcutsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-2xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs ld-animate-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label="Atalhos do aplicativo (App shortcuts)"
@@ -193,11 +193,11 @@ export function AppShortcutsModal({
       }}
     >
       <div
-        className="w-full max-w-3xl max-h-[88vh] flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+        className="w-full max-w-3xl max-h-[88vh] flex flex-col rounded-2xl border ld-glass-popover ld-animate-modal overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900">
+        <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-slate-200/75 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.02]">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-blue-600/10 dark:bg-blue-500/15 border border-blue-500/20 flex items-center justify-center text-blue-600 dark:text-blue-400 shrink-0">
               <Keyboard className="w-5 h-5" />
@@ -245,7 +245,7 @@ export function AppShortcutsModal({
         </div>
 
         {/* Search & Category Filter Bar */}
-        <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5 bg-white dark:bg-slate-900">
+        <div className="px-5 py-3 border-b border-slate-200/75 dark:border-white/[0.08] space-y-2.5 bg-white/30 dark:bg-white/[0.015]">
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
@@ -254,7 +254,7 @@ export function AppShortcutsModal({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Buscar atalho por comando ou tecla (ex.: Ctrl+K, F2, Alt+C, lote, imagens)..."
-              className="w-full h-9 pl-9 pr-8 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+              className="w-full h-9 pl-9 pr-8 rounded-xl border ld-search-glass text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
             />
             {searchQuery && (
               <button
@@ -276,10 +276,10 @@ export function AppShortcutsModal({
                   key={cat}
                   type="button"
                   onClick={() => setSelectedCategory(cat)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all whitespace-nowrap shrink-0 ${
                     active
-                      ? 'bg-blue-600 text-white shadow-2xs'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                      ? 'ld-btn-primary'
+                      : 'bg-slate-100/80 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/[0.11]'
                   }`}
                 >
                   {cat}
@@ -497,7 +497,7 @@ export function AppShortcutsModal({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+        <div className="px-5 py-3 border-t border-slate-200/75 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.02] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
           <span>
             Clique em <strong className="text-slate-700 dark:text-slate-200">Personalizar</strong> e pressione qualquer combinação para gravar instantaneamente.
           </span>

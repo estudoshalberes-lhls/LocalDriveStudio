@@ -610,10 +610,10 @@ export const SecondaryEditorPane = forwardRef<
     >
       {/* Secondary Pane Compact Header */}
       <div
-        className={`flex items-center justify-between gap-2 px-3 h-10 border-b shrink-0 transition-colors ${
+        className={`flex items-center justify-between gap-2 px-3 h-10 border-b shrink-0 transition-all ${
           isActivePane
-            ? 'bg-blue-50/50 dark:bg-blue-950/25 border-blue-200/80 dark:border-blue-900/60'
-            : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+            ? 'ld-glass-selection-bar'
+            : 'ld-glass-strip'
         }`}
       >
         <div ref={pickerDropdownRef} className="relative flex items-center gap-2 min-w-0 flex-1">
@@ -662,7 +662,7 @@ export const SecondaryEditorPane = forwardRef<
           )}
 
           {switcherOpen && entry && (
-            <div className="absolute left-0 top-full mt-1 w-80 sm:w-96 max-h-[420px] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl z-50 overflow-hidden">
+            <div className="absolute left-0 top-full mt-1 w-80 sm:w-96 max-h-[420px] flex flex-col rounded-xl border ld-glass-popover ld-animate-pop z-50 overflow-hidden">
               {renderPickerList(true)}
             </div>
           )}

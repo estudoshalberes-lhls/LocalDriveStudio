@@ -1,5 +1,22 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarDays, ChevronDown, Columns3, FolderOpen, Inbox, KanbanSquare, ListFilter, Loader2, Lock, MoreHorizontal, Repeat2, Settings2, Table2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  BookOpen,
+  CalendarClock,
+  CalendarDays,
+  ChevronDown,
+  Columns3,
+  FolderOpen,
+  GraduationCap,
+  Inbox,
+  KanbanSquare,
+  ListFilter,
+  Loader2,
+  Lock,
+  MoreHorizontal,
+  Repeat2,
+  Settings2,
+  Table2,
+} from 'lucide-react';
 import type { ExtendedFileSystemDirectoryHandle } from '../types/files';
 import {
   folderPermission,
@@ -20,11 +37,15 @@ import { shareOrganizerWithPhone } from '../services/desktopBridge';
 import { BoardView } from './organizer/BoardView';
 import { CalendarView } from './organizer/CalendarView';
 import { CardDialog } from './organizer/CardDialog';
+import { ExamsView } from './organizer/ExamsView';
+import { OrganizerSummaryBar, type OrganizerSectionTarget } from './organizer/OrganizerSummaryBar';
 import { BoardMenu, BoardSwitcher, FilterPanel, InboxPanel, TableView } from './organizer/Panels';
 import { Planner } from './organizer/Planner';
+import { ShiftsView } from './organizer/ShiftsView';
+import { StudyScheduleView, type StudySubTab } from './organizer/StudyScheduleView';
 import { FolderContext, MenuItem, Popover, boardBgClass, boardIsLight, useFolderImage, type Notify } from './organizer/shared';
 
-type BoardTab = 'board' | 'table' | 'calendar';
+type BoardTab = 'board' | 'exams' | 'study' | 'shifts' | 'calendar' | 'table';
 type Panels = { inbox: boolean; planner: boolean; board: boolean };
 const PANELS_KEY = 'ld-org-panels';
 
@@ -62,9 +83,32 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
   const [panels, setPanels] = useState<Panels>(loadPanels);
   const [wide, setWide] = useState(() => typeof window === 'undefined' || window.matchMedia('(min-width: 1024px)').matches);
   const [tab, setTab] = useState<BoardTab>('board');
+  const [studySubTab, setStudySubTab] = useState<StudySubTab>('schedule');
   const [popover, setPopover] = useState<'views' | 'filter' | 'menu' | 'boards' | 'settings' | null>(null);
   const [filter, setFilter] = useState<CardFilter>(EMPTY_FILTER);
   const [openCard, setOpenCard] = useState<string | null>(null);
+
+  const handleSummaryJump = useCallback((target: OrganizerSectionTarget) => {
+    setPanels((p) => {
+      if (p.board) return p;
+      const next = wide ? { ...p, board: true } : { inbox: false, planner: false, board: true };
+      try {
+        localStorage.setItem(PANELS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    if (target === 'exams') setTab('exams');
+    else if (target === 'shifts') setTab('shifts');
+    else if (target === 'reviews') {
+      setStudySubTab('reviews');
+      setTab('study');
+    } else {
+      setStudySubTab('schedule');
+      setTab('study');
+    }
+  }, [wide]);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1024px)');
@@ -323,16 +367,20 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
         {phase === 'loading' && supported ? (
           <Loader2 className="w-6 h-6 animate-spin text-blue-600" aria-label="Carregando organizador" />
         ) : (
-          <>
-            <CalendarDays className="w-10 h-10 text-blue-600" aria-hidden="true" />
+          <div className="ld-glass-main rounded-2xl p-6 sm:p-8 max-w-md w-full flex flex-col items-center gap-3 shadow-lg">
+            <div className="w-12 h-12 rounded-xl bg-blue-600/10 dark:bg-blue-400/15 flex items-center justify-center">
+              <CalendarDays className="w-7 h-7 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+            </div>
             <h2 className="text-xl font-semibold">Organizador</h2>
             {!supported ? (
-              <p className="text-sm text-slate-600 dark:text-slate-300 max-w-md">O organizador grava direto numa pasta do seu HD. Use o aplicativo instalado, o Chrome ou o Edge no computador.</p>
+              <p className="text-sm text-slate-600 dark:text-slate-300">O organizador grava direto numa pasta do seu HD. Use o aplicativo instalado, o Chrome ou o Edge no computador.</p>
             ) : (
               <>
-                <p className="text-sm text-slate-600 dark:text-slate-300 max-w-md">Planejador, calendário com plantões e quadros de tarefas, salvos numa pasta só para isso. Escolha a pasta uma vez; da próxima vez o organizador abre direto dela.</p>
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  Provas, cronograma de estudos com revisões espaçadas, múltiplas escalas de plantão e quadros de tarefas salvos em uma pasta local.
+                </p>
                 {(phase === 'error' || (phase === 'locked' && error)) && (
-                  <p role="alert" className="text-sm text-red-600 dark:text-red-400 max-w-md">
+                  <p role="alert" className="text-sm text-red-600 dark:text-red-400">
                     {error}
                   </p>
                 )}
@@ -354,28 +402,28 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
                       Senha do organizador
                     </label>
                     <input id="ld-org-password" type="password" autoComplete="current-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} className="h-10 w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 text-sm" />
-                    <button type="submit" disabled={unlocking || !password} className="h-10 w-full rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium disabled:opacity-60">
+                    <button type="submit" disabled={unlocking || !password} className="ld-btn-primary h-10 w-full rounded-lg text-sm font-medium disabled:opacity-60">
                       {unlocking ? 'Abrindo…' : 'Desbloquear'}
                     </button>
                   </form>
                 ) : phase === 'needs-permission' && folder ? (
                   <>
-                    <button type="button" onClick={() => void (async () => { if ((await folderPermission(folder, true)) === 'granted') await openFolder(folder); })()} className="h-10 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium">
+                    <button type="button" onClick={() => void (async () => { if ((await folderPermission(folder, true)) === 'granted') await openFolder(folder); })()} className="ld-btn-primary h-10 px-4 rounded-lg text-sm font-medium">
                       Permitir acesso a “{folder.name}”
                     </button>
-                    <button type="button" onClick={() => void chooseFolder()} className="text-sm text-blue-700 dark:text-blue-300 underline">
+                    <button type="button" onClick={() => void chooseFolder()} className="text-sm text-blue-700 dark:text-blue-300 hover:underline">
                       Usar outra pasta
                     </button>
                   </>
                 ) : (
-                  <button type="button" onClick={() => void chooseFolder()} className="inline-flex items-center gap-2 h-10 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium">
+                  <button type="button" onClick={() => void chooseFolder()} className="ld-btn-primary inline-flex items-center gap-2 h-10 px-4 rounded-lg text-sm font-medium">
                     <FolderOpen className="w-4 h-4" aria-hidden="true" /> Escolher pasta do organizador
                   </button>
                 )}
-                <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md">Dentro dela ficam organizador.json, calendario.ics (para o Google Agenda ou Outlook), anexos/ e backups/ com uma cópia por dia.</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Dentro dela ficam organizador.json, calendario.ics (Google Agenda / Outlook), anexos/ e backups/ diários.</p>
               </>
             )}
-          </>
+          </div>
         )}
       </div>
     );
@@ -385,131 +433,274 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
   const lightBoard = boardIsLight(board);
   const card = openCard ? data.cards.find((c) => c.id === openCard) ?? null : null;
   const savedLabel =
-    saveState.kind === 'saving' ? 'Salvando…' : saveState.kind === 'error' ? `Não salvou: ${saveState.msg}` : saveState.at ? `Salvo às ${new Date(saveState.at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : '';
-  const viewIcon = tab === 'board' ? <Columns3 className="w-4 h-4" /> : tab === 'table' ? <Table2 className="w-4 h-4" /> : <CalendarDays className="w-4 h-4" />;
+    saveState.kind === 'saving'
+      ? 'Salvando…'
+      : saveState.kind === 'error'
+        ? `Não salvou: ${saveState.msg}`
+        : saveState.at
+          ? `Salvo às ${new Date(saveState.at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
+          : '';
+
+  const workspaceTabs: ReadonlyArray<{ id: BoardTab; label: string; icon: ReactNode }> = [
+    { id: 'board', label: 'Quadro', icon: <Columns3 className="w-3.5 h-3.5" aria-hidden="true" /> },
+    { id: 'exams', label: 'Provas', icon: <GraduationCap className="w-3.5 h-3.5" aria-hidden="true" /> },
+    { id: 'study', label: 'Cronograma', icon: <BookOpen className="w-3.5 h-3.5" aria-hidden="true" /> },
+    { id: 'shifts', label: 'Plantões', icon: <CalendarClock className="w-3.5 h-3.5" aria-hidden="true" /> },
+    { id: 'calendar', label: 'Calendário', icon: <CalendarDays className="w-3.5 h-3.5" aria-hidden="true" /> },
+    { id: 'table', label: 'Tabela', icon: <Table2 className="w-3.5 h-3.5" aria-hidden="true" /> },
+  ];
+  const currentTabMeta = workspaceTabs.find((w) => w.id === tab) ?? workspaceTabs[0];
 
   return (
     <FolderContext.Provider value={folder}>
-    <div className="relative flex-1 min-h-0 min-w-0 flex flex-col bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-      <div className="flex-1 min-h-0 overflow-y-auto">
-      {/* Calendar on top (as in the first version), wired to the boards below */}
-      <div className="p-2 sm:p-3 pb-0 sm:pb-0">
-        <TopCalendar data={data} visible={visible} labels={labels} today={today} update={update} onOpenCard={setOpenCard} />
-      </div>
-      <div className="h-[calc(100dvh-8rem)] min-h-[480px] flex gap-3 p-2 sm:p-3 pb-16">
-        {shown.inbox && (
-          <div className={`${wide ? 'w-72' : 'flex-1'} shrink-0 min-h-0`}>
-            <InboxPanel data={data} labels={labels} today={today} update={update} onOpenCard={setOpenCard} />
+      <div className="relative flex-1 min-h-0 min-w-0 flex flex-col bg-slate-100/80 dark:bg-slate-950/80 text-slate-900 dark:text-slate-100">
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          {/* Executive KPI summary bar: next exam, next shift, weekly study goal, spaced reviews */}
+          <div className="p-2 sm:p-3 pb-0 sm:pb-0">
+            <OrganizerSummaryBar data={data} today={today} onJump={handleSummaryJump} />
           </div>
-        )}
-        {shown.planner && (
-          <div className={`${wide ? 'w-[340px]' : 'flex-1'} shrink-0 min-h-0`}>
-            <Planner data={data} visible={visible} today={today} update={update} onOpenCard={setOpenCard} />
+
+          {/* Calendar on top, wired to boards, shifts, exams, and reviews */}
+          <div className="p-2 sm:p-3 pb-0 sm:pb-0">
+            <TopCalendar data={data} visible={visible} labels={labels} today={today} update={update} onOpenCard={setOpenCard} />
           </div>
-        )}
-        {shown.board && (
-          <section
-            aria-label={`Quadro ${board.name}`}
-            className={`flex-1 min-w-0 min-h-0 flex flex-col rounded-xl overflow-hidden shadow-sm bg-cover bg-center ${boardBgClass(board.background)} [contain:paint]`}
-            style={bgImage ? { backgroundImage: `url(${bgImage})` } : undefined}
-          >
-            <div className={`relative z-30 flex flex-wrap items-center gap-2 px-3 py-2 backdrop-blur-sm ${lightBoard ? 'bg-white/60 text-slate-900' : bgImage ? 'bg-black/45 text-white' : 'bg-black/25 text-white'}`}>
-              <h1 className="text-base font-bold truncate max-w-[40%]">{board.name}</h1>
-              <button type="button" onClick={() => setPopover(popover === 'views' ? null : 'views')} aria-label="Visualizações" aria-expanded={popover === 'views'} className="h-8 px-2 rounded-md bg-white/20 hover:bg-white/30 inline-flex items-center gap-1">
-                {viewIcon}
-                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-              <button type="button" onClick={() => void chooseFolder()} title="Trocar a pasta do organizador" className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2 rounded-md hover:bg-white/20 text-xs">
-                <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" /> {folder.name}
-              </button>
-              <span className={`text-xs ${lightBoard ? "text-slate-700" : "text-white/90"}`} role="status" aria-live="polite">
-                {savedLabel}
-              </span>
-              <span className="flex-1" />
-              <button type="button" onClick={() => setPopover(popover === 'filter' ? null : 'filter')} aria-label="Filtrar cartões" aria-expanded={popover === 'filter'} className={`h-8 px-2 rounded-md inline-flex items-center gap-1 ${filterActive(filter) ? 'bg-white text-slate-900' : 'hover:bg-white/20'}`}>
-                <ListFilter className="w-4 h-4" aria-hidden="true" />
-                {filterActive(filter) && <span className="text-xs font-semibold">Filtro ativo</span>}
-              </button>
-              <button type="button" onClick={() => setPopover(popover === 'settings' ? null : 'settings')} aria-label="Lembretes, modelos, automações e senha" title="Lembretes, modelos, automações e senha" aria-expanded={popover === 'settings'} className="h-8 w-8 rounded-md hover:bg-white/20 flex items-center justify-center">
-                <Settings2 className="w-4 h-4" />
-              </button>
-              <button type="button" onClick={() => setPopover(popover === 'menu' ? null : 'menu')} aria-label="Menu do quadro" aria-expanded={popover === 'menu'} className="h-8 w-8 rounded-md hover:bg-white/20 flex items-center justify-center">
-                <MoreHorizontal className="w-4 h-4" />
-              </button>
-              {popover === 'views' && (
-                <Popover title="Visualizações" onClose={() => setPopover(null)} className="left-24 top-12">
-                  {(
-                    [
-                      ['board', 'Quadro', <Columns3 key="b" className="w-4 h-4" />],
-                      ['table', 'Tabela', <Table2 key="t" className="w-4 h-4" />],
-                      ['calendar', 'Calendário e plantões', <CalendarDays key="c" className="w-4 h-4" />],
-                    ] as const
-                  ).map(([t, label, icon]) => (
-                    <MenuItem key={t} icon={icon} onClick={() => { setTab(t); setPopover(null); }}>
-                      <span className="flex-1">{label}</span>
-                      {tab === t && <span aria-label="selecionado">✓</span>}
-                    </MenuItem>
-                  ))}
-                </Popover>
-              )}
-              {popover === 'settings' && (
-                <SettingsPanel data={data} board={board} update={update} locked={Boolean(lock)} onSetPassword={setOrganizerPassword} onLockNow={() => void lockNow()} onOpenCard={(id) => { setPopover(null); setOpenCard(id); }} onClose={() => setPopover(null)} />
-              )}
-              {popover === 'filter' && <FilterPanel filter={filter} onChange={setFilter} labels={data.labels} onClose={() => setPopover(null)} />}
-              {popover === 'menu' && <BoardMenu data={data} board={board} update={update} onClose={() => setPopover(null)} onOpenCard={(id) => { setPopover(null); setOpenCard(id); }} />}
-            </div>
-            {tab === 'board' ? (
-              <BoardView data={data} board={board} visible={visible} labels={labels} today={today} update={update} onOpenCard={setOpenCard} />
-            ) : tab === 'table' ? (
-              <TableView data={data} board={board} visible={visible} labels={labels} onOpenCard={setOpenCard} update={update} />
-            ) : (
-              <CalendarView data={data} visible={visible} labels={labels} today={today} update={update} onOpenCard={setOpenCard} />
+
+          <div className="h-[calc(100dvh-8rem)] min-h-[540px] flex gap-3 p-2 sm:p-3 pb-16">
+            {shown.inbox && (
+              <div className={`${wide ? 'w-72' : 'flex-1'} shrink-0 min-h-0`}>
+                <InboxPanel data={data} labels={labels} today={today} update={update} onOpenCard={setOpenCard} />
+              </div>
             )}
-          </section>
+            {shown.planner && (
+              <div className={`${wide ? 'w-[340px]' : 'flex-1'} shrink-0 min-h-0`}>
+                <Planner data={data} visible={visible} today={today} update={update} onOpenCard={setOpenCard} />
+              </div>
+            )}
+            {shown.board && (
+              <section
+                aria-label={`Quadro ${board.name}`}
+                className={`flex-1 min-w-0 min-h-0 flex flex-col rounded-xl overflow-hidden shadow-md bg-cover bg-center ${boardBgClass(board.background)} [contain:paint]`}
+                style={bgImage ? { backgroundImage: `url(${bgImage})` } : undefined}
+              >
+                <div
+                  className={`relative z-30 flex flex-wrap items-center gap-2 px-3 py-2 backdrop-blur-md border-b ${
+                    lightBoard
+                      ? 'bg-white/70 border-slate-200/70 text-slate-900'
+                      : bgImage
+                        ? 'bg-slate-950/55 border-white/15 text-white'
+                        : 'bg-slate-950/30 border-white/15 text-white'
+                  }`}
+                >
+                  <h1 className="text-sm sm:text-base font-bold truncate max-w-[180px]">{board.name}</h1>
+
+                  {/* Direct 1-click workspace navigation bar */}
+                  <div
+                    role="tablist"
+                    aria-label="Seções do organizador"
+                    className={`hidden md:inline-flex items-center gap-0.5 p-0.5 rounded-lg overflow-x-auto max-w-full ${
+                      lightBoard ? 'bg-slate-900/5' : 'bg-black/20'
+                    }`}
+                  >
+                    {workspaceTabs.map((item) => {
+                      const active = tab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setTab(item.id)}
+                          className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium whitespace-nowrap transition-all ${
+                            active
+                              ? lightBoard
+                                ? 'bg-white text-slate-900 shadow-sm'
+                                : 'bg-white/95 text-slate-900 shadow-sm'
+                              : lightBoard
+                                ? 'text-slate-700 hover:bg-white/60'
+                                : 'text-white/90 hover:bg-white/15'
+                          }`}
+                        >
+                          {item.icon}
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Compact dropdown for narrow screens */}
+                  <button
+                    type="button"
+                    onClick={() => setPopover(popover === 'views' ? null : 'views')}
+                    aria-label="Visualizações"
+                    aria-expanded={popover === 'views'}
+                    className="md:hidden h-8 px-2.5 rounded-lg bg-white/20 hover:bg-white/30 inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap"
+                  >
+                    {currentTabMeta.icon}
+                    <span>{currentTabMeta.label}</span>
+                    <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void chooseFolder()}
+                    title="Trocar a pasta do organizador"
+                    className="hidden xl:inline-flex items-center gap-1.5 h-8 px-2 rounded-lg hover:bg-white/20 text-xs whitespace-nowrap"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" /> {folder.name}
+                  </button>
+                  <span className={`hidden sm:inline text-xs tabular-nums ${lightBoard ? 'text-slate-700' : 'text-white/85'}`} role="status" aria-live="polite">
+                    {savedLabel}
+                  </span>
+                  <span className="flex-1" />
+                  {(tab === 'board' || tab === 'table' || tab === 'calendar') && (
+                    <button
+                      type="button"
+                      onClick={() => setPopover(popover === 'filter' ? null : 'filter')}
+                      aria-label="Filtrar cartões"
+                      aria-expanded={popover === 'filter'}
+                      className={`h-8 px-2 rounded-lg inline-flex items-center gap-1 ${filterActive(filter) ? 'bg-white text-slate-900 shadow-sm' : 'hover:bg-white/20'}`}
+                    >
+                      <ListFilter className="w-4 h-4" aria-hidden="true" />
+                      {filterActive(filter) && <span className="text-xs font-semibold">Filtro ativo</span>}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPopover(popover === 'settings' ? null : 'settings')}
+                    aria-label="Lembretes, modelos, automações e senha"
+                    title="Lembretes, modelos, automações e senha"
+                    aria-expanded={popover === 'settings'}
+                    className="h-8 w-8 rounded-lg hover:bg-white/20 flex items-center justify-center"
+                  >
+                    <Settings2 className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPopover(popover === 'menu' ? null : 'menu')}
+                    aria-label="Menu do quadro"
+                    aria-expanded={popover === 'menu'}
+                    className="h-8 w-8 rounded-lg hover:bg-white/20 flex items-center justify-center"
+                  >
+                    <MoreHorizontal className="w-4 h-4" />
+                  </button>
+                  {popover === 'views' && (
+                    <Popover title="Seções do organizador" onClose={() => setPopover(null)} className="left-3 top-12">
+                      {workspaceTabs.map((item) => (
+                        <MenuItem
+                          key={item.id}
+                          icon={item.icon}
+                          onClick={() => {
+                            setTab(item.id);
+                            setPopover(null);
+                          }}
+                        >
+                          <span className="flex-1">{item.label}</span>
+                          {tab === item.id && <span aria-label="selecionado">✓</span>}
+                        </MenuItem>
+                      ))}
+                    </Popover>
+                  )}
+                  {popover === 'settings' && (
+                    <SettingsPanel
+                      data={data}
+                      board={board}
+                      update={update}
+                      locked={Boolean(lock)}
+                      onSetPassword={setOrganizerPassword}
+                      onLockNow={() => void lockNow()}
+                      onOpenCard={(id) => {
+                        setPopover(null);
+                        setOpenCard(id);
+                      }}
+                      onClose={() => setPopover(null)}
+                    />
+                  )}
+                  {popover === 'filter' && (
+                    <FilterPanel filter={filter} onChange={setFilter} labels={data.labels} onClose={() => setPopover(null)} />
+                  )}
+                  {popover === 'menu' && (
+                    <BoardMenu
+                      data={data}
+                      board={board}
+                      update={update}
+                      onClose={() => setPopover(null)}
+                      onOpenCard={(id) => {
+                        setPopover(null);
+                        setOpenCard(id);
+                      }}
+                    />
+                  )}
+                </div>
+
+                {tab === 'board' ? (
+                  <BoardView data={data} board={board} visible={visible} labels={labels} today={today} update={update} onOpenCard={setOpenCard} />
+                ) : tab === 'exams' ? (
+                  <ExamsView data={data} today={today} update={update} onNotify={onNotify} />
+                ) : tab === 'study' ? (
+                  <StudyScheduleView key={studySubTab} data={data} today={today} initialSubTab={studySubTab} update={update} onNotify={onNotify} />
+                ) : tab === 'shifts' ? (
+                  <ShiftsView data={data} today={today} update={update} onNotify={onNotify} />
+                ) : tab === 'table' ? (
+                  <TableView data={data} board={board} visible={visible} labels={labels} onOpenCard={setOpenCard} update={update} />
+                ) : (
+                  <CalendarView data={data} visible={visible} labels={labels} today={today} update={update} onOpenCard={setOpenCard} onNotify={onNotify} />
+                )}
+              </section>
+            )}
+          </div>
+        </div>
+
+        {/* Bottom switcher with frosted glass */}
+        <nav
+          aria-label="Painéis do organizador"
+          className="ld-glass-popover absolute bottom-2 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1 p-1 rounded-xl shadow-lg max-w-[calc(100%-1rem)] overflow-x-auto"
+        >
+          {(
+            [
+              ['inbox', 'Caixa de entrada', <Inbox key="i" className="w-4 h-4" />],
+              ['planner', 'Planejador', <CalendarDays key="p" className="w-4 h-4" />],
+              ['board', 'Área principal', <KanbanSquare key="b" className="w-4 h-4" />],
+            ] as const
+          ).map(([k, label, icon]) => (
+            <button
+              key={k}
+              type="button"
+              aria-pressed={shown[k]}
+              onClick={() => togglePanel(k)}
+              className={`relative h-9 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-sm font-medium whitespace-nowrap transition-colors ${
+                shown[k]
+                  ? 'bg-blue-50/90 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300'
+                  : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
+              }`}
+            >
+              {icon}
+              <span className="hidden sm:inline">{label}</span>
+              <span className="sm:hidden sr-only">{label}</span>
+              {shown[k] && <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-4 h-0.5 rounded bg-blue-600" aria-hidden="true" />}
+            </button>
+          ))}
+          <span className="w-px h-6 bg-slate-200/80 dark:bg-slate-700/80" aria-hidden="true" />
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setPopover(popover === 'boards' ? null : 'boards')}
+              aria-expanded={popover === 'boards'}
+              className="h-9 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-sm font-medium whitespace-nowrap hover:bg-slate-100/80 dark:hover:bg-slate-800/80"
+            >
+              <Repeat2 className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden sm:inline">Mudar de quadros</span>
+              <span className="sm:hidden sr-only">Mudar de quadros</span>
+            </button>
+          </div>
+        </nav>
+        {popover === 'boards' && (
+          <div className="absolute bottom-0 left-1/2 z-40">
+            <BoardSwitcher data={data} update={update} onClose={() => setPopover(null)} />
+          </div>
         )}
+
+        {card && <CardDialog key={card.id} card={card} data={data} folder={folder} update={update} notify={onNotify} onClose={() => setOpenCard(null)} />}
       </div>
-
-      </div>
-
-      {/* Bottom switcher, as in the board apps people already know */}
-      <nav aria-label="Painéis do organizador" className="absolute bottom-2 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg max-w-[calc(100%-1rem)] overflow-x-auto">
-        {(
-          [
-            ['inbox', 'Caixa de entrada', <Inbox key="i" className="w-4 h-4" />],
-            ['planner', 'Planejador', <CalendarDays key="p" className="w-4 h-4" />],
-            ['board', 'Quadro', <KanbanSquare key="b" className="w-4 h-4" />],
-          ] as const
-        ).map(([k, label, icon]) => (
-          <button
-            key={k}
-            type="button"
-            aria-pressed={shown[k]}
-            onClick={() => togglePanel(k)}
-            className={`relative h-9 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-sm font-medium whitespace-nowrap ${shown[k] ? 'bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300' : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
-          >
-            {icon}
-            <span className="hidden sm:inline">{label}</span>
-            <span className="sm:hidden sr-only">{label}</span>
-            {shown[k] && <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 w-4 h-0.5 rounded bg-blue-600" aria-hidden="true" />}
-          </button>
-        ))}
-        <span className="w-px h-6 bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
-        <div className="relative">
-          <button type="button" onClick={() => setPopover(popover === 'boards' ? null : 'boards')} aria-expanded={popover === 'boards'} className="h-9 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-sm font-medium whitespace-nowrap hover:bg-slate-100 dark:hover:bg-slate-800">
-            <Repeat2 className="w-4 h-4" aria-hidden="true" />
-            <span className="hidden sm:inline">Mudar de quadros</span>
-            <span className="sm:hidden sr-only">Mudar de quadros</span>
-          </button>
-        </div>
-      </nav>
-      {popover === 'boards' && (
-        <div className="absolute bottom-0 left-1/2 z-40">
-          <BoardSwitcher data={data} update={update} onClose={() => setPopover(null)} />
-        </div>
-      )}
-
-      {card && <CardDialog key={card.id} card={card} data={data} folder={folder} update={update} notify={onNotify} onClose={() => setOpenCard(null)} />}
-    </div>
     </FolderContext.Provider>
   );
 }

@@ -4,10 +4,15 @@ import {
   EMPTY_FILTER,
   INBOX,
   activeBoard,
+  allShiftSchedules,
   cardsByDay,
   cardsInColumn,
+  computeSwapBalances,
   copyCard,
   createDefaultData,
+  createSpacedReviews,
+  examProgress,
+  examShiftConflict,
   isShiftDay,
   matchesFilter,
   monthGrid,
@@ -16,15 +21,20 @@ import {
   newCard,
   occurrencesInRange,
   parseOrganizerData,
+  postShiftOnDay,
   mergeOrganizer,
   addSwap,
   applyAutomations,
   cardFromTemplate,
   organizerSearchIndex,
+  schedulesCsv,
   searchOrganizer,
+  setShiftSchedules,
   shiftHours,
   shiftSummary,
   shiftsCsv,
+  studyStreakDays,
+  suggestWeeklyStudyBlocks,
   templateFromCard,
   upcomingReminders,
   prefersDarkText,
@@ -34,7 +44,9 @@ import {
   toggleShiftDay,
   upsertCard,
   weekDays,
+  type OrgExam,
   type ShiftSchedule,
+  type StudySubject,
 } from '../src/utils/organizer';
 
 describe('organizador: datas', () => {
@@ -334,3 +346,153 @@ describe('juntar versões do computador e do celular', () => {
     assert.equal(m.updatedAt, 3000);
   });
 });
+
+describe('organizador acadêmico e escalas múltiplas (sem financeiro)', () => {
+  const nightShift: ShiftSchedule = {
+    id: 's-night',
+    enabled: true,
+    name: 'Noturno UTI',
+    location: 'Hospital Central',
+    kind: 'noturno',
+    cycleStart: '2026-11-30',
+    weeks: [[1, 3]], // seg (30/11) e qua (02/12)
+    extra: [],
+    skip: [],
+    color: 'violet',
+    swaps: [],
+    startTime: '19:00',
+    endTime: '07:00',
+    postShiftRest: true,
+  };
+  const dayShift: ShiftSchedule = {
+    id: 's-day',
+    enabled: true,
+    name: 'Diurno PS',
+    location: 'UPA Norte',
+    kind: 'diurno',
+    cycleStart: '2026-11-30',
+    weeks: [[5]], // sex (04/12)
+    extra: [],
+    skip: [],
+    color: 'blue',
+    swaps: [],
+    startTime: '07:00',
+    endTime: '19:00',
+    postShiftRest: false,
+  };
+
+  it('detecta pós-plantão, conflitos com provas e exporta schedulesCsv sem colunas financeiras', () => {
+    const schedules = [nightShift, dayShift];
+    // 30/11 é plantão noturno -> 01/12 é pós-plantão
+    assert.equal(postShiftOnDay(schedules, '2026-12-01')?.name, 'Noturno UTI');
+    // 04/12 é diurno sem postShiftRest -> 05/12 não é pós-plantão
+    assert.equal(postShiftOnDay(schedules, '2026-12-05'), null);
+
+    const examOnShift: OrgExam = {
+      id: 'ex1',
+      title: 'Prova de Clínica',
+      date: '2026-12-04',
+      status: 'agendada',
+      topics: [
+        { id: 't1', title: 'Cardio', mastery: 'dominado', questionsDone: 20, questionsCorrect: 18 },
+        { id: 't2', title: 'Pneumo', mastery: 'estudado', questionsDone: 10, questionsCorrect: 7 },
+      ],
+      createdAt: 1000,
+      updatedAt: 1000,
+    };
+    const conflictDirect = examShiftConflict(examOnShift, schedules);
+    assert.equal(conflictDirect?.kind, 'mesmo_dia');
+    assert.equal(conflictDirect?.shiftName, 'Diurno PS');
+
+    const conflictPost = examShiftConflict({ ...examOnShift, date: '2026-12-01' }, schedules);
+    assert.equal(conflictPost?.kind, 'pos_plantao');
+    assert.equal(conflictPost?.shiftName, 'Noturno UTI');
+
+    const prog = examProgress(examOnShift);
+    assert.equal(prog.total, 2);
+    assert.equal(prog.mastered, 1);
+    assert.equal(prog.accuracyPct, 83);
+    assert.ok(prog.pct > 50);
+
+    const csv = schedulesCsv(schedules, '2026-11-30', '2026-12-06');
+    assert.match(csv, /Noturno UTI;Hospital Central;Noturno/);
+    assert.match(csv, /Diurno PS;UPA Norte;Diurno/);
+    assert.doesNotMatch(csv, /R\$|Valor/i);
+  });
+
+  it('calcula saldo de trocas por colega, revisões espaçadas, sequência e sugestão de cronograma', () => {
+    const sWithSwaps: ShiftSchedule = {
+      ...nightShift,
+      swaps: [
+        { id: 'w1', gave: '2026-12-02', with: 'Ana', createdAt: 1 },
+        { id: 'w2', took: '2026-12-06', with: 'Ana', createdAt: 2 },
+        { id: 'w3', took: '2026-12-07', with: 'Ana', createdAt: 3 },
+        { id: 'w4', gave: '2026-12-09', with: 'Carlos', createdAt: 4 },
+      ],
+    };
+    const balances = computeSwapBalances([sWithSwaps]);
+    const ana = balances.find((b) => b.person === 'Ana')!;
+    const carlos = balances.find((b) => b.person === 'Carlos')!;
+    assert.equal(ana.net, 1); // pegou 2, passou 1 -> Ana te deve 1
+    assert.equal(carlos.net, -1); // passou 1, pegou 0 -> você deve 1
+
+    let seq = 0;
+    const gen = () => `id-${++seq}`;
+    const reviews = createSpacedReviews('Sepse', '2026-12-01', gen, { subjectId: 'sub1' });
+    assert.deepEqual(
+      reviews.map((r) => [r.intervalDays, r.dueDate]),
+      [
+        [1, '2026-12-02'],
+        [7, '2026-12-08'],
+        [15, '2026-12-16'],
+        [30, '2026-12-31'],
+      ]
+    );
+
+    const streak = studyStreakDays(
+      [
+        { id: '1', date: '2026-12-04', minutes: 50, mode: 'pomodoro', createdAt: 1 },
+        { id: '2', date: '2026-12-03', minutes: 25, mode: 'pomodoro', createdAt: 1 },
+        { id: '3', date: '2026-12-02', minutes: 30, mode: 'livre', createdAt: 1 },
+      ],
+      '2026-12-04'
+    );
+    assert.equal(streak, 3);
+
+    const subjects: StudySubject[] = [
+      { id: 'sub1', name: 'Clínica', color: 'blue', weeklyGoalMinutes: 180, priority: 'alta', createdAt: 1 },
+    ];
+    const suggested = suggestWeeklyStudyBlocks(
+      subjects,
+      [],
+      new Set([1, 3, 5]), // seg, qua, sex com plantão
+      new Set([2, 4]), // ter, qui pós-plantão
+      gen
+    );
+    assert.ok(suggested.length >= 2);
+    assert.ok(suggested.every((b) => !new Set([1, 3, 5]).has(b.weekday)));
+  });
+
+  it('persiste e carrega escalas múltiplas, matérias, provas, blocos, revisões e sessões', () => {
+    let seq = 0;
+    const gen = () => `r-${++seq}`;
+    let data = createDefaultData(1000);
+    data = setShiftSchedules(data, [nightShift, dayShift]);
+    data = {
+      ...data,
+      subjects: [{ id: 'sub1', name: 'Anatomia', color: 'teal', weeklyGoalMinutes: 240, priority: 'alta', createdAt: 1000 }],
+      exams: [{ id: 'ex1', title: 'P1 Anatomia', subjectId: 'sub1', date: '2026-12-15', time: '08:00', status: 'em_revisao', topics: [], createdAt: 1000, updatedAt: 1000 }],
+      studyBlocks: [{ id: 'blk1', subjectId: 'sub1', weekday: 2, startTime: '09:00', durationMinutes: 60, active: true }],
+      studyReviews: createSpacedReviews('Plexo Braquial', '2026-12-01', gen, { subjectId: 'sub1' }),
+      studySessions: [{ id: 'ses1', subjectId: 'sub1', date: '2026-12-04', minutes: 50, mode: 'pomodoro', createdAt: 1000 }],
+    };
+    const parsed = parseOrganizerData(JSON.parse(JSON.stringify(data)));
+    assert.equal(allShiftSchedules(parsed).length, 2);
+    assert.equal(parsed.subjects?.length, 1);
+    assert.equal(parsed.exams?.length, 1);
+    assert.equal(parsed.studyBlocks?.length, 1);
+    assert.equal(parsed.studyReviews?.length, 4);
+    assert.equal(parsed.studySessions?.length, 1);
+  });
+});
+

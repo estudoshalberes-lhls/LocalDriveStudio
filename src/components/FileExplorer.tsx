@@ -2297,7 +2297,7 @@ export const FileExplorer = memo(function FileExplorer({
   if (permissionMode === 'disconnected') {
     const pickPrimaryFolder = fsApiSupported ? onConnectFolder : onFallbackFolder;
     return (
-      <div className="flex-1 overflow-y-auto bg-white dark:bg-slate-900">
+      <div className="flex-1 overflow-y-auto ld-glass-main ld-animate-view">
         <div className="max-w-3xl px-6 sm:px-10 lg:px-14 py-14 sm:py-20">
           <h1 className="font-display text-[2.25rem] sm:text-5xl leading-[1.05] font-semibold text-slate-900 dark:text-slate-50 [text-wrap:balance]">
             Seus arquivos ficam onde estão.
@@ -2309,7 +2309,7 @@ export const FileExplorer = memo(function FileExplorer({
           </p>
 
           {/* The path bar: the chosen folder becomes the last segment of the path */}
-          <div className="ld-pathbar mt-10 flex flex-wrap items-center gap-x-1 gap-y-2 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/60 p-2 pl-4 font-mono text-sm sm:text-[0.95rem] text-slate-500 dark:text-slate-400">
+          <div className="ld-pathbar mt-10 flex flex-wrap items-center gap-x-1 gap-y-2 rounded-2xl border ld-card-surface p-2 pl-4 font-mono text-sm sm:text-[0.95rem] text-slate-500 dark:text-slate-400">
             <HardDrive className="ld-pathbar-seg w-4 h-4 mr-1.5 shrink-0 text-slate-400 dark:text-slate-500" aria-hidden="true" />
             <span className="ld-pathbar-seg">Este computador</span>
             <span className="ld-pathbar-seg text-slate-300 dark:text-slate-600" aria-hidden="true">/</span>
@@ -2318,7 +2318,7 @@ export const FileExplorer = memo(function FileExplorer({
             <button
               type="button"
               onClick={pickPrimaryFolder}
-              className="ld-pathbar-seg ld-pathbar-slot ml-1 inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 px-4 py-2.5 font-sans text-sm font-semibold text-white shadow-sm transition-colors"
+              className="ld-pathbar-seg ld-pathbar-slot ml-1 inline-flex items-center gap-2 rounded-xl ld-btn-primary px-4 py-2.5 font-sans text-sm font-semibold"
             >
               <FolderPlus className="w-4 h-4" aria-hidden="true" />
               Escolher pasta…
@@ -2352,13 +2352,13 @@ export const FileExplorer = memo(function FileExplorer({
               <h2 id="ld-recent-folders" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Abrir de novo
               </h2>
-              <ul className="mt-3 divide-y divide-slate-100 dark:divide-slate-800 border-y border-slate-100 dark:border-slate-800">
+              <ul className="mt-3 divide-y divide-slate-200/60 dark:divide-white/[0.06] border-y border-slate-200/60 dark:border-white/[0.06]">
                 {workspaces.slice(0, 6).map((ws) => (
                   <li key={ws.id}>
                     <button
                       type="button"
                       onClick={() => onSelectWorkspace(ws)}
-                      className="group w-full flex items-center gap-3 px-1 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                      className="group w-full flex items-center gap-3 px-2.5 py-3 text-left rounded-lg ld-nav-item transition-all"
                     >
                       <HardDrive className="w-4 h-4 shrink-0 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" aria-hidden="true" />
                       <span className="font-mono text-sm text-slate-800 dark:text-slate-100 truncate">
@@ -2379,12 +2379,12 @@ export const FileExplorer = memo(function FileExplorer({
             <h2 id="ld-other-ways" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Outras formas de abrir
             </h2>
-            <div className="mt-3 grid gap-x-8 gap-y-4 sm:grid-cols-2">
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
               {fsApiSupported && (
                 <button
                   type="button"
                   onClick={onFallbackFolder}
-                  className="group flex gap-3 text-left rounded-lg -m-2 p-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                  className="group flex gap-3 text-left rounded-xl border p-3.5 ld-card-surface"
                 >
                   <FolderOpen className="w-5 h-5 mt-0.5 shrink-0 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" aria-hidden="true" />
                   <span>
@@ -2401,7 +2401,7 @@ export const FileExplorer = memo(function FileExplorer({
               <button
                 type="button"
                 onClick={onFallbackFiles}
-                className="group flex gap-3 text-left rounded-lg -m-2 p-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                className="group flex gap-3 text-left rounded-xl border p-3.5 ld-card-surface"
               >
                 <FileUp className="w-5 h-5 mt-0.5 shrink-0 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" aria-hidden="true" />
                 <span>
@@ -2497,7 +2497,7 @@ export const FileExplorer = memo(function FileExplorer({
 
   return (
     <div
-      className="relative flex-1 flex flex-col min-w-0 min-h-0 bg-white dark:bg-slate-900"
+      className="relative flex-1 flex flex-col min-w-0 min-h-0 ld-glass-main"
       onContextMenu={handleWorkspaceContextMenu}
       onDragEnter={handleContainerDragEnter}
       onDragOver={handleContainerDragOver}
@@ -2530,7 +2530,7 @@ export const FileExplorer = memo(function FileExplorer({
         const hasMultipleRootFolders = distinctRoots.size > 1;
 
         return (
-          <div className="flex items-center justify-between gap-2 px-3 sm:px-5 pt-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 shrink-0 relative">
+          <div className="flex items-center justify-between gap-2 px-3 sm:px-5 pt-1.5 border-b ld-glass-strip shrink-0 relative">
             <div
               className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
               role="group"
@@ -2763,14 +2763,14 @@ export const FileExplorer = memo(function FileExplorer({
                       isDraggingThisTab ? 'opacity-45 scale-[0.98]' : ''
                     } ${
                       isTabDropHovered
-                        ? 'bg-blue-100 dark:bg-blue-950/90 border-blue-500 text-blue-800 dark:text-blue-200 ring-2 ring-blue-500/40'
+                        ? 'bg-blue-100/90 dark:bg-blue-950/90 border-blue-500 text-blue-800 dark:text-blue-200 ring-2 ring-blue-500/40'
                         : isActive
                           ? isPinned
-                            ? 'bg-amber-50/70 dark:bg-slate-900 border-amber-300/90 dark:border-amber-700/70 text-slate-900 dark:text-slate-100 -mb-px pb-[7px]'
-                            : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 -mb-px pb-[7px]'
+                            ? 'bg-amber-50/85 dark:bg-slate-900/90 border-amber-300/90 dark:border-amber-700/70 text-slate-900 dark:text-slate-100 -mb-px pb-[7px] shadow-[inset_0_1px_0_rgba(255,255,255,0.8)]'
+                            : 'bg-white/92 dark:bg-slate-900/90 border-slate-200/90 dark:border-white/[0.09] text-blue-700 dark:text-blue-200 -mb-px pb-[7px] shadow-[inset_0_2px_0_rgba(47,91,211,0.75)] dark:shadow-[inset_0_2px_0_rgba(128,158,245,0.8)]'
                           : isPinned
-                            ? 'bg-amber-50/40 dark:bg-amber-950/20 border-amber-200/70 dark:border-amber-800/40 text-slate-700 dark:text-slate-200 hover:bg-amber-100/60 dark:hover:bg-amber-950/40'
-                            : 'bg-transparent border-transparent text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 hover:text-slate-800 dark:hover:text-slate-200'
+                            ? 'bg-amber-50/45 dark:bg-amber-950/20 border-amber-200/70 dark:border-amber-800/40 text-slate-700 dark:text-slate-200 hover:bg-amber-100/60 dark:hover:bg-amber-950/40'
+                            : 'bg-transparent border-transparent text-slate-500 dark:text-slate-400 hover:bg-white/55 dark:hover:bg-white/[0.05] hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
                     title={
                       canAcceptDropOnTab
@@ -2899,7 +2899,7 @@ export const FileExplorer = memo(function FileExplorer({
                       left: Math.min(tabCtxMenu.x, Math.max(12, window.innerWidth - 224)),
                       top: Math.min(tabCtxMenu.y, Math.max(12, window.innerHeight - 210)),
                     }}
-                    className="fixed z-50 w-52 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl py-1 text-xs"
+                    className="fixed z-50 w-52 rounded-xl border ld-glass-popover ld-animate-pop py-1 text-xs"
                     role="menu"
                   >
                     <div className="px-3 py-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500 truncate border-b border-slate-100 dark:border-slate-800 mb-0.5">
@@ -3304,7 +3304,7 @@ export const FileExplorer = memo(function FileExplorer({
         {/* Contextual sub-header: Strictly single-line Back/Forward/Up + Active Folder + Tools Dropdown + Sort + View switcher */}
         <div
           inert={selectedPaths.size > 0 || undefined}
-          className="flex items-center justify-between gap-2 px-4 sm:px-6 py-2 border-b border-slate-200 dark:border-slate-800 shrink-0"
+          className="flex items-center justify-between gap-2 px-4 sm:px-6 py-2 border-b ld-glass-strip shrink-0"
         >
           {/* Left: Navigation buttons + History Dropdown + Compact Active Folder or Editable Path */}
           <div className="flex items-center gap-2 min-w-0 flex-1 overflow-hidden">
@@ -4018,7 +4018,7 @@ export const FileExplorer = memo(function FileExplorer({
         </div>
         {/* Contextual Batch Action Bar */}
         {selectedPaths.size > 0 && (
-          <div className="absolute inset-0 z-20 px-4 sm:px-6 bg-blue-50 dark:bg-[#141b2e] border-b border-blue-200 dark:border-blue-900 flex items-center justify-between gap-3 min-w-0">
+          <div className="absolute inset-0 z-20 px-4 sm:px-6 ld-glass-selection-bar ld-animate-slide-down border-b flex items-center justify-between gap-3 min-w-0">
             <div className="flex items-center gap-3 shrink-0 text-xs font-medium text-blue-800 dark:text-blue-200">
               <span className="tabular-nums">
                 {selectedPaths.size}{' '}
@@ -5826,7 +5826,7 @@ export const FileExplorer = memo(function FileExplorer({
         return (
           <div
             ref={floatingMenuRef}
-            className="fixed w-60 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 shadow-xl py-1.5 z-50 select-none"
+            className="fixed w-60 rounded-xl border ld-glass-popover ld-animate-pop py-1.5 z-50 select-none"
             style={{ top: floatingMenu.top, left: floatingMenu.left }}
             onClick={(e) => e.stopPropagation()}
             onContextMenu={(e) => {
@@ -6459,7 +6459,7 @@ export const FileExplorer = memo(function FileExplorer({
         return (
           <div
             ref={floatingMenuRef}
-            className="fixed w-[296px] rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 shadow-xl py-1.5 z-50 select-none"
+            className="fixed w-[296px] rounded-xl border ld-glass-popover ld-animate-pop py-1.5 z-50 select-none"
             style={{ top: floatingMenu.top, left: floatingMenu.left }}
             onClick={(e) => e.stopPropagation()}
             onContextMenu={(e) => {

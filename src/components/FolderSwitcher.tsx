@@ -66,7 +66,7 @@ export function FolderSwitcher({
       <button
         type="button"
         onClick={() => run(onConnectFolder)}
-        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-xl bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-xl ld-btn-primary"
       >
         <FolderPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
         Escolher pasta…
@@ -82,7 +82,7 @@ export function FolderSwitcher({
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="menu"
         aria-expanded={open}
-        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 text-left transition-colors"
+        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl border border-slate-200/85 dark:border-white/[0.09] bg-white/75 dark:bg-white/[0.045] hover:bg-white/95 dark:hover:bg-white/[0.08] hover:border-blue-300/70 dark:hover:border-blue-400/35 text-left transition-all shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
       >
         <HardDrive className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
         <span className="min-w-0 flex-1">
@@ -100,24 +100,29 @@ export function FolderSwitcher({
         <div
           role="menu"
           aria-label="Trocar de pasta"
-          className="absolute left-0 right-0 mt-1.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl z-50"
+          className="absolute left-0 right-0 mt-1.5 p-1.5 rounded-xl border ld-glass-popover ld-animate-pop z-50"
         >
           {workspaces.length > 0 && (
             <>
-              <p className="px-3 pt-1 pb-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              <p className="px-2.5 pt-1 pb-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                 Pastas salvas
               </p>
-              <div className="max-h-64 overflow-y-auto">
+              <div className="max-h-64 overflow-y-auto space-y-0.5">
                 {workspaces.map((ws) => {
                   const active = ws.id === activeWorkspaceId && permissionMode !== 'fallback';
                   return (
-                    <div key={ws.id} className="group flex items-center gap-1 pr-1.5 hover:bg-slate-100 dark:hover:bg-slate-800">
+                    <div
+                      key={ws.id}
+                      className={`group flex items-center gap-1 pr-1.5 rounded-lg ld-nav-item ${
+                        active ? 'ld-nav-item-active font-medium' : ''
+                      }`}
+                    >
                       <button
                         type="button"
                         role="menuitemradio"
                         aria-checked={active}
                         onClick={() => run(() => onSelectWorkspace(ws))}
-                        className="flex-1 min-w-0 flex items-center gap-2 px-3 py-1.5 text-left"
+                        className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-1.5 text-left"
                       >
                         <Check className={`w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400 ${active ? '' : 'invisible'}`} />
                         <span className="font-mono text-[13px] text-slate-800 dark:text-slate-100 truncate">{ws.name}</span>
