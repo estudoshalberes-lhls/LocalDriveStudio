@@ -461,27 +461,53 @@ function DaySection({
                 e.dataTransfer.setData(DND_CARD, c.id);
                 e.dataTransfer.effectAllowed = 'move';
               }}
-              className="flex items-start gap-1.5 rounded-lg px-1.5 py-1 hover:bg-slate-100/80 dark:hover:bg-slate-800/80"
+              className="rounded-lg px-1.5 py-1 hover:bg-slate-100/80 dark:hover:bg-slate-800/80"
             >
-              {c.cover && <span className={`mt-1 w-1 self-stretch rounded ${coverClass(c.cover)}`} aria-hidden="true" />}
-              <button
-                type="button"
-                onClick={() => onToggle(c)}
-                aria-pressed={c.done}
-                aria-label={c.done ? `Marcar “${c.title}” como não concluído` : `Marcar “${c.title}” como concluído`}
-                className={`mt-0.5 shrink-0 ${c.done ? 'text-emerald-600' : 'text-slate-400 hover:text-slate-600'}`}
-              >
-                {c.done ? <CheckCircle2 className="w-4 h-4" /> : <Circle className="w-4 h-4" />}
-              </button>
-              <button type="button" onClick={() => onOpen(c.id)} className="min-w-0 flex-1 text-left">
-                <span className={`block text-sm ${c.done ? 'line-through text-slate-500' : 'text-slate-900 dark:text-slate-100'}`}>
-                  {c.time && <span className="font-semibold tabular-nums">{c.time} </span>}
-                  {c.title}
-                </span>
-                <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  {listName.get(`${c.boardId}/${c.columnId}`) ?? 'Caixa de entrada'}
-                </span>
-              </button>
+              <div className="flex items-start gap-1.5">
+                {c.cover && <span className={`mt-1 w-1 self-stretch rounded ${coverClass(c.cover)}`} aria-hidden="true" />}
+                <button
+                  type="button"
+                  onClick={() => onToggle(c)}
+                  aria-pressed={c.done}
+                  aria-label={c.done ? `Marcar “${c.title}” como não concluído` : `Marcar “${c.title}” como concluído`}
+                  className={`mt-0.5 shrink-0 ${c.done ? 'text-emerald-600' : 'text-slate-400 hover:text-slate-600'}`}
+                >
+                  {c.done ? <CheckCircle2 className="w-4 h-4" /> : <Circle className="w-4 h-4" />}
+                </button>
+                <button type="button" onClick={() => onOpen(c.id)} className="min-w-0 flex-1 text-left">
+                  <span className={`block text-sm break-words ${c.done ? 'line-through text-slate-500' : 'text-slate-900 dark:text-slate-100'}`}>
+                    {c.time && <span className="font-semibold tabular-nums">{c.time} </span>}
+                    {c.title}
+                  </span>
+                  <span className="block text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {listName.get(`${c.boardId}/${c.columnId}`) ?? 'Caixa de entrada'}
+                  </span>
+                </button>
+              </div>
+              {c.checklist.length > 0 && (
+                <ul className="mt-1 ml-5 space-y-0.5">
+                  {c.checklist.map((item) => (
+                    <li key={item.id} className="flex items-start gap-1.5 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={item.done}
+                        aria-label={item.text}
+                        onChange={() =>
+                          onToggle({
+                            ...c,
+                            done: !c.done,
+                            checklist: c.checklist.map((it) => (it.id === item.id ? { ...it, done: !it.done } : it)),
+                          })
+                        }
+                        className="mt-0.5 w-3.5 h-3.5 shrink-0 rounded accent-blue-600 cursor-pointer"
+                      />
+                      <span className={`leading-snug break-words ${item.done ? 'line-through text-slate-400 dark:text-slate-500' : 'text-slate-700 dark:text-slate-200'}`}>
+                        {item.text}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </li>
           ))}
         </ul>

@@ -13,6 +13,7 @@ import {
   MoreHorizontal,
   MoveRight,
   Paperclip,
+  Pencil,
   Share2,
   Star,
   Tag,
@@ -55,6 +56,8 @@ export function CardDialog({ card, data, folder, update, notify, onClose }: Prop
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [item, setItem] = useState('');
   const [newLabel, setNewLabel] = useState<{ name: string; color: LabelColor }>({ name: '', color: 'violet' });
+  const [editingLabelId, setEditingLabelId] = useState<string | null>(null);
+  const [managingLabels, setManagingLabels] = useState(false);
   const [moveTo, setMoveTo] = useState({ board: card.boardId || data.activeBoardId, col: card.columnId });
   const [dragOver, setDragOver] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -68,8 +71,24 @@ export function CardDialog({ card, data, folder, update, notify, onClose }: Prop
 
   // Focus the title once when the card opens (not on every keystroke elsewhere).
   useEffect(() => {
-    titleRef.current?.focus();
+    const el = titleRef.current;
+    if (!el) return;
+    el.focus();
+    const len = el.value.length;
+    try {
+      el.setSelectionRange(len, len);
+    } catch {
+      // ignore
+    }
   }, []);
+
+  // Automatically adjust title textarea height so long names never get clipped at the top
+  useEffect(() => {
+    const el = titleRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.max(36, el.scrollHeight)}px`;
+  }, [card.title]);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   useEffect(() => {
@@ -297,8 +316,13 @@ export function CardDialog({ card, data, folder, update, notify, onClose }: Prop
               ref={titleRef}
               rows={1}
               value={card.title}
-              onChange={(e) => patch({ title: e.target.value.replace(/\n/g, ' ') })}
-              className="flex-1 min-w-0 resize-none bg-transparent text-xl font-semibold text-slate-900 dark:text-slate-50 rounded-md px-1 focus:outline-2 focus:outline-blue-500"
+              onChange={(e) => {
+                patch({ title: e.target.value.replace(/\n/g, ' ') });
+                e.currentTarget.style.height = 'auto';
+                e.currentTarget.style.height = `${Math.max(36, e.currentTarget.scrollHeight)}px`;
+              }}
+              placeholder="Nome do cartão"
+              className="flex-1 min-w-0 resize-none overflow-hidden bg-transparent text-xl font-semibold leading-snug text-slate-900 dark:text-slate-50 rounded-md px-1.5 py-0.5 border border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-blue-500 focus:bg-slate-50/70 dark:focus:bg-slate-800/60 focus:outline-none"
             />
             <button type="button" onClick={() => patch({ important: !card.important })} aria-pressed={card.important} aria-label="Data importante" title="Data importante" className={`p-1.5 rounded-lg ${card.important ? 'text-amber-500' : 'text-slate-400 hover:text-amber-500'}`}>
               <Star className={`w-5 h-5 ${card.important ? 'fill-amber-500' : ''}`} />
@@ -306,26 +330,193 @@ export function CardDialog({ card, data, folder, update, notify, onClose }: Prop
           </div>
 
           <section aria-labelledby="ld-card-labels">
-            <h3 id="ld-card-labels" className={lbl}>
-              <Tag className="w-4 h-4" aria-hidden="true" /> Etiquetas
-            </h3>
-            <div className="flex flex-wrap gap-1.5">
-              {data.labels.map((l) => {
-                const on = card.labelIds.includes(l.id);
-                return (
-                  <button
-                    key={l.id}
-                    type="button"
-                    aria-pressed={on}
-                    onClick={() => patch({ labelIds: on ? card.labelIds.filter((x) => x !== l.id) : [...card.labelIds, l.id] })}
-                    className={`h-8 px-3 rounded-md text-sm font-semibold ${labelClass(l.color)} ${on ? 'ring-2 ring-offset-2 ring-blue-500 dark:ring-offset-slate-900' : 'hover:brightness-110'}`}
-                  >
-                    {on && <Check className="inline w-3.5 h-3.5 mr-1" aria-hidden="true" />}
-                    {l.name}
-                  </button>
-                );
-              })}
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <h3 id="ld-card-labels" className="flex items-center gap-2 text-sm font-semibold text-slate-800 dark:text-slate-100">
+                <Tag className="w-4 h-4" aria-hidden="true" /> Etiquetas
+              </h3>
+              {data.labels.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManagingLabels((v) => !v);
+                    setEditingLabelId(null);
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  <Pencil className="w-3 h-3" aria-hidden="true" />
+                  {managingLabels ? 'Concluir edição de etiquetas' : 'Editar ou excluir etiquetas'}
+                </button>
+              )}
             </div>
+
+            {managingLabels ? (
+              <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3 mb-2">
+                {data.labels.map((l) => (
+                  <div key={l.id} className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                    <label className="sr-only" htmlFor={`ld-card-edit-lbl-${l.id}`}>
+                      Nome da etiqueta {l.name}
+                    </label>
+                    <input
+                      id={`ld-card-edit-lbl-${l.id}`}
+                      value={l.name}
+                      placeholder="Nome da etiqueta"
+                      onChange={(e) =>
+                        update((d) => ({
+                          ...d,
+                          updatedAt: Date.now(),
+                          labels: d.labels.map((x) => (x.id === l.id ? { ...x, name: e.target.value.slice(0, 60) } : x)),
+                        }))
+                      }
+                      className={`flex-1 min-w-[140px] h-8 rounded-md px-2.5 text-xs font-semibold ${labelClass(l.color)} focus:outline-2 focus:outline-blue-500`}
+                    />
+                    <ColorSelect
+                      id={`ld-card-edit-lbl-color-${l.id}`}
+                      label={`Cor de ${l.name}`}
+                      className="w-40"
+                      value={l.color}
+                      onChange={(c) =>
+                        update((d) => ({
+                          ...d,
+                          updatedAt: Date.now(),
+                          labels: d.labels.map((x) => (x.id === l.id ? { ...x, color: c } : x)),
+                        }))
+                      }
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        update((d) => ({
+                          ...d,
+                          updatedAt: Date.now(),
+                          labels: d.labels.filter((x) => x.id !== l.id),
+                          cards: d.cards.map((c) => ({ ...c, labelIds: c.labelIds.filter((x) => x !== l.id) })),
+                        }))
+                      }
+                      aria-label={`Excluir etiqueta ${l.name}`}
+                      title={`Excluir etiqueta ${l.name}`}
+                      className="inline-flex items-center gap-1 h-8 px-2.5 rounded-md border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Excluir</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {data.labels.map((l) => {
+                  const on = card.labelIds.includes(l.id);
+                  const isEditingThis = editingLabelId === l.id;
+                  if (isEditingThis) {
+                    return (
+                      <div
+                        key={l.id}
+                        className="inline-flex flex-wrap items-center gap-1.5 p-1.5 rounded-lg border border-blue-300 dark:border-blue-700 bg-slate-50 dark:bg-slate-800"
+                      >
+                        <input
+                          autoFocus
+                          value={l.name}
+                          onChange={(e) =>
+                            update((d) => ({
+                              ...d,
+                              updatedAt: Date.now(),
+                              labels: d.labels.map((x) => (x.id === l.id ? { ...x, name: e.target.value.slice(0, 60) } : x)),
+                            }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === 'Escape') {
+                              e.preventDefault();
+                              setEditingLabelId(null);
+                            }
+                          }}
+                          className={`h-7 w-36 rounded px-2 text-xs font-semibold ${labelClass(l.color)}`}
+                        />
+                        <ColorSelect
+                          label={`Cor de ${l.name}`}
+                          className="w-36"
+                          value={l.color}
+                          onChange={(c) =>
+                            update((d) => ({
+                              ...d,
+                              updatedAt: Date.now(),
+                              labels: d.labels.map((x) => (x.id === l.id ? { ...x, color: c } : x)),
+                            }))
+                          }
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            update((d) => ({
+                              ...d,
+                              updatedAt: Date.now(),
+                              labels: d.labels.filter((x) => x.id !== l.id),
+                              cards: d.cards.map((c) => ({ ...c, labelIds: c.labelIds.filter((x) => x !== l.id) })),
+                            }));
+                            setEditingLabelId(null);
+                          }}
+                          aria-label={`Excluir etiqueta ${l.name}`}
+                          title="Excluir etiqueta"
+                          className="p-1 rounded text-red-600 hover:bg-red-100 dark:hover:bg-red-950/50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingLabelId(null)}
+                          className="px-2 h-7 rounded bg-blue-600 text-white text-xs font-medium"
+                        >
+                          OK
+                        </button>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div
+                      key={l.id}
+                      className={`inline-flex items-center rounded-md overflow-hidden ${labelClass(l.color)} ${
+                        on ? 'ring-2 ring-offset-2 ring-blue-500 dark:ring-offset-slate-900' : ''
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={on}
+                        onClick={() => patch({ labelIds: on ? card.labelIds.filter((x) => x !== l.id) : [...card.labelIds, l.id] })}
+                        className="h-8 pl-3 pr-2 text-sm font-semibold hover:brightness-110 flex items-center"
+                      >
+                        {on && <Check className="inline w-3.5 h-3.5 mr-1" aria-hidden="true" />}
+                        {l.name}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingLabelId(l.id)}
+                        aria-label={`Editar etiqueta ${l.name}`}
+                        title={`Editar ou excluir etiqueta "${l.name}"`}
+                        className="h-8 px-1.5 opacity-75 hover:opacity-100 hover:bg-black/15 flex items-center justify-center border-l border-black/10"
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          update((d) => ({
+                            ...d,
+                            updatedAt: Date.now(),
+                            labels: d.labels.filter((x) => x.id !== l.id),
+                            cards: d.cards.map((c) => ({ ...c, labelIds: c.labelIds.filter((x) => x !== l.id) })),
+                          }))
+                        }
+                        aria-label={`Apagar etiqueta ${l.name}`}
+                        title={`Apagar etiqueta "${l.name}"`}
+                        className="h-8 px-1.5 opacity-75 hover:opacity-100 hover:bg-black/20 flex items-center justify-center border-l border-black/10"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -421,11 +612,23 @@ export function CardDialog({ card, data, folder, update, notify, onClose }: Prop
                 <div className={`h-1.5 rounded-full ${checked === card.checklist.length ? 'bg-emerald-600' : 'bg-blue-600'}`} style={{ width: `${(checked / card.checklist.length) * 100}%` }} />
               </div>
             )}
-            <ul className="space-y-1">
+            <ul className="space-y-1.5">
               {card.checklist.map((it) => (
                 <li key={it.id} className="flex items-center gap-2">
-                  <input type="checkbox" checked={it.done} aria-label={it.text} onChange={() => patch({ checklist: card.checklist.map((x) => (x.id === it.id ? { ...x, done: !x.done } : x)) })} className="accent-blue-600 w-4 h-4" />
-                  <span className={`flex-1 text-sm ${it.done ? 'line-through text-slate-500' : 'text-slate-800 dark:text-slate-100'}`}>{it.text}</span>
+                  <input type="checkbox" checked={it.done} aria-label={it.text} onChange={() => patch({ checklist: card.checklist.map((x) => (x.id === it.id ? { ...x, done: !x.done } : x)) })} className="accent-blue-600 w-4 h-4 shrink-0 cursor-pointer" />
+                  <input
+                    type="text"
+                    value={it.text}
+                    aria-label={`Editar item ${it.text}`}
+                    onChange={(e) =>
+                      patch({
+                        checklist: card.checklist.map((x) => (x.id === it.id ? { ...x, text: e.target.value } : x)),
+                      })
+                    }
+                    className={`flex-1 min-w-0 bg-transparent rounded px-1.5 py-0.5 text-sm border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 focus:bg-white dark:focus:bg-slate-950 focus:outline-none ${
+                      it.done ? 'line-through text-slate-500' : 'text-slate-800 dark:text-slate-100'
+                    }`}
+                  />
                   <button type="button" onClick={() => patch({ checklist: card.checklist.filter((x) => x.id !== it.id) })} aria-label={`Remover ${it.text}`} className="p-1 text-slate-400 hover:text-red-600">
                     <X className="w-3.5 h-3.5" />
                   </button>

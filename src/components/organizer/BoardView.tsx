@@ -137,7 +137,21 @@ export function BoardView({ data, board, visible, labels, today, update, onOpenC
                   }}
                 >
                   {dropCard?.col === col.id && dropCard.index === i && <div className="h-10 rounded-lg bg-slate-300/70 dark:bg-slate-700 mb-2" aria-hidden="true" />}
-                  <CardTile card={c} labels={labels} today={today} onOpen={() => onOpenCard(c.id)} onToggleDone={() => toggleDone(c)} />
+                  <CardTile
+                    card={c}
+                    labels={labels}
+                    today={today}
+                    onOpen={() => onOpenCard(c.id)}
+                    onToggleDone={() => toggleDone(c)}
+                    onToggleChecklistItem={(itemId) =>
+                      update((d) =>
+                        upsertCard(d, {
+                          ...c,
+                          checklist: c.checklist.map((it) => (it.id === itemId ? { ...it, done: !it.done } : it)),
+                        })
+                      )
+                    }
+                  />
                 </li>
               ))}
               {dropCard?.col === col.id && dropCard.index === cards.length && <li className="h-10 rounded-lg bg-slate-300/70 dark:bg-slate-700" aria-hidden="true" />}
@@ -364,22 +378,37 @@ export function AddCard({ onAdd, label = 'Adicionar um cartão', templates = [],
         autoFocus
         rows={2}
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          setText(e.target.value);
+          e.currentTarget.style.height = 'auto';
+          e.currentTarget.style.height = `${Math.max(56, e.currentTarget.scrollHeight)}px`;
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             (e.currentTarget.form as HTMLFormElement).requestSubmit();
           }
-          if (e.key === 'Escape') setOpen(false);
+          if (e.key === 'Escape') {
+            setText('');
+            setOpen(false);
+          }
         }}
-        placeholder="Insira um título ou cole um link"
-        className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 p-2 text-sm"
+        placeholder="Insira um título completo para o cartão…"
+        className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 p-2 text-sm text-slate-900 dark:text-slate-100 leading-snug resize-y min-h-[56px]"
       />
       <div className="flex gap-2">
         <button type="submit" className="h-8 px-3 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium">
           Adicionar cartão
         </button>
-        <button type="button" onClick={() => setOpen(false)} aria-label="Cancelar" className="h-8 w-8 rounded-md hover:bg-slate-200 dark:hover:bg-slate-800 flex items-center justify-center">
+        <button
+          type="button"
+          onClick={() => {
+            setText('');
+            setOpen(false);
+          }}
+          aria-label="Cancelar"
+          className="h-8 w-8 rounded-md hover:bg-slate-200 dark:hover:bg-slate-800 flex items-center justify-center"
+        >
           <X className="w-4 h-4" />
         </button>
       </div>

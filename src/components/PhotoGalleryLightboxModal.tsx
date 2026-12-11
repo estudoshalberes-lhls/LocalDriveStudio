@@ -4,11 +4,15 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns2,
+  Download,
   Info,
   Loader2,
   MapPin,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
+  RotateCw,
   ShieldCheck,
   Sparkles,
   Star,
@@ -16,11 +20,22 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { readEntryAsArrayBuffer, readEntryFile } from '../services/fileSystem';
+import {
+  downloadBlobAsFile,
+  readEntryAsArrayBuffer,
+} from '../services/fileSystem';
 import { sanitizeFileMetadata } from '../services/privacySanitizer';
 import type { LocalEntry } from '../types/files';
 import { parseJpegExif, type ExifMetadata } from '../utils/exifTools';
 import { formatBytes, formatDate } from '../utils/fileHelpers';
+import { resolveRenderableImageBlob } from '../utils/heicHelper';
+import {
+  buildPhotoThumbnail,
+  drawImageHistogram,
+  formatAspectRatioLabel,
+  revokePhotoThumbUrl,
+  type PhotoThumbData,
+} from '../utils/photoMedia';
 import { FluidPhotoViewer } from './PhotoLibrary';
 
 interface PhotoTriageMeta {
@@ -103,14 +118,31 @@ export function PhotoGalleryLightboxModal({
   const [compareUrl, setCompareUrl] = useState<string | null>(null);
   const [splitPos, setSplitPos] = useState(50);
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [isDraggingPan, setIsDraggingPan] = useState(false);
+  const [rotation, setRotation] = useState(0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [showExif, setShowExif] = useState(true);
   const [exif, setExif] = useState<ExifMetadata | null>(null);
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
   const [slideshow, setSlideshow] = useState(false);
   const [strippingExif, setStrippingExif] = useState(false);
   const [enhanceStudioOpen, setEnhanceStudioOpen] = useState(false);
-  const [thumbs, setThumbs] = useState<Record<string, string>>({});
-  const thumbsRef = useRef<Record<string, string>>({});
+  const [thumbs, setThumbs] = useState<Record<string, PhotoThumbData>>({});
+  const thumbsRef = useRef<Record<string, PhotoThumbData>>({});
+  const loadingThumbsRef = useRef<Set<string>>(new Set());
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const mainImgRef = useRef<HTMLImageElement | null>(null);
+  const histogramCanvasRef = useRef<HTMLCanvasElement>(null);
+  const activeThumbRef = useRef<HTMLButtonElement>(null);
+  const draggingPanRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
 
   const persistTriage = useCallback(
     (next: Record<string, PhotoTriageMeta>) => {
@@ -145,20 +177,54 @@ export function PhotoGalleryLightboxModal({
     [persistTriage, triageMap]
   );
 
-  // Load main image + EXIF
+  const resetView = useCallback(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  const zoomTowardPoint = useCallback(
+    (nextZoomRaw: number, clientX?: number, clientY?: number) => {
+      const nextZoom = Math.max(1, Math.min(6, Math.round(nextZoomRaw * 100) / 100));
+      if (nextZoom <= 1.001) {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+        return;
+      }
+      if (clientX !== undefined && clientY !== undefined && stageRef.current) {
+        const rect = stageRef.current.getBoundingClientRect();
+        const cx = clientX - (rect.left + rect.width / 2);
+        const cy = clientY - (rect.top + rect.height / 2);
+        setZoom((prevZoom) => {
+          const factor = nextZoom / Math.max(0.01, prevZoom);
+          setPan((prevPan) => ({
+            x: Math.round(cx - (cx - prevPan.x) * factor),
+            y: Math.round(cy - (cy - prevPan.y) * factor),
+          }));
+          return nextZoom;
+        });
+      } else {
+        setZoom(nextZoom);
+      }
+    },
+    []
+  );
+
+  // Load main image (including HEIC) + EXIF
   useEffect(() => {
     if (!current) return;
     let cancelled = false;
     let objUrl: string | null = null;
     setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setRotation(0);
     setExif(null);
     setDims(null);
 
     void (async () => {
       try {
-        const file = await readEntryFile(current);
+        const { blob } = await resolveRenderableImageBlob(current);
         if (cancelled) return;
-        objUrl = URL.createObjectURL(file);
+        objUrl = URL.createObjectURL(blob);
         setMainUrl(objUrl);
 
         if (
@@ -196,9 +262,9 @@ export function PhotoGalleryLightboxModal({
     let objUrl: string | null = null;
     void (async () => {
       try {
-        const file = await readEntryFile(compareEntry);
+        const { blob } = await resolveRenderableImageBlob(compareEntry);
         if (cancelled) return;
-        objUrl = URL.createObjectURL(file);
+        objUrl = URL.createObjectURL(blob);
         setCompareUrl(objUrl);
       } catch {
         // ignore
@@ -210,24 +276,44 @@ export function PhotoGalleryLightboxModal({
     };
   }, [compareEntry]);
 
-  // Lazy load nearby filmstrip thumbnails
+  // Auto-center active thumbnail in bottom filmstrip
+  useEffect(() => {
+    activeThumbRef.current?.scrollIntoView({
+      behavior: 'smooth',
+      inline: 'center',
+      block: 'nearest',
+    });
+  }, [safeIdx]);
+
+  // Lazy load lightweight downscaled filmstrip thumbnails
   useEffect(() => {
     let cancelled = false;
     const windowItems = filteredImages.slice(
-      Math.max(0, safeIdx - 8),
-      Math.min(filteredImages.length, safeIdx + 12)
+      Math.max(0, safeIdx - 10),
+      Math.min(filteredImages.length, safeIdx + 14)
     );
     void (async () => {
       for (const item of windowItems) {
-        if (cancelled || thumbsRef.current[item.path]) continue;
+        if (
+          cancelled ||
+          thumbsRef.current[item.path] ||
+          loadingThumbsRef.current.has(item.path)
+        ) {
+          continue;
+        }
+        loadingThumbsRef.current.add(item.path);
         try {
-          const f = await readEntryFile(item);
-          if (cancelled) return;
-          const u = URL.createObjectURL(f);
-          thumbsRef.current[item.path] = u;
-          setThumbs((prev) => ({ ...prev, [item.path]: u }));
+          const data = await buildPhotoThumbnail(item, 180);
+          if (cancelled) {
+            revokePhotoThumbUrl(data.url);
+            return;
+          }
+          thumbsRef.current[item.path] = data;
+          setThumbs((prev) => ({ ...prev, [item.path]: data }));
         } catch {
           // ignore
+        } finally {
+          loadingThumbsRef.current.delete(item.path);
         }
       }
     })();
@@ -238,9 +324,50 @@ export function PhotoGalleryLightboxModal({
 
   useEffect(() => {
     return () => {
-      Object.values(thumbsRef.current).forEach((u) => URL.revokeObjectURL(u));
+      Object.values(thumbsRef.current).forEach((t) => {
+        revokePhotoThumbUrl(t.url);
+      });
       thumbsRef.current = {};
+      loadingThumbsRef.current.clear();
     };
+  }, []);
+
+  // Draw histogram when sidebar opens or image loads
+  useEffect(() => {
+    if (!showExif || !mainImgRef.current || !histogramCanvasRef.current || !dims) {
+      return;
+    }
+    drawImageHistogram(mainImgRef.current, histogramCanvasRef.current);
+  }, [dims, mainUrl, showExif]);
+
+  // Pointer drag for pan when zoomed
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      if (!draggingPanRef.current) return;
+      const dx = e.clientX - draggingPanRef.current.startX;
+      const dy = e.clientY - draggingPanRef.current.startY;
+      setPan({
+        x: draggingPanRef.current.origX + dx,
+        y: draggingPanRef.current.origY + dy,
+      });
+    };
+    const onUp = () => {
+      draggingPanRef.current = null;
+      setIsDraggingPan(false);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, []);
+
+  // Keep fullscreen state synced
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
   // Slideshow timer
@@ -254,7 +381,12 @@ export function PhotoGalleryLightboxModal({
 
   // Keyboard navigation
   useEffect(() => {
+    if (enhanceStudioOpen) return;
     const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT')) {
+        return;
+      }
       if (e.key === 'Escape') {
         e.preventDefault();
         onClose();
@@ -275,6 +407,12 @@ export function PhotoGalleryLightboxModal({
         setSlideshow((s) => !s);
       } else if (e.key === 'i' || e.key === 'I') {
         setShowExif((s) => !s);
+      } else if (e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        setRotation((r) => (e.shiftKey ? (r + 270) % 360 : (r + 90) % 360));
+      } else if (e.key === '0') {
+        e.preventDefault();
+        resetView();
       } else if (e.key === 'c' || e.key === 'C') {
         setCompareIdx((prev) =>
           prev !== null
@@ -284,16 +422,58 @@ export function PhotoGalleryLightboxModal({
               : null
         );
       } else if (e.key === '+' || e.key === '=') {
-        setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))));
+        e.preventDefault();
+        zoomTowardPoint(zoom + 0.35);
       } else if (e.key === '-') {
-        setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))));
+        e.preventDefault();
+        zoomTowardPoint(zoom - 0.35);
       } else if (/^[1-5]$/.test(e.key) && current) {
         setRating(current.path, Number(e.key));
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [current, filteredImages.length, onClose, safeIdx, setRating]);
+  }, [
+    current,
+    enhanceStudioOpen,
+    filteredImages.length,
+    onClose,
+    resetView,
+    safeIdx,
+    setRating,
+    zoom,
+    zoomTowardPoint,
+  ]);
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement && rootRef.current) {
+        await rootRef.current.requestFullscreen();
+      } else if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDownloadOriginal = async () => {
+    if (!current) return;
+    try {
+      const { blob } = await resolveRenderableImageBlob(current);
+      downloadBlobAsFile(blob, current.name);
+      onNotify?.({
+        type: 'success',
+        title: 'Foto baixada',
+        description: current.name,
+      });
+    } catch {
+      onNotify?.({
+        type: 'error',
+        title: 'Não foi possível baixar a imagem',
+      });
+    }
+  };
 
   const handleStripExifCopy = async () => {
     if (!current) return;
@@ -325,37 +505,41 @@ export function PhotoGalleryLightboxModal({
   };
 
   const currentTriage = current ? triageMap[current.path] : undefined;
+  const aspectLabel = dims ? formatAspectRatioLabel(dims.w, dims.h) : '';
+  const fallbackThumb = current ? thumbs[current.path]?.url : undefined;
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950 text-slate-100 flex flex-col select-none"
+      ref={rootRef}
+      className="fixed inset-0 z-50 bg-[#050505] text-slate-100 flex flex-col select-none"
       role="dialog"
       aria-modal="true"
       aria-label="Galeria de fotos profissional"
     >
       {/* Top Toolbar */}
-      <div className="h-14 px-4 border-b border-slate-800 bg-slate-900/95 flex items-center justify-between gap-3 shrink-0">
+      <div className="h-14 px-4 border-b border-white/10 bg-black/85 backdrop-blur-md flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <Camera className="w-4 h-4 text-blue-400 shrink-0" />
           <div className="min-w-0">
             <div className="text-sm font-semibold text-white truncate">
               {current?.name || 'Galeria de Fotos'}
             </div>
-            <div className="text-[11px] text-slate-400 tabular-nums">
+            <div className="text-[11px] text-slate-400 tabular-nums truncate">
               {filteredImages.length > 0
                 ? `${safeIdx + 1} / ${filteredImages.length}`
                 : '0 fotos'}
               {current ? ` · ${formatBytes(current.size)}` : ''}
               {dims ? ` · ${dims.w}×${dims.h}px` : ''}
+              {aspectLabel ? ` (${aspectLabel})` : ''}
             </div>
           </div>
         </div>
 
         {/* Center controls: Triage & Filter */}
-        <div className="hidden md:flex items-center gap-3">
+        <div className="hidden md:flex items-center gap-2.5">
           {current && (
             <div
-              className="flex items-center gap-0.5 px-2 py-1 rounded-lg bg-slate-800 border border-slate-700"
+              className="flex items-center gap-0.5 px-2 py-1 rounded-lg bg-white/5 border border-white/10"
               title="Classificação por estrelas (teclas 1 a 5)"
             >
               {[1, 2, 3, 4, 5].map((star) => (
@@ -379,7 +563,7 @@ export function PhotoGalleryLightboxModal({
           )}
 
           {current && (
-            <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-800 border border-slate-700">
+            <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white/5 border border-white/10">
               {COLOR_DOTS.map((c) => (
                 <button
                   key={c.id}
@@ -403,14 +587,24 @@ export function PhotoGalleryLightboxModal({
               setActiveIdx(0);
               setCompareIdx(null);
             }}
-            className="h-8 px-2 rounded-lg bg-slate-800 border border-slate-700 text-xs text-slate-200 focus:outline-none"
+            className="h-8 px-2 rounded-lg bg-white/5 border border-white/10 text-xs text-slate-200 focus:outline-none"
             aria-label="Filtrar galeria por estrelas"
           >
-            <option value={0}>Todas ({images.length})</option>
-            <option value={1}>1+ estrelas</option>
-            <option value={3}>3+ estrelas</option>
-            <option value={4}>4+ estrelas</option>
-            <option value={5}>5 estrelas</option>
+            <option value={0} className="bg-slate-900">
+              Todas ({images.length})
+            </option>
+            <option value={1} className="bg-slate-900">
+              1+ estrelas
+            </option>
+            <option value={3} className="bg-slate-900">
+              3+ estrelas
+            </option>
+            <option value={4} className="bg-slate-900">
+              4+ estrelas
+            </option>
+            <option value={5} className="bg-slate-900">
+              5 estrelas
+            </option>
           </select>
         </div>
 
@@ -420,7 +614,7 @@ export function PhotoGalleryLightboxModal({
             <button
               type="button"
               onClick={() => setEnhanceStudioOpen(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white whitespace-nowrap transition-colors"
               title="Melhorar nitidez, iluminação, cores e resolução HD"
             >
               <Sparkles className="w-3.5 h-3.5" />
@@ -431,10 +625,10 @@ export function PhotoGalleryLightboxModal({
           <button
             type="button"
             onClick={() => setSlideshow((s) => !s)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+            className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
               slideshow
-                ? 'bg-blue-600 text-white'
-                : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'bg-white/10 hover:bg-white/15 text-slate-200'
             }`}
             title="Apresentação automática (Espaço)"
           >
@@ -443,7 +637,7 @@ export function PhotoGalleryLightboxModal({
             ) : (
               <Play className="w-3.5 h-3.5" />
             )}
-            <span className="hidden lg:inline">
+            <span className="hidden xl:inline">
               {slideshow ? 'Pausar' : 'Slideshow'}
             </span>
           </button>
@@ -456,59 +650,97 @@ export function PhotoGalleryLightboxModal({
                   prev !== null ? null : (safeIdx + 1) % filteredImages.length
                 )
               }
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
                 compareIdx !== null
                   ? 'bg-blue-600 text-white'
-                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                  : 'bg-white/10 hover:bg-white/15 text-slate-200'
               }`}
               title="Comparar antes/depois com outra foto (C)"
             >
               <Columns2 className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">Antes/depois</span>
+              <span className="hidden xl:inline">Comparar</span>
             </button>
           )}
 
           <button
             type="button"
-            onClick={() =>
-              setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))
-            }
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+            onClick={() => zoomTowardPoint(zoom - 0.35)}
+            className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 flex items-center justify-center"
             title="Diminuir zoom (-)"
+            aria-label="Diminuir zoom"
           >
             <ZoomOut className="w-4 h-4" />
           </button>
-          <span className="text-[11px] tabular-nums text-slate-400 w-10 text-center">
-            {Math.round(zoom * 100)}%
-          </span>
           <button
             type="button"
-            onClick={() =>
-              setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))
-            }
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+            onClick={resetView}
+            title="Resetar zoom (0)"
+            className="h-8 px-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-[11px] font-mono tabular-nums text-slate-300 min-w-[44px] text-center"
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => zoomTowardPoint(zoom + 0.35)}
+            className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 flex items-center justify-center"
             title="Aumentar zoom (+)"
+            aria-label="Aumentar zoom"
           >
             <ZoomIn className="w-4 h-4" />
           </button>
 
           <button
             type="button"
+            onClick={() => setRotation((r) => (r + 90) % 360)}
+            className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 flex items-center justify-center"
+            title="Girar 90° (R)"
+            aria-label="Girar 90 graus"
+          >
+            <RotateCw className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleDownloadOriginal()}
+            className="hidden sm:flex h-8 w-8 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 items-center justify-center"
+            title="Baixar original"
+            aria-label="Baixar original"
+          >
+            <Download className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowExif((s) => !s)}
-            className={`p-1.5 rounded-lg transition-colors ${
+            className={`h-8 w-8 rounded-lg flex items-center justify-center transition-colors ${
               showExif
-                ? 'bg-blue-600 text-white'
-                : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                ? 'bg-white text-slate-950'
+                : 'bg-white/10 hover:bg-white/15 text-slate-200'
             }`}
-            title="Metadados EXIF e GPS (I)"
+            title="Metadados EXIF e histograma (I)"
+            aria-label="Metadados EXIF e histograma"
           >
             <Info className="w-4 h-4" />
           </button>
 
           <button
             type="button"
+            onClick={() => void toggleFullscreen()}
+            className="hidden sm:flex h-8 w-8 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 items-center justify-center"
+            title={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+            aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+          >
+            {isFullscreen ? (
+              <Minimize2 className="w-4 h-4" />
+            ) : (
+              <Maximize2 className="w-4 h-4" />
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-red-600 text-slate-200 transition-colors ml-1"
+            className="h-8 w-8 rounded-lg bg-white/10 hover:bg-red-600 text-slate-200 flex items-center justify-center transition-colors ml-0.5"
             aria-label="Fechar galeria"
           >
             <X className="w-4 h-4" />
@@ -518,30 +750,62 @@ export function PhotoGalleryLightboxModal({
 
       {/* Main Viewport + EXIF Sidebar */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
-        <div className="flex-1 relative flex items-center justify-center overflow-hidden bg-slate-950 p-4">
+        <div
+          ref={stageRef}
+          className={`flex-1 relative flex items-center justify-center overflow-hidden bg-[#050505] p-4 touch-none ${
+            zoom > 1
+              ? isDraggingPan
+                ? 'cursor-grabbing'
+                : 'cursor-grab'
+              : 'cursor-default'
+          }`}
+          onWheel={(e) => {
+            if (compareIdx !== null) return;
+            e.preventDefault();
+            const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+            zoomTowardPoint(zoom * factor, e.clientX, e.clientY);
+          }}
+          onPointerDown={(e) => {
+            if (zoom <= 1 || compareIdx !== null || e.button !== 0) return;
+            setIsDraggingPan(true);
+            draggingPanRef.current = {
+              startX: e.clientX,
+              startY: e.clientY,
+              origX: pan.x,
+              origY: pan.y,
+            };
+          }}
+          onDoubleClick={(e) => {
+            if (compareIdx !== null) return;
+            if (zoom > 1.05) resetView();
+            else zoomTowardPoint(2.4, e.clientX, e.clientY);
+          }}
+        >
           {filteredImages.length > 1 && (
             <>
               <button
                 type="button"
-                onClick={() =>
+                onClick={(e) => {
+                  e.stopPropagation();
                   setActiveIdx(
                     (safeIdx - 1 + filteredImages.length) % filteredImages.length
-                  )
-                }
-                className="absolute left-3 z-20 p-2.5 rounded-full bg-slate-900/80 hover:bg-slate-800 border border-slate-700 text-white"
+                  );
+                }}
+                className="absolute left-3 z-20 w-11 h-11 rounded-full bg-black/60 hover:bg-black/85 border border-white/10 text-white flex items-center justify-center backdrop-blur-md transition-transform hover:scale-105"
                 aria-label="Foto anterior"
               >
-                <ChevronLeft className="w-5 h-5" />
+                <ChevronLeft className="w-6 h-6" />
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  setActiveIdx((safeIdx + 1) % filteredImages.length)
-                }
-                className="absolute right-3 z-20 p-2.5 rounded-full bg-slate-900/80 hover:bg-slate-800 border border-slate-700 text-white"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveIdx((safeIdx + 1) % filteredImages.length);
+                }}
+                className="absolute right-3 z-20 w-11 h-11 rounded-full bg-black/60 hover:bg-black/85 border border-white/10 text-white flex items-center justify-center backdrop-blur-md transition-transform hover:scale-105"
                 aria-label="Próxima foto"
               >
-                <ChevronRight className="w-5 h-5" />
+                <ChevronRight className="w-6 h-6" />
               </button>
             </>
           )}
@@ -552,7 +816,7 @@ export function PhotoGalleryLightboxModal({
             </div>
           ) : compareIdx !== null && compareUrl && mainUrl ? (
             <div className="relative w-full h-full max-w-5xl max-h-full flex items-center justify-center overflow-hidden">
-              <div className="relative inline-block max-w-full max-h-full overflow-hidden rounded-lg border border-slate-800">
+              <div className="relative inline-block max-w-full max-h-full overflow-hidden rounded-lg border border-white/10">
                 {/* Right / After photo */}
                 <img
                   src={compareUrl}
@@ -575,10 +839,10 @@ export function PhotoGalleryLightboxModal({
                   className="absolute top-0 bottom-0 w-0.5 bg-white shadow-lg pointer-events-none"
                   style={{ left: `${splitPos}%` }}
                 />
-                <div className="absolute top-3 left-3 px-2 py-1 rounded bg-black/70 text-[11px] font-medium text-white">
+                <div className="absolute top-3 left-3 px-2 py-1 rounded bg-black/75 text-[11px] font-medium text-white">
                   A: {current.name}
                 </div>
-                <div className="absolute top-3 right-3 px-2 py-1 rounded bg-black/70 text-[11px] font-medium text-white">
+                <div className="absolute top-3 right-3 px-2 py-1 rounded bg-black/75 text-[11px] font-medium text-white">
                   B: {compareEntry?.name}
                 </div>
                 <input
@@ -592,27 +856,67 @@ export function PhotoGalleryLightboxModal({
                 />
               </div>
             </div>
-          ) : mainUrl ? (
+          ) : mainUrl || fallbackThumb ? (
             <img
-              src={mainUrl}
+              ref={mainImgRef}
+              src={mainUrl || fallbackThumb}
               alt={current.name}
+              draggable={false}
               onLoad={(e) => {
                 const el = e.currentTarget;
-                setDims({ w: el.naturalWidth, h: el.naturalHeight });
+                if (mainUrl) {
+                  setDims({ w: el.naturalWidth, h: el.naturalHeight });
+                }
               }}
-              style={{ transform: `scale(${zoom})` }}
-              className="max-w-full max-h-full object-contain transition-transform duration-150"
+              style={{
+                transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom}) rotate(${rotation}deg)`,
+              }}
+              className={`max-w-full max-h-full object-contain will-change-transform ${
+                isDraggingPan ? '' : 'transition-transform duration-150 ease-out'
+              } ${!mainUrl ? 'opacity-75 blur-[1px]' : ''}`}
             />
           ) : (
             <Loader2 className="w-7 h-7 animate-spin text-blue-500" />
+          )}
+
+          {zoom > 1.05 && compareIdx === null && (
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-black/80 border border-white/15 text-[11px] text-white backdrop-blur-md">
+              <span className="font-mono tabular-nums">{Math.round(zoom * 100)}%</span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  resetView();
+                }}
+                className="text-blue-400 hover:text-blue-300 font-medium"
+              >
+                Ajustar
+              </button>
+            </div>
           )}
         </div>
 
         {/* EXIF & Privacy Side Panel */}
         {showExif && current && (
-          <aside className="w-72 sm:w-80 border-l border-slate-800 bg-slate-900/95 p-4 overflow-y-auto space-y-4 shrink-0">
+          <aside className="w-72 sm:w-80 border-l border-white/10 bg-slate-950 p-4 overflow-y-auto space-y-4 shrink-0">
+            {/* Live RGB Histogram */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>Histograma RGB</span>
+                <span className="font-mono text-[10px]">Sombras · Altas</span>
+              </div>
+              <div className="rounded-lg bg-black border border-white/10 p-2">
+                <canvas
+                  ref={histogramCanvasRef}
+                  width={256}
+                  height={70}
+                  className="w-full h-[70px] block"
+                />
+              </div>
+            </div>
+
             <div>
-              <h3 className="text-xs font-semibold text-slate-200 mb-2">
+              <h3 className="text-xs font-semibold text-white mb-2">
                 Detalhes da imagem
               </h3>
               <dl className="space-y-1.5 text-xs">
@@ -633,6 +937,7 @@ export function PhotoGalleryLightboxModal({
                     <dt className="text-slate-400">Resolução</dt>
                     <dd className="text-slate-200 tabular-nums">
                       {dims.w} × {dims.h} px
+                      {aspectLabel ? ` · ${aspectLabel}` : ''}
                     </dd>
                   </div>
                 )}
@@ -646,14 +951,14 @@ export function PhotoGalleryLightboxModal({
             </div>
 
             {compareIdx !== null && (
-              <div className="pt-3 border-t border-slate-800 space-y-1.5">
+              <div className="pt-3 border-t border-white/10 space-y-1.5">
                 <label className="text-xs font-semibold text-slate-200">
                   Foto B (Comparação)
                 </label>
                 <select
                   value={compareIdx}
                   onChange={(e) => setCompareIdx(Number(e.target.value))}
-                  className="w-full h-8 px-2 rounded-lg bg-slate-800 border border-slate-700 text-xs text-slate-200"
+                  className="w-full h-8 px-2 rounded-lg bg-slate-900 border border-white/10 text-xs text-slate-200"
                 >
                   {filteredImages.map((img, i) => (
                     <option key={img.path} value={i}>
@@ -664,8 +969,8 @@ export function PhotoGalleryLightboxModal({
               </div>
             )}
 
-            <div className="pt-3 border-t border-slate-800">
-              <h3 className="text-xs font-semibold text-slate-200 mb-2">
+            <div className="pt-3 border-t border-white/10">
+              <h3 className="text-xs font-semibold text-white mb-2">
                 Metadados EXIF / câmera
               </h3>
               {exif && exif.hasExif ? (
@@ -750,35 +1055,40 @@ export function PhotoGalleryLightboxModal({
       </div>
 
       {/* Bottom Filmstrip Thumbnails */}
-      <div className="h-20 px-4 border-t border-slate-800 bg-slate-900/95 flex items-center gap-2 overflow-x-auto shrink-0">
+      <div className="h-[76px] px-4 border-t border-white/10 bg-black/85 backdrop-blur-md flex items-center gap-2 overflow-x-auto shrink-0">
         {filteredImages.map((img, i) => {
           const active = i === safeIdx;
           const tri = triageMap[img.path];
+          const thumb = thumbs[img.path];
           return (
             <button
               key={img.path}
+              ref={active ? activeThumbRef : undefined}
               type="button"
               onClick={() => setActiveIdx(i)}
-              className={`relative w-14 h-14 rounded-lg overflow-hidden shrink-0 border-2 transition-all ${
+              className={`relative w-13 h-13 rounded-lg overflow-hidden shrink-0 border-2 transition-all duration-150 ${
                 active
-                  ? 'border-blue-500 scale-105'
-                  : 'border-transparent opacity-65 hover:opacity-100'
+                  ? 'border-blue-500 scale-105 opacity-100 shadow-md'
+                  : 'border-transparent opacity-55 hover:opacity-95'
               }`}
               title={img.name}
             >
-              {thumbs[img.path] ? (
+              {thumb?.url ? (
                 <img
-                  src={thumbs[img.path]}
+                  src={thumb.url}
                   alt={img.name}
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
               ) : (
-                <div className="w-full h-full bg-slate-800 flex items-center justify-center text-[11px] text-slate-400">
-                  {img.extension.toUpperCase()}
+                <div className="w-full h-full bg-slate-900 flex items-center justify-center text-[10px] font-mono text-slate-400 uppercase">
+                  {img.extension}
                 </div>
               )}
               {tri?.rating ? (
-                <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/75 text-[11px] font-mono text-amber-400">
+                <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/80 text-[10px] font-mono text-amber-400">
                   ★{tri.rating}
                 </span>
               ) : null}
@@ -791,6 +1101,7 @@ export function PhotoGalleryLightboxModal({
         <FluidPhotoViewer
           images={filteredImages}
           initialIndex={safeIdx}
+          thumbsMap={thumbs}
           favorites={new Set()}
           canWriteDirect={canWriteDirect}
           onToggleFavorite={() => {}}

@@ -118,6 +118,8 @@ export interface LocalEntry {
   externalFileLoader?: () => Promise<File>;
   /** Optional remote thumbnail URL (e.g. Google Drive thumbnailLink) */
   externalThumbnailUrl?: string | null;
+  /** Optional Google Drive parent folder ID for moving files between albums */
+  driveParentId?: string | null;
   /** Optional Google Drive file ID for Range streaming and IndexedDB media cache */
   driveFileId?: string;
 }

@@ -287,7 +287,9 @@ export function sanitizeHtmlContent(rawHtml: string): string {
 
 const SAFE_COLOR_RE = /^(?:#[0-9a-f]{3,6}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(?:0|1|0?\.\d+)\s*\)|transparent)$/i;
 const SAFE_ALIGN_RE = /^(?:left|center|right|justify)$/i;
+const SAFE_VALIGN_RE = /^(?:top|middle|bottom|baseline)$/i;
 const SAFE_LENGTH_RE = /^-?\d+(?:\.\d+)?(?:px|pt|em|rem|cm|mm|%)$/i;
+const SAFE_PCT_RE = /^(\d+(?:\.\d+)?)%$/;
 const SAFE_LINE_HEIGHT_RE = /^(?:\d+(?:\.\d+)?(?:px|pt|em|rem|%)?|normal)$/i;
 const SAFE_FONT_FAMILY_RE = /^[a-z0-9\s,"'\-]+$/i;
 
@@ -302,6 +304,7 @@ export function sanitizeDocxHtml(rawHtml: string): string {
       'onmouseover',
       'onfocus',
       'onblur',
+      'nowrap',
     ],
     ADD_ATTR: [
       'data-align',
@@ -320,9 +323,54 @@ export function sanitizeDocxHtml(rawHtml: string): string {
 
   if (typeof DOMParser === 'undefined') return clean;
   const doc = new DOMParser().parseFromString(clean, 'text/html');
+
+  // Normalize tables so fixed pixel widths from Word/clipboard never push past A4 page margins
+  doc.body.querySelectorAll('table').forEach((table) => {
+    table.removeAttribute('width');
+    const tEl = table as HTMLElement;
+    tEl.style.width = '100%';
+    tEl.style.maxWidth = '100%';
+
+    // Normalize <colgroup><col> widths if present so sum <= 100%
+    const cols = Array.from(table.querySelectorAll(':scope > colgroup > col')) as HTMLElement[];
+    if (cols.length > 0) {
+      const pcts = cols.map((col) => {
+        const wAttr = (col.getAttribute('width') || col.style.width || '').trim();
+        col.removeAttribute('width');
+        const m = wAttr.match(SAFE_PCT_RE);
+        return m ? parseFloat(m[1]) : 0;
+      });
+      const total = pcts.reduce((acc, v) => acc + v, 0);
+      if (total > 0 && pcts.every((v) => v > 0)) {
+        cols.forEach((col, idx) => {
+          const norm = Math.max(4, Math.round((pcts[idx] / total) * 1000) / 10);
+          col.style.width = `${norm}%`;
+        });
+      } else {
+        cols.forEach((col) => {
+          col.removeAttribute('style');
+        });
+      }
+    }
+  });
+
+  doc.body.querySelectorAll('tr, td, th').forEach((cell) => {
+    cell.removeAttribute('nowrap');
+    const rawWAttr = (cell.getAttribute('width') || '').trim();
+    cell.removeAttribute('width');
+    const cEl = cell as HTMLElement;
+    if (rawWAttr && SAFE_PCT_RE.test(rawWAttr) && !cEl.style.width) {
+      const pct = parseFloat(rawWAttr);
+      if (pct > 0 && pct <= 100) {
+        cEl.style.width = `${pct}%`;
+      }
+    }
+  });
+
   const styledEls = doc.body.querySelectorAll('[style]');
   styledEls.forEach((el) => {
     const htmlEl = el as HTMLElement;
+    const tag = htmlEl.tagName.toLowerCase();
     const kept: string[] = [];
     const color = htmlEl.style.color?.trim();
     if (color && SAFE_COLOR_RE.test(color)) kept.push(`color:${color}`);
@@ -330,6 +378,8 @@ export function sanitizeDocxHtml(rawHtml: string): string {
     if (bg && SAFE_COLOR_RE.test(bg)) kept.push(`background-color:${bg}`);
     const align = htmlEl.style.textAlign?.trim();
     if (align && SAFE_ALIGN_RE.test(align)) kept.push(`text-align:${align}`);
+    const vAlign = htmlEl.style.verticalAlign?.trim();
+    if (vAlign && SAFE_VALIGN_RE.test(vAlign)) kept.push(`vertical-align:${vAlign}`);
     const textIndent = htmlEl.style.textIndent?.trim();
     if (textIndent && SAFE_LENGTH_RE.test(textIndent)) {
       kept.push(`text-indent:${textIndent}`);
@@ -362,7 +412,19 @@ export function sanitizeDocxHtml(rawHtml: string): string {
     if (opacity && /^(?:0(?:\.\d+)?|1)$/.test(opacity)) {
       kept.push(`opacity:${opacity}`);
     }
-    if (htmlEl.tagName.toLowerCase() === 'img') {
+    if (tag === 'table') {
+      kept.push('width:100%', 'max-width:100%');
+    } else if (tag === 'col' || tag === 'td' || tag === 'th') {
+      const widthVal = htmlEl.style.width?.trim();
+      const pctMatch = widthVal?.match(SAFE_PCT_RE);
+      if (pctMatch) {
+        const pct = parseFloat(pctMatch[1]);
+        if (pct > 0 && pct <= 100) {
+          kept.push(`width:${pct}%`);
+        }
+      }
+    }
+    if (tag === 'img') {
       kept.push('max-width:100%', 'height:auto');
     }
     if (kept.length > 0) {

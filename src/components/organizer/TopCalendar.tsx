@@ -641,29 +641,55 @@ function DayPanel({
       {items.length === 0 ? (
         <p className="text-sm text-slate-600 dark:text-slate-300">Nada marcado para este dia.</p>
       ) : (
-        <ul className="space-y-1.5">
+        <ul className="space-y-2">
           {items.map((c) => (
-            <li key={c.id} className="flex items-start gap-2">
-              <input type="checkbox" checked={c.done} onChange={() => onToggleDone(c)} aria-label={`Marcar “${c.title}” como ${c.done ? 'não feito' : 'feito'}`} className="mt-1 accent-blue-600" />
-              <button type="button" onClick={() => onOpen(c.id)} className="min-w-0 flex-1 text-left rounded-md px-1 -mx-1 hover:bg-slate-100 dark:hover:bg-slate-800">
-                <span className={`block text-sm ${c.done ? 'line-through text-slate-500 dark:text-slate-400' : 'text-slate-900 dark:text-slate-100'}`}>
-                  {c.important && <Star className="inline w-3.5 h-3.5 mr-1 -mt-0.5 text-amber-500 fill-amber-500" aria-label="Data importante" />}
-                  {c.time && <span className="font-semibold tabular-nums">{c.time} </span>}
-                  {c.title}
-                </span>
-                <span className="flex flex-wrap items-center gap-1 mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
-                  <span>{listName(c)}</span>
-                  {c.repeat !== 'none' && <span>· {REPEAT_LABEL[c.repeat]}</span>}
-                  {c.labelIds.map((id) => {
-                    const l = labels.get(id);
-                    return l ? (
-                      <span key={id} className={`px-1.5 rounded ${labelClass(l.color)}`}>
-                        {l.name}
+            <li key={c.id} className="space-y-1">
+              <div className="flex items-start gap-2">
+                <input type="checkbox" checked={c.done} onChange={() => onToggleDone(c)} aria-label={`Marcar “${c.title}” como ${c.done ? 'não feito' : 'feito'}`} className="mt-1 accent-blue-600" />
+                <button type="button" onClick={() => onOpen(c.id)} className="min-w-0 flex-1 text-left rounded-md px-1 -mx-1 hover:bg-slate-100 dark:hover:bg-slate-800">
+                  <span className={`block text-sm break-words ${c.done ? 'line-through text-slate-500 dark:text-slate-400' : 'text-slate-900 dark:text-slate-100'}`}>
+                    {c.important && <Star className="inline w-3.5 h-3.5 mr-1 -mt-0.5 text-amber-500 fill-amber-500" aria-label="Data importante" />}
+                    {c.time && <span className="font-semibold tabular-nums">{c.time} </span>}
+                    {c.title}
+                  </span>
+                  <span className="flex flex-wrap items-center gap-1 mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                    <span>{listName(c)}</span>
+                    {c.repeat !== 'none' && <span>· {REPEAT_LABEL[c.repeat]}</span>}
+                    {c.labelIds.map((id) => {
+                      const l = labels.get(id);
+                      return l ? (
+                        <span key={id} className={`px-1.5 rounded ${labelClass(l.color)}`}>
+                          {l.name}
+                        </span>
+                      ) : null;
+                    })}
+                  </span>
+                </button>
+              </div>
+              {c.checklist.length > 0 && (
+                <ul className="ml-6 space-y-0.5">
+                  {c.checklist.map((item) => (
+                    <li key={item.id} className="flex items-start gap-1.5 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={item.done}
+                        aria-label={item.text}
+                        onChange={() =>
+                          onToggleDone({
+                            ...c,
+                            done: !c.done,
+                            checklist: c.checklist.map((it) => (it.id === item.id ? { ...it, done: !it.done } : it)),
+                          })
+                        }
+                        className="mt-0.5 w-3.5 h-3.5 shrink-0 rounded accent-blue-600 cursor-pointer"
+                      />
+                      <span className={`leading-snug break-words ${item.done ? 'line-through text-slate-400 dark:text-slate-500' : 'text-slate-700 dark:text-slate-200'}`}>
+                        {item.text}
                       </span>
-                    ) : null;
-                  })}
-                </span>
-              </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </li>
           ))}
         </ul>

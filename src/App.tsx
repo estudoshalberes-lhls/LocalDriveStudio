@@ -79,6 +79,9 @@ import { ToastContainer } from './components/ToastContainer';
 import {
   DriveApiError,
   DriveAuthError,
+  createDriveFolder,
+  moveDriveFile,
+  renameDriveFile,
   trashDriveFile,
   updateDriveFileContent,
   uploadDriveFile,
@@ -93,6 +96,7 @@ import {
   isDriveLocalEntryPath,
   listDriveFolderMediaScope,
   materializeDriveFileAsLocalEntry,
+  type DriveMediaSubfolder,
 } from './services/googleDriveBridge';
 import {
   GoogleDriveSessionProvider,
@@ -12631,7 +12635,7 @@ function AppContent({
     playlistFiles: LocalEntry[];
   } | null>(null);
 
-  // Optional linked Google Drive folders for Video & Music libraries
+  // Optional linked Google Drive folders for Video, Music & Photo libraries
   const [savedDriveVideoFolder, setSavedDriveVideoFolder] =
     useState<LinkedDriveMediaFolder | null>(() =>
       loadLinkedDriveMediaFolder('video')
@@ -12639,6 +12643,10 @@ function AppContent({
   const [savedDriveMusicFolder, setSavedDriveMusicFolder] =
     useState<LinkedDriveMediaFolder | null>(() =>
       loadLinkedDriveMediaFolder('music')
+    );
+  const [savedDrivePhotoFolder, setSavedDrivePhotoFolder] =
+    useState<LinkedDriveMediaFolder | null>(() =>
+      loadLinkedDriveMediaFolder('photo')
     );
   const [linkedDriveVideoScope, setLinkedDriveVideoScope] = useState<{
     folderId: string;
@@ -12652,12 +12660,19 @@ function AppContent({
     entries: LocalEntry[];
     playlistFiles: LocalEntry[];
   } | null>(null);
+  const [linkedDrivePhotoScope, setLinkedDrivePhotoScope] = useState<{
+    folderId: string;
+    folderName: string;
+    entries: LocalEntry[];
+    subfolders: DriveMediaSubfolder[];
+  } | null>(null);
   const [driveMediaLoading, setDriveMediaLoading] = useState<{
     video: boolean;
     music: boolean;
-  }>({ video: false, music: false });
+    photo: boolean;
+  }>({ video: false, music: false, photo: false });
   const [driveMediaPickerKind, setDriveMediaPickerKind] = useState<
-    'video' | 'music' | null
+    'video' | 'music' | 'photo' | null
   >(null);
 
   useEffect(() => {
@@ -12780,7 +12795,7 @@ function AppContent({
 
   const loadDriveMediaIntoScope = useCallback(
     async (
-      kind: 'video' | 'music',
+      kind: 'video' | 'music' | 'photo',
       folder: LinkedDriveMediaFolder,
       notify: boolean
     ) => {
@@ -12801,6 +12816,14 @@ function AppContent({
             allFiles: res.allFiles,
           });
           setDedicatedVideoScope(null);
+        } else if (kind === 'photo') {
+          setLinkedDrivePhotoScope({
+            folderId: res.folderId,
+            folderName: res.folderName,
+            entries: res.entries,
+            subfolders: res.subfolders,
+          });
+          setDedicatedPhotoScope(null);
         } else {
           setLinkedDriveMusicScope({
             folderId: res.folderId,
@@ -12816,7 +12839,9 @@ function AppContent({
             title:
               kind === 'video'
                 ? 'Pasta do Google Drive associada aos Vídeos'
-                : 'Pasta do Google Drive associada às Músicas',
+                : kind === 'photo'
+                  ? 'Pasta do Google Drive associada às Fotos'
+                  : 'Pasta do Google Drive associada às Músicas',
             description: `${res.entries.length} ${
               res.entries.length === 1 ? 'arquivo encontrado' : 'arquivos encontrados'
             } em "${res.folderName}".`,
@@ -12878,11 +12903,32 @@ function AppContent({
     savedDriveMusicFolder,
   ]);
 
+  useEffect(() => {
+    if (
+      !photoLibraryOpen ||
+      !savedDrivePhotoFolder ||
+      !gdrive.accessToken ||
+      linkedDrivePhotoScope?.folderId === savedDrivePhotoFolder.folderId
+    ) {
+      return;
+    }
+    void loadDriveMediaIntoScope('photo', savedDrivePhotoFolder, false);
+  }, [
+    gdrive.accessToken,
+    linkedDrivePhotoScope?.folderId,
+    loadDriveMediaIntoScope,
+    photoLibraryOpen,
+    savedDrivePhotoFolder,
+  ]);
+
   const handleSelectLinkedDriveMediaFolder = useCallback(
-    async (kind: 'video' | 'music', folder: LinkedDriveMediaFolder) => {
+    async (kind: 'video' | 'music' | 'photo', folder: LinkedDriveMediaFolder) => {
       saveLinkedDriveMediaFolder(kind, folder);
       if (kind === 'video') {
         setSavedDriveVideoFolder(folder);
+      } else if (kind === 'photo') {
+        setSavedDrivePhotoFolder(folder);
+        void saveDedicatedMediaDirHandle('photo', null);
       } else {
         setSavedDriveMusicFolder(folder);
       }
@@ -12892,11 +12938,14 @@ function AppContent({
   );
 
   const handleClearLinkedDriveMediaFolder = useCallback(
-    (kind: 'video' | 'music') => {
+    (kind: 'video' | 'music' | 'photo') => {
       saveLinkedDriveMediaFolder(kind, null);
       if (kind === 'video') {
         setSavedDriveVideoFolder(null);
         setLinkedDriveVideoScope(null);
+      } else if (kind === 'photo') {
+        setSavedDrivePhotoFolder(null);
+        setLinkedDrivePhotoScope(null);
       } else {
         setSavedDriveMusicFolder(null);
         setLinkedDriveMusicScope(null);
@@ -12981,6 +13030,7 @@ function AppContent({
     name: string;
     dirHandle: ExtendedFileSystemDirectoryHandle;
     entries: LocalEntry[];
+    subfolders: Array<{ path: string; name: string }>;
   } | null>(null);
 
   useEffect(() => {
@@ -13000,10 +13050,15 @@ function AppContent({
       const photos = indexed
         .filter((item) => item.kind === 'file' && isImageExtension(item.extension))
         .sort((a, b) => b.lastModified - a.lastModified);
+      const subfolders = indexed
+        .filter((item) => item.kind === 'directory')
+        .map((item) => ({ path: item.path, name: item.name }))
+        .sort((a, b) => a.path.localeCompare(b.path, 'pt-BR', { numeric: true }));
       setDedicatedPhotoScope({
         name: dirHandle.name,
         dirHandle,
         entries: photos,
+        subfolders,
       });
       return true;
     },
@@ -13011,7 +13066,14 @@ function AppContent({
   );
 
   useEffect(() => {
-    if (!photoLibraryOpen || dedicatedPhotoScope) return;
+    if (
+      !photoLibraryOpen ||
+      dedicatedPhotoScope ||
+      savedDrivePhotoFolder ||
+      linkedDrivePhotoScope
+    ) {
+      return;
+    }
     let cancelled = false;
     void loadDedicatedMediaDirHandle('photo').then((handle) => {
       if (!cancelled && handle) {
@@ -13021,7 +13083,13 @@ function AppContent({
     return () => {
       cancelled = true;
     };
-  }, [dedicatedPhotoScope, loadDedicatedPhotoDir, photoLibraryOpen]);
+  }, [
+    dedicatedPhotoScope,
+    linkedDrivePhotoScope,
+    loadDedicatedPhotoDir,
+    photoLibraryOpen,
+    savedDrivePhotoFolder,
+  ]);
 
   const allWorkspacePhotoEntries = useMemo(() => {
     const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
@@ -13031,21 +13099,69 @@ function AppContent({
   }, [currentEntries, indexedEntries]);
 
   const scopedPhotoEntries = useMemo(() => {
+    if (linkedDrivePhotoScope) return linkedDrivePhotoScope.entries;
     if (dedicatedPhotoScope) return dedicatedPhotoScope.entries;
     return filterEntriesByPinnedFolder(allWorkspacePhotoEntries, pinnedPhotoFolder);
-  }, [allWorkspacePhotoEntries, dedicatedPhotoScope, pinnedPhotoFolder]);
+  }, [
+    allWorkspacePhotoEntries,
+    dedicatedPhotoScope,
+    linkedDrivePhotoScope,
+    pinnedPhotoFolder,
+  ]);
 
   const photoFolderOptions = useMemo(
     () => countMediaEntriesByFolder(allWorkspacePhotoEntries, allFolderPaths),
     [allFolderPaths, allWorkspacePhotoEntries]
   );
 
+  const photoAvailableAlbums = useMemo(() => {
+    if (linkedDrivePhotoScope) {
+      return linkedDrivePhotoScope.subfolders.map((sub) => ({
+        path: sub.path,
+        name: sub.name,
+      }));
+    }
+    if (dedicatedPhotoScope) {
+      return dedicatedPhotoScope.subfolders;
+    }
+    const prefix = pinnedPhotoFolder ? `${pinnedPhotoFolder}/` : '';
+    return allFolderPaths
+      .filter((fp) => {
+        if (!fp) return false;
+        if (!pinnedPhotoFolder) return true;
+        return fp === pinnedPhotoFolder || fp.startsWith(prefix);
+      })
+      .map((fp) => ({
+        path: fp,
+        name: fp.split('/').pop() || fp,
+      }));
+  }, [
+    allFolderPaths,
+    dedicatedPhotoScope,
+    linkedDrivePhotoScope,
+    pinnedPhotoFolder,
+  ]);
+
   const handleSelectPinnedPhotoFolder = useCallback(
     (folderPath: string) => {
       setPinnedPhotoFolder(folderPath);
       savePinnedMediaFolder(workspaceKey, 'photo', folderPath);
+      if (linkedDrivePhotoScope || savedDrivePhotoFolder) {
+        saveLinkedDriveMediaFolder('photo', null);
+        setSavedDrivePhotoFolder(null);
+        setLinkedDrivePhotoScope(null);
+      }
+      if (dedicatedPhotoScope) {
+        setDedicatedPhotoScope(null);
+        void saveDedicatedMediaDirHandle('photo', null);
+      }
     },
-    [workspaceKey]
+    [
+      dedicatedPhotoScope,
+      linkedDrivePhotoScope,
+      savedDrivePhotoFolder,
+      workspaceKey,
+    ]
   );
 
   const handlePickDedicatedPhotoFolder = useCallback(async () => {
@@ -13054,6 +13170,9 @@ function AppContent({
       const ok = await loadDedicatedPhotoDir(picked, true);
       if (ok) {
         await saveDedicatedMediaDirHandle('photo', picked);
+        saveLinkedDriveMediaFolder('photo', null);
+        setSavedDrivePhotoFolder(null);
+        setLinkedDrivePhotoScope(null);
         addToast({
           type: 'success',
           title: 'Pasta de Fotos conectada',
@@ -13082,6 +13201,70 @@ function AppContent({
       mode: 'copy' | 'overwrite',
       suggestedName: string
     ) => {
+      // Save back into linked Google Drive photo folder
+      if (isDriveLocalEntryPath(entry.path) && entry.driveFileId) {
+        const token = gdriveTokenRef.current;
+        if (!token) {
+          downloadBlobAsFile(blob, suggestedName);
+          addToast({
+            type: 'info',
+            title: 'Imagem melhorada baixada',
+            description: 'Conecte o Google Drive para salvar diretamente na nuvem.',
+          });
+          return;
+        }
+        try {
+          if (mode === 'overwrite') {
+            await updateDriveFileContent(
+              token,
+              entry.driveFileId,
+              blob,
+              blob.type || 'image/jpeg'
+            );
+          } else if (linkedDrivePhotoScope) {
+            const file = new File([blob], suggestedName, {
+              type: blob.type || 'image/jpeg',
+              lastModified: Date.now(),
+            });
+            const relPath = entry.parentPath
+              ? `${entry.parentPath}/${suggestedName}`
+              : suggestedName;
+            await uploadDriveFileWithPath(
+              token,
+              file,
+              linkedDrivePhotoScope.folderId,
+              relPath
+            );
+          } else {
+            downloadBlobAsFile(blob, suggestedName);
+            return;
+          }
+          if (savedDrivePhotoFolder) {
+            void loadDriveMediaIntoScope('photo', savedDrivePhotoFolder, false);
+          }
+          addToast({
+            type: 'success',
+            title:
+              mode === 'overwrite'
+                ? 'Foto atualizada no Google Drive'
+                : 'Cópia HD salva no Google Drive',
+            description: mode === 'overwrite' ? entry.name : suggestedName,
+          });
+          return;
+        } catch (err) {
+          if (err instanceof DriveAuthError) {
+            gdrive.handleAuthExpired(err.message);
+          }
+          downloadBlobAsFile(blob, suggestedName);
+          addToast({
+            type: 'error',
+            title: 'Falha ao salvar no Google Drive',
+            description: 'A imagem melhorada foi baixada no seu dispositivo.',
+          });
+          return;
+        }
+      }
+
       const activeRoot = dedicatedPhotoScope?.dirHandle ?? rootHandle;
       if (!activeRoot) {
         downloadBlobAsFile(blob, suggestedName);
@@ -13120,10 +13303,604 @@ function AppContent({
       addToast,
       currentPath,
       dedicatedPhotoScope,
+      gdrive,
+      linkedDrivePhotoScope,
+      loadDedicatedPhotoDir,
+      loadDirectoryContents,
+      loadDriveMediaIntoScope,
+      refreshRecursiveIndex,
+      rootHandle,
+      savedDrivePhotoFolder,
+    ]
+  );
+
+  const handleRenamePhoto = useCallback(
+    async (entry: LocalEntry, newName: string) => {
+      const trimmed = newName.trim();
+      if (!trimmed || trimmed === entry.name) return;
+
+      if (isDriveLocalEntryPath(entry.path) && entry.driveFileId) {
+        const token = gdriveTokenRef.current;
+        if (!token) {
+          addToast({
+            type: 'error',
+            title: 'Google Drive desconectado',
+            description: 'Conecte sua conta para renomear arquivos na nuvem.',
+          });
+          return;
+        }
+        try {
+          await renameDriveFile(token, entry.driveFileId, trimmed);
+          setLinkedDrivePhotoScope((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  entries: prev.entries.map((item) =>
+                    item.path === entry.path
+                      ? {
+                          ...item,
+                          name: trimmed,
+                          extension: getExtension(trimmed),
+                        }
+                      : item
+                  ),
+                }
+              : prev
+          );
+          if (savedDrivePhotoFolder) {
+            void loadDriveMediaIntoScope('photo', savedDrivePhotoFolder, false);
+          }
+          addToast({
+            type: 'success',
+            title: 'Foto renomeada no Google Drive',
+            description: trimmed,
+          });
+        } catch (err) {
+          if (err instanceof DriveAuthError) {
+            gdrive.handleAuthExpired(err.message);
+          } else {
+            addToast({
+              type: 'error',
+              title: 'Não foi possível renomear a foto',
+              description: err instanceof Error ? err.message : undefined,
+            });
+          }
+        }
+        return;
+      }
+
+      const activeRoot = dedicatedPhotoScope?.dirHandle ?? rootHandle;
+      if (!activeRoot) return;
+      try {
+        const perm = await requestHandlePermission(activeRoot, 'readwrite');
+        if (perm !== 'granted') {
+          addToast({
+            type: 'error',
+            title: 'Sem permissão de escrita',
+            description: 'Autorize edição na pasta para renomear arquivos.',
+          });
+          return;
+        }
+        const parentDir = await resolveDirectoryByPath(activeRoot, entry.parentPath || '');
+        await renameEntryInDirectory(parentDir, entry, trimmed);
+        if (dedicatedPhotoScope) {
+          await loadDedicatedPhotoDir(dedicatedPhotoScope.dirHandle, false);
+        } else {
+          await loadDirectoryContents(currentPath);
+          if (rootHandle) void refreshRecursiveIndex(rootHandle);
+        }
+        addToast({
+          type: 'success',
+          title: 'Foto renomeada',
+          description: trimmed,
+        });
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: 'Não foi possível renomear a foto',
+          description: err instanceof Error ? err.message : undefined,
+        });
+      }
+    },
+    [
+      addToast,
+      currentPath,
+      dedicatedPhotoScope,
+      gdrive,
+      loadDedicatedPhotoDir,
+      loadDirectoryContents,
+      loadDriveMediaIntoScope,
+      refreshRecursiveIndex,
+      rootHandle,
+      savedDrivePhotoFolder,
+    ]
+  );
+
+  const handleDeletePhotos = useCallback(
+    async (targets: LocalEntry[]) => {
+      if (targets.length === 0) return;
+
+      const driveTargets = targets.filter(
+        (item) => isDriveLocalEntryPath(item.path) && Boolean(item.driveFileId)
+      );
+      if (driveTargets.length > 0) {
+        const token = gdriveTokenRef.current;
+        if (!token) {
+          addToast({
+            type: 'error',
+            title: 'Google Drive desconectado',
+            description: 'Conecte sua conta para mover fotos para a lixeira.',
+          });
+          return;
+        }
+        try {
+          const trashedPaths = new Set<string>();
+          for (const item of driveTargets) {
+            if (!item.driveFileId) continue;
+            await trashDriveFile(token, item.driveFileId, true);
+            trashedPaths.add(item.path);
+          }
+          setLinkedDrivePhotoScope((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  entries: prev.entries.filter((item) => !trashedPaths.has(item.path)),
+                }
+              : prev
+          );
+          addToast({
+            type: 'success',
+            title:
+              trashedPaths.size === 1
+                ? 'Foto movida para a lixeira do Drive'
+                : `${trashedPaths.size} fotos movidas para a lixeira do Drive`,
+          });
+        } catch (err) {
+          if (err instanceof DriveAuthError) {
+            gdrive.handleAuthExpired(err.message);
+          } else {
+            addToast({
+              type: 'error',
+              title: 'Não foi possível excluir do Google Drive',
+              description: err instanceof Error ? err.message : undefined,
+            });
+          }
+        }
+        return;
+      }
+
+      const activeRoot = dedicatedPhotoScope?.dirHandle ?? rootHandle;
+      if (!activeRoot) return;
+      try {
+        const perm = await requestHandlePermission(activeRoot, 'readwrite');
+        if (perm !== 'granted') {
+          addToast({
+            type: 'error',
+            title: 'Sem permissão de escrita',
+            description: 'Autorize edição na pasta para excluir arquivos.',
+          });
+          return;
+        }
+        let deletedCount = 0;
+        for (const item of targets) {
+          const parentDir = await resolveDirectoryByPath(activeRoot, item.parentPath || '');
+          await deleteEntryFromDirectory(parentDir, item);
+          deletedCount += 1;
+        }
+        if (dedicatedPhotoScope) {
+          await loadDedicatedPhotoDir(dedicatedPhotoScope.dirHandle, false);
+        } else {
+          await loadDirectoryContents(currentPath);
+          if (rootHandle) void refreshRecursiveIndex(rootHandle);
+        }
+        addToast({
+          type: 'success',
+          title:
+            deletedCount === 1
+              ? 'Foto excluída'
+              : `${deletedCount} fotos excluídas`,
+        });
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: 'Não foi possível excluir',
+          description: err instanceof Error ? err.message : undefined,
+        });
+      }
+    },
+    [
+      addToast,
+      currentPath,
+      dedicatedPhotoScope,
+      gdrive,
       loadDedicatedPhotoDir,
       loadDirectoryContents,
       refreshRecursiveIndex,
       rootHandle,
+    ]
+  );
+
+  const handleUploadPhotos = useCallback(
+    async (files: File[], targetAlbumPath: string) => {
+      if (files.length === 0) return;
+
+      if (linkedDrivePhotoScope) {
+        const token = gdriveTokenRef.current;
+        if (!token) {
+          addToast({
+            type: 'error',
+            title: 'Google Drive desconectado',
+            description: 'Conecte sua conta para enviar fotos para a nuvem.',
+          });
+          return;
+        }
+        try {
+          const folderCache = new Map<string, string>();
+          for (const sub of linkedDrivePhotoScope.subfolders) {
+            folderCache.set(sub.path, sub.id);
+          }
+          const cleanTarget = targetAlbumPath.replace(/^\/+|\/+$/g, '');
+          let uploadedCount = 0;
+          for (const file of files) {
+            const relPath = cleanTarget ? `${cleanTarget}/${file.name}` : file.name;
+            await uploadDriveFileWithPath(
+              token,
+              file,
+              linkedDrivePhotoScope.folderId,
+              relPath,
+              folderCache
+            );
+            uploadedCount += 1;
+          }
+          if (savedDrivePhotoFolder) {
+            await loadDriveMediaIntoScope('photo', savedDrivePhotoFolder, false);
+          }
+          addToast({
+            type: 'success',
+            title:
+              uploadedCount === 1
+                ? 'Foto enviada para o Google Drive'
+                : `${uploadedCount} fotos enviadas para o Google Drive`,
+            description: cleanTarget
+              ? `Álbum: ${cleanTarget}`
+              : linkedDrivePhotoScope.folderName,
+          });
+        } catch (err) {
+          if (err instanceof DriveAuthError) {
+            gdrive.handleAuthExpired(err.message);
+          } else {
+            addToast({
+              type: 'error',
+              title: 'Falha ao enviar fotos para o Google Drive',
+              description: err instanceof Error ? err.message : undefined,
+            });
+          }
+        }
+        return;
+      }
+
+      const activeRoot = dedicatedPhotoScope?.dirHandle ?? rootHandle;
+      if (!activeRoot) {
+        addToast({
+          type: 'error',
+          title: 'Nenhuma pasta conectada',
+          description: 'Conecte uma pasta local ou do Google Drive para enviar fotos.',
+        });
+        return;
+      }
+      try {
+        const perm = await requestHandlePermission(activeRoot, 'readwrite');
+        if (perm !== 'granted') {
+          addToast({
+            type: 'error',
+            title: 'Sem permissão de escrita',
+            description: 'Autorize edição na pasta para adicionar novas fotos.',
+          });
+          return;
+        }
+        const cleanTarget =
+          targetAlbumPath.replace(/^\/+|\/+$/g, '') ||
+          (!dedicatedPhotoScope ? pinnedPhotoFolder : '');
+        const targetDir = await resolveDirectoryByPath(activeRoot, cleanTarget);
+        let uploadedCount = 0;
+        for (const file of files) {
+          let finalName = file.name;
+          if (await entryExistsInDirectory(targetDir, finalName)) {
+            const dot = finalName.lastIndexOf('.');
+            const base = dot > 0 ? finalName.slice(0, dot) : finalName;
+            const ext = dot > 0 ? finalName.slice(dot) : '';
+            let n = 2;
+            while (await entryExistsInDirectory(targetDir, `${base} (${n})${ext}`)) {
+              n += 1;
+            }
+            finalName = `${base} (${n})${ext}`;
+          }
+          const fh = await targetDir.getFileHandle(finalName, { create: true });
+          const writable = await fh.createWritable();
+          await writable.write(file);
+          await writable.close();
+          uploadedCount += 1;
+        }
+        if (dedicatedPhotoScope) {
+          await loadDedicatedPhotoDir(dedicatedPhotoScope.dirHandle, false);
+        } else {
+          await loadDirectoryContents(currentPath);
+          if (rootHandle) void refreshRecursiveIndex(rootHandle);
+        }
+        addToast({
+          type: 'success',
+          title:
+            uploadedCount === 1
+              ? 'Foto adicionada à biblioteca'
+              : `${uploadedCount} fotos adicionadas à biblioteca`,
+          description: cleanTarget || activeRoot.name,
+        });
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: 'Não foi possível adicionar as fotos',
+          description: err instanceof Error ? err.message : undefined,
+        });
+      }
+    },
+    [
+      addToast,
+      currentPath,
+      dedicatedPhotoScope,
+      gdrive,
+      linkedDrivePhotoScope,
+      loadDedicatedPhotoDir,
+      loadDirectoryContents,
+      loadDriveMediaIntoScope,
+      pinnedPhotoFolder,
+      refreshRecursiveIndex,
+      rootHandle,
+      savedDrivePhotoFolder,
+    ]
+  );
+
+  const handleCreatePhotoAlbum = useCallback(
+    async (albumName: string, parentPath?: string): Promise<string | null> => {
+      const cleanName = albumName
+        .trim()
+        .replace(/[\\/:"*?<>|]+/g, '-')
+        .replace(/^\.+|\.+$/g, '')
+        .trim();
+      if (!cleanName) return null;
+
+      if (linkedDrivePhotoScope) {
+        const token = gdriveTokenRef.current;
+        if (!token) {
+          addToast({
+            type: 'error',
+            title: 'Google Drive desconectado',
+            description: 'Conecte sua conta para criar álbuns na nuvem.',
+          });
+          return null;
+        }
+        try {
+          const cleanParent = (parentPath || '').replace(/^\/+|\/+$/g, '');
+          const parentSub = cleanParent
+            ? linkedDrivePhotoScope.subfolders.find((s) => s.path === cleanParent)
+            : null;
+          const parentId = parentSub?.id ?? linkedDrivePhotoScope.folderId;
+          const created = await createDriveFolder(token, cleanName, parentId);
+          const newPath = cleanParent ? `${cleanParent}/${cleanName}` : cleanName;
+          setLinkedDrivePhotoScope((prev) => {
+            if (!prev) return prev;
+            if (prev.subfolders.some((s) => s.path === newPath)) return prev;
+            const nextSubs = [
+              ...prev.subfolders,
+              { id: created.id, name: created.name || cleanName, path: newPath },
+            ].sort((a, b) => a.path.localeCompare(b.path, 'pt-BR', { numeric: true }));
+            return { ...prev, subfolders: nextSubs };
+          });
+          addToast({
+            type: 'success',
+            title: 'Álbum criado no Google Drive',
+            description: newPath,
+          });
+          return newPath;
+        } catch (err) {
+          if (err instanceof DriveAuthError) {
+            gdrive.handleAuthExpired(err.message);
+          } else {
+            addToast({
+              type: 'error',
+              title: 'Não foi possível criar o álbum',
+              description: err instanceof Error ? err.message : undefined,
+            });
+          }
+          return null;
+        }
+      }
+
+      const activeRoot = dedicatedPhotoScope?.dirHandle ?? rootHandle;
+      if (!activeRoot) {
+        addToast({
+          type: 'error',
+          title: 'Nenhuma pasta conectada',
+          description: 'Conecte uma pasta local ou do Google Drive para criar álbuns.',
+        });
+        return null;
+      }
+      try {
+        const cleanParent =
+          (parentPath || '').replace(/^\/+|\/+$/g, '') ||
+          (!dedicatedPhotoScope ? pinnedPhotoFolder : '');
+        const parentDir = await resolveDirectoryByPath(activeRoot, cleanParent);
+        await createFolderInDirectory(parentDir, cleanParent, cleanName);
+        const newPath = cleanParent ? `${cleanParent}/${cleanName}` : cleanName;
+        if (dedicatedPhotoScope) {
+          await loadDedicatedPhotoDir(dedicatedPhotoScope.dirHandle, false);
+        } else {
+          await loadDirectoryContents(currentPath);
+          if (rootHandle) void refreshRecursiveIndex(rootHandle);
+        }
+        addToast({
+          type: 'success',
+          title: 'Álbum criado',
+          description: newPath,
+        });
+        return newPath;
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: 'Não foi possível criar o álbum',
+          description: err instanceof Error ? err.message : undefined,
+        });
+        return null;
+      }
+    },
+    [
+      addToast,
+      currentPath,
+      dedicatedPhotoScope,
+      gdrive,
+      linkedDrivePhotoScope,
+      loadDedicatedPhotoDir,
+      loadDirectoryContents,
+      pinnedPhotoFolder,
+      refreshRecursiveIndex,
+      rootHandle,
+    ]
+  );
+
+  const handleMovePhotosToAlbum = useCallback(
+    async (targets: LocalEntry[], targetAlbumPath: string) => {
+      if (targets.length === 0) return;
+
+      if (linkedDrivePhotoScope) {
+        const token = gdriveTokenRef.current;
+        if (!token) {
+          addToast({
+            type: 'error',
+            title: 'Google Drive desconectado',
+            description: 'Conecte sua conta para mover fotos na nuvem.',
+          });
+          return;
+        }
+        try {
+          const cleanTarget = targetAlbumPath.replace(/^\/+|\/+$/g, '');
+          let targetFolderId = linkedDrivePhotoScope.folderId;
+          if (cleanTarget) {
+            const found = linkedDrivePhotoScope.subfolders.find(
+              (s) => s.path === cleanTarget
+            );
+            if (found) {
+              targetFolderId = found.id;
+            } else {
+              const created = await createDriveFolder(
+                token,
+                cleanTarget.split('/').pop() || cleanTarget,
+                linkedDrivePhotoScope.folderId
+              );
+              targetFolderId = created.id;
+            }
+          }
+
+          let movedCount = 0;
+          for (const item of targets) {
+            if (!item.driveFileId) continue;
+            const currentParentId =
+              item.driveParentId || linkedDrivePhotoScope.folderId;
+            if (currentParentId === targetFolderId) continue;
+            await moveDriveFile(
+              token,
+              item.driveFileId,
+              [currentParentId],
+              targetFolderId
+            );
+            movedCount += 1;
+          }
+          if (savedDrivePhotoFolder) {
+            await loadDriveMediaIntoScope('photo', savedDrivePhotoFolder, false);
+          }
+          if (movedCount > 0) {
+            addToast({
+              type: 'success',
+              title:
+                movedCount === 1
+                  ? 'Foto movida no Google Drive'
+                  : `${movedCount} fotos movidas no Google Drive`,
+              description: cleanTarget || linkedDrivePhotoScope.folderName,
+            });
+          }
+        } catch (err) {
+          if (err instanceof DriveAuthError) {
+            gdrive.handleAuthExpired(err.message);
+          } else {
+            addToast({
+              type: 'error',
+              title: 'Não foi possível mover as fotos',
+              description: err instanceof Error ? err.message : undefined,
+            });
+          }
+        }
+        return;
+      }
+
+      const activeRoot = dedicatedPhotoScope?.dirHandle ?? rootHandle;
+      if (!activeRoot) return;
+      try {
+        const perm = await requestHandlePermission(activeRoot, 'readwrite');
+        if (perm !== 'granted') {
+          addToast({
+            type: 'error',
+            title: 'Sem permissão de escrita',
+            description: 'Autorize edição na pasta para mover fotos.',
+          });
+          return;
+        }
+        const cleanTarget =
+          targetAlbumPath.replace(/^\/+|\/+$/g, '') ||
+          (!dedicatedPhotoScope ? pinnedPhotoFolder : '');
+        let movedCount = 0;
+        for (const item of targets) {
+          if (item.parentPath === cleanTarget) continue;
+          await moveOrCopyEntryToDirectory(activeRoot, item, cleanTarget, 'move', {
+            conflictResolution: 'keep-both',
+            skipPermissionCheck: true,
+          });
+          movedCount += 1;
+        }
+        if (dedicatedPhotoScope) {
+          await loadDedicatedPhotoDir(dedicatedPhotoScope.dirHandle, false);
+        } else {
+          await loadDirectoryContents(currentPath);
+          if (rootHandle) void refreshRecursiveIndex(rootHandle);
+        }
+        if (movedCount > 0) {
+          addToast({
+            type: 'success',
+            title:
+              movedCount === 1
+                ? 'Foto movida de álbum'
+                : `${movedCount} fotos movidas de álbum`,
+            description: cleanTarget || activeRoot.name,
+          });
+        }
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: 'Não foi possível mover as fotos',
+          description: err instanceof Error ? err.message : undefined,
+        });
+      }
+    },
+    [
+      addToast,
+      currentPath,
+      dedicatedPhotoScope,
+      gdrive,
+      linkedDrivePhotoScope,
+      loadDedicatedPhotoDir,
+      loadDirectoryContents,
+      loadDriveMediaIntoScope,
+      pinnedPhotoFolder,
+      refreshRecursiveIndex,
+      rootHandle,
+      savedDrivePhotoFolder,
     ]
   );
 
@@ -13598,6 +14375,7 @@ function AppContent({
                 setActiveSection('notes');
               }}
               onOpenTrash={() => setActiveSection('trash')}
+              onOpenGoogleDrive={() => setActiveSection('google-drive')}
             />
           ) : activeSection === 'google-drive' ? (
             <>
@@ -14617,17 +15395,30 @@ function AppContent({
           open
           onClose={() => setPhotoLibraryOpen(false)}
           workspaceKey={
-            dedicatedPhotoScope
-              ? `dedicated-photo::${dedicatedPhotoScope.name}`
-              : workspaceKey
+            linkedDrivePhotoScope
+              ? `gdrive-photo::${linkedDrivePhotoScope.folderId}`
+              : dedicatedPhotoScope
+                ? `dedicated-photo::${dedicatedPhotoScope.name}`
+                : workspaceKey
           }
           entries={scopedPhotoEntries}
           pinnedFolderPath={pinnedPhotoFolder}
           dedicatedFolderName={dedicatedPhotoScope?.name ?? null}
+          driveFolderName={
+            linkedDrivePhotoScope?.folderName ??
+            savedDrivePhotoFolder?.folderName ??
+            null
+          }
+          driveLoading={driveMediaLoading.photo}
           folderOptions={photoFolderOptions}
+          availableAlbums={photoAvailableAlbums}
           totalHdPhotoCount={allWorkspacePhotoEntries.length}
           rootName={rootName || ''}
-          canWriteDirect={Boolean(dedicatedPhotoScope) || permissionMode === 'granted'}
+          canWriteDirect={
+            Boolean(linkedDrivePhotoScope && gdrive.accessToken) ||
+            Boolean(dedicatedPhotoScope) ||
+            permissionMode === 'granted'
+          }
           onSelectPinnedFolder={handleSelectPinnedPhotoFolder}
           onPickDedicatedOsFolder={
             fsApiSupported ? () => void handlePickDedicatedPhotoFolder() : undefined
@@ -14635,12 +15426,38 @@ function AppContent({
           onClearDedicatedOsFolder={
             dedicatedPhotoScope ? () => void handleClearDedicatedPhotoFolder() : undefined
           }
+          onPickDriveFolder={() => setDriveMediaPickerKind('photo')}
+          onClearDriveFolder={
+            linkedDrivePhotoScope || savedDrivePhotoFolder
+              ? () => handleClearLinkedDriveMediaFolder('photo')
+              : undefined
+          }
+          onRefreshDriveFolder={
+            savedDrivePhotoFolder
+              ? () => {
+                  if (gdrive.accessToken) {
+                    void loadDriveMediaIntoScope(
+                      'photo',
+                      savedDrivePhotoFolder,
+                      true
+                    );
+                  } else {
+                    setDriveMediaPickerKind('photo');
+                  }
+                }
+              : undefined
+          }
+          onUploadPhotos={handleUploadPhotos}
+          onCreateAlbum={handleCreatePhotoAlbum}
+          onMovePhotosToAlbum={handleMovePhotosToAlbum}
           onSaveEnhancedImage={handleSaveEnhancedPhoto}
+          onRenamePhoto={handleRenamePhoto}
+          onDeletePhotos={handleDeletePhotos}
           onNotify={addToast}
         />
       )}
 
-      {/* Optional Google Drive Folder Picker for Music & Video libraries */}
+      {/* Optional Google Drive Folder Picker for Music, Video & Photo libraries */}
       {driveMediaPickerKind && (
         <GoogleDriveFolderPickerModal
           open
@@ -14650,7 +15467,9 @@ function AppContent({
           initialFolderId={
             driveMediaPickerKind === 'video'
               ? savedDriveVideoFolder?.folderId ?? null
-              : savedDriveMusicFolder?.folderId ?? null
+              : driveMediaPickerKind === 'photo'
+                ? savedDrivePhotoFolder?.folderId ?? null
+                : savedDriveMusicFolder?.folderId ?? null
           }
           onSignIn={() => void gdrive.signIn()}
           onAuthExpired={(msg) => gdrive.handleAuthExpired(msg)}

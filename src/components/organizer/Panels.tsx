@@ -478,7 +478,21 @@ export function InboxPanel({ data, labels, today, update, onOpenCard }: { data: 
       <ol className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2">
         {cards.map((c) => (
           <li key={c.id}>
-            <CardTile card={c} labels={labels} today={today} onOpen={() => onOpenCard(c.id)} onToggleDone={() => update((d) => upsertCard(d, { ...c, done: !c.done }))} />
+            <CardTile
+              card={c}
+              labels={labels}
+              today={today}
+              onOpen={() => onOpenCard(c.id)}
+              onToggleDone={() => update((d) => upsertCard(d, { ...c, done: !c.done }))}
+              onToggleChecklistItem={(itemId) =>
+                update((d) =>
+                  upsertCard(d, {
+                    ...c,
+                    checklist: c.checklist.map((it) => (it.id === itemId ? { ...it, done: !it.done } : it)),
+                  })
+                )
+              }
+            />
           </li>
         ))}
       </ol>

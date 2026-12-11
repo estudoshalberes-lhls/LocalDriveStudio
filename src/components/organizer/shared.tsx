@@ -259,6 +259,7 @@ export function CardTile({
   today,
   onOpen,
   onToggleDone,
+  onToggleChecklistItem,
   compact,
 }: {
   card: OrgCard;
@@ -266,6 +267,7 @@ export function CardTile({
   today: string;
   onOpen: () => void;
   onToggleDone: () => void;
+  onToggleChecklistItem?: (itemId: string) => void;
   compact?: boolean;
 }) {
   const checked = card.checklist.filter((i) => i.done).length;
@@ -309,11 +311,39 @@ export function CardTile({
           >
             {card.done ? <CheckCircle2 className="w-4 h-4" /> : <Circle className="w-4 h-4" />}
           </button>
-          <span className={`text-sm leading-snug break-words ${card.done ? 'text-slate-500 dark:text-slate-400' : 'text-slate-900 dark:text-slate-100'}`}>
+          <span className={`text-sm font-medium leading-snug break-words ${card.done ? 'line-through text-slate-500 dark:text-slate-400' : 'text-slate-900 dark:text-slate-100'}`}>
             {card.important && <Star className="inline w-3.5 h-3.5 mr-1 -mt-0.5 text-amber-500 fill-amber-500" aria-label="Data importante" />}
             {card.title}
           </span>
         </span>
+        {!compact && card.checklist.length > 0 && (
+          <ul className="mt-2 space-y-1 border-t border-slate-100 dark:border-slate-700/70 pt-1.5">
+            {card.checklist.map((item) => (
+              <li key={item.id} className="flex items-start gap-1.5 text-xs">
+                <input
+                  type="checkbox"
+                  checked={item.done}
+                  aria-label={item.text}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => {
+                    e.stopPropagation();
+                    onToggleChecklistItem?.(item.id);
+                  }}
+                  className="pointer-events-auto mt-0.5 w-3.5 h-3.5 shrink-0 rounded accent-blue-600 cursor-pointer"
+                />
+                <span
+                  className={`leading-snug break-words ${
+                    item.done
+                      ? 'line-through text-slate-400 dark:text-slate-500'
+                      : 'text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {item.text}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
         {!compact && (card.date || card.description || card.checklist.length > 0 || card.attachments.length > 0 || card.repeat !== 'none') && (
           <span className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
             {card.date && (

@@ -28,6 +28,7 @@ import type {
 } from '../types/files';
 import { formatBytes, formatDate } from '../utils/fileHelpers';
 import { FileTypeIcon } from './FileTypeIcon';
+import { GoogleDriveUsageChart } from './GoogleDriveUsageChart';
 
 interface DashboardPanelProps {
   rootName: string | null;
@@ -49,6 +50,7 @@ interface DashboardPanelProps {
   onOpenDiskTreemap: () => void;
   onOpenStudyNotes: (noteId?: string) => void;
   onOpenTrash: () => void;
+  onOpenGoogleDrive?: () => void;
 }
 
 interface CategorySlice {
@@ -182,6 +184,7 @@ export const DashboardPanel = memo(function DashboardPanel({
   onOpenDiskTreemap,
   onOpenStudyNotes,
   onOpenTrash,
+  onOpenGoogleDrive,
 }: DashboardPanelProps) {
   const [timelineFilter, setTimelineFilter] = useState<TimelineFilter>('all');
 
@@ -419,7 +422,7 @@ export const DashboardPanel = memo(function DashboardPanel({
   if (!rootName) {
     return (
       <div className="flex-1 overflow-y-auto ld-glass-main ld-animate-view">
-        <div className="max-w-3xl mx-auto px-6 py-16">
+        <div className="max-w-5xl mx-auto px-5 sm:px-8 py-12 space-y-6">
           <div className="border rounded-2xl p-8 sm:p-10 ld-card-surface">
             <div className="w-11 h-11 rounded-xl bg-blue-600/10 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center mb-5">
               <HardDrive className="w-5 h-5" />
@@ -460,6 +463,8 @@ export const DashboardPanel = memo(function DashboardPanel({
               Nota: Chrome e Edge bloqueiam pastas raiz do sistema (como <span className="font-mono">C:\</span>, <span className="font-mono">Área de trabalho</span> ou <span className="font-mono">Documentos</span>). Selecione uma subpasta específica (ex.: <span className="font-mono">Documentos/estudos</span>).
             </p>
           </div>
+
+          <GoogleDriveUsageChart onOpenGoogleDrive={onOpenGoogleDrive} />
         </div>
       </div>
     );
@@ -879,6 +884,9 @@ export const DashboardPanel = memo(function DashboardPanel({
             )}
           </div>
         </section>
+
+        {/* Google Drive Usage Chart */}
+        <GoogleDriveUsageChart onOpenGoogleDrive={onOpenGoogleDrive} />
 
         {/* Bottom Section: Recent Activity Timeline */}
         <section className="rounded-xl border border-slate-200/75 dark:border-white/[0.08] bg-white/70 dark:bg-white/[0.03] backdrop-blur-sm p-5">

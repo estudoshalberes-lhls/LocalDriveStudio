@@ -28,6 +28,7 @@ import {
   getExtension,
   guessMimeType,
   isAudioExtension,
+  isImageExtension,
   isVideoExtension,
 } from '../utils/fileHelpers';
 import {
@@ -366,12 +367,19 @@ export async function downloadDriveFilesToLocalDirectory(opts: {
 const SUBTITLE_EXTS = new Set(['srt', 'vtt', 'ass', 'ssa']);
 const PLAYLIST_EXTS = new Set(['m3u', 'm3u8']);
 
+export interface DriveMediaSubfolder {
+  id: string;
+  name: string;
+  path: string;
+}
+
 export interface DriveMediaScopeResult {
   folderId: string;
   folderName: string;
   entries: LocalEntry[];
   allFiles: LocalEntry[];
   playlistFiles: LocalEntry[];
+  subfolders: DriveMediaSubfolder[];
 }
 
 /**
@@ -384,7 +392,7 @@ export async function listDriveFolderMediaScope(opts: {
   getToken: () => string | null;
   folderId: string;
   folderName: string;
-  kind: 'video' | 'music';
+  kind: 'video' | 'music' | 'photo';
   maxDepth?: number;
   maxFiles?: number;
 }): Promise<DriveMediaScopeResult> {
@@ -405,11 +413,13 @@ export async function listDriveFolderMediaScope(opts: {
   const allFiles: LocalEntry[] = [];
   const entries: LocalEntry[] = [];
   const playlistFiles: LocalEntry[] = [];
+  const subfolders: DriveMediaSubfolder[] = [];
   const visitedFolders = new Set<string>();
 
   const toLazyLocalEntry = (
     driveFile: DriveFile,
-    parentPath: string
+    parentPath: string,
+    parentFolderId: string
   ): LocalEntry => {
     const cleanName = driveFile.name.trim() || 'Arquivo';
     const relPath = parentPath ? `${parentPath}/${cleanName}` : cleanName;
@@ -432,6 +442,7 @@ export async function listDriveFolderMediaScope(opts: {
       lastModified: modifiedMs,
       mimeType: driveFile.mimeType || guessMimeType(cleanName),
       driveFileId: driveFile.id,
+      driveParentId: driveFile.parents?.[0] ?? parentFolderId,
       externalThumbnailUrl: driveFile.thumbnailLink ?? null,
       externalFileLoader: async () => {
         const cached = await getCachedDriveMediaFile(
@@ -493,6 +504,7 @@ export async function listDriveFolderMediaScope(opts: {
             const cleanSub = item.name.trim() || 'Pasta';
             const nextPath = parentPath ? `${parentPath}/${cleanSub}` : cleanSub;
             childFolders.push({ id: item.id, nextPath });
+            subfolders.push({ id: item.id, name: cleanSub, path: nextPath });
           }
           continue;
         }
@@ -500,13 +512,21 @@ export async function listDriveFolderMediaScope(opts: {
         if (allFiles.length >= maxFiles) break;
         const ext = getExtension(item.name).toLowerCase();
         const isTargetMedia =
-          kind === 'video' ? isVideoExtension(ext) : isAudioExtension(ext);
+          kind === 'video'
+            ? isVideoExtension(ext)
+            : kind === 'photo'
+              ? isImageExtension(ext) || Boolean(item.mimeType?.startsWith('image/'))
+              : isAudioExtension(ext);
         const isCompanion =
-          kind === 'video' ? SUBTITLE_EXTS.has(ext) : PLAYLIST_EXTS.has(ext);
+          kind === 'video'
+            ? SUBTITLE_EXTS.has(ext)
+            : kind === 'music'
+              ? PLAYLIST_EXTS.has(ext)
+              : false;
 
         if (!isTargetMedia && !isCompanion) continue;
 
-        const localEntry = toLazyLocalEntry(item, parentPath);
+        const localEntry = toLazyLocalEntry(item, parentPath, currentFolderId);
         allFiles.push(localEntry);
         if (isTargetMedia) {
           entries.push(localEntry);
@@ -526,9 +546,13 @@ export async function listDriveFolderMediaScope(opts: {
 
   await walkFolder(folderId, '', 0);
 
-  entries.sort((a, b) =>
-    a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
-  );
+  if (kind === 'photo') {
+    entries.sort((a, b) => b.lastModified - a.lastModified);
+  } else {
+    entries.sort((a, b) =>
+      a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
+    );
+  }
 
   return {
     folderId,
@@ -536,5 +560,6 @@ export async function listDriveFolderMediaScope(opts: {
     entries,
     allFiles,
     playlistFiles,
+    subfolders,
   };
 }

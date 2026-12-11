@@ -357,49 +357,138 @@ export function enhanceRgbaBuffer(
   return data;
 }
 
+export interface NormalizedCropRect {
+  /** Normalized 0..1 coordinates relative to the oriented image */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ImageGeometryOptions {
+  rotationDeg?: number;
+  /** Fine straighten angle in degrees (-45..45) */
+  straightenDeg?: number;
+  flipH?: boolean;
+  crop?: NormalizedCropRect | null;
+}
+
+export function isFullCropRect(crop?: NormalizedCropRect | null): boolean {
+  if (!crop) return true;
+  return (
+    crop.x <= 0.002 &&
+    crop.y <= 0.002 &&
+    crop.width >= 0.996 &&
+    crop.height >= 0.996
+  );
+}
+
 /**
- * Renders an enhanced preview or full-resolution Blob from an HTMLImageElement.
+ * Computes minimum uniform zoom scale required so rotating a WxH rectangle by
+ * `angleRad` leaves zero uncovered corner triangles inside the WxH frame.
+ */
+export function computeStraightenInscribedScale(
+  w: number,
+  h: number,
+  angleDeg: number
+): number {
+  const absDeg = Math.abs(angleDeg);
+  if (absDeg < 0.05 || w <= 0 || h <= 0) return 1;
+  const rad = (absDeg * Math.PI) / 180;
+  const sinA = Math.sin(rad);
+  const cosA = Math.cos(rad);
+  const scaleX = cosA + (h / w) * sinA;
+  const scaleY = cosA + (w / h) * sinA;
+  return Math.max(scaleX, scaleY);
+}
+
+/**
+ * Renders an enhanced preview or full-resolution Blob from an HTMLImageElement,
+ * applying 90° rotation, horizontal flip, fine horizon straightening, normalized
+ * crop, upscale, and pixel-level enhancement.
  */
 export async function renderEnhancedImageToCanvas(
   img: HTMLImageElement,
   settings: ImageEnhanceSettings,
-  options?: { maxDimension?: number; rotationDeg?: number }
+  options?: { maxDimension?: number } & ImageGeometryOptions
 ): Promise<HTMLCanvasElement> {
   const natW = img.naturalWidth || img.width;
   const natH = img.naturalHeight || img.height;
   const scale = options?.maxDimension ? 1 : settings.upscale;
   const rot = (((options?.rotationDeg ?? 0) % 360) + 360) % 360;
   const swapAxes = rot === 90 || rot === 270;
+  const straightenDeg = options?.straightenDeg ?? 0;
+  const flipH = Boolean(options?.flipH);
 
-  let targetW = Math.max(1, Math.round(natW * scale));
-  let targetH = Math.max(1, Math.round(natH * scale));
+  // Oriented dimensions (before crop)
+  const orientedW = swapAxes ? natH : natW;
+  const orientedH = swapAxes ? natW : natH;
 
-  // Cap full-res upscale to keep memory safe on huge DSLR images (~6000px max edge)
+  // Normalized crop clamped safely
+  const rawCrop = options?.crop;
+  const hasCrop = rawCrop && !isFullCropRect(rawCrop);
+  const cropX = hasCrop ? Math.max(0, Math.min(0.95, rawCrop.x)) : 0;
+  const cropY = hasCrop ? Math.max(0, Math.min(0.95, rawCrop.y)) : 0;
+  const cropW = hasCrop
+    ? Math.max(0.05, Math.min(1 - cropX, rawCrop.width))
+    : 1;
+  const cropH = hasCrop
+    ? Math.max(0.05, Math.min(1 - cropY, rawCrop.height))
+    : 1;
+
+  // Compute desired final output dimensions (after crop and upscale)
+  let outW = Math.max(1, Math.round(orientedW * cropW * scale));
+  let outH = Math.max(1, Math.round(orientedH * cropH * scale));
+
+  // Cap full-res upscale to keep memory safe on huge DSLR images (~5200px max edge)
   const hardCap = options?.maxDimension ?? 5200;
-  const maxEdge = Math.max(targetW, targetH);
+  const maxEdge = Math.max(outW, outH);
+  let effectiveScale = scale;
   if (maxEdge > hardCap) {
     const ratio = hardCap / maxEdge;
-    targetW = Math.max(1, Math.round(targetW * ratio));
-    targetH = Math.max(1, Math.round(targetH * ratio));
+    outW = Math.max(1, Math.round(outW * ratio));
+    outH = Math.max(1, Math.round(outH * ratio));
+    effectiveScale = scale * ratio;
   }
 
+  // Oriented canvas dimensions corresponding to effectiveScale
+  const fullOrientedW = Math.max(1, Math.round(orientedW * effectiveScale));
+  const fullOrientedH = Math.max(1, Math.round(orientedH * effectiveScale));
+  const drawNatW = swapAxes ? fullOrientedH : fullOrientedW;
+  const drawNatH = swapAxes ? fullOrientedW : fullOrientedH;
+
   const canvas = document.createElement('canvas');
-  canvas.width = swapAxes ? targetH : targetW;
-  canvas.height = swapAxes ? targetW : targetH;
+  canvas.width = outW;
+  canvas.height = outH;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new Error('Não foi possível inicializar o canvas de imagem.');
 
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
+  const straightenZoom = computeStraightenInscribedScale(
+    fullOrientedW,
+    fullOrientedH,
+    straightenDeg
+  );
+
+  // Translate so the cropped sub-region maps cleanly into (0..outW, 0..outH)
+  const centerXInOutput = fullOrientedW * (0.5 - cropX);
+  const centerYInOutput = fullOrientedH * (0.5 - cropY);
+
   ctx.save();
-  if (rot !== 0) {
-    ctx.translate(canvas.width / 2, canvas.height / 2);
-    ctx.rotate((rot * Math.PI) / 180);
-    ctx.drawImage(img, -targetW / 2, -targetH / 2, targetW, targetH);
-  } else {
-    ctx.drawImage(img, 0, 0, targetW, targetH);
+  ctx.translate(centerXInOutput, centerYInOutput);
+  if (straightenDeg !== 0) {
+    ctx.rotate((straightenDeg * Math.PI) / 180);
+    ctx.scale(straightenZoom, straightenZoom);
   }
+  if (flipH) {
+    ctx.scale(-1, 1);
+  }
+  if (rot !== 0) {
+    ctx.rotate((rot * Math.PI) / 180);
+  }
+  ctx.drawImage(img, -drawNatW / 2, -drawNatH / 2, drawNatW, drawNatH);
   ctx.restore();
 
   if (!isEnhanceDefault(settings)) {
@@ -428,11 +517,13 @@ export async function exportEnhancedImageBlob(
   options?: {
     mimeType?: 'image/jpeg' | 'image/png' | 'image/webp';
     quality?: number;
-    rotationDeg?: number;
-  }
+  } & ImageGeometryOptions
 ): Promise<{ blob: Blob; width: number; height: number }> {
   const canvas = await renderEnhancedImageToCanvas(img, settings, {
     rotationDeg: options?.rotationDeg,
+    straightenDeg: options?.straightenDeg,
+    flipH: options?.flipH,
+    crop: options?.crop,
   });
   const mimeType = options?.mimeType ?? 'image/jpeg';
   const quality = options?.quality ?? 0.94;

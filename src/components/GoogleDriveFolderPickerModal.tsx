@@ -29,7 +29,7 @@ interface BreadcrumbItem {
 
 export interface GoogleDriveFolderPickerModalProps {
   open: boolean;
-  kind: 'video' | 'music';
+  kind: 'video' | 'music' | 'photo';
   accessToken: string | null;
   authBusy?: boolean;
   initialFolderId?: string | null;
@@ -158,13 +158,20 @@ export function GoogleDriveFolderPickerModal({
 
   if (!open) return null;
 
-  const mediaLabel = kind === 'video' ? 'vídeos' : 'músicas';
+  const mediaLabel =
+    kind === 'video' ? 'vídeos' : kind === 'photo' ? 'fotos' : 'músicas';
   const accentBtn =
     kind === 'video'
       ? 'bg-[#E50914] hover:bg-[#c80812] text-white'
-      : 'bg-[#1DB954] hover:bg-[#19a349] text-black';
+      : kind === 'photo'
+        ? 'bg-blue-600 hover:bg-blue-500 text-white'
+        : 'bg-[#1DB954] hover:bg-[#19a349] text-black';
   const accentIcon =
-    kind === 'video' ? 'text-[#E50914]' : 'text-[#1DB954]';
+    kind === 'video'
+      ? 'text-[#E50914]'
+      : kind === 'photo'
+        ? 'text-blue-400'
+        : 'text-[#1DB954]';
 
   const canSelectCurrent =
     section === 'my-drive' ||
