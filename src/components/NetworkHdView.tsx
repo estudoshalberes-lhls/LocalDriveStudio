@@ -753,28 +753,81 @@ export const NetworkHdView = memo(function NetworkHdView({
   // Cloud / remote web preview fallback
   if (available === false) {
     return (
-      <div className="flex-1 overflow-y-auto ld-glass-main ld-animate-view">
-        <div className="max-w-3xl mx-auto px-6 py-14">
-          <div className="rounded-2xl border ld-card-surface p-8">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden ld-glass-main ld-animate-view">
+        <header className="px-5 sm:px-7 py-4 border-b border-slate-200/75 dark:border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <span>Rede local</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-amber-600 dark:text-amber-400 font-medium">Visualização na nuvem (web)</span>
+            </div>
+            <h1 className="mt-0.5 font-display text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+              HD na Rede
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap shrink-0">
+            {onOpenShareThisPc && (
+              <button
+                type="button"
+                onClick={onOpenShareThisPc}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200/80 dark:border-white/[0.1] bg-white/75 dark:bg-white/[0.05] text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-white/[0.1] transition-colors whitespace-nowrap shrink-0"
+              >
+                <Share2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Compartilhar HD deste PC</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                onNotify({
+                  type: 'info',
+                  title: 'Disponível no app instalado ou servidor local',
+                  description:
+                    'Na prévia web pela internet não é possível alcançar IPs da sua rede doméstica. Abra o LocalDrive Studio Desktop no seu PC para conectar.',
+                });
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg ld-btn-primary opacity-80 whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span>Conectar PC</span>
+            </button>
+          </div>
+        </header>
+
+        <div className="flex-1 overflow-y-auto px-5 sm:px-8 py-10">
+          <div className="max-w-3xl mx-auto rounded-2xl border ld-card-surface p-7 sm:p-8">
             <div className="w-11 h-11 rounded-xl bg-blue-600/10 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center mb-5">
               <Network className="w-5 h-5" />
             </div>
-            <h1 className="font-display text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+            <h2 className="font-display text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
               HD na Rede Local (PC para PC)
-            </h1>
+            </h2>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              Para acessar ou compartilhar HDs entre computadores da mesma rede Wi-Fi ou cabo com velocidade máxima e sem passar pela internet, abra o <strong>LocalDrive Studio</strong> no aplicativo desktop instalado (Windows/macOS) ou no servidor local da sua rede.
+              Você está acessando a prévia web hospedada na nuvem. Para descobrir computadores no seu Wi-Fi/cabo, compartilhar pastas deste PC ou conectar ao HD de outro PC com velocidade local, abra o <strong>LocalDrive Studio Desktop</strong> instalado no seu computador (ou rode o servidor local em <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-xs">localhost:3000</code>).
             </p>
             <div className="mt-6 pt-5 border-t border-slate-200/70 dark:border-white/[0.08] space-y-2 text-xs text-slate-600 dark:text-slate-300">
               <p className="font-semibold text-slate-800 dark:text-slate-100">
-                Como funciona nos seus dois computadores:
+                Como configurar nos seus dois computadores:
               </p>
               <ol className="list-decimal pl-5 space-y-1.5 marker:text-slate-400">
-                <li>No computador dono do HD, abra <strong>Compartilhar HD na rede</strong>, libere as pastas desejadas e copie o código de conexão.</li>
-                <li>No segundo computador, abra esta aba <strong>HD na Rede</strong> e clique em <strong>Conectar novo PC</strong> (ou use a descoberta automática na rede).</li>
-                <li>Os arquivos abrem direto nos editores do app, vídeos tocam em streaming imediato e alterações salvam direto no outro PC.</li>
+                <li>No computador dono do HD, abra o app Desktop → <strong>Ferramentas → Compartilhar HD na rede (PC e celular)</strong>, escolha as pastas e clique em <strong>Copiar código de conexão</strong>.</li>
+                <li>No segundo computador, abra esta aba <strong>HD na Rede</strong> e clique em <strong>Conectar PC</strong> (ou <strong>Procurar PCs</strong> para descoberta automática na rede).</li>
+                <li>Os arquivos abrem direto nos editores do app, vídeos tocam em streaming imediato e alterações salvam direto no HD do outro PC.</li>
               </ol>
             </div>
+            {onOpenShareThisPc && (
+              <div className="mt-6 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={onOpenShareThisPc}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg border border-slate-200/80 dark:border-white/[0.1] bg-white/80 dark:bg-white/[0.05] text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-white/[0.1]"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Ver como compartilhar HD deste PC</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>

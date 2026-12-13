@@ -7,6 +7,7 @@ interface Props {
   onClose: () => void;
   /** The folder open in the app, offered as a one-click share. */
   connectedRoot?: ExtendedFileSystemDirectoryHandle | null;
+  onOpenNetworkHd?: () => void;
 }
 
 function timeAgo(ts: number): string {
@@ -20,10 +21,10 @@ function timeAgo(ts: number): string {
 }
 
 /**
- * Installed app only: lets a phone on the same Wi-Fi browse, stream and edit
- * the folders chosen here.
+ * Lets other PCs (via HD na Rede) and phones on the same Wi-Fi browse, stream
+ * and edit the folders shared from the installed desktop app.
  */
-export function RemoteAccessModal({ onClose, connectedRoot }: Props) {
+export function RemoteAccessModal({ onClose, connectedRoot, onOpenNetworkHd }: Props) {
   const api = getRemoteApi();
   const [st, setSt] = useState<RemoteStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -83,7 +84,74 @@ export function RemoteAccessModal({ onClose, connectedRoot }: Props) {
     };
   }, [link]);
 
-  if (!api) return null;
+  if (!api) {
+    return (
+      <div className="fixed inset-0 z-[70] flex items-start sm:items-center justify-center p-0 sm:p-6">
+        <div className="absolute inset-0 bg-slate-950/40" onClick={onClose} aria-hidden="true" />
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="ld-remote-title"
+          className="relative w-full sm:max-w-xl h-full sm:h-auto flex flex-col bg-white dark:bg-slate-900 sm:rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl"
+        >
+          <div className="flex items-center gap-3 px-5 pt-5">
+            <h2 id="ld-remote-title" className="font-display text-xl font-semibold text-slate-900 dark:text-slate-50">
+              Compartilhar HD na rede (PC e celular)
+            </h2>
+            <button
+              type="button"
+              onClick={onClose}
+              className="ml-auto p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+              aria-label="Fechar"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="px-5 py-4 space-y-4 text-sm text-slate-600 dark:text-slate-300">
+            <div className="rounded-xl border border-amber-200/80 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 p-3.5 text-amber-900 dark:text-amber-200">
+              <p className="font-semibold text-xs uppercase tracking-wide mb-1">
+                Você está usando a versão navegador (web)
+              </p>
+              <p className="text-xs leading-relaxed">
+                Por segurança do navegador, um site não pode abrir uma porta de servidor no seu PC para compartilhar o HD na rede. Para liberar pastas deste computador na rede local, abra o <strong>LocalDrive Studio Desktop</strong> instalado neste PC.
+              </p>
+            </div>
+            <div className="space-y-2 text-xs">
+              <p className="font-semibold text-slate-900 dark:text-slate-100">
+                Passo a passo no aplicativo instalado (Windows/macOS):
+              </p>
+              <ol className="list-decimal pl-5 space-y-1.5 marker:text-slate-400">
+                <li>No computador dono do HD, abra o <strong>LocalDrive Studio Desktop</strong> → <strong>Ferramentas</strong> → <strong>Compartilhar HD na rede (PC e celular)</strong>.</li>
+                <li>Adicione as pastas ou unidades do HD, ative a chave e clique em <strong>Copiar código de conexão</strong>.</li>
+                <li>No outro computador da mesma rede, abra <strong>HD na Rede</strong> no menu lateral e clique em <strong>Conectar PC</strong>.</li>
+              </ol>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              {onOpenNetworkHd && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenNetworkHd();
+                  }}
+                  className="px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  Abrir HD na Rede
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-lg text-xs font-medium ld-btn-primary"
+              >
+                Entendi
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const addConnected = async () => {
     if (!connectedRoot) return;

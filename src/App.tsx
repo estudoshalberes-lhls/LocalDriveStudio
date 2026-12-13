@@ -1,4 +1,4 @@
-import { getDesktopSettingsApi, getRemoteApi, getUpdateApi, isDesktopApp, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
+import { getDesktopSettingsApi, getUpdateApi, isDesktopApp, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
 import { requestOpenCard, useOrganizerReminders } from './services/organizerBackground';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -14632,7 +14632,7 @@ function AppContent({
               onOpenPhotoGallery={(images, initialPath) => {
                 setPhotoGalleryState({ images, initialPath });
               }}
-              onOpenShareThisPc={getRemoteApi() ? () => setRemoteAccessOpen(true) : undefined}
+              onOpenShareThisPc={() => setRemoteAccessOpen(true)}
               canSaveToLocalHd={permissionMode === 'granted' && Boolean(rootHandle)}
               localRootName={rootName}
               onSaveBlobToLocalHd={async (blob, fileName) => {
@@ -15294,7 +15294,11 @@ function AppContent({
       {/* Installed app: phone browses / streams / edits shared folders */}
       {updateOpen && <UpdateModal onClose={() => setUpdateOpen(false)} />}
       {remoteAccessOpen && (
-        <RemoteAccessModal onClose={() => setRemoteAccessOpen(false)} connectedRoot={rootHandle} />
+        <RemoteAccessModal
+          onClose={() => setRemoteAccessOpen(false)}
+          connectedRoot={rootHandle}
+          onOpenNetworkHd={() => setActiveSection('network-hd')}
+        />
       )}
 
       {/* Send/receive files with a phone on the same Wi-Fi */}
@@ -15560,9 +15564,7 @@ function AppContent({
               ...(isDesktopApp()
                 ? [{ id: 'app-update', category: 'Enviar e receber' as const, label: 'Verificar atualizações', desc: 'Baixe e instale a versão nova sem desinstalar.', keywords: 'atualizar atualização versão nova update instalar', icon: <RefreshCw className={ic} />, onRun: () => setUpdateOpen(true) }]
                 : []),
-              ...(isDesktopApp()
-                ? [{ id: 'remote-access', category: 'Enviar e receber' as const, label: 'Compartilhar HD na rede (PC e celular)', desc: 'Compartilhe pastas deste computador na rede local para outros PCs e celulares.', keywords: 'compartilhar hd rede lan pc celular remoto streaming assistir editar wifi qr acesso telefone', icon: <Network className={ic} />, onRun: () => setRemoteAccessOpen(true) }]
-                : []),
+              { id: 'remote-access', category: 'Enviar e receber', label: 'Compartilhar HD na rede (PC e celular)', desc: 'Compartilhe pastas deste computador na rede local para outros PCs e celulares.', keywords: 'compartilhar hd rede lan pc celular remoto streaming assistir editar wifi qr acesso telefone', icon: <Network className={ic} />, onRun: () => setRemoteAccessOpen(true) },
               { id: 'lan-send', category: 'Enviar e receber', label: 'Enviar para outro aparelho', desc: 'Para um celular ou tablet no mesmo Wi-Fi, por QR code.', keywords: 'celular wifi qr compartilhar rede local transferir', icon: <Smartphone className={ic} />, onRun: () => setLanTransfer({ mode: 'send', entries: selectedEntries }) },
               { id: 'lan-receive', category: 'Enviar e receber', label: 'Receber de outro aparelho', desc: 'Fotos e arquivos do celular direto para a pasta aberta.', keywords: 'celular wifi qr receber rede local importar', icon: <Download className={ic} />, unavailableReason: needFolder, onRun: () => setLanTransfer({ mode: 'receive', entries: [] }) },
               { id: 'shortcuts', category: 'Estudar e criar', label: 'Atalhos de teclado', desc: 'Veja e personalize as teclas de cada ação.', keywords: 'atalhos teclas keyboard', icon: <Keyboard className={ic} />, onRun: () => setShortcutsModalOpen(true) },
