@@ -16,6 +16,7 @@ import type SharpModule from 'sharp';
 import * as XLSX from 'xlsx';
 import { registerGoogleDriveOAuth } from './server/googleDriveOAuth.ts';
 import { registerLanTransfer } from './server/lanTransfer.ts';
+import { registerNetworkHdClient } from './server/networkHdClient.ts';
 import { registerRemoteAccess } from './server/remoteAccess.ts';
 import { registerSubtitles } from './server/subtitles.ts';
 
@@ -2419,6 +2420,11 @@ async function createApp() {
     thumbCacheDir: path.join(THUMB_CACHE_ROOT, 'remote'),
     trashItem: desktopHooks?.trashItem,
     port: () => Number(PORT),
+  });
+
+  // Connect to another computer's shared HD on the same local network
+  registerNetworkHdClient(app, {
+    selfPort: () => Number(PORT),
   });
 
   app.all('/api/*', (req, res) => {

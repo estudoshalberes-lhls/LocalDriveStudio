@@ -67,6 +67,7 @@ async function startServer() {
   process.env.NODE_ENV = 'production';
   process.env.PORT = String(port);
   process.env.LOCALDRIVE_DESKTOP = '1';
+  process.env.LOCALDRIVE_USER_DATA = app.getPath('userData');
   // Lets the server move items to the Recycle Bin (phone access "Excluir").
   globalThis.__localDriveHooks = { trashItem: (p) => shell.trashItem(p) };
   await import(pathToFileURL(path.join(__dirname, 'server.mjs')).href);

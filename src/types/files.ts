@@ -19,6 +19,7 @@ export type SidebarSection =
   | 'dashboard'
   | 'drive'
   | 'google-drive'
+  | 'network-hd'
   | 'organizer'
   | 'notes'
   | 'recent'
@@ -114,9 +115,17 @@ export interface LocalEntry {
   handle?: ExtendedFileSystemFileHandle | ExtendedFileSystemDirectoryHandle;
   /** Real File object when connected via fallback webkitdirectory / file input */
   fallbackFile?: File;
-  /** Optional lazy loader for remote files (e.g. Google Drive media streaming on demand) */
+  /** Optional lazy loader for remote files (e.g. Google Drive or LAN HD streaming on demand) */
   externalFileLoader?: () => Promise<File>;
-  /** Optional remote thumbnail URL (e.g. Google Drive thumbnailLink) */
+  /** Optional direct writer for remote writable files (e.g. saving directly back to a paired LAN PC's HD) */
+  externalFileWriter?: (
+    data: Blob,
+    options?: {
+      onProgress?: (bytesWritten: number, totalBytes: number) => void;
+      signal?: AbortSignal;
+    }
+  ) => Promise<{ size: number; lastModified: number }>;
+  /** Optional remote thumbnail URL (e.g. Google Drive thumbnailLink or LAN HD thumb) */
   externalThumbnailUrl?: string | null;
   /** Optional Google Drive parent folder ID for moving files between albums */
   driveParentId?: string | null;

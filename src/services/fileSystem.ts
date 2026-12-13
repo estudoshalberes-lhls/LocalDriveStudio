@@ -710,6 +710,29 @@ export async function writeEntryToDisk(
     signal?: AbortSignal;
   }
 ): Promise<{ size: number; lastModified: number }> {
+  if (entry.externalFileWriter) {
+    try {
+      const blob =
+        data instanceof Blob
+          ? data
+          : new Blob([data as BlobPart], {
+              type: entry.mimeType || 'application/octet-stream',
+            });
+      const updated = await entry.externalFileWriter(blob, options);
+      entry.fallbackFile = new File([blob], entry.name, {
+        type: blob.type || entry.mimeType || 'application/octet-stream',
+        lastModified: updated.lastModified || Date.now(),
+      });
+      return updated;
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Erro ao salvar o arquivo no HD da rede.';
+      throw new FileSystemWriteError(message, 'locked-or-io');
+    }
+  }
+
   if (!entry.handle || entry.handle.kind !== 'file') {
     throw new FileSystemWriteError(
       'Modo fallback ativo: o navegador não permite gravar diretamente no HD. Use o download para salvar a cópia atualizada.',

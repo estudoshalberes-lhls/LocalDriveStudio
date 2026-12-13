@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
+import dgram from 'node:dgram';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import https from 'node:https';
@@ -34,6 +35,7 @@ interface Device {
   id: string;
   keyHash: string;
   name: string;
+  kind?: 'pc' | 'phone';
   pairedAt: number;
   lastSeen: number;
 }
@@ -41,10 +43,11 @@ interface Device {
 export interface RemoteStatus {
   enabled: boolean;
   port: number;
+  computer: string;
   addresses: string[];
   shares: RemoteShare[];
   devices: Array<Omit<Device, 'keyHash'>>;
-  pairing: { url: string; urls: string[]; path: string; expiresAt: number } | null;
+  pairing: { url: string; urls: string[]; path: string; code: string; expiresAt: number } | null;
   /** HTTPS address for phones that installed this computer's certificate. */
   secure: { port: number; fingerprint: string } | null;
 }
@@ -85,8 +88,21 @@ const COOKIE = 'ld_remote';
 const PAIR_TTL = 5 * 60 * 1000;
 const MAX_UPLOAD = 8 * 1024 * 1024 * 1024;
 const VIDEO_INDEX_LIMIT = 20000;
+const SEARCH_RESULT_LIMIT = 200;
+const SEARCH_SCAN_LIMIT = 15000;
+export const LAN_DISCOVERY_PORT = 47829;
+export const LAN_DISCOVERY_MAGIC = 'LOCALDRIVE_DISCOVER_V1';
 
 const hash = (s: string) => crypto.createHash('sha256').update(s).digest('hex');
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
+  } catch {
+    return false;
+  }
+}
 
 function readCookie(req: Request, name: string): string {
   const raw = req.headers.cookie || '';
@@ -97,12 +113,19 @@ function readCookie(req: Request, name: string): string {
   return '';
 }
 
+function readBearerToken(req: Request): string {
+  const auth = req.headers.authorization || '';
+  if (!auth.startsWith('Bearer ')) return '';
+  return auth.slice(7).trim();
+}
+
 function deviceName(ua: string): string {
   if (/iPhone/i.test(ua)) return 'iPhone';
   if (/iPad/i.test(ua)) return 'iPad';
   const m = /Android[^;)]*;\s*([^;)]+?)(?:\sBuild|\))/i.exec(ua);
   if (m && m[1] && !/^(K|wv)$/i.test(m[1].trim())) return m[1].trim();
   if (/Android/i.test(ua)) return 'Celular Android';
+  if (/Windows|Macintosh|Linux/i.test(ua)) return 'Computador (navegador)';
   return 'Navegador';
 }
 
@@ -208,6 +231,54 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
     httpsPort = 0;
   };
 
+  // ---- LAN UDP Discovery responder (only active while remote sharing is ON) ----
+  let discoverySocket: dgram.Socket | null = null;
+  const startDiscovery = () => {
+    if (discoverySocket) return;
+    try {
+      const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+      sock.on('error', () => {
+        try {
+          sock.close();
+        } catch {
+          // ignore
+        }
+        if (discoverySocket === sock) discoverySocket = null;
+      });
+      sock.on('message', (msg, rinfo) => {
+        if (!enabled) return;
+        if (!isAllowedPeer(rinfo.address)) return;
+        if (msg.toString('utf8').trim() !== LAN_DISCOVERY_MAGIC) return;
+        const payload = Buffer.from(
+          JSON.stringify({
+            app: 'localdrive-studio',
+            version: 1,
+            computer: os.hostname(),
+            port: currentPort(),
+            sharesCount: shares.length,
+          }),
+          'utf8'
+        );
+        sock.send(payload, rinfo.port, rinfo.address, () => {});
+      });
+      sock.bind(LAN_DISCOVERY_PORT, '0.0.0.0', () => {
+        sock.unref?.();
+      });
+      discoverySocket = sock;
+    } catch {
+      discoverySocket = null;
+    }
+  };
+  const stopDiscovery = () => {
+    if (!discoverySocket) return;
+    try {
+      discoverySocket.close();
+    } catch {
+      // ignore
+    }
+    discoverySocket = null;
+  };
+
   const save = () => {
     if (!stateFile) return;
     try {
@@ -285,10 +356,11 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
     return {
       enabled,
       port: p,
+      computer: os.hostname(),
       addresses: addrs,
       shares: shares.map((s) => ({ ...s })),
       devices: devices.map(({ keyHash: _k, ...d }) => d),
-      pairing: live ? { url: urls[0] ?? '', urls, path: `/remoto/parear/${live.code}`, expiresAt: live.expiresAt } : null,
+      pairing: live ? { url: urls[0] ?? '', urls, path: `/remoto/parear/${live.code}`, code: live.code, expiresAt: live.expiresAt } : null,
       secure: httpsPort && tls ? { port: httpsPort, fingerprint: fingerprint(tls.caDer) } : null,
     };
   };
@@ -306,12 +378,14 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       enabled = true;
       newPairing();
       startHttps();
+      startDiscovery();
       return status();
     },
     disable() {
       enabled = false;
       pairing = null;
       stopHttps();
+      stopDiscovery();
       return status();
     },
     setShares(next) {
@@ -358,10 +432,13 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
   };
 
   const deviceOnly = (req: Request, res: Response, next: NextFunction) => {
-    const key = readCookie(req, COOKIE);
-    const dev = key ? devices.find((d) => d.keyHash === hash(key)) : undefined;
+    const key = readBearerToken(req) || readCookie(req, COOKIE);
+    const keyDigest = key ? hash(key) : '';
+    const dev = keyDigest
+      ? devices.find((d) => timingSafeHexEqual(d.keyHash, keyDigest))
+      : undefined;
     if (!dev) {
-      res.status(401).json({ error: 'Este aparelho não está pareado. Leia o QR code no computador.' });
+      res.status(401).json({ error: 'Este aparelho não está pareado. Gere um novo código no computador.' });
       return;
     }
     if (Date.now() - dev.lastSeen > 60_000) {
@@ -400,19 +477,22 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
   app.get('/remoto/parear/:code', peerOnly, (req, res) => {
     const code = String(req.params.code || '');
     const live = pairing && pairing.expiresAt > Date.now() ? pairing : null;
-    if (!live || !/^[a-f0-9]{32}$/.test(code) || hash(code) !== live.codeHash) {
+    if (!live || !/^[a-f0-9]{32}$/.test(code) || !timingSafeHexEqual(hash(code), live.codeHash)) {
       res.status(410).type('html').send(
-        '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Código expirado</title><body style="font-family:system-ui;padding:24px;background:#111318;color:#e6e8ee"><h1 style="font-size:20px">Este código expirou</h1><p>No computador, abra “Acesso pelo celular” e leia o QR code novo.</p></body>'
+        '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Código expirado</title><body style="font-family:system-ui;padding:24px;background:#111318;color:#e6e8ee"><h1 style="font-size:20px">Este código expirou</h1><p>No computador, abra “Compartilhar HD na rede” e gere um novo código.</p></body>'
       );
       return;
     }
-    pairing = null; // one phone per code
+    pairing = null; // one device per code
     const key = crypto.randomBytes(32).toString('hex');
     const now = Date.now();
+    const ua = String(req.headers['user-agent'] || '');
+    const isPhone = /iPhone|iPad|Android|Mobile/i.test(ua);
     devices.push({
       id: crypto.randomBytes(6).toString('hex'),
       keyHash: hash(key),
-      name: deviceName(String(req.headers['user-agent'] || '')),
+      name: deviceName(ua),
+      kind: isPhone ? 'phone' : 'pc',
       pairedAt: now,
       lastSeen: now,
     });
@@ -423,6 +503,40 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       `${COOKIE}=${key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${60 * 60 * 24 * 365}`
     );
     res.redirect(302, '/remoto');
+  });
+
+  /** PC-to-PC pairing over LAN: exchanges one-time pairing code for a Bearer device token. */
+  app.post('/api/remote/pair', peerOnly, express_json, (req, res) => {
+    const body = (req.body ?? {}) as { code?: unknown; deviceName?: unknown };
+    const code = typeof body.code === 'string' ? body.code.trim().toLowerCase() : '';
+    const live = pairing && pairing.expiresAt > Date.now() ? pairing : null;
+    if (!live || !/^[a-f0-9]{32}$/.test(code) || !timingSafeHexEqual(hash(code), live.codeHash)) {
+      res.status(410).json({ error: 'Código de pareamento inválido ou expirado. Gere um novo código no computador de origem.' });
+      return;
+    }
+    pairing = null; // one-time code consumed
+    const key = crypto.randomBytes(32).toString('hex');
+    const now = Date.now();
+    const rawName = typeof body.deviceName === 'string' ? body.deviceName.trim() : '';
+    const cleanName = rawName.replace(/[\u0000-\u001f<>]/g, '').slice(0, 64) || 'Computador na rede';
+    const deviceId = crypto.randomBytes(6).toString('hex');
+    devices.push({
+      id: deviceId,
+      keyHash: hash(key),
+      name: cleanName,
+      kind: 'pc',
+      pairedAt: now,
+      lastSeen: now,
+    });
+    devices = devices.slice(-20);
+    save();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      deviceId,
+      token: key,
+      computer: os.hostname(),
+      shares: shares.map((s) => ({ id: s.id, name: s.name, writable: s.writable })),
+    });
   });
 
   // ---------------------------------------------------------------- reading
@@ -562,6 +676,62 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
     }
     res.setHeader('Cache-Control', 'no-store');
     res.json({ files: out, truncated: out.length >= VIDEO_INDEX_LIMIT });
+  });
+
+  /** Fast bounded recursive filename search across a shared folder (for PC-to-PC HD browsing). */
+  app.get('/api/remote/search', peerOnly, deviceOnly, async (req, res) => {
+    const share = shareFor(req, res);
+    if (!share) return;
+    const rawQ = String(req.query.q || '').trim().toLowerCase();
+    if (!rawQ) {
+      res.json({ entries: [], truncated: false });
+      return;
+    }
+    const root = await resolveInside(share.absPath, '');
+    if (!root) {
+      res.status(404).json({ error: 'Pasta não encontrada.' });
+      return;
+    }
+    const out: Array<{
+      name: string;
+      path: string;
+      parentPath: string;
+      kind: 'file' | 'directory';
+      size: number;
+      lastModified: number;
+    }> = [];
+    const queue: string[] = [''];
+    let scanned = 0;
+    while (queue.length && out.length < SEARCH_RESULT_LIMIT && scanned < SEARCH_SCAN_LIMIT) {
+      const rel = queue.shift()!;
+      const items = await fs.readdir(path.join(root, rel), { withFileTypes: true }).catch(() => []);
+      for (const d of items) {
+        if (scanned >= SEARCH_SCAN_LIMIT || out.length >= SEARCH_RESULT_LIMIT) break;
+        if (d.name.startsWith('.') || /^(desktop\.ini|thumbs\.db|\$recycle\.bin|system volume information)$/i.test(d.name)) continue;
+        if (d.name.startsWith('~$') || d.name.endsWith('.crswap')) continue;
+        scanned += 1;
+        const childRel = rel ? `${rel}/${d.name}` : d.name;
+        if (d.isDirectory()) queue.push(childRel);
+        if (d.name.toLowerCase().includes(rawQ)) {
+          const st = await fs.stat(path.join(root, childRel)).catch(() => null);
+          if (st) {
+            out.push({
+              name: d.name,
+              path: childRel,
+              parentPath: rel,
+              kind: st.isDirectory() ? 'directory' : 'file',
+              size: st.isDirectory() ? 0 : st.size,
+              lastModified: Math.round(st.mtimeMs),
+            });
+          }
+        }
+      }
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      entries: out,
+      truncated: out.length >= SEARCH_RESULT_LIMIT || scanned >= SEARCH_SCAN_LIMIT,
+    });
   });
 
   /** The file itself, with Range support (seeking in videos without downloading everything). */
@@ -899,6 +1069,36 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
     }
   });
 
+  app.post('/api/remote/move', peerOnly, deviceOnly, writeGuard, async (req, res) => {
+    const share = shareFor(req, res, true);
+    if (!share) return;
+    const rel = relOf(req);
+    const destRel = String(req.query.dest || '');
+    const src = await resolveInside(share.absPath, rel);
+    const root = await resolveInside(share.absPath, '');
+    const destDir = await resolveInside(share.absPath, destRel);
+    if (!src || !root || src === root || !destDir) {
+      res.status(400).json({ error: 'Origem ou destino inválido.' });
+      return;
+    }
+    const destStat = await fs.stat(destDir).catch(() => null);
+    if (!destStat || !destStat.isDirectory()) {
+      res.status(400).json({ error: 'A pasta de destino não é válida.' });
+      return;
+    }
+    if (destDir === src || destDir.startsWith(src + path.sep)) {
+      res.status(400).json({ error: 'Não é possível mover uma pasta para dentro de si mesma.' });
+      return;
+    }
+    const target = await uniquePath(destDir, path.basename(src));
+    try {
+      await fs.rename(src, target);
+      res.json({ ok: true, name: path.basename(target) });
+    } catch {
+      res.status(500).json({ error: 'Não foi possível mover o item (pode estar aberto em outro programa).' });
+    }
+  });
+
   app.post('/api/remote/delete', peerOnly, deviceOnly, writeGuard, async (req, res) => {
     const share = shareFor(req, res, true);
     if (!share) return;
@@ -909,7 +1109,7 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       return;
     }
     if (!options.trashItem) {
-      res.status(501).json({ error: 'Excluir pelo celular só funciona no aplicativo instalado.' });
+      res.status(501).json({ error: 'Excluir remotamente só funciona no aplicativo instalado.' });
       return;
     }
     try {

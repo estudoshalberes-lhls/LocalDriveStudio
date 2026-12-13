@@ -68,10 +68,11 @@ export interface RemoteStatus {
   enabled: boolean;
   autoStart: boolean;
   port: number;
+  computer?: string;
   addresses: string[];
   shares: Array<{ id: string; name: string; absPath: string; writable: boolean; missing?: boolean }>;
-  devices: Array<{ id: string; name: string; pairedAt: number; lastSeen: number }>;
-  pairing: { url: string; urls: string[]; path: string; expiresAt: number } | null;
+  devices: Array<{ id: string; name: string; kind?: 'pc' | 'phone'; pairedAt: number; lastSeen: number }>;
+  pairing: { url: string; urls: string[]; path: string; code?: string; expiresAt: number } | null;
   /** HTTPS port for phones that installed this computer's certificate. */
   secure?: { port: number; fingerprint: string } | null;
   /** Organizador reachable from the phone. */

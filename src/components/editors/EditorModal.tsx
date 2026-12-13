@@ -561,8 +561,9 @@ export function EditorModal({
 
   const canWriteDirect =
     isEditable &&
-    permissionMode !== 'fallback' &&
-    Boolean(entry.handle && entry.handle.kind === 'file');
+    ((permissionMode !== 'fallback' &&
+      Boolean(entry.handle && entry.handle.kind === 'file')) ||
+      Boolean(entry.externalFileWriter));
 
   // Capture live disk timestamp + size when opening or reloading, and watch for external OS edits
   useEffect(() => {
@@ -701,10 +702,15 @@ export function EditorModal({
         onSaved(entry, updatedMeta);
         void refreshSnapshots();
         if (!silentToast) {
+          const isLanRemote = entry.path.startsWith('lan://');
           onNotify({
             type: 'success',
-            title: 'Salvo diretamente no HD local',
-            description: `${entry.name} atualizado (${formatBytes(updatedMeta.size)}) · Versão anterior salva no histórico.`,
+            title: isLanRemote
+              ? 'Salvo no HD da rede'
+              : 'Salvo diretamente no HD local',
+            description: isLanRemote
+              ? `${entry.name} atualizado no outro computador (${formatBytes(updatedMeta.size)}).`
+              : `${entry.name} atualizado (${formatBytes(updatedMeta.size)}) · Versão anterior salva no histórico.`,
           });
         }
       } catch (err) {

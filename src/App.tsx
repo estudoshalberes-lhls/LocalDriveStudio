@@ -1,4 +1,4 @@
-import { getDesktopSettingsApi, getUpdateApi, isDesktopApp, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
+import { getDesktopSettingsApi, getRemoteApi, getUpdateApi, isDesktopApp, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
 import { requestOpenCard, useOrganizerReminders } from './services/organizerBackground';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -16,6 +16,7 @@ import {
   LayoutDashboard,
   Map as MapIcon,
   Music2,
+  Network,
   Clapperboard,
   PenTool,
   Replace,
@@ -386,6 +387,7 @@ const RemoteAccessModal = lazyNamed(() => import('./components/RemoteAccessModal
 const UpdateModal = lazyNamed(() => import('./components/UpdateModal'), 'UpdateModal');
 const OrganizerView = lazyNamed(() => import('./components/OrganizerView'), 'OrganizerView');
 const GoogleDriveView = lazyNamed(() => import('./components/GoogleDriveView'), 'GoogleDriveView');
+const NetworkHdView = lazyNamed(() => import('./components/NetworkHdView'), 'NetworkHdView', lazyFallback);
 const ToolsHubModal = lazyNamed(() => import('./components/ToolsHubModal'), 'ToolsHubModal');
 const MusicLibrary = lazyNamed(() => import('./components/MusicLibrary'), 'MusicLibrary');
 const NowPlayingView = lazyNamed(() => import('./components/NowPlayingView'), 'NowPlayingView');
@@ -1139,6 +1141,7 @@ function AppContent({
   const [videoLibraryOpen, setVideoLibraryOpen] = useState(false);
   const [photoLibraryOpen, setPhotoLibraryOpen] = useState(false);
   const [remoteAccessOpen, setRemoteAccessOpen] = useState(false);
+  const [networkHdPeersCount, setNetworkHdPeersCount] = useState(0);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [lanTransfer, setLanTransfer] = useState<{
     mode: 'send' | 'receive';
@@ -8279,6 +8282,7 @@ function AppContent({
     (loc: NavLocation) => {
       if (loc.section === 'dashboard') return 'Painel';
       if (loc.section === 'google-drive') return 'Google Drive';
+      if (loc.section === 'network-hd') return 'HD na Rede';
       if (loc.section === 'notes') return 'Notas de Estudo';
       if (loc.section === 'organizer') return 'Organizador';
       if (loc.section === 'recent') return 'Recentes';
@@ -10582,6 +10586,7 @@ function AppContent({
         matchesShortcutCombo(e, appShortcuts.selectAll) &&
         activeSection !== 'dashboard' &&
         activeSection !== 'google-drive' &&
+        activeSection !== 'network-hd' &&
         activeSection !== 'notes' &&
         activeSection !== 'organizer' &&
         displayedEntries.length > 0
@@ -10597,6 +10602,7 @@ function AppContent({
         permissionMode === 'granted' &&
         activeSection !== 'dashboard' &&
         activeSection !== 'google-drive' &&
+        activeSection !== 'network-hd' &&
         activeSection !== 'notes' &&
         activeSection !== 'organizer'
       ) {
@@ -10630,6 +10636,7 @@ function AppContent({
         permissionMode === 'granted' &&
         activeSection !== 'dashboard' &&
         activeSection !== 'google-drive' &&
+        activeSection !== 'network-hd' &&
         activeSection !== 'notes' &&
         activeSection !== 'organizer'
       ) {
@@ -14119,6 +14126,7 @@ function AppContent({
         onOpenVideoLibrary={openVideoLibraryExclusive}
         onOpenPhotoLibrary={openPhotoLibraryExclusive}
         googleDriveConnected={gdrive.isConnected}
+        networkHdPeersCount={networkHdPeersCount}
         onDropEntriesOnGoogleDrive={(paths) =>
           void handleDropEntriesOnSidebarGoogleDrive(paths)
         }
@@ -14616,6 +14624,26 @@ function AppContent({
                 </Suspense>
               )}
             </>
+          ) : activeSection === 'network-hd' ? (
+            <NetworkHdView
+              onNotify={addToast}
+              onOpenEntryInStudio={(entry) => void handleOpenEntry(entry)}
+              onOpenEntrySideBySide={(entry) => void handleOpenEntrySideBySide(entry)}
+              onOpenPhotoGallery={(images, initialPath) => {
+                setPhotoGalleryState({ images, initialPath });
+              }}
+              onOpenShareThisPc={getRemoteApi() ? () => setRemoteAccessOpen(true) : undefined}
+              canSaveToLocalHd={permissionMode === 'granted' && Boolean(rootHandle)}
+              localRootName={rootName}
+              onSaveBlobToLocalHd={async (blob, fileName) => {
+                if (!rootHandle) {
+                  throw new Error('Nenhuma pasta local conectada.');
+                }
+                const targetDir = await resolveDirectoryByPath(rootHandle, currentPath);
+                await writeNewBinaryFileInDirectory(targetDir, currentPath, fileName, blob);
+              }}
+              onPeersCountChange={setNetworkHdPeersCount}
+            />
           ) : activeSection === 'organizer' ? (
             <Suspense fallback={null}>
               <OrganizerView onNotify={addToast} />
@@ -15523,6 +15551,7 @@ function AppContent({
               { id: 'photo-library', category: 'Estudar e criar', label: 'Fotos (Galeria fluida e melhoria HD)', desc: 'Linha do tempo, álbuns, zoom fluido e melhoria de nitidez/qualidade integrada.', keywords: 'fotos imagens galeria melhorar qualidade hd nitidez upscale', icon: <ImageIcon className={ic} />, onRun: openPhotoLibraryExclusive },
               { id: 'music-library', category: 'Estudar e criar', label: 'Biblioteca de músicas (Spotify)', desc: 'Artistas, discografia, álbuns, gêneros, Daily Mixes e playlists.', keywords: 'música player artista álbum playlist m3u spotify streaming', icon: <Music2 className={ic} />, unavailableReason: needFolder, onRun: openMusicLibraryExclusive },
               { id: 'google-drive', category: 'Enviar e receber', label: 'Google Drive', desc: 'Conecte sua conta Google para visualizar, enviar, baixar e organizar arquivos na nuvem.', keywords: 'google drive nuvem cloud conta sincronizar gdrive', icon: <Cloud className={ic} />, onRun: () => setActiveSection('google-drive') },
+              { id: 'network-hd', category: 'Enviar e receber', label: 'HD na Rede (outro PC)', desc: 'Conecte-se ao HD compartilhado de outro computador na mesma rede Wi-Fi ou cabo.', keywords: 'hd rede lan outro computador pc compartilhar remoto wifi', icon: <Network className={ic} />, onRun: () => setActiveSection('network-hd') },
               { id: 'organizer', category: 'Estudar e criar', label: 'Organizador', desc: 'Calendário e quadro de tarefas salvos numa pasta só para isso.', keywords: 'organizador calendario agenda trello kanban tarefas datas importantes', icon: <CalendarDays className={ic} />, onRun: () => setActiveSection('organizer') },
               { id: 'notes', category: 'Estudar e criar', label: 'Notas de estudo', desc: 'Notas em Markdown salvas numa pasta do seu disco.', keywords: 'keep notas', icon: <StickyNote className={ic} />, onRun: () => setActiveSection('notes') },
               { id: 'gallery', category: 'Estudar e criar', label: 'Ver fotos em galeria', desc: 'Tela cheia, dados EXIF e comparação antes/depois.', keywords: 'lightbox fotos', icon: <Images className={ic} />, unavailableReason: needFolder, onRun: () => handleLaunchPhotoGallery() },
@@ -15532,7 +15561,7 @@ function AppContent({
                 ? [{ id: 'app-update', category: 'Enviar e receber' as const, label: 'Verificar atualizações', desc: 'Baixe e instale a versão nova sem desinstalar.', keywords: 'atualizar atualização versão nova update instalar', icon: <RefreshCw className={ic} />, onRun: () => setUpdateOpen(true) }]
                 : []),
               ...(isDesktopApp()
-                ? [{ id: 'remote-access', category: 'Enviar e receber' as const, label: 'Acesso pelo celular', desc: 'Assista, ouça e edite os arquivos deste PC pelo celular, no mesmo Wi-Fi.', keywords: 'celular remoto streaming assistir editar wifi qr acesso telefone', icon: <Smartphone className={ic} />, onRun: () => setRemoteAccessOpen(true) }]
+                ? [{ id: 'remote-access', category: 'Enviar e receber' as const, label: 'Compartilhar HD na rede (PC e celular)', desc: 'Compartilhe pastas deste computador na rede local para outros PCs e celulares.', keywords: 'compartilhar hd rede lan pc celular remoto streaming assistir editar wifi qr acesso telefone', icon: <Network className={ic} />, onRun: () => setRemoteAccessOpen(true) }]
                 : []),
               { id: 'lan-send', category: 'Enviar e receber', label: 'Enviar para outro aparelho', desc: 'Para um celular ou tablet no mesmo Wi-Fi, por QR code.', keywords: 'celular wifi qr compartilhar rede local transferir', icon: <Smartphone className={ic} />, onRun: () => setLanTransfer({ mode: 'send', entries: selectedEntries }) },
               { id: 'lan-receive', category: 'Enviar e receber', label: 'Receber de outro aparelho', desc: 'Fotos e arquivos do celular direto para a pasta aberta.', keywords: 'celular wifi qr receber rede local importar', icon: <Download className={ic} />, unavailableReason: needFolder, onRun: () => setLanTransfer({ mode: 'receive', entries: [] }) },

@@ -19,6 +19,7 @@ import {
   Layers,
   LayoutDashboard,
   Lock,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
   PieChart as PieChartIcon,
@@ -118,6 +119,7 @@ interface SidebarProps {
     operation: 'move' | 'copy'
   ) => void;
   googleDriveConnected?: boolean;
+  networkHdPeersCount?: number;
   onDropEntriesOnGoogleDrive?: (paths: string[]) => void;
   onDropExternalFilesOnGoogleDrive?: (e: React.DragEvent) => void;
   shortcuts?: ShortcutMap;
@@ -247,6 +249,7 @@ export const Sidebar = memo(function Sidebar({
   canMutate = false,
   onDropEntriesOnFolder,
   googleDriveConnected = false,
+  networkHdPeersCount = 0,
   onDropEntriesOnGoogleDrive,
   onDropExternalFilesOnGoogleDrive,
   shortcuts,
@@ -417,6 +420,7 @@ export const Sidebar = memo(function Sidebar({
       { id: 'dashboard', label: 'Painel', icon: LayoutDashboard },
       { id: 'drive', label: 'Meu HD conectado', icon: HardDrive },
       { id: 'google-drive', label: 'Google Drive', icon: Cloud },
+      { id: 'network-hd', label: 'HD na Rede', icon: Network, count: networkHdPeersCount },
       { id: 'organizer', label: 'Organizador', icon: CalendarDays },
       { id: 'notes', label: 'Notas de estudo', icon: StickyNote, count: studyNotesCount },
       { id: 'recent', label: 'Recentes', icon: Clock, count: recentCount },
@@ -427,7 +431,7 @@ export const Sidebar = memo(function Sidebar({
       return base.filter((i) => i.id !== 'dashboard' && i.id !== 'notes');
     }
     return base;
-  }, [favoritesCount, recentCount, studyNotesCount, trashCount, uiProfile]);
+  }, [favoritesCount, networkHdPeersCount, recentCount, studyNotesCount, trashCount, uiProfile]);
 
   const filterItems: {
     id: FilterCategory;
@@ -607,6 +611,12 @@ export const Sidebar = memo(function Sidebar({
             >
               <Icon className="w-4 h-4" />
               {isGoogleDriveItem && googleDriveConnected && (
+                <span
+                  className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500"
+                  aria-hidden="true"
+                />
+              )}
+              {item.id === 'network-hd' && networkHdPeersCount > 0 && (
                 <span
                   className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500"
                   aria-hidden="true"

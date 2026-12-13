@@ -1315,11 +1315,12 @@ export const FileExplorer = memo(function FileExplorer({
         dashboard: 0,
         drive: 1,
         'google-drive': 2,
-        organizer: 3,
-        notes: 4,
-        recent: 5,
-        favorites: 6,
-        trash: 7,
+        'network-hd': 3,
+        organizer: 4,
+        notes: 5,
+        recent: 6,
+        favorites: 7,
+        trash: 8,
       };
       nextDir =
         sectionOrder[activeSection] > sectionOrder[prev.section] ? 1 : -1;

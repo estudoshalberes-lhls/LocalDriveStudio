@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { FolderPlus, HardDrive, Loader2, RefreshCw, Smartphone, Trash2, X } from 'lucide-react';
+import { Check, Copy, FolderPlus, HardDrive, Laptop, Loader2, RefreshCw, Smartphone, Trash2, X } from 'lucide-react';
 import { getDesktopSettingsApi, getRemoteApi, type DesktopSettings, type RemoteStatus } from '../services/desktopBridge';
 import type { ExtendedFileSystemDirectoryHandle } from '../types/files';
 
@@ -29,6 +29,7 @@ export function RemoteAccessModal({ onClose, connectedRoot }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [qr, setQr] = useState('');
+  const [copiedPcLink, setCopiedPcLink] = useState(false);
   const [newWritable, setNewWritable] = useState(true);
   const desk = getDesktopSettingsApi();
   const [ds, setDs] = useState<DesktopSettings | null>(null);
@@ -108,7 +109,7 @@ export function RemoteAccessModal({ onClose, connectedRoot }: Props) {
       >
         <div className="flex items-center gap-3 px-5 pt-5">
           <h2 id="ld-remote-title" className="font-display text-xl font-semibold text-slate-900 dark:text-slate-50">
-            Acesso pelo celular
+            Compartilhar HD na rede (PC e celular)
           </h2>
           <button
             type="button"
@@ -120,7 +121,7 @@ export function RemoteAccessModal({ onClose, connectedRoot }: Props) {
           </button>
         </div>
         <p className="px-5 mt-1 text-sm text-slate-500 dark:text-slate-400">
-          Assista, ouça e edite os arquivos deste computador pelo celular, no mesmo Wi-Fi. Nada passa pela internet.
+          Compartilhe pastas deste computador com outro PC (na aba HD na Rede) ou com o celular no mesmo Wi-Fi ou cabo. Nada passa pela internet.
         </p>
 
         <div className="px-5 py-4 overflow-y-auto space-y-5">
@@ -134,10 +135,10 @@ export function RemoteAccessModal({ onClose, connectedRoot }: Props) {
           <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-3">
             <div>
               <p className="text-sm font-medium text-slate-900 dark:text-slate-100" id="ld-remote-switch-label">
-                {st?.enabled ? 'Ligado' : 'Desligado'}
+                {st?.enabled ? 'Ligado na rede local' : 'Desligado'}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {st?.enabled ? 'Celulares pareados podem acessar as pastas abaixo.' : 'Nenhum aparelho consegue acessar este computador.'}
+                {st?.enabled ? 'Computadores e celulares pareados podem acessar as pastas abaixo.' : 'Nenhum aparelho consegue acessar este computador.'}
               </p>
             </div>
             <button
@@ -225,38 +226,71 @@ export function RemoteAccessModal({ onClose, connectedRoot }: Props) {
           {st?.enabled && (
             <section aria-labelledby="ld-remote-pair" className="rounded-xl border border-slate-200 dark:border-slate-700 p-4">
               <h3 id="ld-remote-pair" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Conectar um celular
+                Conectar outro PC ou celular
               </h3>
               {st.addresses.length === 0 ? (
                 <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
                   Este computador não está em uma rede Wi-Fi ou cabo local. Conecte-se à rede e tente de novo.
                 </p>
               ) : st.pairing && link ? (
-                <div className="mt-3 grid gap-5 sm:grid-cols-[200px_1fr] items-start">
-                  <div className="mx-auto sm:mx-0 w-[200px] h-[200px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white p-2 flex items-center justify-center">
-                    {qr ? (
-                      <img src={qr} alt={`QR code para conectar o celular: ${link}`} className="w-full h-full [image-rendering:pixelated]" />
-                    ) : (
-                      <Loader2 className="w-5 h-5 animate-spin text-slate-400" />
-                    )}
-                  </div>
-                  <div className="min-w-0 text-sm text-slate-700 dark:text-slate-200">
-                    <ol className="space-y-1.5 list-decimal pl-5 marker:text-slate-400">
-                      <li>Conecte o celular ao mesmo Wi-Fi deste computador.</li>
-                      <li>Aponte a câmera para o código e toque no link.</li>
-                      <li>Pronto: o celular fica conectado. Para voltar depois, salve a página na tela inicial.</li>
-                    </ol>
-                    <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                      Código de uso único, vale por mais {minutesLeft} min. Se o Windows perguntar, permita o LocalDrive Studio em redes privadas.
+                <div className="mt-3 space-y-4">
+                  {/* PC-to-PC quick pairing strip */}
+                  <div className="rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        <Laptop className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                        <span>Para conectar em outro computador (aba HD na Rede)</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(link).then(() => {
+                            setCopiedPcLink(true);
+                            window.setTimeout(() => setCopiedPcLink(false), 2200);
+                          });
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-700 text-white transition-colors whitespace-nowrap"
+                      >
+                        {copiedPcLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedPcLink ? 'Código copiado' : 'Copiar código de conexão'}</span>
+                      </button>
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-300">
+                      No outro PC, abra <strong>HD na Rede → Conectar PC</strong> e cole o código copiado (ou clique em <strong>Procurar PCs</strong>).
                     </p>
-                    <p className="mt-2 text-xs font-mono text-slate-500 dark:text-slate-400 break-all">{link}</p>
-                    {st.secure && st.addresses[0] && (
-                      <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
-                        Conexão segura: depois de conectar, o celular mostra como instalar o certificado deste computador e abrir{' '}
-                        <span className="font-mono break-all">https://{st.addresses[0]}:{st.secure.port}/remoto</span>. Impressão digital do certificado (para conferir no celular):{' '}
-                        <span className="font-mono break-all">{st.secure.fingerprint.slice(0, 23)}…</span>
+                    <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span>IP: {st.addresses[0]}:{st.port}</span>
+                      {st.pairing.code && <span className="break-all">Código: {st.pairing.code}</span>}
+                    </div>
+                  </div>
+
+                  {/* Phone QR pairing */}
+                  <div className="grid gap-5 sm:grid-cols-[180px_1fr] items-start">
+                    <div className="mx-auto sm:mx-0 w-[180px] h-[180px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white p-2 flex items-center justify-center">
+                      {qr ? (
+                        <img src={qr} alt={`QR code para conectar celular: ${link}`} className="w-full h-full [image-rendering:pixelated]" />
+                      ) : (
+                        <Loader2 className="w-5 h-5 animate-spin text-slate-400" />
+                      )}
+                    </div>
+                    <div className="min-w-0 text-sm text-slate-700 dark:text-slate-200">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 mb-1.5">
+                        Ou aponte a câmera do celular:
                       </p>
-                    )}
+                      <ol className="space-y-1 list-decimal pl-5 text-xs marker:text-slate-400">
+                        <li>Conecte o celular ao mesmo Wi-Fi deste computador.</li>
+                        <li>Aponte a câmera para o QR code e toque no link.</li>
+                        <li>O código vale por mais {minutesLeft} min (uso único por aparelho).</li>
+                      </ol>
+                      <p className="mt-2 text-[11px] font-mono text-slate-500 dark:text-slate-400 break-all">{link}</p>
+                      {st.secure && st.addresses[0] && (
+                        <p className="mt-2 text-[11px] text-slate-600 dark:text-slate-300">
+                          HTTPS no celular:{' '}
+                          <span className="font-mono break-all">https://{st.addresses[0]}:{st.secure.port}/remoto</span> · Impressão digital:{' '}
+                          <span className="font-mono break-all">{st.secure.fingerprint.slice(0, 23)}…</span>
+                        </p>
+                      )}
+                    </div>
                   </div>
                 </div>
               ) : (
@@ -266,7 +300,7 @@ export function RemoteAccessModal({ onClose, connectedRoot }: Props) {
                   className="mt-2 inline-flex items-center gap-2 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                 >
                   <RefreshCw className="w-4 h-4" aria-hidden="true" />
-                  Gerar código para outro celular
+                  Gerar código para outro PC ou celular
                 </button>
               )}
             </section>
@@ -276,15 +310,21 @@ export function RemoteAccessModal({ onClose, connectedRoot }: Props) {
           {st && st.devices.length > 0 && (
             <section aria-labelledby="ld-remote-devices">
               <h3 id="ld-remote-devices" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Aparelhos conectados
+                Computadores e celulares conectados
               </h3>
               <ul className="mt-2 space-y-2">
                 {st.devices.map((d) => (
                   <li key={d.id} className="flex items-center gap-3 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2">
-                    <Smartphone className="w-4 h-4 text-slate-400" aria-hidden="true" />
+                    {d.kind === 'pc' ? (
+                      <Laptop className="w-4 h-4 text-blue-500 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Smartphone className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                    )}
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-medium text-slate-900 dark:text-slate-100">{d.name}</p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">Último acesso {timeAgo(d.lastSeen)}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {d.kind === 'pc' ? 'Computador' : 'Celular'} · Último acesso {timeAgo(d.lastSeen)}
+                      </p>
                     </div>
                     <button
                       type="button"
