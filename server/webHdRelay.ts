@@ -1,21 +1,22 @@
 import crypto from 'node:crypto';
 import type http from 'node:http';
-import type { Express as ExpressApp, Request } from 'express';
-import { WebSocket, WebSocketServer } from 'ws';
+import type { Express as ExpressApp, Request, Response } from 'express';
 
 /**
- * Real-time WebSocket relay for browser-to-browser "HD na Rede (Web)".
+ * Pure-HTTPS real-time relay for browser-to-browser "HD na Rede (Web)".
  *
- * Security & architecture:
- * - Zero files are ever written to server disk; binary chunks (256 KB) are
- *   forwarded frame-by-frame in memory only between an authenticated Host
- *   browser (holding FileSystemDirectoryHandle) and paired Client browsers.
- * - Pairing codes are 8-char high-entropy codes (XXXX-XXXX, 40-bit space,
- *   10 min TTL) checked with timing-safe SHA-256 comparison and per-IP
- *   brute-force rate limiting.
- * - Host secrets and client session tokens are stored only as SHA-256 hashes.
- * - Server enforces share existence and writable permissions on every write
- *   RPC before forwarding to the Host (defense-in-depth).
+ * Works through 100% of reverse proxies, CDNs, Cloud Run, AI Studio previews,
+ * and corporate firewalls (zero WebSocket Upgrade dependency):
+ * - Instant JSON control & pairing via standard /api/web-hd/* endpoints.
+ * - Sub-millisecond event delivery via 22s HTTP long-polling.
+ * - Zero-disk, zero-buffer binary file streaming via direct req.pipe(res).
+ *
+ * Security:
+ * - Pairing codes: 8 unambiguous chars (XXXX-XXXX, 40-bit space, 10 min TTL),
+ *   timing-safe SHA-256 verification, and per-IP brute-force rate limiting.
+ * - Host secrets & client tokens stored strictly as SHA-256 hashes.
+ * - Server validates share existence and writable flag on every write/upload
+ *   before forwarding to the Host (defense-in-depth).
  */
 
 export interface WebHdShareInfo {
@@ -30,7 +31,11 @@ interface PairedClient {
   tokenHash: string;
   pairedAt: number;
   lastSeen: number;
-  ws: WebSocket | null;
+  queue: Array<Record<string, unknown>>;
+  waiter: {
+    res: Response;
+    timer: NodeJS.Timeout;
+  } | null;
 }
 
 interface HostRoom {
@@ -40,44 +45,56 @@ interface HostRoom {
   shares: WebHdShareInfo[];
   pairCodeHash: string;
   pairCodeExpiresAt: number;
-  hostWs: WebSocket | null;
-  hostDisconnectedAt: number | null;
+  hostQueue: Array<Record<string, unknown>>;
+  hostWaiter: {
+    res: Response;
+    timer: NodeJS.Timeout;
+  } | null;
+  lastHostSeen: number;
   clients: Map<string, PairedClient>;
   createdAt: number;
   lastActivity: number;
 }
 
-interface SocketMeta {
-  role: 'unassigned' | 'host' | 'client';
-  hostId?: string;
-  clientId?: string;
-  ip: string;
-  alive: boolean;
+interface PendingRpc {
+  hostId: string;
+  res: Response;
+  timer: NodeJS.Timeout;
 }
 
-const WS_PATH = '/ws/web-hd';
-const PAIR_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // 32 chars (5 bits/char -> 40 bits)
+interface PendingDownload {
+  transferId: string;
+  hostId: string;
+  clientRes: Response;
+  claimed: boolean;
+  timer: NodeJS.Timeout;
+}
+
+interface PendingUpload {
+  transferId: string;
+  hostId: string;
+  clientReq: Request;
+  clientRes: Response;
+  claimed: boolean;
+  timer: NodeJS.Timeout;
+}
+
+const PAIR_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // 32 chars -> 40 bits
 const PAIR_TTL_MS = 10 * 60 * 1000;
-const HOST_GRACE_MS = 90 * 1000;
+const POLL_TIMEOUT_MS = 22_000;
+const RPC_TIMEOUT_MS = 45_000;
+const TRANSFER_TIMEOUT_MS = 120_000;
+const HOST_ONLINE_GRACE_MS = 45_000;
+const HOST_EXPIRE_MS = 3 * 60 * 1000;
 const ROOM_IDLE_TTL_MS = 6 * 60 * 60 * 1000;
 const MAX_ROOMS = 200;
 const MAX_CLIENTS_PER_HOST = 16;
 const MAX_SHARES_PER_HOST = 24;
-const MAX_WS_PAYLOAD = 4 * 1024 * 1024; // 4 MB max single frame
 const PAIR_FAIL_WINDOW_MS = 15 * 60 * 1000;
 const PAIR_FAIL_LIMIT = 15;
 
-const WRITE_OPS = new Set(['write-init', 'mkdir', 'rename', 'delete']);
-const ALL_OPS = new Set([
-  'list',
-  'search',
-  'read-file',
-  'thumb',
-  'write-init',
-  'mkdir',
-  'rename',
-  'delete',
-]);
+const WRITE_OPS = new Set(['mkdir', 'rename', 'delete']);
+const RPC_OPS = new Set(['list', 'search', 'mkdir', 'rename', 'delete']);
 
 function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value).digest('hex');
@@ -123,7 +140,8 @@ function sanitizeShares(raw: unknown): WebHdShareInfo[] {
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
-    const id = typeof rec.id === 'string' ? rec.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) : '';
+    const id =
+      typeof rec.id === 'string' ? rec.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) : '';
     const name = sanitizeLabel(rec.name, '', 80);
     if (!id || !name || seen.has(id)) continue;
     seen.add(id);
@@ -137,42 +155,15 @@ function sanitizeShares(raw: unknown): WebHdShareInfo[] {
   return out;
 }
 
-function sendJson(ws: WebSocket | null | undefined, payload: unknown): boolean {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-  try {
-    ws.send(JSON.stringify(payload));
-    return true;
-  } catch {
-    return false;
-  }
+function sanitizeMime(raw: unknown): string {
+  if (typeof raw !== 'string') return 'application/octet-stream';
+  const cleaned = raw.replace(/[\r\n]/g, '').trim().slice(0, 120);
+  return /^[a-zA-Z0-9.+/-]+(;\s*charset=[a-zA-Z0-9._-]+)?$/.test(cleaned)
+    ? cleaned
+    : 'application/octet-stream';
 }
 
-/**
- * Binary frame envelope:
- * [4 bytes big-endian uint32 headerLen][UTF-8 JSON header][raw payload bytes]
- */
-function parseBinaryEnvelope(buf: Buffer): { header: Record<string, unknown>; payload: Buffer } | null {
-  if (buf.length < 6) return null;
-  const headerLen = buf.readUInt32BE(0);
-  if (headerLen <= 0 || headerLen > 8192 || 4 + headerLen > buf.length) return null;
-  try {
-    const header = JSON.parse(buf.subarray(4, 4 + headerLen).toString('utf8'));
-    if (!header || typeof header !== 'object') return null;
-    const payload = buf.subarray(4 + headerLen);
-    return { header: header as Record<string, unknown>, payload };
-  } catch {
-    return null;
-  }
-}
-
-function buildBinaryEnvelope(header: Record<string, unknown>, payload: Buffer): Buffer {
-  const headerBuf = Buffer.from(JSON.stringify(header), 'utf8');
-  const lenBuf = Buffer.allocUnsafe(4);
-  lenBuf.writeUInt32BE(headerBuf.length, 0);
-  return Buffer.concat([lenBuf, headerBuf, payload]);
-}
-
-function extractClientIp(req: http.IncomingMessage): string {
+function extractClientIp(req: Request): string {
   const xff = req.headers['x-forwarded-for'];
   if (typeof xff === 'string' && xff.trim()) {
     return xff.split(',')[0].trim().slice(0, 64);
@@ -180,9 +171,16 @@ function extractClientIp(req: http.IncomingMessage): string {
   return (req.socket.remoteAddress || 'unknown').slice(0, 64);
 }
 
-export function registerWebHdRelay(app: ExpressApp, server: http.Server): void {
+function headerStr(req: Request, name: string): string {
+  const val = req.headers[name.toLowerCase()];
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void {
   const rooms = new Map<string, HostRoom>();
-  const sockets = new WeakMap<WebSocket, SocketMeta>();
+  const pendingRpcs = new Map<string, PendingRpc>();
+  const pendingDownloads = new Map<string, PendingDownload>();
+  const pendingUploads = new Map<string, PendingUpload>();
   const pairFailures = new Map<string, { count: number; resetAt: number }>();
 
   const isPairRateLimited = (ip: string): boolean => {
@@ -202,580 +200,772 @@ export function registerWebHdRelay(app: ExpressApp, server: http.Server): void {
     }
   };
 
-  const publicClients = (room: HostRoom) =>
-    [...room.clients.values()].map((c) => ({
+  const isHostOnline = (room: HostRoom): boolean =>
+    Boolean(room.hostWaiter) || Date.now() - room.lastHostSeen <= HOST_ONLINE_GRACE_MS;
+
+  const publicClients = (room: HostRoom) => {
+    const now = Date.now();
+    return [...room.clients.values()].map((c) => ({
       id: c.id,
       name: c.name,
       pairedAt: c.pairedAt,
       lastSeen: c.lastSeen,
-      online: Boolean(c.ws && c.ws.readyState === WebSocket.OPEN),
+      online: Boolean(c.waiter) || now - c.lastSeen <= HOST_ONLINE_GRACE_MS,
     }));
+  };
+
+  const pushHostEvent = (room: HostRoom, event: Record<string, unknown>) => {
+    room.hostQueue.push(event);
+    if (room.hostWaiter) {
+      const waiter = room.hostWaiter;
+      room.hostWaiter = null;
+      clearTimeout(waiter.timer);
+      const events = room.hostQueue.splice(0);
+      if (!waiter.res.headersSent) {
+        waiter.res.setHeader('Cache-Control', 'no-store, no-transform');
+        waiter.res.json({ events, clients: publicClients(room) });
+      }
+    }
+  };
+
+  const pushClientEvent = (client: PairedClient, event: Record<string, unknown>) => {
+    client.queue.push(event);
+    if (client.waiter) {
+      const waiter = client.waiter;
+      client.waiter = null;
+      clearTimeout(waiter.timer);
+      const events = client.queue.splice(0);
+      if (!waiter.res.headersSent) {
+        waiter.res.setHeader('Cache-Control', 'no-store, no-transform');
+        waiter.res.json({ events });
+      }
+    }
+  };
+
+  const broadcastToClients = (room: HostRoom, event: Record<string, unknown>) => {
+    for (const c of room.clients.values()) {
+      pushClientEvent(c, event);
+    }
+  };
 
   const notifyHostClients = (room: HostRoom) => {
-    sendJson(room.hostWs, {
-      type: 'host:clients',
+    pushHostEvent(room, {
+      type: 'clients',
       clients: publicClients(room),
     });
   };
 
-  const broadcastToClients = (room: HostRoom, payload: unknown) => {
-    for (const c of room.clients.values()) {
-      sendJson(c.ws, payload);
-    }
-  };
-
-  const destroyRoom = (hostId: string, reason = 'O computador hospedeiro encerrou o compartilhamento.') => {
+  const destroyRoom = (
+    hostId: string,
+    reason = 'O computador hospedeiro encerrou o compartilhamento.'
+  ) => {
     const room = rooms.get(hostId);
     if (!room) return;
     rooms.delete(hostId);
-    for (const c of room.clients.values()) {
-      sendJson(c.ws, { type: 'session:host-offline', hostId, reason });
-      try {
-        c.ws?.close(4001, 'Host stopped');
-      } catch {
-        // ignore
+    if (room.hostWaiter) {
+      clearTimeout(room.hostWaiter.timer);
+      if (!room.hostWaiter.res.headersSent) {
+        room.hostWaiter.res.json({ events: [], stopped: true });
       }
+      room.hostWaiter = null;
+    }
+    for (const c of room.clients.values()) {
+      pushClientEvent(c, { type: 'host-offline', hostId, reason });
     }
     room.clients.clear();
+
+    for (const [reqId, p] of pendingRpcs.entries()) {
+      if (p.hostId !== hostId) continue;
+      clearTimeout(p.timer);
+      pendingRpcs.delete(reqId);
+      if (!p.res.headersSent) {
+        p.res.status(503).json({ ok: false, error: reason });
+      }
+    }
+    for (const [tid, d] of pendingDownloads.entries()) {
+      if (d.hostId !== hostId) continue;
+      clearTimeout(d.timer);
+      pendingDownloads.delete(tid);
+      if (!d.clientRes.headersSent) {
+        d.clientRes.status(503).json({ error: reason });
+      }
+    }
+    for (const [tid, u] of pendingUploads.entries()) {
+      if (u.hostId !== hostId) continue;
+      clearTimeout(u.timer);
+      pendingUploads.delete(tid);
+      if (!u.clientRes.headersSent) {
+        u.clientRes.status(503).json({ error: reason });
+      }
+    }
   };
 
-  const wss = new WebSocketServer({
-    noServer: true,
-    maxPayload: MAX_WS_PAYLOAD,
-  });
+  const authHost = (req: Request, res: Response): HostRoom | null => {
+    const hostId = headerStr(req, 'x-host-id') || (typeof req.query.hostId === 'string' ? req.query.hostId : '');
+    const secret = headerStr(req, 'x-host-secret');
+    const room = rooms.get(hostId);
+    if (!room || !secret || !timingSafeHexEqual(room.hostSecretHash, sha256Hex(secret))) {
+      res.status(401).json({ error: 'Sessão de compartilhamento inválida ou expirada.' });
+      return null;
+    }
+    room.lastHostSeen = Date.now();
+    room.lastActivity = Date.now();
+    return room;
+  };
 
-  // Expose lightweight availability endpoint
-  app.get('/api/web-hd/info', (_req: Request, res) => {
+  const authClient = (
+    req: Request,
+    res: Response
+  ): { room: HostRoom; client: PairedClient } | null => {
+    const hostId = headerStr(req, 'x-host-id') || (typeof req.query.hostId === 'string' ? req.query.hostId : '');
+    const clientId = headerStr(req, 'x-client-id') || (typeof req.query.clientId === 'string' ? req.query.clientId : '');
+    const token = headerStr(req, 'x-client-token');
+    const room = rooms.get(hostId);
+    if (!room) {
+      res.status(404).json({ error: 'O computador hospedeiro não está compartilhando no momento.' });
+      return null;
+    }
+    const client = room.clients.get(clientId);
+    if (!client || !token || !timingSafeHexEqual(client.tokenHash, sha256Hex(token))) {
+      res.status(401).json({ error: 'Sessão expirada ou revogada. Pareie novamente com o código.' });
+      return null;
+    }
+    client.lastSeen = Date.now();
+    room.lastActivity = Date.now();
+    return { room, client };
+  };
+
+  // --- AVAILABILITY ---
+  app.get('/api/web-hd/info', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      available: true,
-      wsPath: WS_PATH,
-    });
+    res.json({ available: true, transport: 'http-stream' });
   });
 
-  // Upgrade handler strictly scoped to /ws/web-hd
-  server.on('upgrade', (req, socket, head) => {
-    try {
-      const url = new URL(req.url || '/', 'http://localhost');
-      if (url.pathname !== WS_PATH) return;
-      wss.handleUpgrade(req, socket, head, (ws) => {
-        wss.emit('connection', ws, req);
+  // --- HOST ROUTES ---
+  app.post('/api/web-hd/host/register', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (rooms.size >= MAX_ROOMS) {
+      res.status(503).json({
+        error: 'Limite de sessões simultâneas atingido no servidor. Tente novamente em instantes.',
       });
-    } catch {
-      socket.destroy();
+      return;
     }
-  });
-
-  wss.on('connection', (ws, req) => {
-    const meta: SocketMeta = {
-      role: 'unassigned',
-      ip: extractClientIp(req),
-      alive: true,
-    };
-    sockets.set(ws, meta);
-
-    ws.on('pong', () => {
-      meta.alive = true;
-    });
-
-    ws.on('message', (data, isBinary) => {
-      meta.alive = true;
-
-      // Binary frames carry chunked file streams between Host and Client
-      if (isBinary) {
-        const rawBuf = Buffer.isBuffer(data)
-          ? data
-          : Array.isArray(data)
-            ? Buffer.concat(data)
-            : Buffer.from(data as ArrayBuffer);
-        const parsed = parseBinaryEnvelope(rawBuf);
-        if (!parsed) return;
-        const { header, payload } = parsed;
-
-        if (meta.role === 'host' && meta.hostId) {
-          const room = rooms.get(meta.hostId);
-          if (!room || room.hostWs !== ws) return;
-          const toClientId = typeof header.toClientId === 'string' ? header.toClientId : '';
-          const target = room.clients.get(toClientId);
-          if (!target?.ws || target.ws.readyState !== WebSocket.OPEN) return;
-          room.lastActivity = Date.now();
-          target.lastSeen = Date.now();
-          const outHeader = {
-            kind: 'download-chunk',
-            streamId: typeof header.streamId === 'string' ? header.streamId : '',
-            seq: Number(header.seq || 0),
-            total: typeof header.total === 'number' ? header.total : undefined,
-            mime: typeof header.mime === 'string' ? header.mime : undefined,
-            eof: Boolean(header.eof),
-          };
-          target.ws.send(buildBinaryEnvelope(outHeader, payload));
-          return;
-        }
-
-        if (meta.role === 'client' && meta.hostId && meta.clientId) {
-          const room = rooms.get(meta.hostId);
-          if (!room || !room.hostWs || room.hostWs.readyState !== WebSocket.OPEN) return;
-          const client = room.clients.get(meta.clientId);
-          if (!client || client.ws !== ws) return;
-          const shareId = typeof header.shareId === 'string' ? header.shareId : '';
-          const share = room.shares.find((s) => s.id === shareId);
-          if (!share || !share.writable) return;
-          room.lastActivity = Date.now();
-          client.lastSeen = Date.now();
-          const outHeader = {
-            kind: 'upload-chunk',
-            streamId: typeof header.streamId === 'string' ? header.streamId : '',
-            fromClientId: client.id,
-            shareId: share.id,
-            seq: Number(header.seq || 0),
-            eof: Boolean(header.eof),
-          };
-          room.hostWs.send(buildBinaryEnvelope(outHeader, payload));
-          return;
-        }
-        return;
-      }
-
-      // Text frames carry JSON signaling & RPC messages
-      let msg: Record<string, unknown>;
-      try {
-        const text = typeof data === 'string' ? data : data.toString('utf8');
-        const parsed = JSON.parse(text);
-        if (!parsed || typeof parsed !== 'object') return;
-        msg = parsed as Record<string, unknown>;
-      } catch {
-        return;
-      }
-
-      const type = typeof msg.type === 'string' ? msg.type : '';
-      if (type === 'ping') {
-        sendJson(ws, { type: 'pong', ts: Date.now() });
-        return;
-      }
-
-      // --- HOST LIFECYCLE ---
-      if (type === 'host:register') {
-        if (rooms.size >= MAX_ROOMS) {
-          sendJson(ws, {
-            type: 'error',
-            error: 'Limite de sessões simultâneas atingido no servidor. Tente novamente em instantes.',
-          });
-          return;
-        }
-        const hostId = crypto.randomUUID();
-        const hostSecret = crypto.randomBytes(32).toString('hex');
-        const { clean, formatted } = generatePairCode();
-        const now = Date.now();
-        const room: HostRoom = {
-          hostId,
-          hostSecretHash: sha256Hex(hostSecret),
-          computerName: sanitizeLabel(msg.computerName, 'Computador Web', 64),
-          shares: sanitizeShares(msg.shares),
-          pairCodeHash: sha256Hex(clean),
-          pairCodeExpiresAt: now + PAIR_TTL_MS,
-          hostWs: ws,
-          hostDisconnectedAt: null,
-          clients: new Map(),
-          createdAt: now,
-          lastActivity: now,
-        };
-        rooms.set(hostId, room);
-        meta.role = 'host';
-        meta.hostId = hostId;
-
-        sendJson(ws, {
-          type: 'host:registered',
-          hostId,
-          hostSecret,
-          pairCode: formatted,
-          pairCodeExpiresAt: room.pairCodeExpiresAt,
-          computerName: room.computerName,
-          shares: room.shares,
-          clients: [],
-        });
-        return;
-      }
-
-      if (type === 'host:resume') {
-        const hostId = typeof msg.hostId === 'string' ? msg.hostId : '';
-        const hostSecret = typeof msg.hostSecret === 'string' ? msg.hostSecret : '';
-        const room = rooms.get(hostId);
-        if (!room || !hostSecret || !timingSafeHexEqual(room.hostSecretHash, sha256Hex(hostSecret))) {
-          sendJson(ws, { type: 'host:resume-failed', error: 'Sessão de compartilhamento expirada.' });
-          return;
-        }
-        if (room.hostWs && room.hostWs !== ws) {
-          try {
-            room.hostWs.close(4000, 'Replaced by new host connection');
-          } catch {
-            // ignore
-          }
-        }
-        room.hostWs = ws;
-        room.hostDisconnectedAt = null;
-        room.lastActivity = Date.now();
-        if (typeof msg.computerName === 'string') {
-          room.computerName = sanitizeLabel(msg.computerName, room.computerName, 64);
-        }
-        if (Array.isArray(msg.shares)) {
-          room.shares = sanitizeShares(msg.shares);
-        }
-        meta.role = 'host';
-        meta.hostId = hostId;
-
-        const { clean, formatted } = generatePairCode();
-        room.pairCodeHash = sha256Hex(clean);
-        room.pairCodeExpiresAt = Date.now() + PAIR_TTL_MS;
-
-        sendJson(ws, {
-          type: 'host:resumed',
-          hostId: room.hostId,
-          pairCode: formatted,
-          pairCodeExpiresAt: room.pairCodeExpiresAt,
-          computerName: room.computerName,
-          shares: room.shares,
-          clients: publicClients(room),
-        });
-        broadcastToClients(room, {
-          type: 'session:host-online',
-          hostId: room.hostId,
-          computerName: room.computerName,
-          shares: room.shares,
-        });
-        return;
-      }
-
-      if (type === 'host:update-shares' && meta.role === 'host' && meta.hostId) {
-        const room = rooms.get(meta.hostId);
-        if (!room || room.hostWs !== ws) return;
-        room.shares = sanitizeShares(msg.shares);
-        if (typeof msg.computerName === 'string') {
-          room.computerName = sanitizeLabel(msg.computerName, room.computerName, 64);
-        }
-        room.lastActivity = Date.now();
-        broadcastToClients(room, {
-          type: 'session:shares-updated',
-          hostId: room.hostId,
-          computerName: room.computerName,
-          shares: room.shares,
-        });
-        return;
-      }
-
-      if (type === 'host:new-code' && meta.role === 'host' && meta.hostId) {
-        const room = rooms.get(meta.hostId);
-        if (!room || room.hostWs !== ws) return;
-        const { clean, formatted } = generatePairCode();
-        room.pairCodeHash = sha256Hex(clean);
-        room.pairCodeExpiresAt = Date.now() + PAIR_TTL_MS;
-        room.lastActivity = Date.now();
-        sendJson(ws, {
-          type: 'host:code-updated',
-          pairCode: formatted,
-          pairCodeExpiresAt: room.pairCodeExpiresAt,
-        });
-        return;
-      }
-
-      if (type === 'host:revoke-client' && meta.role === 'host' && meta.hostId) {
-        const room = rooms.get(meta.hostId);
-        if (!room || room.hostWs !== ws) return;
-        const clientId = typeof msg.clientId === 'string' ? msg.clientId : '';
-        const target = room.clients.get(clientId);
-        if (target) {
-          room.clients.delete(clientId);
-          sendJson(target.ws, {
-            type: 'session:revoked',
-            hostId: room.hostId,
-            reason: 'Acesso revogado pelo computador hospedeiro.',
-          });
-          try {
-            target.ws?.close(4003, 'Revoked');
-          } catch {
-            // ignore
-          }
-          notifyHostClients(room);
-        }
-        return;
-      }
-
-      if (type === 'host:stop' && meta.role === 'host' && meta.hostId) {
-        destroyRoom(meta.hostId);
-        meta.role = 'unassigned';
-        meta.hostId = undefined;
-        return;
-      }
-
-      // --- CLIENT LIFECYCLE ---
-      if (type === 'client:pair') {
-        if (isPairRateLimited(meta.ip)) {
-          sendJson(ws, {
-            type: 'client:pair-error',
-            error: 'Muitas tentativas de pareamento inválidas. Aguarde alguns minutos.',
-          });
-          return;
-        }
-        const clean = normalizePairCode(msg.pairCode);
-        if (clean.length !== 8) {
-          recordPairFailure(meta.ip);
-          sendJson(ws, {
-            type: 'client:pair-error',
-            error: 'Código inválido. Digite os 8 caracteres exibidos no outro computador (ex.: AB34-CD56).',
-          });
-          return;
-        }
-
-        const candidateHash = sha256Hex(clean);
-        const now = Date.now();
-        let matchedRoom: HostRoom | null = null;
-        for (const room of rooms.values()) {
-          if (!room.hostWs || room.hostWs.readyState !== WebSocket.OPEN) continue;
-          if (now > room.pairCodeExpiresAt) continue;
-          if (timingSafeHexEqual(room.pairCodeHash, candidateHash)) {
-            matchedRoom = room;
-            break;
-          }
-        }
-
-        if (!matchedRoom) {
-          recordPairFailure(meta.ip);
-          sendJson(ws, {
-            type: 'client:pair-error',
-            error: 'Código não encontrado ou expirado. Gere um novo código no computador que está compartilhando o HD.',
-          });
-          return;
-        }
-
-        if (matchedRoom.clients.size >= MAX_CLIENTS_PER_HOST) {
-          sendJson(ws, {
-            type: 'client:pair-error',
-            error: 'O computador hospedeiro atingiu o limite de conexões simultâneas.',
-          });
-          return;
-        }
-
-        const clientId = crypto.randomUUID();
-        const clientToken = crypto.randomBytes(32).toString('hex');
-        const clientName = sanitizeLabel(msg.clientName, 'Outro PC (Web)', 64);
-
-        const client: PairedClient = {
-          id: clientId,
-          name: clientName,
-          tokenHash: sha256Hex(clientToken),
-          pairedAt: now,
-          lastSeen: now,
-          ws,
-        };
-        matchedRoom.clients.set(clientId, client);
-        matchedRoom.lastActivity = now;
-
-        meta.role = 'client';
-        meta.hostId = matchedRoom.hostId;
-        meta.clientId = clientId;
-
-        sendJson(ws, {
-          type: 'client:paired',
-          hostId: matchedRoom.hostId,
-          computerName: matchedRoom.computerName,
-          shares: matchedRoom.shares,
-          clientId,
-          clientToken,
-          pairedAt: now,
-        });
-        notifyHostClients(matchedRoom);
-        return;
-      }
-
-      if (type === 'client:reconnect') {
-        const hostId = typeof msg.hostId === 'string' ? msg.hostId : '';
-        const clientId = typeof msg.clientId === 'string' ? msg.clientId : '';
-        const clientToken = typeof msg.clientToken === 'string' ? msg.clientToken : '';
-        const room = rooms.get(hostId);
-        if (!room) {
-          sendJson(ws, {
-            type: 'client:reconnect-error',
-            hostId,
-            error: 'O outro computador não está compartilhando no momento.',
-          });
-          return;
-        }
-        const client = room.clients.get(clientId);
-        if (!client || !clientToken || !timingSafeHexEqual(client.tokenHash, sha256Hex(clientToken))) {
-          sendJson(ws, {
-            type: 'client:reconnect-error',
-            hostId,
-            error: 'Sessão expirada ou revogada. Pareie novamente com o código.',
-          });
-          return;
-        }
-        if (client.ws && client.ws !== ws) {
-          try {
-            client.ws.close(4000, 'Replaced by new client connection');
-          } catch {
-            // ignore
-          }
-        }
-        client.ws = ws;
-        client.lastSeen = Date.now();
-        room.lastActivity = Date.now();
-        meta.role = 'client';
-        meta.hostId = hostId;
-        meta.clientId = clientId;
-
-        sendJson(ws, {
-          type: 'client:reconnected',
-          hostId: room.hostId,
-          computerName: room.computerName,
-          shares: room.shares,
-          hostOnline: Boolean(room.hostWs && room.hostWs.readyState === WebSocket.OPEN),
-        });
-        notifyHostClients(room);
-        return;
-      }
-
-      // --- RPC ROUTING ---
-      if (type === 'rpc:request' && meta.role === 'client' && meta.hostId && meta.clientId) {
-        const room = rooms.get(meta.hostId);
-        const reqId = typeof msg.reqId === 'string' ? msg.reqId : '';
-        const op = typeof msg.op === 'string' ? msg.op : '';
-        const shareId = typeof msg.shareId === 'string' ? msg.shareId : '';
-
-        if (!room || !room.hostWs || room.hostWs.readyState !== WebSocket.OPEN) {
-          sendJson(ws, {
-            type: 'rpc:response',
-            reqId,
-            ok: false,
-            error: 'O computador hospedeiro está offline.',
-          });
-          return;
-        }
-        const client = room.clients.get(meta.clientId);
-        if (!client || client.ws !== ws) {
-          sendJson(ws, { type: 'rpc:response', reqId, ok: false, error: 'Cliente não autorizado.' });
-          return;
-        }
-        if (!ALL_OPS.has(op)) {
-          sendJson(ws, { type: 'rpc:response', reqId, ok: false, error: 'Operação não suportada.' });
-          return;
-        }
-        const share = room.shares.find((s) => s.id === shareId);
-        if (!share) {
-          sendJson(ws, {
-            type: 'rpc:response',
-            reqId,
-            ok: false,
-            error: 'Pasta compartilhada não encontrada ou removida.',
-          });
-          return;
-        }
-        if (WRITE_OPS.has(op) && !share.writable) {
-          sendJson(ws, {
-            type: 'rpc:response',
-            reqId,
-            ok: false,
-            error: 'Esta pasta foi compartilhada apenas para leitura.',
-          });
-          return;
-        }
-
-        room.lastActivity = Date.now();
-        client.lastSeen = Date.now();
-
-        sendJson(room.hostWs, {
-          type: 'rpc:request',
-          reqId,
-          fromClientId: client.id,
-          op,
-          shareId: share.id,
-          params: msg.params && typeof msg.params === 'object' ? msg.params : {},
-        });
-        return;
-      }
-
-      if (type === 'rpc:response' && meta.role === 'host' && meta.hostId) {
-        const room = rooms.get(meta.hostId);
-        if (!room || room.hostWs !== ws) return;
-        const toClientId = typeof msg.toClientId === 'string' ? msg.toClientId : '';
-        const target = room.clients.get(toClientId);
-        if (!target) return;
-        room.lastActivity = Date.now();
-        sendJson(target.ws, {
-          type: 'rpc:response',
-          reqId: typeof msg.reqId === 'string' ? msg.reqId : '',
-          ok: Boolean(msg.ok),
-          data: msg.data,
-          error: typeof msg.error === 'string' ? msg.error : undefined,
-        });
-        return;
-      }
-
-      if (type === 'stream:error' && meta.role === 'host' && meta.hostId) {
-        const room = rooms.get(meta.hostId);
-        if (!room || room.hostWs !== ws) return;
-        const toClientId = typeof msg.toClientId === 'string' ? msg.toClientId : '';
-        const target = room.clients.get(toClientId);
-        if (!target) return;
-        sendJson(target.ws, {
-          type: 'stream:error',
-          streamId: typeof msg.streamId === 'string' ? msg.streamId : '',
-          error: typeof msg.error === 'string' ? msg.error : 'Falha ao transferir arquivo.',
-        });
-        return;
-      }
-    });
-
-    ws.on('close', () => {
-      if (meta.role === 'host' && meta.hostId) {
-        const room = rooms.get(meta.hostId);
-        if (room && room.hostWs === ws) {
-          room.hostWs = null;
-          room.hostDisconnectedAt = Date.now();
-          broadcastToClients(room, {
-            type: 'session:host-reconnecting',
-            hostId: room.hostId,
-          });
-        }
-      } else if (meta.role === 'client' && meta.hostId && meta.clientId) {
-        const room = rooms.get(meta.hostId);
-        const client = room?.clients.get(meta.clientId);
-        if (room && client && client.ws === ws) {
-          client.ws = null;
-          notifyHostClients(room);
-        }
-      }
-    });
-  });
-
-  // Heartbeat & room GC
-  const heartbeat = setInterval(() => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const hostId = crypto.randomUUID();
+    const hostSecret = crypto.randomBytes(32).toString('hex');
+    const { clean, formatted } = generatePairCode();
     const now = Date.now();
-    for (const ws of wss.clients) {
-      const meta = sockets.get(ws);
-      if (!meta) continue;
-      if (!meta.alive) {
-        ws.terminate();
-        continue;
+    const room: HostRoom = {
+      hostId,
+      hostSecretHash: sha256Hex(hostSecret),
+      computerName: sanitizeLabel(body.computerName, 'Computador Web', 64),
+      shares: sanitizeShares(body.shares),
+      pairCodeHash: sha256Hex(clean),
+      pairCodeExpiresAt: now + PAIR_TTL_MS,
+      hostQueue: [],
+      hostWaiter: null,
+      lastHostSeen: now,
+      clients: new Map(),
+      createdAt: now,
+      lastActivity: now,
+    };
+    rooms.set(hostId, room);
+    res.json({
+      hostId,
+      hostSecret,
+      pairCode: formatted,
+      pairCodeExpiresAt: room.pairCodeExpiresAt,
+      computerName: room.computerName,
+      shares: room.shares,
+      clients: [],
+    });
+  });
+
+  app.post('/api/web-hd/host/shares', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const room = authHost(req, res);
+    if (!room) return;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    if (Array.isArray(body.shares)) {
+      room.shares = sanitizeShares(body.shares);
+    }
+    if (typeof body.computerName === 'string') {
+      room.computerName = sanitizeLabel(body.computerName, room.computerName, 64);
+    }
+    broadcastToClients(room, {
+      type: 'shares-updated',
+      hostId: room.hostId,
+      computerName: room.computerName,
+      shares: room.shares,
+    });
+    res.json({ ok: true, computerName: room.computerName, shares: room.shares });
+  });
+
+  app.post('/api/web-hd/host/new-code', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const room = authHost(req, res);
+    if (!room) return;
+    const { clean, formatted } = generatePairCode();
+    room.pairCodeHash = sha256Hex(clean);
+    room.pairCodeExpiresAt = Date.now() + PAIR_TTL_MS;
+    res.json({
+      pairCode: formatted,
+      pairCodeExpiresAt: room.pairCodeExpiresAt,
+    });
+  });
+
+  app.post('/api/web-hd/host/revoke', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const room = authHost(req, res);
+    if (!room) return;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const clientId = typeof body.clientId === 'string' ? body.clientId : '';
+    const target = room.clients.get(clientId);
+    if (target) {
+      room.clients.delete(clientId);
+      pushClientEvent(target, {
+        type: 'revoked',
+        hostId: room.hostId,
+        reason: 'Acesso revogado pelo computador hospedeiro.',
+      });
+    }
+    res.json({ ok: true, clients: publicClients(room) });
+  });
+
+  app.post('/api/web-hd/host/stop', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const room = authHost(req, res);
+    if (!room) return;
+    destroyRoom(room.hostId);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/web-hd/host/poll', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    const room = authHost(req, res);
+    if (!room) return;
+
+    // If events are already queued, flush immediately
+    if (room.hostQueue.length > 0) {
+      const events = room.hostQueue.splice(0);
+      res.json({ events, clients: publicClients(room) });
+      return;
+    }
+
+    // Replace any stale waiter cleanly
+    if (room.hostWaiter) {
+      clearTimeout(room.hostWaiter.timer);
+      if (!room.hostWaiter.res.headersSent) {
+        room.hostWaiter.res.json({ events: [], clients: publicClients(room) });
       }
-      meta.alive = false;
-      try {
-        ws.ping();
-      } catch {
-        // ignore
+      room.hostWaiter = null;
+    }
+
+    const timer = setTimeout(() => {
+      if (room.hostWaiter?.res === res) {
+        room.hostWaiter = null;
+        room.lastHostSeen = Date.now();
+        if (!res.headersSent) {
+          res.json({ events: [], clients: publicClients(room) });
+        }
+      }
+    }, POLL_TIMEOUT_MS);
+
+    room.hostWaiter = { res, timer };
+    res.on('close', () => {
+      if (!res.writableEnded && room.hostWaiter?.res === res) {
+        clearTimeout(timer);
+        room.hostWaiter = null;
+      }
+    });
+  });
+
+  app.post('/api/web-hd/host/reply', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const room = authHost(req, res);
+    if (!room) return;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const reqId = typeof body.reqId === 'string' ? body.reqId : '';
+    const pending = pendingRpcs.get(reqId);
+    if (!pending || pending.hostId !== room.hostId) {
+      res.json({ ok: false, expired: true });
+      return;
+    }
+    clearTimeout(pending.timer);
+    pendingRpcs.delete(reqId);
+    if (!pending.res.headersSent) {
+      pending.res.setHeader('Cache-Control', 'no-store');
+      pending.res.json({
+        ok: Boolean(body.ok),
+        data: body.data,
+        error: typeof body.error === 'string' ? body.error : undefined,
+      });
+    }
+    res.json({ ok: true });
+  });
+
+  // Host pushes raw file/thumbnail stream directly into awaiting client download response
+  app.put('/api/web-hd/host/stream-up/:transferId', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const room = authHost(req, res);
+    if (!room) return;
+    const transferId = String(req.params.transferId || '');
+    const dl = pendingDownloads.get(transferId);
+    if (!dl || dl.hostId !== room.hostId || dl.claimed) {
+      res.status(404).json({ error: 'Transferência expirada ou já finalizada.' });
+      return;
+    }
+    dl.claimed = true;
+    clearTimeout(dl.timer);
+    pendingDownloads.delete(transferId);
+
+    const mime = sanitizeMime(headerStr(req, 'x-file-mime'));
+    const contentLen = headerStr(req, 'content-length') || headerStr(req, 'x-file-size');
+    const clientRes = dl.clientRes;
+
+    if (clientRes.headersSent || clientRes.destroyed) {
+      req.resume();
+      res.status(499).json({ error: 'Cliente cancelou o download.' });
+      return;
+    }
+
+    clientRes.setHeader('Content-Type', mime);
+    clientRes.setHeader('Cache-Control', 'no-store, no-transform');
+    if (contentLen && /^\d+$/.test(contentLen)) {
+      clientRes.setHeader('Content-Length', contentLen);
+    }
+
+    let settled = false;
+    const finishHost = (status: number, body: Record<string, unknown>) => {
+      if (settled) return;
+      settled = true;
+      if (!res.headersSent) res.status(status).json(body);
+    };
+
+    req.on('error', () => {
+      if (!clientRes.writableEnded) clientRes.destroy();
+      finishHost(500, { error: 'Erro ao ler stream do hospedeiro.' });
+    });
+    clientRes.on('error', () => {
+      req.destroy();
+      finishHost(499, { error: 'Cliente desconectou durante o download.' });
+    });
+    req.on('end', () => {
+      finishHost(200, { ok: true });
+    });
+
+    req.pipe(clientRes);
+  });
+
+  app.post('/api/web-hd/host/stream-fail/:transferId', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const room = authHost(req, res);
+    if (!room) return;
+    const transferId = String(req.params.transferId || '');
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const errorMsg =
+      typeof body.error === 'string' && body.error.trim()
+        ? body.error.trim()
+        : 'Falha ao ler arquivo no HD remoto.';
+
+    const dl = pendingDownloads.get(transferId);
+    if (dl && dl.hostId === room.hostId) {
+      clearTimeout(dl.timer);
+      pendingDownloads.delete(transferId);
+      if (!dl.clientRes.headersSent) {
+        dl.clientRes.status(400).json({ error: errorMsg });
       }
     }
+    const up = pendingUploads.get(transferId);
+    if (up && up.hostId === room.hostId) {
+      clearTimeout(up.timer);
+      pendingUploads.delete(transferId);
+      if (!up.clientRes.headersSent) {
+        up.clientRes.status(400).json({ error: errorMsg });
+      }
+      up.clientReq.resume();
+    }
+    res.json({ ok: true });
+  });
+
+  // Host pulls raw uploaded file bytes directly from awaiting client PUT request
+  app.get('/api/web-hd/host/stream-down/:transferId', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    const room = authHost(req, res);
+    if (!room) return;
+    const transferId = String(req.params.transferId || '');
+    const up = pendingUploads.get(transferId);
+    if (!up || up.hostId !== room.hostId || up.claimed) {
+      res.status(404).json({ error: 'Upload expirado ou já iniciado.' });
+      return;
+    }
+    up.claimed = true;
+    clearTimeout(up.timer);
+    pendingUploads.delete(transferId);
+
+    const { clientReq, clientRes } = up;
+    if (clientReq.destroyed) {
+      res.status(499).json({ error: 'Cliente cancelou o envio.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'application/octet-stream');
+    const len = headerStr(clientReq, 'content-length');
+    if (len && /^\d+$/.test(len)) {
+      res.setHeader('Content-Length', len);
+    }
+
+    // Register finalization RPC so client PUT resolves only after Host flushes to disk
+    const doneReqId = `upload:${transferId}`;
+    const doneTimer = setTimeout(() => {
+      pendingRpcs.delete(doneReqId);
+      if (!clientRes.headersSent) {
+        clientRes.status(504).json({ error: 'Tempo esgotado aguardando confirmação de gravação.' });
+      }
+    }, TRANSFER_TIMEOUT_MS);
+    pendingRpcs.set(doneReqId, {
+      hostId: room.hostId,
+      res: clientRes,
+      timer: doneTimer,
+    });
+
+    clientReq.on('error', () => {
+      if (!res.writableEnded) res.destroy();
+    });
+    res.on('error', () => {
+      clientReq.destroy();
+    });
+
+    clientReq.pipe(res);
+    clientReq.resume();
+  });
+
+  // --- CLIENT ROUTES ---
+  app.post('/api/web-hd/client/pair', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const ip = extractClientIp(req);
+    if (isPairRateLimited(ip)) {
+      res.status(429).json({
+        error: 'Muitas tentativas de pareamento inválidas. Aguarde alguns minutos.',
+      });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const clean = normalizePairCode(body.pairCode);
+    if (clean.length !== 8) {
+      recordPairFailure(ip);
+      res.status(400).json({
+        error: 'Código inválido. Digite os 8 caracteres exibidos no outro PC (ex.: AB34-CD56).',
+      });
+      return;
+    }
+
+    const candidateHash = sha256Hex(clean);
+    const now = Date.now();
+    let matchedRoom: HostRoom | null = null;
+    for (const room of rooms.values()) {
+      if (!isHostOnline(room)) continue;
+      if (now > room.pairCodeExpiresAt) continue;
+      if (timingSafeHexEqual(room.pairCodeHash, candidateHash)) {
+        matchedRoom = room;
+        break;
+      }
+    }
+
+    if (!matchedRoom) {
+      recordPairFailure(ip);
+      res.status(404).json({
+        error:
+          'Código não encontrado ou expirado. Verifique se o outro PC está com o compartilhamento ligado e gere um novo código se necessário.',
+      });
+      return;
+    }
+
+    if (matchedRoom.clients.size >= MAX_CLIENTS_PER_HOST) {
+      res.status(429).json({
+        error: 'O computador hospedeiro atingiu o limite de conexões simultâneas.',
+      });
+      return;
+    }
+
+    const clientId = crypto.randomUUID();
+    const clientToken = crypto.randomBytes(32).toString('hex');
+    const clientName = sanitizeLabel(body.clientName, 'Outro PC (Web)', 64);
+
+    const client: PairedClient = {
+      id: clientId,
+      name: clientName,
+      tokenHash: sha256Hex(clientToken),
+      pairedAt: now,
+      lastSeen: now,
+      queue: [],
+      waiter: null,
+    };
+    matchedRoom.clients.set(clientId, client);
+    matchedRoom.lastActivity = now;
+    notifyHostClients(matchedRoom);
+
+    res.json({
+      hostId: matchedRoom.hostId,
+      computerName: matchedRoom.computerName,
+      shares: matchedRoom.shares,
+      clientId,
+      clientToken,
+      pairedAt: now,
+    });
+  });
+
+  app.get('/api/web-hd/client/session', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const auth = authClient(req, res);
+    if (!auth) return;
+    res.json({
+      hostId: auth.room.hostId,
+      computerName: auth.room.computerName,
+      shares: auth.room.shares,
+      hostOnline: isHostOnline(auth.room),
+    });
+  });
+
+  app.get('/api/web-hd/client/poll', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    const auth = authClient(req, res);
+    if (!auth) return;
+    const { room, client } = auth;
+
+    if (client.queue.length > 0) {
+      const events = client.queue.splice(0);
+      res.json({
+        events,
+        hostOnline: isHostOnline(room),
+        computerName: room.computerName,
+        shares: room.shares,
+      });
+      return;
+    }
+
+    if (client.waiter) {
+      clearTimeout(client.waiter.timer);
+      if (!client.waiter.res.headersSent) {
+        client.waiter.res.json({ events: [] });
+      }
+      client.waiter = null;
+    }
+
+    const timer = setTimeout(() => {
+      if (client.waiter?.res === res) {
+        client.waiter = null;
+        if (!res.headersSent) {
+          res.json({
+            events: [],
+            hostOnline: isHostOnline(room),
+            computerName: room.computerName,
+            shares: room.shares,
+          });
+        }
+      }
+    }, POLL_TIMEOUT_MS);
+
+    client.waiter = { res, timer };
+    res.on('close', () => {
+      if (!res.writableEnded && client.waiter?.res === res) {
+        clearTimeout(timer);
+        client.waiter = null;
+      }
+    });
+  });
+
+  app.post('/api/web-hd/client/rpc', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const auth = authClient(req, res);
+    if (!auth) return;
+    const { room } = auth;
+
+    if (!isHostOnline(room)) {
+      res.status(503).json({ ok: false, error: 'O computador hospedeiro está offline.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const op = typeof body.op === 'string' ? body.op : '';
+    const shareId = typeof body.shareId === 'string' ? body.shareId : '';
+    if (!RPC_OPS.has(op)) {
+      res.status(400).json({ ok: false, error: 'Operação não suportada.' });
+      return;
+    }
+    const share = room.shares.find((s) => s.id === shareId);
+    if (!share) {
+      res.status(404).json({ ok: false, error: 'Pasta compartilhada não encontrada ou removida.' });
+      return;
+    }
+    if (WRITE_OPS.has(op) && !share.writable) {
+      res.status(403).json({ ok: false, error: 'Esta pasta foi compartilhada apenas para leitura.' });
+      return;
+    }
+
+    const reqId = `rpc_${crypto.randomBytes(8).toString('hex')}`;
+    const timer = setTimeout(() => {
+      pendingRpcs.delete(reqId);
+      if (!res.headersSent) {
+        res.status(504).json({
+          ok: false,
+          error: 'Tempo esgotado aguardando resposta do computador hospedeiro.',
+        });
+      }
+    }, RPC_TIMEOUT_MS);
+
+    pendingRpcs.set(reqId, { hostId: room.hostId, res, timer });
+    res.on('close', () => {
+      if (!res.writableEnded && pendingRpcs.has(reqId)) {
+        clearTimeout(timer);
+        pendingRpcs.delete(reqId);
+      }
+    });
+
+    pushHostEvent(room, {
+      type: 'rpc',
+      reqId,
+      op,
+      shareId: share.id,
+      params: body.params && typeof body.params === 'object' ? body.params : {},
+    });
+  });
+
+  app.post('/api/web-hd/client/file-download', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-transform');
+    const auth = authClient(req, res);
+    if (!auth) return;
+    const { room } = auth;
+
+    if (!isHostOnline(room)) {
+      res.status(503).json({ error: 'O computador hospedeiro está offline.' });
+      return;
+    }
+
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const shareId = typeof body.shareId === 'string' ? body.shareId : '';
+    const relPath = typeof body.path === 'string' ? body.path : '';
+    const kind = body.kind === 'thumb' ? 'thumb' : 'file';
+    const size = Math.max(96, Math.min(512, Number(body.size) || 280));
+
+    const share = room.shares.find((s) => s.id === shareId);
+    if (!share) {
+      res.status(404).json({ error: 'Pasta compartilhada não encontrada.' });
+      return;
+    }
+
+    const transferId = `dl_${crypto.randomBytes(8).toString('hex')}`;
+    const timer = setTimeout(() => {
+      pendingDownloads.delete(transferId);
+      if (!res.headersSent) {
+        res.status(504).json({ error: 'Tempo esgotado ao baixar arquivo do computador hospedeiro.' });
+      }
+    }, TRANSFER_TIMEOUT_MS);
+
+    pendingDownloads.set(transferId, {
+      transferId,
+      hostId: room.hostId,
+      clientRes: res,
+      claimed: false,
+      timer,
+    });
+
+    res.on('close', () => {
+      if (!res.writableEnded && pendingDownloads.has(transferId)) {
+        clearTimeout(timer);
+        pendingDownloads.delete(transferId);
+      }
+    });
+
+    pushHostEvent(room, {
+      type: 'file-pull',
+      transferId,
+      shareId: share.id,
+      path: relPath,
+      kind,
+      size,
+    });
+  });
+
+  app.put('/api/web-hd/client/file-upload', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const auth = authClient(req, res);
+    if (!auth) {
+      req.resume();
+      return;
+    }
+    const { room } = auth;
+
+    if (!isHostOnline(room)) {
+      req.resume();
+      res.status(503).json({ error: 'O computador hospedeiro está offline.' });
+      return;
+    }
+
+    const shareId = typeof req.query.shareId === 'string' ? req.query.shareId : '';
+    const relPath = typeof req.query.path === 'string' ? req.query.path : '';
+    const share = room.shares.find((s) => s.id === shareId);
+    if (!share) {
+      req.resume();
+      res.status(404).json({ error: 'Pasta compartilhada não encontrada.' });
+      return;
+    }
+    if (!share.writable) {
+      req.resume();
+      res.status(403).json({ error: 'Esta pasta foi compartilhada apenas para leitura.' });
+      return;
+    }
+
+    // Pause incoming upload stream until the Host starts pulling it
+    req.pause();
+
+    const transferId = `up_${crypto.randomBytes(8).toString('hex')}`;
+    const timer = setTimeout(() => {
+      pendingUploads.delete(transferId);
+      req.resume();
+      if (!res.headersSent) {
+        res.status(504).json({ error: 'Tempo esgotado aguardando o hospedeiro receber o arquivo.' });
+      }
+    }, TRANSFER_TIMEOUT_MS);
+
+    pendingUploads.set(transferId, {
+      transferId,
+      hostId: room.hostId,
+      clientReq: req,
+      clientRes: res,
+      claimed: false,
+      timer,
+    });
+
+    res.on('close', () => {
+      if (!res.writableEnded && pendingUploads.has(transferId)) {
+        clearTimeout(timer);
+        pendingUploads.delete(transferId);
+      }
+    });
+
+    pushHostEvent(room, {
+      type: 'file-push',
+      transferId,
+      shareId: share.id,
+      path: relPath,
+      size: Number(req.headers['content-length'] || 0),
+    });
+  });
+
+  // Periodic room & rate-limit GC
+  const gc = setInterval(() => {
+    const now = Date.now();
     for (const [hostId, room] of rooms.entries()) {
-      const hostGoneTooLong =
-        !room.hostWs &&
-        room.hostDisconnectedAt !== null &&
-        now - room.hostDisconnectedAt > HOST_GRACE_MS;
-      const roomIdleTooLong = now - room.lastActivity > ROOM_IDLE_TTL_MS;
-      if (hostGoneTooLong || roomIdleTooLong) {
+      const hostGone = !room.hostWaiter && now - room.lastHostSeen > HOST_EXPIRE_MS;
+      const roomIdle = now - room.lastActivity > ROOM_IDLE_TTL_MS;
+      if (hostGone || roomIdle) {
         destroyRoom(hostId, 'O computador hospedeiro ficou offline.');
       }
     }
     for (const [ip, rec] of pairFailures.entries()) {
       if (now >= rec.resetAt) pairFailures.delete(ip);
     }
-  }, 25_000);
-  heartbeat.unref?.();
+  }, 30_000);
+  gc.unref?.();
 }

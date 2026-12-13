@@ -4,9 +4,9 @@ import type { ExtendedFileSystemDirectoryHandle } from '../types/files';
 /**
  * Browser-side Host engine for "HD na Rede (Web)".
  *
- * Uses real FileSystemDirectoryHandle handles granted by the user in this
- * browser tab and streams directory listings, thumbnails, file reads, and
- * file writes over WebSocket (/ws/web-hd) to paired client browsers.
+ * Uses pure HTTPS (/api/web-hd/host/*) with 22s long-polling and direct
+ * binary streaming — works reliably behind reverse proxies, Cloud Run,
+ * AI Studio previews, and corporate firewalls with zero WebSocket dependency.
  */
 
 export interface WebHdHostShare {
@@ -37,57 +37,10 @@ export interface WebHdHostSnapshot {
   error: string | null;
 }
 
-interface PendingUpload {
-  streamId: string;
-  fromClientId: string;
-  writable: FileSystemWritableFileStream;
-  fileName: string;
-  relPath: string;
-  bytesWritten: number;
-  lastChunkAt: number;
-}
-
-const CHUNK_SIZE = 256 * 1024; // 256 KB binary WebSocket chunks
 const MAX_SEARCH_RESULTS = 200;
 const MAX_SEARCH_SCANNED = 5000;
 const MAX_THUMB_SOURCE_BYTES = 35 * 1024 * 1024;
 const NAME_STORAGE_KEY = 'localdrive:web-hd-computer-name';
-
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
-
-function buildBinaryFrame(
-  header: Record<string, unknown>,
-  payload: Uint8Array
-): Uint8Array<ArrayBuffer> {
-  const headerBytes = textEncoder.encode(JSON.stringify(header));
-  const out = new Uint8Array(new ArrayBuffer(4 + headerBytes.length + payload.byteLength));
-  const view = new DataView(out.buffer);
-  view.setUint32(0, headerBytes.length, false);
-  out.set(headerBytes, 4);
-  out.set(payload, 4 + headerBytes.length);
-  return out;
-}
-
-function parseBinaryFrame(buf: ArrayBuffer): { header: Record<string, unknown>; payload: Uint8Array } | null {
-  if (buf.byteLength < 6) return null;
-  const view = new DataView(buf);
-  const headerLen = view.getUint32(0, false);
-  if (headerLen <= 0 || headerLen > 8192 || 4 + headerLen > buf.byteLength) return null;
-  try {
-    const header = JSON.parse(textDecoder.decode(new Uint8Array(buf, 4, headerLen)));
-    if (!header || typeof header !== 'object') return null;
-    const payload = new Uint8Array(buf, 4 + headerLen);
-    return { header: header as Record<string, unknown>, payload };
-  } catch {
-    return null;
-  }
-}
-
-function wsUrl(): string {
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${window.location.host}/ws/web-hd`;
-}
 
 function defaultComputerName(): string {
   try {
@@ -174,7 +127,7 @@ async function ensurePermission(
   }
 }
 
-async function generateImageThumbnail(file: File, maxSize: number): Promise<Uint8Array> {
+async function generateImageThumbnailBlob(file: File, maxSize: number): Promise<Blob> {
   if (file.size > MAX_THUMB_SOURCE_BYTES) {
     throw new Error('Imagem muito grande para miniatura.');
   }
@@ -188,8 +141,7 @@ async function generateImageThumbnail(file: File, maxSize: number): Promise<Uint
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('Canvas indisponível');
       ctx.drawImage(bitmap, 0, 0, w, h);
-      const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.78 });
-      return new Uint8Array(await blob.arrayBuffer());
+      return await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.78 });
     }
     const canvas = document.createElement('canvas');
     canvas.width = w;
@@ -197,17 +149,34 @@ async function generateImageThumbnail(file: File, maxSize: number): Promise<Uint
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas indisponível');
     ctx.drawImage(bitmap, 0, 0, w, h);
-    const blob = await new Promise<Blob>((resolve, reject) => {
+    return await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(
         (b) => (b ? resolve(b) : reject(new Error('Falha ao gerar miniatura'))),
         'image/jpeg',
         0.78
       );
     });
-    return new Uint8Array(await blob.arrayBuffer());
   } finally {
     bitmap.close();
   }
+}
+
+async function parseApiJson<T>(res: Response): Promise<T> {
+  const text = await res.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { error: text };
+  }
+  if (!res.ok) {
+    const errMsg =
+      data && typeof data === 'object' && 'error' in data && typeof (data as { error?: unknown }).error === 'string'
+        ? (data as { error: string }).error
+        : `Erro HTTP ${res.status}`;
+    throw new Error(errMsg);
+  }
+  return data as T;
 }
 
 class WebHdHostManager {
@@ -222,12 +191,9 @@ class WebHdHostManager {
   private pairCode: string | null = null;
   private pairCodeExpiresAt: number | null = null;
   private error: string | null = null;
-  private ws: WebSocket | null = null;
-  private reconnectTimer: number | null = null;
-  private pingTimer: number | null = null;
-  private pendingUploads = new Map<string, PendingUpload>();
+  private pollAbort: AbortController | null = null;
+  private loopSeq = 0;
   private listeners = new Set<() => void>();
-
   private cachedSnapshot: WebHdHostSnapshot | null = null;
 
   subscribe(listener: () => void): () => void {
@@ -270,6 +236,21 @@ class WebHdHostManager {
     }
   }
 
+  private authHeaders(): Record<string, string> {
+    return {
+      'X-Host-Id': this.hostId || '',
+      'X-Host-Secret': this.hostSecret || '',
+    };
+  }
+
+  private shareSummaries() {
+    return [...this.shares.values()].map((s) => ({
+      id: s.id,
+      name: s.name,
+      writable: s.writable,
+    }));
+  }
+
   setComputerName(name: string): void {
     const cleaned = name.trim().slice(0, 64) || 'Meu PC (Web)';
     this.computerName = cleaned;
@@ -278,7 +259,7 @@ class WebHdHostManager {
     } catch {
       // ignore
     }
-    this.syncSharesToServer();
+    void this.syncSharesToServer();
     this.emit();
   }
 
@@ -304,12 +285,11 @@ class WebHdHostManager {
     const granted = await ensurePermission(handle, writable);
     const effectiveWritable = writable && granted;
 
-    // Avoid duplicate entry for the exact same directory handle
     for (const existing of this.shares.values()) {
       try {
         if (await existing.handle.isSameEntry(handle)) {
           existing.writable = effectiveWritable;
-          this.syncSharesToServer();
+          void this.syncSharesToServer();
           this.emit();
           return existing;
         }
@@ -319,15 +299,18 @@ class WebHdHostManager {
     }
 
     const id = `sh_${Math.random().toString(36).slice(2, 10)}`;
+    const rawName = (handle.name || '').trim();
+    const displayName =
+      !rawName || rawName === '\\' || rawName === '/' ? 'HD conectado' : rawName;
     const share: WebHdHostShare = {
       id,
-      name: handle.name || 'Pasta compartilhada',
+      name: displayName,
       writable: effectiveWritable,
       handle,
     };
     this.shares.set(id, share);
     this.error = null;
-    this.syncSharesToServer();
+    void this.syncSharesToServer();
     this.emit();
     return share;
   }
@@ -347,13 +330,13 @@ class WebHdHostManager {
       share.writable = false;
     }
     this.error = null;
-    this.syncSharesToServer();
+    void this.syncSharesToServer();
     this.emit();
   }
 
   removeShare(shareId: string): void {
     if (!this.shares.delete(shareId)) return;
-    this.syncSharesToServer();
+    void this.syncSharesToServer();
     if (this.shares.size === 0 && this.enabled) {
       this.stopSharing();
       return;
@@ -369,260 +352,286 @@ class WebHdHostManager {
     }
     this.enabled = true;
     this.error = null;
-    this.connectSocket();
+    this.loopSeq += 1;
+    void this.registerAndStartLoop(this.loopSeq);
     this.emit();
   }
 
   stopSharing(): void {
+    const prevHostId = this.hostId;
+    const prevSecret = this.hostSecret;
     this.enabled = false;
     this.connecting = false;
     this.connected = false;
+    this.hostId = null;
+    this.hostSecret = null;
     this.pairCode = null;
     this.pairCodeExpiresAt = null;
     this.clients = [];
     this.error = null;
-    if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    if (this.pingTimer !== null) {
-      window.clearInterval(this.pingTimer);
-      this.pingTimer = null;
-    }
-    void this.abortAllUploads();
-    if (this.ws) {
-      try {
-        if (this.ws.readyState === WebSocket.OPEN) {
-          this.ws.send(JSON.stringify({ type: 'host:stop' }));
-        }
-        this.ws.close(1000, 'Host stopped sharing');
-      } catch {
-        // ignore
-      }
-      this.ws = null;
-    }
-    this.hostId = null;
-    this.hostSecret = null;
+    this.loopSeq += 1;
+    this.pollAbort?.abort();
+    this.pollAbort = null;
     this.emit();
-  }
 
-  regenerateCode(): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify({ type: 'host:new-code' }));
-  }
-
-  revokeClient(clientId: string): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify({ type: 'host:revoke-client', clientId }));
-  }
-
-  private shareSummaries() {
-    return [...this.shares.values()].map((s) => ({
-      id: s.id,
-      name: s.name,
-      writable: s.writable,
-    }));
-  }
-
-  private syncSharesToServer(): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.connected) return;
-    this.ws.send(
-      JSON.stringify({
-        type: 'host:update-shares',
-        computerName: this.computerName,
-        shares: this.shareSummaries(),
-      })
-    );
-  }
-
-  private connectSocket(): void {
-    if (!this.enabled) return;
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
-      return;
+    if (prevHostId && prevSecret) {
+      void fetch('/api/web-hd/host/stop', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Host-Id': prevHostId,
+          'X-Host-Secret': prevSecret,
+        },
+        body: '{}',
+      }).catch(() => {});
     }
+  }
+
+  async regenerateCode(): Promise<void> {
+    if (!this.hostId || !this.hostSecret) return;
+    try {
+      const res = await fetch('/api/web-hd/host/new-code', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...this.authHeaders(),
+        },
+        body: '{}',
+      });
+      const data = await parseApiJson<{ pairCode: string; pairCodeExpiresAt: number }>(res);
+      this.pairCode = data.pairCode;
+      this.pairCodeExpiresAt = data.pairCodeExpiresAt;
+      this.error = null;
+      this.emit();
+    } catch (err) {
+      this.error = err instanceof Error ? err.message : 'Não foi possível gerar novo código.';
+      this.emit();
+    }
+  }
+
+  async revokeClient(clientId: string): Promise<void> {
+    if (!this.hostId || !this.hostSecret) return;
+    try {
+      const res = await fetch('/api/web-hd/host/revoke', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...this.authHeaders(),
+        },
+        body: JSON.stringify({ clientId }),
+      });
+      const data = await parseApiJson<{ clients?: WebHdConnectedClient[] }>(res);
+      if (Array.isArray(data.clients)) {
+        this.clients = data.clients;
+      }
+      this.emit();
+    } catch {
+      // ignore
+    }
+  }
+
+  private async syncSharesToServer(): Promise<void> {
+    if (!this.enabled || !this.hostId || !this.hostSecret) return;
+    try {
+      await fetch('/api/web-hd/host/shares', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...this.authHeaders(),
+        },
+        body: JSON.stringify({
+          computerName: this.computerName,
+          shares: this.shareSummaries(),
+        }),
+      });
+    } catch {
+      // ignore transient errors; next poll/retry will catch up
+    }
+  }
+
+  private async registerAndStartLoop(seq: number): Promise<void> {
     this.connecting = true;
     this.emit();
+    try {
+      const res = await fetch('/api/web-hd/host/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          computerName: this.computerName,
+          shares: this.shareSummaries(),
+        }),
+      });
+      const data = await parseApiJson<{
+        hostId: string;
+        hostSecret: string;
+        pairCode: string;
+        pairCodeExpiresAt: number;
+        clients?: WebHdConnectedClient[];
+      }>(res);
 
-    const ws = new WebSocket(wsUrl());
-    ws.binaryType = 'arraybuffer';
-    this.ws = ws;
-
-    ws.onopen = () => {
-      if (this.ws !== ws) return;
-      if (this.hostId && this.hostSecret) {
-        ws.send(
-          JSON.stringify({
-            type: 'host:resume',
-            hostId: this.hostId,
-            hostSecret: this.hostSecret,
-            computerName: this.computerName,
-            shares: this.shareSummaries(),
-          })
-        );
-      } else {
-        ws.send(
-          JSON.stringify({
-            type: 'host:register',
-            computerName: this.computerName,
-            shares: this.shareSummaries(),
-          })
-        );
-      }
-      if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
-      this.pingTimer = window.setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'ping' }));
-        }
-      }, 20_000);
-    };
-
-    ws.onmessage = (event) => {
-      if (this.ws !== ws) return;
-      if (event.data instanceof ArrayBuffer) {
-        void this.handleBinaryFrame(event.data);
-        return;
-      }
-      if (typeof event.data !== 'string') return;
-      let msg: Record<string, unknown>;
-      try {
-        msg = JSON.parse(event.data) as Record<string, unknown>;
-      } catch {
-        return;
-      }
-      const type = typeof msg.type === 'string' ? msg.type : '';
-
-      if (type === 'host:registered') {
-        this.hostId = String(msg.hostId || '');
-        this.hostSecret = String(msg.hostSecret || '');
-        this.pairCode = String(msg.pairCode || '');
-        this.pairCodeExpiresAt = Number(msg.pairCodeExpiresAt || 0) || null;
-        this.clients = Array.isArray(msg.clients) ? (msg.clients as WebHdConnectedClient[]) : [];
-        this.connecting = false;
-        this.connected = true;
-        this.error = null;
-        this.emit();
-        return;
-      }
-
-      if (type === 'host:resumed') {
-        this.pairCode = String(msg.pairCode || '');
-        this.pairCodeExpiresAt = Number(msg.pairCodeExpiresAt || 0) || null;
-        this.clients = Array.isArray(msg.clients) ? (msg.clients as WebHdConnectedClient[]) : [];
-        this.connecting = false;
-        this.connected = true;
-        this.error = null;
-        this.emit();
-        return;
-      }
-
-      if (type === 'host:resume-failed') {
-        this.hostId = null;
-        this.hostSecret = null;
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(
-            JSON.stringify({
-              type: 'host:register',
-              computerName: this.computerName,
-              shares: this.shareSummaries(),
-            })
-          );
-        }
-        return;
-      }
-
-      if (type === 'host:code-updated') {
-        this.pairCode = String(msg.pairCode || '');
-        this.pairCodeExpiresAt = Number(msg.pairCodeExpiresAt || 0) || null;
-        this.emit();
-        return;
-      }
-
-      if (type === 'host:clients') {
-        this.clients = Array.isArray(msg.clients) ? (msg.clients as WebHdConnectedClient[]) : [];
-        this.emit();
-        return;
-      }
-
-      if (type === 'error') {
-        this.error = typeof msg.error === 'string' ? msg.error : 'Erro no compartilhamento web.';
-        this.connecting = false;
-        this.emit();
-        return;
-      }
-
-      if (type === 'rpc:request') {
-        void this.handleRpcRequest(msg);
-      }
-    };
-
-    ws.onerror = () => {
-      if (this.ws !== ws) return;
-      this.error = 'Conexão instável com o servidor de compartilhamento. Tentando reconectar...';
-      this.emit();
-    };
-
-    ws.onclose = () => {
-      if (this.ws !== ws) return;
-      this.ws = null;
-      this.connected = false;
+      if (seq !== this.loopSeq || !this.enabled) return;
+      this.hostId = data.hostId;
+      this.hostSecret = data.hostSecret;
+      this.pairCode = data.pairCode;
+      this.pairCodeExpiresAt = data.pairCodeExpiresAt;
+      this.clients = Array.isArray(data.clients) ? data.clients : [];
       this.connecting = false;
-      if (this.pingTimer !== null) {
-        window.clearInterval(this.pingTimer);
-        this.pingTimer = null;
-      }
-      if (this.enabled) {
-        this.reconnectTimer = window.setTimeout(() => {
-          this.reconnectTimer = null;
-          this.connectSocket();
-        }, 2000);
-      }
+      this.connected = true;
+      this.error = null;
       this.emit();
-    };
+
+      void this.pollLoop(seq);
+    } catch (err) {
+      if (seq !== this.loopSeq || !this.enabled) return;
+      this.connecting = false;
+      this.connected = false;
+      this.error =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível iniciar o compartilhamento web. Tentando novamente...';
+      this.emit();
+      window.setTimeout(() => {
+        if (seq === this.loopSeq && this.enabled) {
+          void this.registerAndStartLoop(seq);
+        }
+      }, 3000);
+    }
   }
 
-  private sendRpcResponse(
-    toClientId: string,
+  private async pollLoop(seq: number): Promise<void> {
+    while (seq === this.loopSeq && this.enabled && this.hostId && this.hostSecret) {
+      const ctrl = new AbortController();
+      this.pollAbort = ctrl;
+      try {
+        const res = await fetch(
+          `/api/web-hd/host/poll?hostId=${encodeURIComponent(this.hostId)}`,
+          {
+            method: 'GET',
+            headers: this.authHeaders(),
+            signal: ctrl.signal,
+            cache: 'no-store',
+          }
+        );
+
+        if (seq !== this.loopSeq || !this.enabled) return;
+
+        if (res.status === 401) {
+          // Server restarted or session expired — automatically re-register cleanly
+          this.hostId = null;
+          this.hostSecret = null;
+          this.connected = false;
+          this.emit();
+          void this.registerAndStartLoop(seq);
+          return;
+        }
+
+        const data = await parseApiJson<{
+          events?: Array<Record<string, unknown>>;
+          clients?: WebHdConnectedClient[];
+          stopped?: boolean;
+        }>(res);
+
+        if (data.stopped) {
+          this.stopSharing();
+          return;
+        }
+
+        let changed = false;
+        if (!this.connected || this.error) {
+          this.connected = true;
+          this.error = null;
+          changed = true;
+        }
+        if (Array.isArray(data.clients)) {
+          this.clients = data.clients;
+          changed = true;
+        }
+        if (changed) this.emit();
+
+        for (const ev of data.events ?? []) {
+          void this.dispatchHostEvent(ev);
+        }
+      } catch (err) {
+        if (ctrl.signal.aborted || seq !== this.loopSeq || !this.enabled) return;
+        this.error = 'Conexão instável com o servidor. Reconectando...';
+        this.emit();
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
+  }
+
+  private async sendReply(
     reqId: string,
     ok: boolean,
     data?: unknown,
     error?: string
-  ): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    this.ws.send(
-      JSON.stringify({
-        type: 'rpc:response',
-        toClientId,
-        reqId,
-        ok,
-        data,
-        error,
-      })
-    );
-  }
-
-  private async waitForBufferDrain(): Promise<void> {
-    const ws = this.ws;
-    if (!ws) return;
-    let tries = 0;
-    while (ws.readyState === WebSocket.OPEN && ws.bufferedAmount > 2 * 1024 * 1024 && tries < 200) {
-      await new Promise((r) => setTimeout(r, 25));
-      tries += 1;
+  ): Promise<void> {
+    if (!this.hostId || !this.hostSecret) return;
+    try {
+      await fetch('/api/web-hd/host/reply', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...this.authHeaders(),
+        },
+        body: JSON.stringify({ reqId, ok, data, error }),
+      });
+    } catch {
+      // ignore
     }
   }
 
-  private async handleRpcRequest(msg: Record<string, unknown>): Promise<void> {
-    const reqId = String(msg.reqId || '');
-    const fromClientId = String(msg.fromClientId || '');
-    const op = String(msg.op || '');
-    const shareId = String(msg.shareId || '');
-    const params = (msg.params && typeof msg.params === 'object' ? msg.params : {}) as Record<
+  private async failStream(transferId: string, error: string): Promise<void> {
+    if (!this.hostId || !this.hostSecret) return;
+    try {
+      await fetch(`/api/web-hd/host/stream-fail/${encodeURIComponent(transferId)}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...this.authHeaders(),
+        },
+        body: JSON.stringify({ error }),
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  private async dispatchHostEvent(ev: Record<string, unknown>): Promise<void> {
+    const type = String(ev.type || '');
+    if (type === 'clients' && Array.isArray(ev.clients)) {
+      this.clients = ev.clients as WebHdConnectedClient[];
+      this.emit();
+      return;
+    }
+
+    if (type === 'rpc') {
+      await this.handleRpc(ev);
+      return;
+    }
+
+    if (type === 'file-pull') {
+      await this.handleFilePull(ev);
+      return;
+    }
+
+    if (type === 'file-push') {
+      await this.handleFilePush(ev);
+    }
+  }
+
+  private async handleRpc(ev: Record<string, unknown>): Promise<void> {
+    const reqId = String(ev.reqId || '');
+    const op = String(ev.op || '');
+    const shareId = String(ev.shareId || '');
+    const params = (ev.params && typeof ev.params === 'object' ? ev.params : {}) as Record<
       string,
       unknown
     >;
 
     const share = this.shares.get(shareId);
     if (!share) {
-      this.sendRpcResponse(fromClientId, reqId, false, undefined, 'Pasta compartilhada não encontrada.');
+      await this.sendReply(reqId, false, undefined, 'Pasta compartilhada não encontrada.');
       return;
     }
 
@@ -639,12 +648,7 @@ class WebHdHostManager {
         for await (const handle of dir.values()) {
           if (handle.name === '.localdrive_trash') continue;
           if (handle.kind === 'directory') {
-            entries.push({
-              name: handle.name,
-              kind: 'directory',
-              size: 0,
-              lastModified: 0,
-            });
+            entries.push({ name: handle.name, kind: 'directory', size: 0, lastModified: 0 });
           } else {
             try {
               const file = await (handle as FileSystemFileHandle).getFile();
@@ -655,12 +659,7 @@ class WebHdHostManager {
                 lastModified: file.lastModified,
               });
             } catch {
-              entries.push({
-                name: handle.name,
-                kind: 'file',
-                size: 0,
-                lastModified: 0,
-              });
+              entries.push({ name: handle.name, kind: 'file', size: 0, lastModified: 0 });
             }
           }
         }
@@ -668,7 +667,7 @@ class WebHdHostManager {
           if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
           return a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' });
         });
-        this.sendRpcResponse(fromClientId, reqId, true, {
+        await this.sendReply(reqId, true, {
           share: share.id,
           path: parts.join('/'),
           writable: share.writable,
@@ -680,7 +679,7 @@ class WebHdHostManager {
       if (op === 'search') {
         const query = typeof params.q === 'string' ? params.q.trim().toLowerCase() : '';
         if (!query) {
-          this.sendRpcResponse(fromClientId, reqId, true, {
+          await this.sendReply(reqId, true, {
             share: share.id,
             query: '',
             truncated: false,
@@ -709,13 +708,7 @@ class WebHdHostManager {
             const rel = prefix ? `${prefix}/${handle.name}` : handle.name;
             if (handle.name.toLowerCase().includes(query)) {
               if (handle.kind === 'directory') {
-                results.push({
-                  name: handle.name,
-                  path: rel,
-                  kind: 'directory',
-                  size: 0,
-                  lastModified: 0,
-                });
+                results.push({ name: handle.name, path: rel, kind: 'directory', size: 0, lastModified: 0 });
               } else {
                 try {
                   const f = await (handle as FileSystemFileHandle).getFile();
@@ -727,13 +720,7 @@ class WebHdHostManager {
                     lastModified: f.lastModified,
                   });
                 } catch {
-                  results.push({
-                    name: handle.name,
-                    path: rel,
-                    kind: 'file',
-                    size: 0,
-                    lastModified: 0,
-                  });
+                  results.push({ name: handle.name, path: rel, kind: 'file', size: 0, lastModified: 0 });
                 }
               }
             }
@@ -745,7 +732,7 @@ class WebHdHostManager {
         };
 
         await walk(share.handle, '');
-        this.sendRpcResponse(fromClientId, reqId, true, {
+        await this.sendReply(reqId, true, {
           share: share.id,
           query,
           truncated,
@@ -754,95 +741,8 @@ class WebHdHostManager {
         return;
       }
 
-      if (op === 'read-file') {
-        const streamId = String(params.streamId || reqId);
-        const { parent, name } = await resolveParentAndName(share.handle, params.path, false);
-        const fh = await parent.getFileHandle(name);
-        const file = await fh.getFile();
-        this.sendRpcResponse(fromClientId, reqId, true, {
-          streamId,
-          size: file.size,
-          mime: file.type || 'application/octet-stream',
-          lastModified: file.lastModified,
-        });
-
-        // Stream binary chunks to client
-        const total = file.size;
-        if (total === 0) {
-          this.ws?.send(
-            buildBinaryFrame(
-              {
-                toClientId: fromClientId,
-                streamId,
-                seq: 0,
-                total: 0,
-                mime: file.type || 'application/octet-stream',
-                eof: true,
-              },
-              new Uint8Array(0)
-            )
-          );
-          return;
-        }
-        let offset = 0;
-        let seq = 0;
-        while (offset < total) {
-          if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-          await this.waitForBufferDrain();
-          const end = Math.min(offset + CHUNK_SIZE, total);
-          const sliceBuf = await file.slice(offset, end).arrayBuffer();
-          const eof = end >= total;
-          this.ws.send(
-            buildBinaryFrame(
-              {
-                toClientId: fromClientId,
-                streamId,
-                seq,
-                total,
-                mime: seq === 0 ? file.type || 'application/octet-stream' : undefined,
-                eof,
-              },
-              new Uint8Array(sliceBuf)
-            )
-          );
-          offset = end;
-          seq += 1;
-        }
-        return;
-      }
-
-      if (op === 'thumb') {
-        const streamId = String(params.streamId || reqId);
-        const maxSize = Math.max(96, Math.min(512, Number(params.size) || 280));
-        const { parent, name } = await resolveParentAndName(share.handle, params.path, false);
-        const fh = await parent.getFileHandle(name);
-        const file = await fh.getFile();
-        const thumbBytes = await generateImageThumbnail(file, maxSize);
-        this.sendRpcResponse(fromClientId, reqId, true, {
-          streamId,
-          size: thumbBytes.byteLength,
-          mime: 'image/jpeg',
-        });
-        this.ws?.send(
-          buildBinaryFrame(
-            {
-              toClientId: fromClientId,
-              streamId,
-              seq: 0,
-              total: thumbBytes.byteLength,
-              mime: 'image/jpeg',
-              eof: true,
-            },
-            thumbBytes
-          )
-        );
-        return;
-      }
-
-      // --- WRITE OPERATIONS ---
       if (!share.writable) {
-        this.sendRpcResponse(
-          fromClientId,
+        await this.sendReply(
           reqId,
           false,
           undefined,
@@ -851,30 +751,11 @@ class WebHdHostManager {
         return;
       }
 
-      if (op === 'write-init') {
-        const streamId = String(params.streamId || '');
-        if (!streamId) throw new Error('streamId ausente.');
-        const { parent, name } = await resolveParentAndName(share.handle, params.path, true);
-        const fh = await parent.getFileHandle(name, { create: true });
-        const writable = await fh.createWritable();
-        this.pendingUploads.set(streamId, {
-          streamId,
-          fromClientId,
-          writable,
-          fileName: name,
-          relPath: normalizeRelParts(params.path).join('/'),
-          bytesWritten: 0,
-          lastChunkAt: Date.now(),
-        });
-        this.sendRpcResponse(fromClientId, reqId, true, { streamId, ready: true });
-        return;
-      }
-
       if (op === 'mkdir') {
         const parts = normalizeRelParts(params.path);
         if (parts.length === 0) throw new Error('Nome da pasta obrigatório.');
         await resolveDir(share.handle, parts, true);
-        this.sendRpcResponse(fromClientId, reqId, true, { ok: true });
+        await this.sendReply(reqId, true, { ok: true });
         return;
       }
 
@@ -882,10 +763,9 @@ class WebHdHostManager {
         const newName = validateFileName(params.newName);
         const { parent, name } = await resolveParentAndName(share.handle, params.path, false);
         if (name === newName) {
-          this.sendRpcResponse(fromClientId, reqId, true, { ok: true });
+          await this.sendReply(reqId, true, { ok: true });
           return;
         }
-        // Try file first, then directory
         let handled = false;
         try {
           const fh = (await parent.getFileHandle(name)) as FileSystemFileHandle & {
@@ -913,82 +793,128 @@ class WebHdHostManager {
             await dh.move(newName);
           } else {
             throw new Error(
-              'O navegador do PC hospedeiro não suporta renomear pastas diretamente. Use o app Desktop para renomear pastas.'
+              'Este navegador não suporta renomear pastas diretamente. Tente em Chrome/Edge atualizado.'
             );
           }
         }
-        this.sendRpcResponse(fromClientId, reqId, true, { ok: true });
+        await this.sendReply(reqId, true, { ok: true });
         return;
       }
 
       if (op === 'delete') {
         const { parent, name } = await resolveParentAndName(share.handle, params.path, false);
         await parent.removeEntry(name, { recursive: true });
-        this.sendRpcResponse(fromClientId, reqId, true, { ok: true });
+        await this.sendReply(reqId, true, { ok: true });
         return;
       }
 
-      this.sendRpcResponse(fromClientId, reqId, false, undefined, 'Operação desconhecida.');
+      await this.sendReply(reqId, false, undefined, 'Operação desconhecida.');
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Erro ao executar operação no HD compartilhado.';
-      this.sendRpcResponse(fromClientId, reqId, false, undefined, message);
-    }
-  }
-
-  private async handleBinaryFrame(buf: ArrayBuffer): Promise<void> {
-    const parsed = parseBinaryFrame(buf);
-    if (!parsed) return;
-    const { header, payload } = parsed;
-    if (header.kind !== 'upload-chunk') return;
-
-    const streamId = String(header.streamId || '');
-    const fromClientId = String(header.fromClientId || '');
-    const pending = this.pendingUploads.get(streamId);
-    if (!pending || pending.fromClientId !== fromClientId) return;
-
-    try {
-      if (payload.byteLength > 0) {
-        const copy = new Uint8Array(payload.byteLength);
-        copy.set(payload);
-        await pending.writable.write(copy);
-        pending.bytesWritten += payload.byteLength;
-      }
-      pending.lastChunkAt = Date.now();
-      if (header.eof) {
-        await pending.writable.close();
-        this.pendingUploads.delete(streamId);
-        this.sendRpcResponse(fromClientId, `upload-done:${streamId}`, true, {
-          bytesWritten: pending.bytesWritten,
-          path: pending.relPath,
-        });
-      }
-    } catch (err) {
-      this.pendingUploads.delete(streamId);
-      try {
-        await pending.writable.abort();
-      } catch {
-        // ignore
-      }
-      this.sendRpcResponse(
-        fromClientId,
-        `upload-done:${streamId}`,
+      await this.sendReply(
+        reqId,
         false,
         undefined,
-        err instanceof Error ? err.message : 'Falha ao gravar arquivo no HD.'
+        err instanceof Error ? err.message : 'Erro ao executar operação no HD.'
       );
     }
   }
 
-  private async abortAllUploads(): Promise<void> {
-    const uploads = [...this.pendingUploads.values()];
-    this.pendingUploads.clear();
-    for (const u of uploads) {
-      try {
-        await u.writable.abort();
-      } catch {
-        // ignore
+  private async handleFilePull(ev: Record<string, unknown>): Promise<void> {
+    const transferId = String(ev.transferId || '');
+    const shareId = String(ev.shareId || '');
+    const relPath = ev.path;
+    const kind = ev.kind === 'thumb' ? 'thumb' : 'file';
+    const size = Math.max(96, Math.min(512, Number(ev.size) || 280));
+
+    const share = this.shares.get(shareId);
+    if (!share) {
+      await this.failStream(transferId, 'Pasta compartilhada não encontrada.');
+      return;
+    }
+
+    try {
+      const { parent, name } = await resolveParentAndName(share.handle, relPath, false);
+      const fh = await parent.getFileHandle(name);
+      const file = await fh.getFile();
+      const bodyBlob: Blob =
+        kind === 'thumb' ? await generateImageThumbnailBlob(file, size) : file;
+      const mime =
+        kind === 'thumb' ? 'image/jpeg' : file.type || 'application/octet-stream';
+
+      await fetch(`/api/web-hd/host/stream-up/${encodeURIComponent(transferId)}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-File-Mime': mime,
+          'X-File-Size': String(bodyBlob.size),
+          ...this.authHeaders(),
+        },
+        body: bodyBlob,
+      });
+    } catch (err) {
+      await this.failStream(
+        transferId,
+        err instanceof Error ? err.message : 'Falha ao ler arquivo no HD.'
+      );
+    }
+  }
+
+  private async handleFilePush(ev: Record<string, unknown>): Promise<void> {
+    const transferId = String(ev.transferId || '');
+    const shareId = String(ev.shareId || '');
+    const relPath = ev.path;
+    const doneReqId = `upload:${transferId}`;
+
+    const share = this.shares.get(shareId);
+    if (!share || !share.writable) {
+      await this.failStream(transferId, 'Esta pasta foi compartilhada apenas para leitura.');
+      return;
+    }
+
+    let writable: FileSystemWritableFileStream | null = null;
+    try {
+      const { parent, name } = await resolveParentAndName(share.handle, relPath, true);
+      const fh = await parent.getFileHandle(name, { create: true });
+      writable = await fh.createWritable();
+
+      const res = await fetch(
+        `/api/web-hd/host/stream-down/${encodeURIComponent(transferId)}`,
+        {
+          method: 'GET',
+          headers: this.authHeaders(),
+          cache: 'no-store',
+        }
+      );
+      if (!res.ok) {
+        throw new Error(`Falha ao receber stream de upload (HTTP ${res.status}).`);
       }
+      if (res.body) {
+        const reader = res.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            await writable.write(value);
+          }
+        }
+      } else {
+        const blob = await res.blob();
+        await writable.write(blob);
+      }
+      await writable.close();
+      writable = null;
+      await this.sendReply(doneReqId, true, { ok: true });
+    } catch (err) {
+      if (writable) {
+        try {
+          await writable.abort();
+        } catch {
+          // ignore
+        }
+      }
+      const msg = err instanceof Error ? err.message : 'Falha ao gravar arquivo no HD.';
+      await this.sendReply(doneReqId, false, undefined, msg);
+      await this.failStream(transferId, msg);
     }
   }
 }

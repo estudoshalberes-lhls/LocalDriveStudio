@@ -278,7 +278,13 @@ function WebHostSharingModal({ onClose, connectedRoot, onOpenNetworkHd }: Props)
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg ld-btn-primary disabled:opacity-50"
                 >
                   <HardDrive className="w-3.5 h-3.5" />
-                  <span>Compartilhar “{connectedRoot.name}”</span>
+                  <span>
+                    Compartilhar “
+                    {!connectedRoot.name || connectedRoot.name === '\\' || connectedRoot.name === '/'
+                      ? 'HD conectado'
+                      : connectedRoot.name}
+                    ”
+                  </span>
                 </button>
               )}
               <button
