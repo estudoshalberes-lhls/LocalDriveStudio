@@ -75,7 +75,7 @@ test('organizador: quadro, cartão completo, salvar e acessibilidade', async ({ 
   const dialog = page.getByRole('dialog', { name: /Título do cartão|Estudar/ }).first();
   await dialog.getByLabel('Data', { exact: true }).fill(today());
   await dialog.getByLabel('Horário').fill('14:30');
-  await dialog.getByRole('button', { name: 'Estudos' }).click();
+  await dialog.getByRole('button', { name: 'Estudos', exact: true }).click();
   await dialog.getByRole('button', { name: 'Data importante' }).click();
   await dialog.getByLabel('Novo item da checklist').fill('Capítulo 3');
   await dialog.getByRole('button', { name: 'Adicionar', exact: true }).click();
