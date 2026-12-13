@@ -53,6 +53,7 @@ import type { ShortcutMap } from '../utils/appShortcuts';
 import { BrandMark } from './BrandMark';
 import { FolderSwitcher } from './FolderSwitcher';
 import { FolderTree } from './FolderTree';
+import { useWebHdHost } from '../services/webHdHost';
 
 const StorageUsageChart = lazyNamed(
   () => import('./StorageUsageChart'),
@@ -278,6 +279,8 @@ export const Sidebar = memo(function Sidebar({
   const [openStorage, setOpenStorage] = useState(false);
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
   const [dropTargetGoogleDrive, setDropTargetGoogleDrive] = useState(false);
+  const webHdHostSnap = useWebHdHost();
+  const networkHdActive = networkHdPeersCount > 0 || webHdHostSnap.enabled;
 
   const parseDraggedPaths = (e: React.DragEvent): string[] => {
     try {
@@ -616,7 +619,7 @@ export const Sidebar = memo(function Sidebar({
                   aria-hidden="true"
                 />
               )}
-              {item.id === 'network-hd' && networkHdPeersCount > 0 && (
+              {item.id === 'network-hd' && networkHdActive && (
                 <span
                   className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500"
                   aria-hidden="true"
@@ -1032,6 +1035,12 @@ export const Sidebar = memo(function Sidebar({
                       <span
                         className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
                         title="Google Drive conectado"
+                      />
+                    )}
+                    {item.id === 'network-hd' && webHdHostSnap.enabled && (
+                      <span
+                        className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                        title="Compartilhando HD na rede"
                       />
                     )}
                     {typeof item.count === 'number' && item.count > 0 && (

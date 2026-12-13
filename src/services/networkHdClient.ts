@@ -54,7 +54,7 @@ export interface NetworkHdSessionResponse {
 }
 
 export function isNetworkHdEntryPath(path: string): boolean {
-  return path.startsWith('lan://');
+  return path.startsWith('lan://') || path.startsWith('webhd://');
 }
 
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {

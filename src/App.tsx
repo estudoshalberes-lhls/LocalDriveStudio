@@ -1142,7 +1142,30 @@ function AppContent({
   const [photoLibraryOpen, setPhotoLibraryOpen] = useState(false);
   const [remoteAccessOpen, setRemoteAccessOpen] = useState(false);
   const [networkHdPeersCount, setNetworkHdPeersCount] = useState(0);
+  const [pendingWebHdPairCode, setPendingWebHdPairCode] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const code = new URL(window.location.href).searchParams.get('webhd');
+      return code?.trim() || null;
+    } catch {
+      return null;
+    }
+  });
   const [updateOpen, setUpdateOpen] = useState(false);
+
+  useEffect(() => {
+    if (!pendingWebHdPairCode) return;
+    setActiveSection('network-hd');
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('webhd')) {
+        url.searchParams.delete('webhd');
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+      }
+    } catch {
+      // ignore
+    }
+  }, [pendingWebHdPairCode]);
   const [lanTransfer, setLanTransfer] = useState<{
     mode: 'send' | 'receive';
     entries: LocalEntry[];
@@ -14643,6 +14666,8 @@ function AppContent({
                 await writeNewBinaryFileInDirectory(targetDir, currentPath, fileName, blob);
               }}
               onPeersCountChange={setNetworkHdPeersCount}
+              initialWebPairCode={pendingWebHdPairCode}
+              onConsumedInitialWebPairCode={() => setPendingWebHdPairCode(null)}
             />
           ) : activeSection === 'organizer' ? (
             <Suspense fallback={null}>

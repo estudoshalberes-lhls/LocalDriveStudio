@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, FolderPlus, HardDrive, Laptop, Loader2, RefreshCw, Smartphone, Trash2, X } from 'lucide-react';
+import { Check, Copy, FolderPlus, HardDrive, Laptop, Link2, Loader2, RefreshCw, Smartphone, Trash2, X } from 'lucide-react';
 import { getDesktopSettingsApi, getRemoteApi, type DesktopSettings, type RemoteStatus } from '../services/desktopBridge';
+import { useWebHdHost, webHdHost } from '../services/webHdHost';
 import type { ExtendedFileSystemDirectoryHandle } from '../types/files';
 
 interface Props {
@@ -21,8 +22,421 @@ function timeAgo(ts: number): string {
 }
 
 /**
- * Lets other PCs (via HD na Rede) and phones on the same Wi-Fi browse, stream
- * and edit the folders shared from the installed desktop app.
+ * Live browser-based HD host sharing panel (works directly on the web site
+ * without needing the installed desktop app).
+ */
+function WebHostSharingModal({ onClose, connectedRoot, onOpenNetworkHd }: Props) {
+  const host = useWebHdHost();
+  const [newWritable, setNewWritable] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [localError, setLocalError] = useState('');
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const shareUrl = host.pairCode
+    ? `${window.location.origin}/?webhd=${encodeURIComponent(host.pairCode)}`
+    : '';
+
+  useEffect(() => {
+    if (!shareUrl || !host.enabled) {
+      setQrDataUrl('');
+      return;
+    }
+    let cancelled = false;
+    void import('qrcode').then((QR) =>
+      QR.toDataURL(shareUrl, {
+        margin: 1,
+        width: 360,
+        errorCorrectionLevel: 'M',
+        color: { dark: '#111318', light: '#ffffff' },
+      }).then((url) => !cancelled && setQrDataUrl(url))
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [shareUrl, host.enabled]);
+
+  const handleAddFolder = async () => {
+    setBusy(true);
+    setLocalError('');
+    try {
+      await webHdHost.addFolderViaPicker(newWritable);
+    } catch (err) {
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        setLocalError(err instanceof Error ? err.message : 'Não foi possível selecionar a pasta.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddConnected = async () => {
+    if (!connectedRoot) return;
+    setBusy(true);
+    setLocalError('');
+    try {
+      await webHdHost.addExistingHandle(connectedRoot, newWritable);
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Não foi possível compartilhar a pasta conectada.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCopyCode = async () => {
+    if (!host.pairCode) return;
+    try {
+      await navigator.clipboard.writeText(host.pairCode);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 2200);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleCopyLink = async () => {
+    if (!shareUrl) return;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2200);
+    } catch {
+      // ignore
+    }
+  };
+
+  const hasShares = host.shares.length > 0;
+  const minutesLeft = host.pairCodeExpiresAt
+    ? Math.max(0, Math.ceil((host.pairCodeExpiresAt - nowTick) / 60000))
+    : 0;
+  const displayError = localError || host.error || '';
+  const pickerSupported = typeof window !== 'undefined' && 'showDirectoryPicker' in window;
+
+  return (
+    <div className="fixed inset-0 z-[70] flex items-start sm:items-center justify-center p-0 sm:p-6">
+      <div className="absolute inset-0 bg-slate-950/40" onClick={onClose} aria-hidden="true" />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ld-remote-title"
+        className="relative w-full sm:max-w-2xl h-full sm:h-auto sm:max-h-[90vh] flex flex-col bg-white dark:bg-slate-900 sm:rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl"
+      >
+        <div className="flex items-center gap-3 px-5 pt-5">
+          <h2 id="ld-remote-title" className="font-display text-xl font-semibold text-slate-900 dark:text-slate-50">
+            Compartilhar HD na rede (Web)
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="ml-auto p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+            aria-label="Fechar"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <p className="px-5 mt-1 text-sm text-slate-500 dark:text-slate-400">
+          Compartilhe pastas do seu computador diretamente pelo navegador para outro PC ou celular abrir na aba <strong>HD na Rede</strong>. Nenhum arquivo fica gravado na nuvem.
+        </p>
+
+        <div className="px-5 py-4 overflow-y-auto space-y-5">
+          {displayError && (
+            <p role="alert" className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-sm text-red-700 dark:text-red-300">
+              {displayError}
+            </p>
+          )}
+
+          {/* Computer name + On/Off switch */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-medium text-slate-900 dark:text-slate-100 flex items-center gap-2" id="ld-web-host-switch">
+                  {host.enabled && host.connected && (
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+                  )}
+                  <span>
+                    {host.enabled
+                      ? host.connected
+                        ? 'Compartilhamento ativo'
+                        : 'Conectando...'
+                      : 'Desligado'}
+                  </span>
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {host.enabled
+                    ? 'Mantenha esta aba aberta para que o outro PC continue acessando as pastas abaixo.'
+                    : 'Escolha uma ou mais pastas abaixo e ligue a chave para gerar o código de acesso.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={host.enabled}
+                aria-labelledby="ld-web-host-switch"
+                disabled={busy || (!host.enabled && !hasShares)}
+                title={!hasShares ? 'Adicione pelo menos uma pasta primeiro' : undefined}
+                onClick={() => (host.enabled ? webHdHost.stopSharing() : webHdHost.startSharing())}
+                className={`relative w-11 h-6 rounded-full transition-colors disabled:opacity-50 shrink-0 ${
+                  host.enabled ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-600'
+                }`}
+              >
+                <span
+                  className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                    host.enabled ? 'translate-x-5' : ''
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center gap-3">
+              <label htmlFor="ld-web-host-name" className="text-xs font-medium text-slate-600 dark:text-slate-400 shrink-0">
+                Nome deste PC:
+              </label>
+              <input
+                id="ld-web-host-name"
+                type="text"
+                value={host.computerName}
+                onChange={(e) => webHdHost.setComputerName(e.target.value)}
+                maxLength={64}
+                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              />
+            </div>
+          </div>
+
+          {/* Shared folders */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Pastas do HD compartilhadas
+              </h3>
+              <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newWritable}
+                  onChange={(e) => setNewWritable(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                <span>Permitir enviar, editar e excluir</span>
+              </label>
+            </div>
+
+            {host.shares.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 px-4 py-4">
+                Nenhuma pasta liberada ainda. Clique em um dos botões abaixo para escolher uma pasta do seu HD.
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+                {host.shares.map((s) => (
+                  <li key={s.id} className="flex items-center gap-3 px-3.5 py-2.5 bg-white dark:bg-slate-900/50">
+                    <HardDrive className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                        {s.name}
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {s.writable ? 'Leitura e edição direta no HD' : 'Somente leitura'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void webHdHost.toggleShareWritable(s.id)}
+                      className="text-xs px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      {s.writable ? 'Só leitura' : 'Liberar edição'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => webHdHost.removeShare(s.id)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                      aria-label={`Remover ${s.name}`}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              {connectedRoot && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleAddConnected()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg ld-btn-primary disabled:opacity-50"
+                >
+                  <HardDrive className="w-3.5 h-3.5" />
+                  <span>Compartilhar “{connectedRoot.name}”</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={busy || !pickerSupported}
+                onClick={() => void handleAddFolder()}
+                title={
+                  pickerSupported
+                    ? 'Escolher qualquer pasta do HD'
+                    : 'Use Chrome, Edge ou Opera no PC para escolher pastas locais'
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50"
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                <span>Escolher pasta do HD</span>
+              </button>
+            </div>
+          </section>
+
+          {/* Pairing Code & QR */}
+          {host.enabled && (
+            <section className="rounded-xl border border-blue-200/80 dark:border-blue-800/60 bg-blue-50/50 dark:bg-blue-950/20 p-4 space-y-4">
+              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+                <div className="flex-1 min-w-0 space-y-2">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-300">
+                    Código para conectar no outro PC
+                  </p>
+                  {host.pairCode ? (
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono text-2xl sm:text-3xl font-bold tracking-widest text-slate-900 dark:text-white select-all">
+                        {host.pairCode}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyCode()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg ld-btn-primary text-xs font-medium"
+                      >
+                        {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedCode ? 'Copiado!' : 'Copiar código'}</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2 text-sm text-slate-500">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Gerando código...</span>
+                    </div>
+                  )}
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    No outro computador (mesmo no navegador web), abra <strong>HD na Rede → Conectar PC</strong> e digite este código.{' '}
+                    {minutesLeft > 0 ? `Válido por ${minutesLeft} min.` : ''}
+                  </p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {shareUrl && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyLink()}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      >
+                        {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Link2 className="w-3.5 h-3.5" />}
+                        <span>{copiedLink ? 'Link copiado' : 'Copiar link direto'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => webHdHost.regenerateCode()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Gerar novo código</span>
+                    </button>
+                  </div>
+                </div>
+                {qrDataUrl && (
+                  <div className="p-2 rounded-xl bg-white border border-slate-200 shrink-0 self-center sm:self-auto">
+                    <img
+                      src={qrDataUrl}
+                      alt="QR code para conectar outro computador ou celular"
+                      className="w-28 h-28 block"
+                    />
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {/* Connected clients */}
+          {host.enabled && (
+            <section className="space-y-2">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Dispositivos conectados ({host.clients.length})
+              </h3>
+              {host.clients.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Nenhum outro computador conectado ainda.
+                </p>
+              ) : (
+                <ul className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+                  {host.clients.map((c) => (
+                    <li key={c.id} className="flex items-center gap-3 px-3.5 py-2.5 bg-white dark:bg-slate-900/50">
+                      <Laptop className="w-4 h-4 text-slate-500 shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate flex items-center gap-2">
+                          <span>{c.name}</span>
+                          {c.online && (
+                            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" title="Online" />
+                          )}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Conectado {timeAgo(c.pairedAt)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => webHdHost.revokeClient(c.id)}
+                        className="text-xs px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                      >
+                        Desconectar
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+            {onOpenNetworkHd ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenNetworkHd();
+                }}
+                className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+              >
+                Ir para HD na Rede →
+              </button>
+            ) : (
+              <span />
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              Fechar {host.enabled ? '(mantém ligado)' : ''}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Lets other PCs (via HD na Rede) and phones browse, stream and edit shared folders.
+ * Uses native Desktop LAN hosting when inside Electron, and live WebSocket browser
+ * hosting when running in the web app.
  */
 export function RemoteAccessModal({ onClose, connectedRoot, onOpenNetworkHd }: Props) {
   const api = getRemoteApi();
@@ -62,10 +476,11 @@ export function RemoteAccessModal({ onClose, connectedRoot, onOpenNetworkHd }: P
   }, [api, run]);
 
   useEffect(() => {
+    if (!api) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [api, onClose]);
 
   const link = st?.enabled ? st.pairing?.url ?? '' : '';
   useEffect(() => {
@@ -86,70 +501,11 @@ export function RemoteAccessModal({ onClose, connectedRoot, onOpenNetworkHd }: P
 
   if (!api) {
     return (
-      <div className="fixed inset-0 z-[70] flex items-start sm:items-center justify-center p-0 sm:p-6">
-        <div className="absolute inset-0 bg-slate-950/40" onClick={onClose} aria-hidden="true" />
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="ld-remote-title"
-          className="relative w-full sm:max-w-xl h-full sm:h-auto flex flex-col bg-white dark:bg-slate-900 sm:rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl"
-        >
-          <div className="flex items-center gap-3 px-5 pt-5">
-            <h2 id="ld-remote-title" className="font-display text-xl font-semibold text-slate-900 dark:text-slate-50">
-              Compartilhar HD na rede (PC e celular)
-            </h2>
-            <button
-              type="button"
-              onClick={onClose}
-              className="ml-auto p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
-              aria-label="Fechar"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="px-5 py-4 space-y-4 text-sm text-slate-600 dark:text-slate-300">
-            <div className="rounded-xl border border-amber-200/80 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 p-3.5 text-amber-900 dark:text-amber-200">
-              <p className="font-semibold text-xs uppercase tracking-wide mb-1">
-                Você está usando a versão navegador (web)
-              </p>
-              <p className="text-xs leading-relaxed">
-                Por segurança do navegador, um site não pode abrir uma porta de servidor no seu PC para compartilhar o HD na rede. Para liberar pastas deste computador na rede local, abra o <strong>LocalDrive Studio Desktop</strong> instalado neste PC.
-              </p>
-            </div>
-            <div className="space-y-2 text-xs">
-              <p className="font-semibold text-slate-900 dark:text-slate-100">
-                Passo a passo no aplicativo instalado (Windows/macOS):
-              </p>
-              <ol className="list-decimal pl-5 space-y-1.5 marker:text-slate-400">
-                <li>No computador dono do HD, abra o <strong>LocalDrive Studio Desktop</strong> → <strong>Ferramentas</strong> → <strong>Compartilhar HD na rede (PC e celular)</strong>.</li>
-                <li>Adicione as pastas ou unidades do HD, ative a chave e clique em <strong>Copiar código de conexão</strong>.</li>
-                <li>No outro computador da mesma rede, abra <strong>HD na Rede</strong> no menu lateral e clique em <strong>Conectar PC</strong>.</li>
-              </ol>
-            </div>
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-              {onOpenNetworkHd && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenNetworkHd();
-                  }}
-                  className="px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  Abrir HD na Rede
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-2 rounded-lg text-xs font-medium ld-btn-primary"
-              >
-                Entendi
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
+      <WebHostSharingModal
+        onClose={onClose}
+        connectedRoot={connectedRoot}
+        onOpenNetworkHd={onOpenNetworkHd}
+      />
     );
   }
 

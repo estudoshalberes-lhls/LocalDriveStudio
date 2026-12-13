@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +20,7 @@ import { registerLanTransfer } from './server/lanTransfer.ts';
 import { registerNetworkHdClient } from './server/networkHdClient.ts';
 import { registerRemoteAccess } from './server/remoteAccess.ts';
 import { registerSubtitles } from './server/subtitles.ts';
+import { registerWebHdRelay } from './server/webHdRelay.ts';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -2427,6 +2429,10 @@ async function createApp() {
     selfPort: () => Number(PORT),
   });
 
+  // Real-time browser-to-browser HD sharing relay (WebSocket /ws/web-hd)
+  const httpServer = http.createServer(app);
+  registerWebHdRelay(app, httpServer);
+
   app.all('/api/*', (req, res) => {
     res.status(404).json({
       error: `Rota de API não encontrada (HTTP 404): ${req.method} ${req.originalUrl}`,
@@ -2468,7 +2474,7 @@ async function createApp() {
   }
 
   const HOST = process.env.LOCALDRIVE_HOST || '0.0.0.0';
-  app.listen(PORT, HOST, () => {
+  httpServer.listen(PORT, HOST, () => {
     console.log(`LocalDrive Studio server listening on http://${HOST}:${PORT}`);
   });
 }
