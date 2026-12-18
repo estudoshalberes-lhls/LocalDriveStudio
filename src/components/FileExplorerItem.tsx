@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   BookOpen,
   Check,
+  ChevronRight,
   Disc3,
   Eye,
   Film,
@@ -42,8 +43,31 @@ import {
 } from '../services/thumbnailQueue';
 import { FileTypeIcon } from './FileTypeIcon';
 import { loadPdfjs } from '../services/pdfjsLoader';
+import {
+  getFolderColorPreset,
+  type ExplorerZoomLevel,
+  type FolderColorId,
+} from '../utils/folderVisuals';
 
 const THUMB_MAX_DIM = 240;
+
+function getGridThumbHeightClass(
+  zoomLevel: ExplorerZoomLevel,
+  compact: boolean
+): string {
+  switch (zoomLevel) {
+    case 1:
+      return 'mt-1.5 h-20';
+    case 2:
+      return 'mt-2 h-24';
+    case 3:
+      return compact ? 'mt-2 h-24' : 'mt-2.5 h-28';
+    case 4:
+      return 'mt-2.5 h-36';
+    case 5:
+      return 'mt-3 h-44';
+  }
+}
 
 async function blobToDataUrl(blob: Blob): Promise<string | null> {
   return new Promise((resolve) => {
@@ -113,10 +137,12 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
   entry,
   workspaceKey,
   compact,
+  zoomLevel = 3,
 }: {
   entry: LocalEntry;
   workspaceKey?: string;
   compact: boolean;
+  zoomLevel?: ExplorerZoomLevel;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const entryRef = useRef(entry);
@@ -216,7 +242,7 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
   return (
     <div
       ref={containerRef}
-      className={`${compact ? 'mt-2 h-24' : 'mt-2.5 h-28'} w-full rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
+      className={`${getGridThumbHeightClass(zoomLevel, compact)} w-full rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
     >
       {thumbUrl && !failed ? (
         <img
@@ -263,12 +289,14 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
   entry,
   workspaceKey,
   compact,
+  zoomLevel = 3,
   progress,
   className,
 }: {
   entry: LocalEntry;
   workspaceKey?: string;
   compact: boolean;
+  zoomLevel?: ExplorerZoomLevel;
   progress?: VideoProgressBadge | null;
   /** Replaces the default size/margin classes (used by the video library). */
   className?: string;
@@ -393,7 +421,7 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
   return (
     <div
       ref={containerRef}
-      className={`relative ${className ?? `${compact ? 'mt-2 h-24' : 'mt-2.5 h-28'} border border-slate-200/70 dark:border-slate-700/60`} w-full rounded-lg overflow-hidden bg-slate-900/90 flex items-center justify-center shrink-0`}
+      className={`relative ${className ?? `${getGridThumbHeightClass(zoomLevel, compact)} border border-slate-200/70 dark:border-slate-700/60`} w-full rounded-lg overflow-hidden bg-slate-900/90 flex items-center justify-center shrink-0`}
     >
       {thumbUrl ? (
         <img
@@ -420,10 +448,12 @@ const GridPdfThumbnail = memo(function GridPdfThumbnail({
   entry,
   workspaceKey,
   compact,
+  zoomLevel = 3,
 }: {
   entry: LocalEntry;
   workspaceKey?: string;
   compact: boolean;
+  zoomLevel?: ExplorerZoomLevel;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const entryRef = useRef(entry);
@@ -516,7 +546,7 @@ const GridPdfThumbnail = memo(function GridPdfThumbnail({
   return (
     <div
       ref={containerRef}
-      className={`relative ${compact ? 'mt-2 h-24' : 'mt-2.5 h-28'} w-full rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
+      className={`relative ${getGridThumbHeightClass(zoomLevel, compact)} w-full rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
     >
       {thumbUrl ? (
         <img
@@ -545,10 +575,12 @@ const GridAudioThumbnail = memo(function GridAudioThumbnail({
   entry,
   workspaceKey,
   compact,
+  zoomLevel = 3,
 }: {
   entry: LocalEntry;
   workspaceKey?: string;
   compact: boolean;
+  zoomLevel?: ExplorerZoomLevel;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const entryRef = useRef(entry);
@@ -634,7 +666,7 @@ const GridAudioThumbnail = memo(function GridAudioThumbnail({
   return (
     <div
       ref={containerRef}
-      className={`relative ${compact ? 'mt-2 h-24' : 'mt-2.5 h-28'} w-full rounded-lg overflow-hidden bg-gradient-to-br from-emerald-50 via-blue-50 to-slate-100 dark:from-emerald-950/60 dark:via-slate-900 dark:to-slate-800 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
+      className={`relative ${getGridThumbHeightClass(zoomLevel, compact)} w-full rounded-lg overflow-hidden bg-gradient-to-br from-emerald-50 via-blue-50 to-slate-100 dark:from-emerald-950/60 dark:via-slate-900 dark:to-slate-800 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
     >
       {coverUrl ? (
         <img
@@ -661,10 +693,12 @@ const GridEpubThumbnail = memo(function GridEpubThumbnail({
   entry,
   workspaceKey,
   compact,
+  zoomLevel = 3,
 }: {
   entry: LocalEntry;
   workspaceKey?: string;
   compact: boolean;
+  zoomLevel?: ExplorerZoomLevel;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const entryRef = useRef(entry);
@@ -785,7 +819,7 @@ const GridEpubThumbnail = memo(function GridEpubThumbnail({
   return (
     <div
       ref={containerRef}
-      className={`relative ${compact ? 'mt-2 h-24' : 'mt-2.5 h-28'} w-full rounded-lg overflow-hidden bg-gradient-to-br from-blue-50 to-slate-100 dark:from-blue-950/60 dark:to-slate-900 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
+      className={`relative ${getGridThumbHeightClass(zoomLevel, compact)} w-full rounded-lg overflow-hidden bg-gradient-to-br from-blue-50 to-slate-100 dark:from-blue-950/60 dark:to-slate-900 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center shrink-0`}
     >
       {coverUrl ? (
         <img
@@ -1086,6 +1120,12 @@ export interface FileExplorerItemProps {
   onTargetDrop: (e: React.DragEvent<HTMLElement>, targetDirPath: string) => void;
   /** Watch progress for video files. */
   videoProgress?: VideoProgressBadge | null;
+  /** Explorer zoom level (1..5, controlled via Ctrl+Scroll or Exibir menu). */
+  zoomLevel?: ExplorerZoomLevel;
+  /** Optional custom folder color preset. */
+  folderColor?: FolderColorId | null;
+  /** Alternating zebra stripe hint for list rows. */
+  isEvenRow?: boolean;
 }
 
 export const FileExplorerItem = memo(function FileExplorerItem({
@@ -1094,6 +1134,9 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   workspaceKey,
   variant,
   density,
+  zoomLevel = 3,
+  folderColor = null,
+  isEvenRow = false,
   isFavorite,
   isSelected,
   isFocused,
@@ -1122,7 +1165,12 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   onTargetDragLeave,
   onTargetDrop,
 }: FileExplorerItemProps) {
-  const isCompact = density === 'compact';
+  const isCompact = density === 'compact' || zoomLevel <= 2;
+  const isDirectory = entry.kind === 'directory';
+  const folderPreset = useMemo(
+    () => getFolderColorPreset(folderColor),
+    [folderColor]
+  );
 
   const entryTags = useMemo(() => {
     const tagIds = entryMeta?.tags;
@@ -1225,6 +1273,37 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   );
 
   if (variant === 'list') {
+    const listIconTileClass =
+      zoomLevel >= 5
+        ? 'w-10 h-10 rounded-lg'
+        : zoomLevel === 4
+          ? 'w-9 h-9 rounded-lg'
+          : zoomLevel === 1
+            ? 'w-6 h-6 rounded-md'
+            : isCompact
+              ? 'w-7 h-7 rounded-md'
+              : 'w-8 h-8 rounded-lg';
+    const listIconSizeClass =
+      zoomLevel >= 5
+        ? 'w-6 h-6'
+        : zoomLevel === 4
+          ? 'w-5 h-5'
+          : zoomLevel === 1
+            ? 'w-4 h-4'
+            : isCompact
+              ? 'w-4 h-4'
+              : 'w-5 h-5';
+    const listNameTextClass =
+      zoomLevel >= 5
+        ? 'text-[15px]'
+        : zoomLevel === 4
+          ? 'text-sm'
+          : zoomLevel === 1
+            ? 'text-xs'
+            : isCompact
+              ? 'text-[13px]'
+              : 'text-sm';
+
     return (
       <>
       <div
@@ -1239,17 +1318,17 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         }}
         onDragEnd={onDragEnd}
         onDragOver={
-          entry.kind === 'directory'
+          isDirectory
             ? (e) => onTargetDragOver(e, entry.path, entry.name)
             : undefined
         }
         onDragLeave={
-          entry.kind === 'directory'
+          isDirectory
             ? (e) => onTargetDragLeave(e, entry.path)
             : undefined
         }
         onDrop={
-          entry.kind === 'directory'
+          isDirectory
             ? (e) => onTargetDrop(e, entry.path)
             : undefined
         }
@@ -1259,14 +1338,16 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           onContextMenu(e, entry);
         }}
         onDoubleClick={() => onOpenEntry(entry)}
-        className={`group flex items-center h-full w-full border-b border-slate-200/50 dark:border-white/[0.045] cursor-pointer ld-row-base select-none rounded-lg ${
+        className={`group flex items-center h-full w-full border-b border-slate-200/60 dark:border-white/[0.05] cursor-pointer ld-row-base select-none rounded-lg ${
           isDropTarget
             ? 'bg-blue-50/90 dark:bg-blue-950/70 ring-2 ring-inset ring-blue-500'
             : isSelected
               ? 'ld-row-selected border-b-transparent'
               : isFocused
                 ? 'ld-row-focused'
-                : 'ld-row-hover'
+                : isEvenRow
+                  ? 'bg-slate-50/55 dark:bg-white/[0.018] ld-row-hover'
+                  : 'ld-row-hover'
         } ${isDragging || isTransferring ? 'opacity-45' : ''}`}
       >
         {/* Checkbox */}
@@ -1294,39 +1375,62 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         </div>
 
         {/* Name + Icon + Tags + Snippet */}
-        <div data-marquee-zone="" className="flex-1 min-w-0 pl-2 pr-4 flex items-center gap-2.5">
+        <div data-marquee-zone="" className="flex-1 min-w-0 pl-1.5 pr-4 flex items-center gap-2.5">
           {isTransferring ? (
-            <Loader2
-              className={`${isCompact ? 'w-4 h-4' : 'w-5 h-5'} text-blue-600 dark:text-blue-400 animate-spin shrink-0`}
-            />
+            <div className={`${listIconTileClass} flex items-center justify-center shrink-0`}>
+              <Loader2
+                className={`${listIconSizeClass} text-blue-600 dark:text-blue-400 animate-spin shrink-0`}
+              />
+            </div>
+          ) : isDirectory ? (
+            <div
+              className={`${listIconTileClass} border ${folderPreset.tileClass} flex items-center justify-center shrink-0 transition-transform group-hover:scale-[1.03]`}
+            >
+              <FileTypeIcon
+                category="folder"
+                folderColor={folderColor}
+                className={listIconSizeClass}
+              />
+            </div>
           ) : isEncrypted ? (
-            <Lock
-              className={`${isCompact ? 'w-4 h-4' : 'w-5 h-5'} text-amber-500 shrink-0`}
-            />
+            <div className={`${listIconTileClass} flex items-center justify-center shrink-0`}>
+              <Lock
+                className={`${listIconSizeClass} text-amber-500 shrink-0`}
+              />
+            </div>
           ) : (
-            <FileTypeIcon
-              category={entry.category}
-              extension={entry.extension}
-              className={isCompact ? 'w-4 h-4' : 'w-5 h-5'}
-            />
+            <div className={`${listIconTileClass} flex items-center justify-center shrink-0`}>
+              <FileTypeIcon
+                category={entry.category}
+                extension={entry.extension}
+                className={listIconSizeClass}
+              />
+            </div>
           )}
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 min-w-0">
               <span
-                className={`${isCompact ? 'text-[13px]' : 'text-sm'} font-medium truncate ${
+                className={`${listNameTextClass} ${isDirectory ? 'font-semibold' : 'font-medium'} truncate ${
                   isSelected
                     ? 'text-blue-950 dark:text-blue-100'
                     : 'text-slate-900 dark:text-slate-100'
                 }`}
+                title={entry.name}
               >
                 {entry.name}
               </span>
-              {entry.kind === 'directory' && folderLockState === 'locked' && (
+              {isDirectory && (
+                <ChevronRight
+                  className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
+                  aria-hidden="true"
+                />
+              )}
+              {isDirectory && folderLockState === 'locked' && (
                 <span
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 text-[11px] font-semibold shrink-0"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 shrink-0"
                   title="Pasta protegida por senha"
                 >
-                  <Lock className="w-2.5 h-2.5" />
+                  <Lock className="w-3 h-3" />
                   <span className="hidden sm:inline">Protegida</span>
                 </span>
               )}
@@ -1473,6 +1577,133 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   }
 
   if (variant === 'grid-folder') {
+    const isLargeVertical = zoomLevel >= 4;
+    const isExtraLarge = zoomLevel >= 5;
+
+    if (isLargeVertical) {
+      return (
+        <div
+          data-entry-path={entry.path}
+          draggable={canMutate && !isTransferring}
+          onDragStart={(e) => onDragStart(e, entry)}
+          onDragEnd={onDragEnd}
+          onDragOver={(e) => onTargetDragOver(e, entry.path, entry.name)}
+          onDragLeave={(e) => onTargetDragLeave(e, entry.path)}
+          onDrop={(e) => onTargetDrop(e, entry.path)}
+          onClick={(e) => onItemClick(e, entry)}
+          onContextMenu={(e) => onContextMenu(e, entry)}
+          onDoubleClick={() => onOpenEntry(entry)}
+          className={`group relative flex flex-col justify-between ${isExtraLarge ? 'p-4' : 'p-3.5'} rounded-xl border cursor-pointer h-full select-none transition-colors ${
+            isDropTarget
+              ? 'border-blue-500 bg-blue-50/90 dark:bg-blue-950/70 ring-2 ring-blue-500/40'
+              : isSelected
+                ? 'ld-card-selected'
+                : isFocused
+                  ? 'ld-card-surface ring-1 ring-blue-500/45 border-blue-400/60 dark:border-blue-400/50'
+                  : `ld-card-surface ${folderPreset.cardAccentClass}`
+          } ${isDragging || isTransferring ? 'opacity-45' : ''}`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSelect(entry, {
+                  shiftKey: e.shiftKey,
+                  ctrlOrMeta: true,
+                });
+              }}
+              className={`w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 transition-all ${
+                isSelected
+                  ? 'ld-checkbox-checked'
+                  : 'border-slate-300/90 dark:border-slate-600 bg-white/70 dark:bg-slate-900/50 opacity-0 group-hover:opacity-100 hover:border-blue-500'
+              }`}
+              aria-label={`Selecionar ${entry.name}`}
+            >
+              {isSelected && <Check className="w-3 h-3 stroke-[2.5]" />}
+            </button>
+            <div className="flex items-center gap-1">
+              {folderLockState === 'locked' && (
+                <span
+                  className="text-amber-600 dark:text-amber-400"
+                  title="Pasta protegida por senha"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                </span>
+              )}
+              {folderLockState === 'unlocked' && (
+                <span
+                  className="text-emerald-600 dark:text-emerald-400"
+                  title="Pasta protegida (desbloqueada nesta sessão)"
+                >
+                  <LockOpen className="w-3.5 h-3.5" />
+                </span>
+              )}
+              {menuButton}
+            </div>
+          </div>
+
+          <div className="flex-1 flex items-center justify-center py-1.5">
+            <div
+              className={`${isExtraLarge ? 'w-20 h-20 rounded-2xl' : 'w-14 h-14 rounded-xl'} border ${folderPreset.tileClass} flex items-center justify-center transition-transform group-hover:scale-105`}
+            >
+              {isTransferring ? (
+                <Loader2
+                  className={`${isExtraLarge ? 'w-9 h-9' : 'w-7 h-7'} text-blue-600 dark:text-blue-400 animate-spin`}
+                />
+              ) : (
+                <FileTypeIcon
+                  category="folder"
+                  folderColor={folderColor}
+                  className={isExtraLarge ? 'w-11 h-11' : 'w-8 h-8'}
+                />
+              )}
+            </div>
+          </div>
+
+          <div className="min-w-0 text-center">
+            <span
+              className={`${isExtraLarge ? 'text-[15px]' : 'text-sm'} font-semibold text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug break-words`}
+              title={entry.name}
+            >
+              {entry.name}
+            </span>
+            <div className="mt-1 flex items-center justify-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+              <span>{isDropTarget ? (isCopyDrag ? 'Solte para copiar' : 'Solte para mover') : 'Pasta'}</span>
+              {hasNote && (
+                <StickyNote className="w-3 h-3 text-amber-500 shrink-0" />
+              )}
+              {entryTags.length > 0 && (
+                <span className="inline-flex items-center gap-1">
+                  {entryTags.map((t) => (
+                    <span
+                      key={t.id}
+                      className="w-2 h-2 rounded-full"
+                      style={{ backgroundColor: t.color }}
+                      title={`Etiqueta: ${t.name}`}
+                    />
+                  ))}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const tileSizeClass =
+      zoomLevel === 1
+        ? 'w-7 h-7 rounded-md'
+        : zoomLevel === 2
+          ? 'w-9 h-9 rounded-lg'
+          : 'w-11 h-11 rounded-xl';
+    const iconSizeClass =
+      zoomLevel === 1
+        ? 'w-4 h-4'
+        : zoomLevel === 2
+          ? 'w-5 h-5'
+          : 'w-6 h-6';
+
     return (
       <div
         data-entry-path={entry.path}
@@ -1485,72 +1716,107 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         onClick={(e) => onItemClick(e, entry)}
         onContextMenu={(e) => onContextMenu(e, entry)}
         onDoubleClick={() => onOpenEntry(entry)}
-        className={`group flex items-center justify-between gap-2 ${isCompact ? 'px-3 py-2' : 'px-3.5 py-2.5'} rounded-xl border cursor-pointer h-full select-none ${
+        className={`group relative flex items-center justify-between gap-2 ${zoomLevel === 1 ? 'px-2.5 py-1.5' : zoomLevel === 2 ? 'px-3 py-2' : 'px-3.5 py-2.5'} rounded-xl border cursor-pointer h-full select-none transition-colors ${
           isDropTarget
             ? 'border-blue-500 bg-blue-50/90 dark:bg-blue-950/70 ring-2 ring-blue-500/40'
             : isSelected
               ? 'ld-card-selected'
               : isFocused
                 ? 'ld-card-surface ring-1 ring-blue-500/45 border-blue-400/60 dark:border-blue-400/50'
-                : 'ld-card-surface'
+                : `ld-card-surface ${folderPreset.cardAccentClass}`
         } ${isDragging || isTransferring ? 'opacity-45' : ''}`}
       >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleSelect(entry, {
-                shiftKey: e.shiftKey,
-                ctrlOrMeta: true,
-              });
-            }}
-            className={`w-4 h-4 rounded-[5px] border flex items-center justify-center shrink-0 transition-all ${
-              isSelected
-                ? 'ld-checkbox-checked'
-                : 'border-slate-300/90 dark:border-slate-600 bg-white/70 dark:bg-slate-900/50 opacity-0 group-hover:opacity-100 hover:border-blue-500'
-            }`}
-            aria-label={`Selecionar ${entry.name}`}
-          >
-            {isSelected && <Check className="w-3 h-3 stroke-[2.5]" />}
-          </button>
-          {isTransferring ? (
-            <Loader2 className="w-5 h-5 text-blue-600 dark:text-blue-400 animate-spin shrink-0" />
-          ) : (
-            <FileTypeIcon category="folder" className="w-5 h-5" />
-          )}
-          <div className="min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div className="relative shrink-0">
+            <div
+              className={`${tileSizeClass} border ${folderPreset.tileClass} flex items-center justify-center transition-transform group-hover:scale-[1.04]`}
+            >
+              {isTransferring ? (
+                <Loader2 className={`${iconSizeClass} text-blue-600 dark:text-blue-400 animate-spin shrink-0`} />
+              ) : (
+                <FileTypeIcon
+                  category="folder"
+                  folderColor={folderColor}
+                  className={iconSizeClass}
+                />
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSelect(entry, {
+                  shiftKey: e.shiftKey,
+                  ctrlOrMeta: true,
+                });
+              }}
+              className={`absolute -top-1.5 -left-1.5 w-4 h-4 rounded-[5px] border flex items-center justify-center transition-all ${
+                isSelected
+                  ? 'ld-checkbox-checked opacity-100'
+                  : 'border-slate-300/90 dark:border-slate-600 bg-white dark:bg-slate-900 opacity-0 group-hover:opacity-100 hover:border-blue-500'
+              }`}
+              aria-label={`Selecionar ${entry.name}`}
+            >
+              {isSelected && <Check className="w-3 h-3 stroke-[2.5]" />}
+            </button>
+          </div>
+
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 min-w-0">
               <span
-                className={`${isCompact ? 'text-[13px]' : 'text-sm'} font-medium text-slate-900 dark:text-slate-100 truncate block`}
+                className={`${zoomLevel === 1 ? 'text-xs truncate' : zoomLevel === 2 ? 'text-[13px] line-clamp-2 leading-snug' : 'text-sm line-clamp-2 leading-snug'} font-semibold text-slate-900 dark:text-slate-100 break-words`}
+                title={entry.name}
               >
                 {entry.name}
               </span>
               {folderLockState === 'locked' && (
-                <span
-                  className="inline-flex items-center justify-center p-1 rounded-md bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 shrink-0"
-                  title="Pasta protegida por senha"
-                >
-                  <Lock className="w-3 h-3" />
-                </span>
+                <Lock
+                  className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0"
+                  aria-label="Pasta protegida por senha"
+                />
               )}
               {folderLockState === 'unlocked' && (
-                <span
-                  className="inline-flex items-center justify-center p-1 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 shrink-0"
-                  title="Pasta protegida (desbloqueada nesta sessão)"
-                >
-                  <LockOpen className="w-3 h-3" />
-                </span>
+                <LockOpen
+                  className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0"
+                  aria-label="Pasta desbloqueada"
+                />
               )}
             </div>
-            {isDropTarget && (
-              <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400 block">
+            {isDropTarget ? (
+              <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400 block mt-0.5">
                 {isCopyDrag ? 'Solte para copiar' : 'Solte para mover'}
               </span>
+            ) : (
+              zoomLevel >= 3 && (
+                <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>Pasta</span>
+                  {hasNote && (
+                    <StickyNote className="w-3 h-3 text-amber-500 shrink-0" />
+                  )}
+                  {entryTags.length > 0 && (
+                    <span className="inline-flex items-center gap-1 shrink-0">
+                      {entryTags.map((t) => (
+                        <span
+                          key={t.id}
+                          className="w-2 h-2 rounded-full"
+                          style={{ backgroundColor: t.color }}
+                          title={`Etiqueta: ${t.name}`}
+                        />
+                      ))}
+                    </span>
+                  )}
+                </div>
+              )
             )}
           </div>
         </div>
-        {menuButton}
+        <div className="flex items-center shrink-0">
+          <ChevronRight
+            className="w-4 h-4 text-slate-400 dark:text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity hidden sm:block"
+            aria-hidden="true"
+          />
+          {menuButton}
+        </div>
       </div>
     );
   }
@@ -1658,6 +1924,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           entry={entry}
           workspaceKey={workspaceKey}
           compact={isCompact}
+          zoomLevel={zoomLevel}
         />
       )}
       {isVidFile && !isEncrypted && (
@@ -1665,6 +1932,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           entry={entry}
           workspaceKey={workspaceKey}
           compact={isCompact}
+          zoomLevel={zoomLevel}
           progress={videoProgress}
         />
       )}
@@ -1675,6 +1943,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
             entry={entry}
             workspaceKey={workspaceKey}
             compact={isCompact}
+            zoomLevel={zoomLevel}
           />
         )}
       {entry.kind === 'file' && isAudFile && !isEncrypted && (
@@ -1682,6 +1951,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           entry={entry}
           workspaceKey={workspaceKey}
           compact={isCompact}
+          zoomLevel={zoomLevel}
         />
       )}
       {entry.kind === 'file' && isEpubFile && !isEncrypted && (
@@ -1689,6 +1959,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           entry={entry}
           workspaceKey={workspaceKey}
           compact={isCompact}
+          zoomLevel={zoomLevel}
         />
       )}
       {/* No thumbnail: fill the card's spare height with the type icon, scaled to fit (never clipped). */}
@@ -1698,15 +1969,15 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           <FileTypeIcon
             category={entry.category}
             extension={entry.extension}
-            className="h-full max-h-12 w-auto aspect-square opacity-80"
+            className={`${zoomLevel >= 5 ? 'max-h-16' : zoomLevel === 4 ? 'max-h-14' : 'max-h-12'} h-full w-auto aspect-square opacity-85`}
           />
         </div>
       )}
 
       <div className={`${isCompact ? 'mt-2' : 'mt-2.5'} min-w-0`}>
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-start gap-1.5 min-w-0">
           <span
-            className={`${isCompact ? 'text-[13px]' : 'text-sm'} font-medium text-slate-900 dark:text-slate-100 truncate`}
+            className={`${zoomLevel >= 5 ? 'text-[15px] line-clamp-2 leading-snug' : zoomLevel >= 3 ? 'text-sm line-clamp-2 leading-snug' : 'text-[13px] truncate'} font-medium text-slate-900 dark:text-slate-100 break-words`}
             title={entry.name}
           >
             {entry.name}
@@ -1714,7 +1985,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           {hasNote && (
             <span
               title={`Nota: ${entryMeta?.note}`}
-              className="text-amber-500 shrink-0"
+              className="text-amber-500 shrink-0 mt-0.5"
             >
               <StickyNote className="w-3.5 h-3.5" />
             </span>

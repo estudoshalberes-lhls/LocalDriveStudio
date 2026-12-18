@@ -12,6 +12,10 @@ import {
 } from 'lucide-react';
 import type { FileCategory } from '../types/files';
 import {
+  getFolderColorPreset,
+  type FolderColorId,
+} from '../utils/folderVisuals';
+import {
   isAudioExtension,
   isEpubExtension,
   isFontExtension,
@@ -22,6 +26,7 @@ interface FileTypeIconProps {
   category: FileCategory;
   extension?: string;
   className?: string;
+  folderColor?: FolderColorId | null;
 }
 
 /**
@@ -30,7 +35,7 @@ interface FileTypeIconProps {
  */
 const TYPE_COLOR = {
   folder:
-    'text-[#5b6472] dark:text-[#a8aebb] fill-[#e4e7ec] dark:fill-[#262a33]',
+    'text-amber-600 dark:text-amber-400 fill-amber-200/90 dark:fill-amber-400/25',
   document: 'text-[#2a5bd7] dark:text-[#86a8f2]',
   epub: 'text-[#8a4fc7] dark:text-[#c3a2ee]',
   spreadsheet: 'text-[#1f8a4f] dark:text-[#6fd09a]',
@@ -47,11 +52,14 @@ export function FileTypeIcon({
   category,
   extension = '',
   className = 'w-5 h-5',
+  folderColor,
 }: FileTypeIconProps) {
   const cls = (key: keyof typeof TYPE_COLOR) => `${className} ${TYPE_COLOR[key]} shrink-0`;
   switch (category) {
-    case 'folder':
-      return <Folder className={cls('folder')} />;
+    case 'folder': {
+      const preset = getFolderColorPreset(folderColor);
+      return <Folder className={`${className} ${preset.iconClass} shrink-0`} />;
+    }
     case 'document':
       return isEpubExtension(extension) ? (
         <BookOpen className={cls('epub')} />

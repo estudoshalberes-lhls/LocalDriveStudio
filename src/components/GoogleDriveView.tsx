@@ -61,6 +61,7 @@ import {
   Lock,
   LogOut,
   Minimize2,
+  MoreVertical,
   Music2,
   Pencil,
   PictureInPicture2,
@@ -166,6 +167,15 @@ import { FolderOrganizerModal } from './FolderOrganizerModal';
 import { GoogleDriveAuditModal } from './GoogleDriveAuditModal';
 import { GoogleDriveRevisionsModal } from './GoogleDriveRevisionsModal';
 import { ViewOptionsMenu } from './ViewOptionsMenu';
+import { ExplorerZoomHud, FolderColorMenuSection } from './FolderVisualControls';
+import {
+  getFolderColorPreset,
+  getResponsiveGridColsClass,
+  makeDriveFolderColorKey,
+  useExplorerZoom,
+  useFolderColors,
+  type FolderColorId,
+} from '../utils/folderVisuals';
 
 interface GoogleDriveViewProps {
   onNotify: (toast: Omit<ToastItem, 'id'>) => void;
@@ -374,13 +384,17 @@ function getInitials(name?: string | null, email?: string | null): string {
 function DriveKindIcon({
   kind,
   className = 'w-5 h-5',
+  folderColor,
 }: {
   kind: DriveKind;
   className?: string;
+  folderColor?: FolderColorId | null;
 }) {
   switch (kind) {
-    case 'folder':
-      return <Folder className={`${className} text-amber-500 dark:text-amber-400`} />;
+    case 'folder': {
+      const preset = getFolderColorPreset(folderColor);
+      return <Folder className={`${className} ${preset.iconClass}`} />;
+    }
     case 'document':
       return <FileText className={`${className} text-blue-600 dark:text-blue-400`} />;
     case 'spreadsheet':
@@ -531,6 +545,13 @@ export function GoogleDriveView({
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   const [openMode, setOpenMode] = useState<'single' | 'double'>('double');
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const driveViewportRef = useRef<HTMLDivElement>(null);
+  const {
+    zoomLevel,
+    setZoomLevel,
+    hudVisible: zoomHudVisible,
+  } = useExplorerZoom(driveViewportRef, Boolean(accessToken));
+  const { folderColors, setFolderColor } = useFolderColors();
 
   // Data state
   const [files, setFiles] = useState<DriveFile[]>([]);
@@ -3064,8 +3085,50 @@ export function GoogleDriveView({
   }
 
   const renderFileRows = (items: DriveFile[]) => {
-    const rowPadding = density === 'compact' ? 'py-1.5' : 'py-2';
-    return items.map((file) => {
+    const rowPadding =
+      zoomLevel === 1
+        ? 'py-1'
+        : zoomLevel === 2
+          ? 'py-1.5'
+          : zoomLevel === 3
+            ? density === 'compact'
+              ? 'py-1.5'
+              : 'py-2'
+            : zoomLevel === 4
+              ? 'py-2.5'
+              : 'py-3';
+    const iconTileClass =
+      zoomLevel >= 5
+        ? 'w-10 h-10 rounded-lg'
+        : zoomLevel === 4
+          ? 'w-9 h-9 rounded-lg'
+          : zoomLevel === 1
+            ? 'w-6 h-6 rounded-md'
+            : density === 'compact' || zoomLevel === 2
+              ? 'w-7 h-7 rounded-md'
+              : 'w-8 h-8 rounded-lg';
+    const iconSizeClass =
+      zoomLevel >= 5
+        ? 'w-6 h-6'
+        : zoomLevel === 4
+          ? 'w-5 h-5'
+          : zoomLevel === 1
+            ? 'w-3.5 h-3.5'
+            : density === 'compact' || zoomLevel === 2
+              ? 'w-4 h-4'
+              : 'w-5 h-5';
+    const nameTextClass =
+      zoomLevel >= 5
+        ? 'text-[15px]'
+        : zoomLevel === 4
+          ? 'text-sm'
+          : zoomLevel === 1
+            ? 'text-xs'
+            : density === 'compact' || zoomLevel === 2
+              ? 'text-[13px]'
+              : 'text-sm';
+
+    return items.map((file, idx) => {
       const { kind, label } = classifyDriveMime(getEffectiveDriveMime(file));
       const folder = isDriveFolder(file);
       const shortcut = isDriveShortcut(file);
@@ -3074,6 +3137,10 @@ export function GoogleDriveView({
       const isBusy = busyFileId === file.id;
       const isDropHover = dropTargetFolderId === file.id;
       const sizeBytes = file.size ? Number(file.size) : 0;
+      const folderColor = folder
+        ? folderColors[makeDriveFolderColorKey(file.id)] ?? null
+        : null;
+      const folderPreset = getFolderColorPreset(folderColor);
 
       return (
         <div
@@ -3101,20 +3168,26 @@ export function GoogleDriveView({
           }}
           onDrop={(e) => handleFolderDrop(e, file)}
           onContextMenu={(e) => handleOpenContextMenu(e, file)}
-          className={`group grid grid-cols-[32px_minmax(0,1fr)_auto] sm:grid-cols-[32px_minmax(0,1fr)_140px_184px] md:grid-cols-[32px_minmax(0,1fr)_120px_140px_184px] lg:grid-cols-[32px_minmax(0,1fr)_120px_140px_96px_184px] items-center gap-2 px-3 ${rowPadding} text-xs transition-colors ${
+          className={`group grid grid-cols-[32px_minmax(0,1fr)_auto] sm:grid-cols-[32px_minmax(0,1fr)_136px_176px] md:grid-cols-[32px_minmax(0,1fr)_116px_136px_176px] lg:grid-cols-[32px_minmax(0,1fr)_116px_136px_92px_176px] items-center gap-2 px-3 ${rowPadding} text-xs transition-colors ${
             isDropHover
               ? 'bg-blue-100/90 dark:bg-blue-900/50 ring-1 ring-inset ring-blue-500'
               : selected
                 ? 'bg-blue-50/75 dark:bg-blue-950/40'
                 : focused
-                  ? 'bg-slate-50 dark:bg-slate-800/60'
-                  : 'hover:bg-slate-50/90 dark:hover:bg-slate-800/50'
+                  ? 'bg-slate-100/80 dark:bg-slate-800/70'
+                  : idx % 2 === 1
+                    ? 'bg-slate-50/55 dark:bg-white/[0.018] hover:bg-slate-100/75 dark:hover:bg-slate-800/60'
+                    : 'hover:bg-slate-100/75 dark:hover:bg-slate-800/60'
           }`}
         >
           <button
             type="button"
             onClick={() => toggleSelectFile(file.id)}
-            className="flex items-center justify-center text-slate-400 hover:text-blue-600 dark:hover:text-blue-400"
+            className={`flex items-center justify-center transition-opacity ${
+              selected
+                ? 'text-blue-600 dark:text-blue-400 opacity-100'
+                : 'text-slate-400 opacity-50 group-hover:opacity-100 hover:text-blue-600 dark:hover:text-blue-400'
+            }`}
             aria-label={`Selecionar ${file.name}`}
           >
             {selected ? (
@@ -3130,17 +3203,44 @@ export function GoogleDriveView({
             onDoubleClick={() => handlePrimaryItemDoubleClick(file)}
             className="flex items-center gap-2.5 min-w-0 text-left"
           >
-            <DriveKindIcon kind={kind} className="w-4 h-4 shrink-0" />
-            <span className="truncate font-medium text-slate-800 dark:text-slate-100 group-hover:text-blue-700 dark:group-hover:text-blue-300">
+            {folder ? (
+              <span
+                className={`${iconTileClass} border ${folderPreset.tileClass} flex items-center justify-center shrink-0 transition-transform group-hover:scale-[1.03]`}
+              >
+                <DriveKindIcon
+                  kind="folder"
+                  folderColor={folderColor}
+                  className={iconSizeClass}
+                />
+              </span>
+            ) : (
+              <span
+                className={`${iconTileClass} flex items-center justify-center shrink-0`}
+              >
+                <DriveKindIcon kind={kind} className={iconSizeClass} />
+              </span>
+            )}
+            <span
+              className={`truncate ${nameTextClass} ${
+                folder ? 'font-semibold' : 'font-medium'
+              } text-slate-900 dark:text-slate-100 group-hover:text-blue-700 dark:group-hover:text-blue-300`}
+              title={file.name}
+            >
               {file.name}
             </span>
+            {folder && (
+              <ChevronRight
+                className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
+                aria-hidden="true"
+              />
+            )}
             {shortcut && (
               <span
                 title="Atalho do Google Drive"
-                className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 shrink-0"
+                className="inline-flex items-center gap-0.5 text-[11px] text-slate-500 dark:text-slate-400 shrink-0"
               >
-                <Link2 className="w-2.5 h-2.5" />
-                <span>Atalho</span>
+                <Link2 className="w-3 h-3" />
+                <span className="hidden sm:inline">Atalho</span>
               </span>
             )}
             {file.starred && (
@@ -3160,7 +3260,13 @@ export function GoogleDriveView({
             {folder || !sizeBytes ? '—' : formatBytes(sizeBytes)}
           </span>
 
-          <div className="flex items-center justify-end gap-0.5">
+          <div
+            className={`flex items-center justify-end gap-0.5 transition-opacity ${
+              isBusy || selected
+                ? 'opacity-100'
+                : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+            }`}
+          >
             {section !== 'trash' ? (
               <>
                 {!folder && (
@@ -3170,7 +3276,7 @@ export function GoogleDriveView({
                         type="button"
                         disabled={isBusy}
                         onClick={() => void handlePlayDriveAudioSingle(file)}
-                        className="p-1.5 rounded-md text-slate-500 hover:text-cyan-600 dark:text-slate-400 dark:hover:text-cyan-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                        className="p-1.5 rounded-md text-slate-500 hover:text-cyan-600 dark:text-slate-400 dark:hover:text-cyan-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40"
                         title="Tocar no Player de Música"
                         aria-label={`Tocar ${file.name}`}
                       >
@@ -3182,7 +3288,7 @@ export function GoogleDriveView({
                         type="button"
                         disabled={isBusy}
                         onClick={() => void handleOpenFileInStudio(file)}
-                        className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                        className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40"
                         title="Abrir / Editar no Studio"
                         aria-label={`Abrir ${file.name} no Studio`}
                       >
@@ -3197,7 +3303,7 @@ export function GoogleDriveView({
                       type="button"
                       disabled={isBusy}
                       onClick={() => handleRequestDownload(file, 'download')}
-                      className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                      className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40"
                       title="Baixar / Exportar"
                       aria-label={`Baixar ${file.name}`}
                     >
@@ -3208,7 +3314,7 @@ export function GoogleDriveView({
                         type="button"
                         disabled={isBusy}
                         onClick={() => handleRequestDownload(file, 'local-hd')}
-                        className="p-1.5 rounded-md text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                        className="p-1.5 rounded-md text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40"
                         title={`Salvar direto no HD (${localRootName || 'pasta local'})`}
                         aria-label={`Salvar ${file.name} no HD conectado`}
                       >
@@ -3226,7 +3332,7 @@ export function GoogleDriveView({
                       nextStarred: !file.starred,
                     })
                   }
-                  className="p-1.5 rounded-md text-slate-500 hover:text-amber-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="p-1.5 rounded-md text-slate-500 hover:text-amber-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800"
                   title={
                     file.starred ? 'Remover estrela' : 'Marcar com estrela'
                   }
@@ -3244,7 +3350,7 @@ export function GoogleDriveView({
                     setRenameTarget(file);
                     setRenameValue(file.name);
                   }}
-                  className="p-1.5 rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="p-1.5 rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-800"
                   title="Renomear"
                   aria-label={`Renomear ${file.name}`}
                 >
@@ -3253,7 +3359,7 @@ export function GoogleDriveView({
                 <button
                   type="button"
                   onClick={() => openMoveModal([file])}
-                  className="p-1.5 rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="p-1.5 rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-slate-200/70 dark:hover:bg-slate-800"
                   title="Mover para outra pasta"
                   aria-label={`Mover ${file.name}`}
                 >
@@ -3308,205 +3414,473 @@ export function GoogleDriveView({
     });
   };
 
-  const renderGridCards = (items: DriveFile[]) => (
-    <div
-      className={`grid gap-3 ${
-        density === 'compact'
-          ? 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6'
-          : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5'
-      }`}
-    >
-      {items.map((file) => {
-        const { kind, label } = classifyDriveMime(getEffectiveDriveMime(file));
-        const folder = isDriveFolder(file);
-        const selected = selectedIds.has(file.id);
-        const isDropHover = dropTargetFolderId === file.id;
-        const showThumb =
-          Boolean(file.thumbnailLink) &&
-          !folder &&
-          !failedThumbIds.has(file.id);
-        const sizeBytes = file.size ? Number(file.size) : 0;
+  const renderGridCards = (items: DriveFile[], showSectionHeaders = true) => {
+    const folderItems = items.filter((f) => isDriveFolder(f));
+    const fileItems = items.filter((f) => !isDriveFolder(f));
+    const gridColsClass = getResponsiveGridColsClass(zoomLevel);
+    const gridGapClass = density === 'compact' || zoomLevel <= 2 ? 'gap-2.5' : 'gap-3';
+    const isLargeVerticalFolder = zoomLevel >= 4;
+    const isExtraLargeFolder = zoomLevel >= 5;
+    const folderCardHeightClass =
+      zoomLevel === 1
+        ? 'min-h-[48px]'
+        : zoomLevel === 2
+          ? 'min-h-[62px]'
+          : zoomLevel === 3
+            ? density === 'compact'
+              ? 'min-h-[68px]'
+              : 'min-h-[78px]'
+            : zoomLevel === 4
+              ? 'h-[152px]'
+              : 'h-[192px]';
+    const fileThumbHeightClass =
+      zoomLevel === 1
+        ? 'h-20'
+        : zoomLevel === 2
+          ? 'h-24'
+          : zoomLevel === 3
+            ? density === 'compact'
+              ? 'h-24'
+              : 'h-28'
+            : zoomLevel === 4
+              ? 'h-36'
+              : 'h-44';
 
+    const renderFolderCard = (file: DriveFile) => {
+      const shortcut = isDriveShortcut(file);
+      const selected = selectedIds.has(file.id);
+      const focused = focusedFile?.id === file.id;
+      const isDropHover = dropTargetFolderId === file.id;
+      const folderColor = folderColors[makeDriveFolderColorKey(file.id)] ?? null;
+      const folderPreset = getFolderColorPreset(folderColor);
+
+      const commonHandlers = {
+        draggable: section !== 'trash',
+        onDragStart: (e: React.DragEvent<HTMLDivElement>) =>
+          handleItemDragStart(e, file),
+        onDragEnd: handleItemDragEnd,
+        onDragOver: (e: React.DragEvent<HTMLDivElement>) => {
+          if (section === 'trash') return;
+          if (draggedDriveIds.length > 0 && !draggedDriveIds.includes(file.id)) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (dropTargetFolderId !== file.id) setDropTargetFolderId(file.id);
+            return;
+          }
+          if (isExternalFileDrag(e)) {
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = 'copy';
+            if (dropTargetFolderId !== file.id) setDropTargetFolderId(file.id);
+          }
+        },
+        onDragLeave: () => {
+          if (dropTargetFolderId === file.id) setDropTargetFolderId(null);
+        },
+        onDrop: (e: React.DragEvent<HTMLDivElement>) =>
+          handleFolderDrop(e, file),
+        onContextMenu: (e: React.MouseEvent<HTMLDivElement>) =>
+          handleOpenContextMenu(e, file),
+        onClick: () => handlePrimaryItemClick(file),
+        onDoubleClick: () => handlePrimaryItemDoubleClick(file),
+      };
+
+      const cardSurfaceClass = isDropHover
+        ? 'border-blue-500 ring-2 ring-blue-500/40 bg-blue-50/60 dark:bg-blue-950/50'
+        : selected
+          ? 'border-blue-500 ring-1 ring-blue-500/35 bg-blue-50/40 dark:bg-blue-950/35'
+          : focused
+            ? 'border-blue-400/70 dark:border-blue-400/50 ring-1 ring-blue-500/30 bg-white dark:bg-slate-900'
+            : `border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 ${folderPreset.cardAccentClass}`;
+
+      if (isLargeVerticalFolder) {
         return (
           <div
             key={file.id}
-            draggable={section !== 'trash'}
-            onDragStart={(e) => handleItemDragStart(e, file)}
-            onDragEnd={handleItemDragEnd}
-            onDragOver={(e) => {
-              if (!folder || section === 'trash') return;
-              if (draggedDriveIds.length > 0 && !draggedDriveIds.includes(file.id)) {
-                e.preventDefault();
-                e.stopPropagation();
-                if (dropTargetFolderId !== file.id) setDropTargetFolderId(file.id);
-                return;
-              }
-              if (isExternalFileDrag(e)) {
-                e.preventDefault();
-                e.stopPropagation();
-                e.dataTransfer.dropEffect = 'copy';
-                if (dropTargetFolderId !== file.id) setDropTargetFolderId(file.id);
-              }
-            }}
-            onDragLeave={() => {
-              if (dropTargetFolderId === file.id) setDropTargetFolderId(null);
-            }}
-            onDrop={(e) => handleFolderDrop(e, file)}
-            onContextMenu={(e) => handleOpenContextMenu(e, file)}
-            className={`group relative rounded-xl border transition-colors flex flex-col overflow-hidden bg-white dark:bg-slate-900 ${
-              isDropHover
-                ? 'border-blue-500 ring-2 ring-blue-500/40 bg-blue-50/40 dark:bg-blue-950/40'
-                : selected
-                  ? 'border-blue-500 ring-1 ring-blue-500/30'
-                  : 'border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-            }`}
+            {...commonHandlers}
+            className={`group relative flex flex-col justify-between ${isExtraLargeFolder ? 'p-4' : 'p-3.5'} ${folderCardHeightClass} rounded-xl border cursor-pointer select-none transition-colors ${cardSurfaceClass}`}
           >
-            <button
-              type="button"
-              onClick={() => toggleSelectFile(file.id)}
-              className="absolute top-2 left-2 z-10 p-1 rounded-md bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700 text-slate-500 hover:text-blue-600"
-              aria-label={`Selecionar ${file.name}`}
-            >
-              {selected ? (
-                <CheckSquare className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              ) : (
-                <Square className="w-3.5 h-3.5" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handlePrimaryItemClick(file)}
-              onDoubleClick={() => handlePrimaryItemDoubleClick(file)}
-              className={`${density === 'compact' ? 'h-22' : 'h-28'} bg-slate-50 dark:bg-slate-950/60 flex items-center justify-center overflow-hidden border-b border-slate-100 dark:border-slate-800/80`}
-            >
-              {showThumb ? (
-                <img
-                  src={file.thumbnailLink}
-                  alt={file.name}
-                  referrerPolicy="no-referrer"
-                  onError={() =>
-                    setFailedThumbIds((prev) => new Set(prev).add(file.id))
-                  }
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                <DriveKindIcon kind={kind} className="w-9 h-9" />
-              )}
-            </button>
-
-            <div className="p-2.5 flex-1 flex flex-col gap-1.5">
-              <div className="flex items-start justify-between gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => handlePrimaryItemClick(file)}
-                  onDoubleClick={() => handlePrimaryItemDoubleClick(file)}
-                  className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate text-left hover:text-blue-600 dark:hover:text-blue-400"
-                  title={file.name}
-                >
-                  {file.name}
-                </button>
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleSelectFile(file.id);
+                }}
+                className={`p-0.5 rounded transition-opacity ${
+                  selected
+                    ? 'opacity-100 text-blue-600 dark:text-blue-400'
+                    : 'opacity-0 group-hover:opacity-100 text-slate-400 hover:text-blue-600'
+                }`}
+                aria-label={`Selecionar ${file.name}`}
+              >
+                {selected ? (
+                  <CheckSquare className="w-4 h-4" />
+                ) : (
+                  <Square className="w-4 h-4" />
+                )}
+              </button>
+              <div className="flex items-center gap-0.5">
                 {file.starred && (
                   <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0" />
                 )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleOpenContextMenu(e, file);
+                  }}
+                  className="p-1 rounded-md text-slate-400 opacity-0 group-hover:opacity-100 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-opacity"
+                  aria-label={`Ações para ${file.name}`}
+                >
+                  <MoreVertical className="w-4 h-4" />
+                </button>
               </div>
+            </div>
 
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                {label}
-                {sizeBytes > 0 ? ` · ${formatBytes(sizeBytes)}` : ''}
+            <div className="flex-1 flex items-center justify-center py-1">
+              <div
+                className={`${isExtraLargeFolder ? 'w-20 h-20 rounded-2xl' : 'w-14 h-14 rounded-xl'} border ${folderPreset.tileClass} flex items-center justify-center transition-transform group-hover:scale-105`}
+              >
+                <DriveKindIcon
+                  kind="folder"
+                  folderColor={folderColor}
+                  className={isExtraLargeFolder ? 'w-11 h-11' : 'w-8 h-8'}
+                />
+              </div>
+            </div>
+
+            <div className="min-w-0 text-center">
+              <p
+                className={`${isExtraLargeFolder ? 'text-[15px]' : 'text-sm'} font-semibold text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug break-words`}
+                title={file.name}
+              >
+                {file.name}
               </p>
-
-              <div className="mt-auto pt-1.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-1">
-                {section !== 'trash' ? (
-                  <>
-                    <div className="flex items-center gap-0.5">
-                      {!folder && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleRequestDownload(file, 'download')
-                          }
-                          className="p-1 rounded text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400"
-                          title="Baixar"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {!folder && canSaveToLocalHd && onSaveBlobToLocalHd && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleRequestDownload(file, 'local-hd')
-                          }
-                          className="p-1 rounded text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400"
-                          title="Salvar no HD conectado"
-                        >
-                          <HardDrive className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRenameTarget(file);
-                          setRenameValue(file.name);
-                        }}
-                        className="p-1 rounded text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100"
-                        title="Renomear"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openMoveModal([file])}
-                        className="p-1 rounded text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100"
-                        title="Mover"
-                      >
-                        <FolderInput className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setConfirmAction({ kind: 'trash', files: [file] })
-                      }
-                      className="p-1 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
-                      title="Mover para a lixeira"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </>
-                ) : (
-                  <div className="flex items-center justify-between w-full">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setConfirmAction({ kind: 'restore', files: [file] })
-                      }
-                      className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline"
-                    >
-                      Restaurar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setConfirmAction({
-                          kind: 'delete-permanent',
-                          files: [file],
-                        })
-                      }
-                      className="text-[11px] font-medium text-red-600 dark:text-red-400 hover:underline"
-                    >
-                      Excluir
-                    </button>
-                  </div>
-                )}
-              </div>
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                {isDropHover
+                  ? 'Solte para mover aqui'
+                  : shortcut
+                    ? 'Atalho · Pasta'
+                    : file.modifiedTime
+                      ? `Pasta · ${formatDriveDate(file.modifiedTime)}`
+                      : 'Pasta'}
+              </p>
             </div>
           </div>
         );
-      })}
-    </div>
-  );
+      }
+
+      const tileSizeClass =
+        zoomLevel === 1
+          ? 'w-7 h-7 rounded-md'
+          : zoomLevel === 2
+            ? 'w-9 h-9 rounded-lg'
+            : 'w-11 h-11 rounded-xl';
+      const iconSizeClass =
+        zoomLevel === 1 ? 'w-4 h-4' : zoomLevel === 2 ? 'w-5 h-5' : 'w-6 h-6';
+
+      return (
+        <div
+          key={file.id}
+          {...commonHandlers}
+          className={`group relative flex items-center justify-between gap-2 ${zoomLevel === 1 ? 'px-2.5 py-1.5' : zoomLevel === 2 ? 'px-3 py-2' : 'px-3.5 py-2.5'} ${folderCardHeightClass} rounded-xl border cursor-pointer select-none transition-colors ${cardSurfaceClass}`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div className="relative shrink-0">
+              <div
+                className={`${tileSizeClass} border ${folderPreset.tileClass} flex items-center justify-center transition-transform group-hover:scale-[1.04]`}
+              >
+                <DriveKindIcon
+                  kind="folder"
+                  folderColor={folderColor}
+                  className={iconSizeClass}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleSelectFile(file.id);
+                }}
+                className={`absolute -top-1.5 -left-1.5 p-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 transition-opacity ${
+                  selected
+                    ? 'opacity-100 text-blue-600 dark:text-blue-400'
+                    : 'opacity-0 group-hover:opacity-100 text-slate-400 hover:text-blue-600'
+                }`}
+                aria-label={`Selecionar ${file.name}`}
+              >
+                {selected ? (
+                  <CheckSquare className="w-3.5 h-3.5" />
+                ) : (
+                  <Square className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1 min-w-0">
+                <span
+                  className={`${zoomLevel === 1 ? 'text-xs truncate' : zoomLevel === 2 ? 'text-[13px] line-clamp-2 leading-snug' : 'text-sm line-clamp-2 leading-snug'} font-semibold text-slate-900 dark:text-slate-100 break-words`}
+                  title={file.name}
+                >
+                  {file.name}
+                </span>
+                {file.starred && (
+                  <Star className="w-3 h-3 text-amber-500 fill-amber-400 shrink-0" />
+                )}
+              </div>
+              {isDropHover ? (
+                <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400 block mt-0.5">
+                  Solte para mover
+                </span>
+              ) : (
+                zoomLevel >= 3 && (
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                    {shortcut
+                      ? 'Atalho · Pasta'
+                      : file.modifiedTime
+                        ? `Pasta · ${formatDriveDate(file.modifiedTime)}`
+                        : 'Pasta'}
+                  </p>
+                )
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center shrink-0">
+            <ChevronRight
+              className="w-4 h-4 text-slate-400 dark:text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity hidden sm:block"
+              aria-hidden="true"
+            />
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleOpenContextMenu(e, file);
+              }}
+              className="p-1 rounded-md text-slate-400 opacity-0 group-hover:opacity-100 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-opacity"
+              aria-label={`Ações para ${file.name}`}
+            >
+              <MoreVertical className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      );
+    };
+
+    const renderFileCard = (file: DriveFile) => {
+      const { kind, label } = classifyDriveMime(getEffectiveDriveMime(file));
+      const selected = selectedIds.has(file.id);
+      const showThumb =
+        Boolean(file.thumbnailLink) && !failedThumbIds.has(file.id);
+      const sizeBytes = file.size ? Number(file.size) : 0;
+
+      return (
+        <div
+          key={file.id}
+          draggable={section !== 'trash'}
+          onDragStart={(e) => handleItemDragStart(e, file)}
+          onDragEnd={handleItemDragEnd}
+          onContextMenu={(e) => handleOpenContextMenu(e, file)}
+          className={`group relative rounded-xl border transition-colors flex flex-col overflow-hidden bg-white dark:bg-slate-900 ${
+            selected
+              ? 'border-blue-500 ring-1 ring-blue-500/30'
+              : 'border-slate-200/90 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => toggleSelectFile(file.id)}
+            className={`absolute top-2 left-2 z-10 p-1 rounded-md bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700 transition-opacity ${
+              selected
+                ? 'opacity-100 text-blue-600 dark:text-blue-400'
+                : 'opacity-0 group-hover:opacity-100 text-slate-500 hover:text-blue-600'
+            }`}
+            aria-label={`Selecionar ${file.name}`}
+          >
+            {selected ? (
+              <CheckSquare className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+            ) : (
+              <Square className="w-3.5 h-3.5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handlePrimaryItemClick(file)}
+            onDoubleClick={() => handlePrimaryItemDoubleClick(file)}
+            className={`${fileThumbHeightClass} bg-slate-50 dark:bg-slate-950/60 flex items-center justify-center overflow-hidden border-b border-slate-100 dark:border-slate-800/80`}
+          >
+            {showThumb ? (
+              <img
+                src={file.thumbnailLink}
+                alt={file.name}
+                referrerPolicy="no-referrer"
+                onError={() =>
+                  setFailedThumbIds((prev) => new Set(prev).add(file.id))
+                }
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <DriveKindIcon
+                kind={kind}
+                className={zoomLevel >= 4 ? 'w-11 h-11' : 'w-9 h-9'}
+              />
+            )}
+          </button>
+
+          <div className="p-2.5 flex-1 flex flex-col gap-1.5">
+            <div className="flex items-start justify-between gap-1.5">
+              <button
+                type="button"
+                onClick={() => handlePrimaryItemClick(file)}
+                onDoubleClick={() => handlePrimaryItemDoubleClick(file)}
+                className={`${zoomLevel >= 5 ? 'text-[15px] line-clamp-2 leading-snug' : zoomLevel >= 3 ? 'text-[13px] line-clamp-2 leading-snug' : 'text-xs truncate'} font-medium text-slate-800 dark:text-slate-100 text-left hover:text-blue-600 dark:hover:text-blue-400 break-words`}
+                title={file.name}
+              >
+                {file.name}
+              </button>
+              {file.starred && (
+                <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-400 shrink-0 mt-0.5" />
+              )}
+            </div>
+
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+              {label}
+              {sizeBytes > 0 ? ` · ${formatBytes(sizeBytes)}` : ''}
+            </p>
+
+            <div className="mt-auto pt-1.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-1">
+              {section !== 'trash' ? (
+                <>
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleRequestDownload(file, 'download')
+                      }
+                      className="p-1 rounded text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400"
+                      title="Baixar"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
+                    {canSaveToLocalHd && onSaveBlobToLocalHd && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleRequestDownload(file, 'local-hd')
+                        }
+                        className="p-1 rounded text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400"
+                        title="Salvar no HD conectado"
+                      >
+                        <HardDrive className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenameTarget(file);
+                        setRenameValue(file.name);
+                      }}
+                      className="p-1 rounded text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100"
+                      title="Renomear"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openMoveModal([file])}
+                      className="p-1 rounded text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100"
+                      title="Mover"
+                    >
+                      <FolderInput className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfirmAction({ kind: 'trash', files: [file] })
+                    }
+                    className="p-1 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                    title="Mover para a lixeira"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              ) : (
+                <div className="flex items-center justify-between w-full">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfirmAction({ kind: 'restore', files: [file] })
+                    }
+                    className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline"
+                  >
+                    Restaurar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConfirmAction({
+                        kind: 'delete-permanent',
+                        files: [file],
+                      })
+                    }
+                    className="text-[11px] font-medium text-red-600 dark:text-red-400 hover:underline"
+                  >
+                    Excluir
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    };
+
+    return (
+      <div className="space-y-5">
+        {folderItems.length > 0 && (
+          <div>
+            {showSectionHeaders && (
+              <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums pb-2">
+                Pastas{' '}
+                <span className="font-normal opacity-75">
+                  · {folderItems.length}
+                </span>
+              </h2>
+            )}
+            <div className={`grid ${gridGapClass} ${gridColsClass}`}>
+              {folderItems.map(renderFolderCard)}
+            </div>
+          </div>
+        )}
+
+        {fileItems.length > 0 && (
+          <div
+            className={
+              folderItems.length > 0 && showSectionHeaders
+                ? 'pt-3 border-t border-slate-200/70 dark:border-slate-800/80'
+                : ''
+            }
+          >
+            {showSectionHeaders && (
+              <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums pb-2">
+                Arquivos{' '}
+                <span className="font-normal opacity-75">
+                  · {fileItems.length}
+                </span>
+              </h2>
+            )}
+            <div className={`grid ${gridGapClass} ${gridColsClass}`}>
+              {fileItems.map(renderFileCard)}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -4165,6 +4539,8 @@ export function GoogleDriveView({
             density={density}
             detailsOpen={detailsOpen}
             groupBy={groupBy}
+            zoomLevel={zoomLevel}
+            onChangeZoomLevel={(lvl) => setZoomLevel(lvl, true)}
             onChangeViewMode={setViewMode}
             onChangeDensity={setDensity}
             onChangeGroupBy={setGroupBy}
@@ -4456,6 +4832,7 @@ export function GoogleDriveView({
       {/* Main Content + Optional Details Inspector Split */}
       <div className="relative z-0 flex-1 min-h-0 flex overflow-hidden">
         <div
+          ref={driveViewportRef}
           onContextMenu={handleWorkspaceContextMenu}
           className="flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 py-3"
         >
@@ -4552,7 +4929,7 @@ export function GoogleDriveView({
             </div>
           ) : viewMode === 'list' ? (
             <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-              <div className="grid grid-cols-[32px_minmax(0,1fr)_auto] sm:grid-cols-[32px_minmax(0,1fr)_140px_184px] md:grid-cols-[32px_minmax(0,1fr)_120px_140px_184px] lg:grid-cols-[32px_minmax(0,1fr)_120px_140px_96px_184px] items-center gap-2 px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/60 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              <div className="grid grid-cols-[32px_minmax(0,1fr)_auto] sm:grid-cols-[32px_minmax(0,1fr)_136px_176px] md:grid-cols-[32px_minmax(0,1fr)_116px_136px_176px] lg:grid-cols-[32px_minmax(0,1fr)_116px_136px_92px_176px] items-center gap-2 px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/60 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                 <button
                   type="button"
                   onClick={toggleSelectAll}
@@ -4611,11 +4988,46 @@ export function GoogleDriveView({
                     );
                   })}
                 </div>
-              ) : (
-                <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                  {renderFileRows(visibleFiles)}
-                </div>
-              )}
+              ) : (() => {
+                const listFolders = visibleFiles.filter((f) => isDriveFolder(f));
+                const listRegularFiles = visibleFiles.filter((f) => !isDriveFolder(f));
+                const showSections =
+                  listFolders.length > 0 && listRegularFiles.length > 0;
+                return (
+                  <div>
+                    {listFolders.length > 0 && (
+                      <div>
+                        {showSections && (
+                          <div className="px-3 py-1.5 bg-slate-50/70 dark:bg-slate-950/40 border-b border-slate-200/70 dark:border-slate-800/80 text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                            Pastas{' '}
+                            <span className="font-normal opacity-75">
+                              · {listFolders.length}
+                            </span>
+                          </div>
+                        )}
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                          {renderFileRows(listFolders)}
+                        </div>
+                      </div>
+                    )}
+                    {listRegularFiles.length > 0 && (
+                      <div>
+                        {showSections && (
+                          <div className="px-3 py-1.5 bg-slate-50/70 dark:bg-slate-950/40 border-y border-slate-200/70 dark:border-slate-800/80 text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                            Arquivos{' '}
+                            <span className="font-normal opacity-75">
+                              · {listRegularFiles.length}
+                            </span>
+                          </div>
+                        )}
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                          {renderFileRows(listRegularFiles)}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           ) : groupBy !== 'none' && groupBy !== 'tag' ? (
             <div className="space-y-4">
@@ -4645,13 +5057,13 @@ export function GoogleDriveView({
                         </span>
                       )}
                     </button>
-                    {!collapsed && renderGridCards(group.files)}
+                    {!collapsed && renderGridCards(group.files, false)}
                   </div>
                 );
               })}
             </div>
           ) : (
-            renderGridCards(visibleFiles)
+            renderGridCards(visibleFiles, true)
           )}
 
           {nextPageToken && (
@@ -5602,6 +6014,21 @@ export function GoogleDriveView({
                     <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
                     <span>Abrir no Google Drive</span>
                   </a>
+                )}
+
+                {isDriveFolder(f) && (
+                  <>
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                    <FolderColorMenuSection
+                      currentColor={
+                        folderColors[makeDriveFolderColorKey(f.id)] ?? null
+                      }
+                      onSelectColor={(colorId) => {
+                        setFolderColor(makeDriveFolderColorKey(f.id), colorId);
+                        setContextMenu(null);
+                      }}
+                    />
+                  </>
                 )}
 
                 <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
@@ -6912,6 +7339,11 @@ export function GoogleDriveView({
           </div>
         </div>
       )}
+      <ExplorerZoomHud
+        visible={zoomHudVisible}
+        zoomLevel={zoomLevel}
+        onChangeZoom={(lvl) => setZoomLevel(lvl, true)}
+      />
     </div>
   );
 }

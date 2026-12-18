@@ -151,6 +151,15 @@ import { FileExplorerItem, type VideoProgressBadge } from './FileExplorerItem';
 import { FileTypeIcon } from './FileTypeIcon';
 import { ViewOptionsMenu } from './ViewOptionsMenu';
 import { CopyModeBadge } from './CopyModeBadge';
+import { ExplorerZoomHud, FolderColorMenuSection } from './FolderVisualControls';
+import {
+  computeZoomGridCols,
+  makeLocalFolderColorKey,
+  useExplorerZoom,
+  useFolderColors,
+  type ExplorerZoomLevel,
+  type FolderColorId,
+} from '../utils/folderVisuals';
 import { isDossierCompatibleEntry } from '../utils/dossier';
 import {
   analyzeFolderClutter,
@@ -387,19 +396,52 @@ const GRID_COLS_CLASS: Record<number, string> = {
   2: 'grid-cols-2',
   3: 'grid-cols-3',
   4: 'grid-cols-4',
+  5: 'grid-cols-5',
+  6: 'grid-cols-6',
+  7: 'grid-cols-7',
 };
 
-function computeGridCols(width: number): number {
-  if (width >= 1100) return 4;
-  if (width >= 740) return 3;
-  if (width >= 480) return 2;
-  return 1;
+function getDirectListRowHeightPx(
+  zoomLevel: ExplorerZoomLevel,
+  density: ListDensity,
+  hasHit: boolean,
+  hasSubPath: boolean
+): number {
+  const extra = hasHit ? 20 : hasSubPath ? 10 : 0;
+  const baseByZoom: Record<ExplorerZoomLevel, number> = {
+    1: 36,
+    2: 42,
+    3: density === 'compact' ? 42 : 50,
+    4: 58,
+    5: 66,
+  };
+  return baseByZoom[zoomLevel] + extra;
+}
+
+function getDirectGridFolderHeightClass(
+  zoomLevel: ExplorerZoomLevel,
+  density: ListDensity
+): string {
+  switch (zoomLevel) {
+    case 1:
+      return 'h-[46px]';
+    case 2:
+      return 'h-[62px]';
+    case 3:
+      return density === 'compact' ? 'h-[68px]' : 'h-[78px]';
+    case 4:
+      return 'h-[148px]';
+    case 5:
+      return 'h-[188px]';
+  }
 }
 
 interface SharedVirtualRowData {
   workspaceKey?: string;
   videoProgressByPath?: Map<string, VideoProgressBadge>;
   density: ListDensity;
+  zoomLevel: ExplorerZoomLevel;
+  folderColors: Record<string, FolderColorId>;
   favorites: Set<string>;
   selectedPaths: Set<string>;
   focusedEntryPath: string | null;
@@ -442,8 +484,12 @@ interface SharedVirtualRowData {
   onTargetDrop: (e: React.DragEvent<HTMLElement>, targetDirPath: string) => void;
 }
 
+type ListVirtualRow =
+  | { type: 'section-header'; id: string; title: string; count: number; isSecond?: boolean }
+  | { type: 'entry'; entry: LocalEntry; rowIndexInSection: number };
+
 interface ListRowData extends SharedVirtualRowData {
-  entries: LocalEntry[];
+  rows: ListVirtualRow[];
 }
 
 type GridVirtualRow =
@@ -490,8 +536,10 @@ function VirtualizedListRow({
   style,
   workspaceKey,
   videoProgressByPath,
-  entries,
+  rows,
   density,
+  zoomLevel,
+  folderColors,
   favorites,
   selectedPaths,
   focusedEntryPath,
@@ -522,8 +570,8 @@ function VirtualizedListRow({
   onTargetDragLeave,
   onTargetDrop,
 }: RowComponentProps<ListRowData>) {
-  const entry = entries[index];
-  if (!entry) {
+  const row = rows[index];
+  if (!row) {
     // Trailing empty workspace canvas so right-click outside files always has room even in full folders
     return (
       <div
@@ -535,10 +583,29 @@ function VirtualizedListRow({
     );
   }
 
+  if (row.type === 'section-header') {
+    return (
+      <div
+        {...ariaAttributes}
+        style={style}
+        className={`flex items-end px-3 pb-1.5 ${row.isSecond ? 'pt-3 border-t border-slate-200/70 dark:border-slate-800/80' : 'pt-1'}`}
+      >
+        <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+          {row.title} <span className="font-normal opacity-75">· {row.count}</span>
+        </h2>
+      </div>
+    );
+  }
+
+  const entry = row.entry;
   const isDropTarget =
     entry.kind === 'directory' && dropTargetPath === entry.path;
   const contentHit =
     searchMode === 'content' ? contentHitMap.get(entry.path) : undefined;
+  const folderColor =
+    entry.kind === 'directory'
+      ? folderColors[makeLocalFolderColorKey(workspaceKey, entry.path)] ?? null
+      : null;
 
   return (
     <div {...ariaAttributes} style={style}>
@@ -555,6 +622,9 @@ function VirtualizedListRow({
           workspaceKey={workspaceKey}
           variant="list"
           density={density}
+          zoomLevel={zoomLevel}
+          folderColor={folderColor}
+          isEvenRow={row.rowIndexInSection % 2 === 1}
           isFavorite={favorites.has(entry.path)}
           isSelected={selectedPaths.has(entry.path)}
           isFocused={focusedEntryPath === entry.path}
@@ -603,6 +673,8 @@ function VirtualizedGridRow({
   rows,
   gridCols,
   density,
+  zoomLevel,
+  folderColors,
   favorites,
   selectedPaths,
   focusedEntryPath,
@@ -648,7 +720,7 @@ function VirtualizedGridRow({
   }
 
   const colsClass = GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4';
-  const compact = density === 'compact';
+  const compact = density === 'compact' || zoomLevel <= 2;
 
   if (row.type === 'section-header') {
     return (
@@ -657,8 +729,8 @@ function VirtualizedGridRow({
         style={style}
         className={`flex items-end pb-1.5 ${row.isSecond ? 'pt-3.5' : 'pt-1'}`}
       >
-        <h2 className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-          {row.title} ({row.count})
+        <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+          {row.title} <span className="font-normal opacity-75">· {row.count}</span>
         </h2>
       </div>
     );
@@ -687,6 +759,11 @@ function VirtualizedGridRow({
                 workspaceKey={workspaceKey}
                 variant="grid-folder"
                 density={density}
+                zoomLevel={zoomLevel}
+                folderColor={
+                  folderColors[makeLocalFolderColorKey(workspaceKey, folder.path)] ??
+                  null
+                }
                 isFavorite={false}
                 isSelected={selectedPaths.has(folder.path)}
                 isFocused={detailsOpen && focusedEntryPath === folder.path}
@@ -753,6 +830,7 @@ function VirtualizedGridRow({
                 workspaceKey={workspaceKey}
                 variant="grid-file"
                 density={density}
+                zoomLevel={zoomLevel}
                 isFavorite={favorites.has(file.path)}
                 isSelected={selectedPaths.has(file.path)}
                 isFocused={focusedEntryPath === file.path}
@@ -1271,6 +1349,13 @@ export const FileExplorer = memo(function FileExplorer({
   const viewportContainerRef = useRef<HTMLDivElement>(null);
   const floatingMenuRef = useRef<HTMLDivElement>(null);
   const [gridCols, setGridCols] = useState<number>(4);
+  const viewportWidthRef = useRef<number>(960);
+  const {
+    zoomLevel,
+    setZoomLevel,
+    hudVisible: zoomHudVisible,
+  } = useExplorerZoom(viewportContainerRef, permissionMode !== 'disconnected');
+  const { folderColors, setFolderColor } = useFolderColors();
 
   const useAnimatedDirectList = entries.length <= ANIMATED_LIST_THRESHOLD;
   const dirSlideKey = `${activeSection}:${currentPath}:${activeFilter}:${activeTag?.id ?? ''}`;
@@ -1355,14 +1440,15 @@ export const FileExplorer = memo(function FileExplorer({
   const onClearSelectionRef = useRef(onClearSelection);
   onClearSelectionRef.current = onClearSelection;
 
-  // Observe viewport width to adapt virtualized grid columns without re-rendering on tiny height jitters
+  // Observe viewport width to adapt virtualized grid columns with current zoom level
   useEffect(() => {
     const el = viewportContainerRef.current;
     if (!el) return;
 
     const updateCols = (width: number) => {
       if (width <= 0) return;
-      const next = computeGridCols(width);
+      viewportWidthRef.current = width;
+      const next = computeZoomGridCols(width, zoomLevel);
       setGridCols((prev) => (prev === next ? prev : next));
     };
 
@@ -1375,7 +1461,7 @@ export const FileExplorer = memo(function FileExplorer({
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [permissionMode]);
+  }, [permissionMode, zoomLevel]);
 
   // Close floating menu on outside pointerdown (fires BEFORE contextmenu so right-clicking elsewhere seamlessly repositions!), Escape, or window resize
   useEffect(() => {
@@ -1660,6 +1746,40 @@ export const FileExplorer = memo(function FileExplorer({
     [draggedEntries]
   );
 
+  // Build structured rows for List view (with Pastas / Arquivos section headers when both exist)
+  const listRows = useMemo<ListVirtualRow[]>(() => {
+    const showHeaders = folders.length > 0 && files.length > 0;
+    const built: ListVirtualRow[] = [];
+    if (folders.length > 0) {
+      if (showHeaders) {
+        built.push({
+          type: 'section-header',
+          id: 'list-hdr-folders',
+          title: 'Pastas',
+          count: folders.length,
+        });
+      }
+      folders.forEach((entry, idx) => {
+        built.push({ type: 'entry', entry, rowIndexInSection: idx });
+      });
+    }
+    if (files.length > 0) {
+      if (showHeaders) {
+        built.push({
+          type: 'section-header',
+          id: 'list-hdr-files',
+          title: 'Arquivos',
+          count: files.length,
+          isSecond: true,
+        });
+      }
+      files.forEach((entry, idx) => {
+        built.push({ type: 'entry', entry, rowIndexInSection: idx });
+      });
+    }
+    return built;
+  }, [files, folders]);
+
   // Build virtualized rows for Grid view (headers + chunked folder rows + chunked file rows)
   const gridRows = useMemo<GridVirtualRow[]>(() => {
     const built: GridVirtualRow[] = [];
@@ -1691,9 +1811,16 @@ export const FileExplorer = memo(function FileExplorer({
       });
       for (let i = 0; i < files.length; i += gridCols) {
         const chunk = files.slice(i, i + gridCols);
-        const hasImage = chunk.some((f) =>
-          isImageExtension(f.extension.toLowerCase())
-        );
+        const hasImage = chunk.some((f) => {
+          const ext = f.extension.toLowerCase();
+          return (
+            isImageExtension(ext) ||
+            isVideoExtension(ext) ||
+            isAudioExtension(ext) ||
+            ext === 'pdf' ||
+            ext === 'epub'
+          );
+        });
         const hasHit =
           searchMode === 'content' &&
           chunk.some((f) => contentHitMap.has(f.path));
@@ -1728,7 +1855,9 @@ export const FileExplorer = memo(function FileExplorer({
       return;
     }
     if (viewMode === 'list') {
-      const idx = entries.findIndex((e) => e.path === focusedEntryPath);
+      const idx = listRows.findIndex(
+        (r) => r.type === 'entry' && r.entry.path === focusedEntryPath
+      );
       if (idx >= 0) {
         listRef.current?.scrollToRow({ index: idx, align: 'smart' });
       }
@@ -1742,7 +1871,7 @@ export const FileExplorer = memo(function FileExplorer({
         gridRef.current?.scrollToRow({ index: rowIdx, align: 'smart' });
       }
     }
-  }, [entries, focusedEntryPath, gridRef, gridRows, listRef, useAnimatedDirectList, viewMode]);
+  }, [focusedEntryPath, gridRef, gridRows, listRef, listRows, useAnimatedDirectList, viewMode]);
 
   // Reset scroll position to top when changing directory or filter
   useEffect(() => {
@@ -1752,12 +1881,12 @@ export const FileExplorer = memo(function FileExplorer({
       }
       return;
     }
-    if (viewMode === 'list' && entries.length > 0) {
+    if (viewMode === 'list' && listRows.length > 0) {
       listRef.current?.scrollToRow({ index: 0, align: 'start' });
     } else if (viewMode === 'grid' && gridRows.length > 0) {
       gridRef.current?.scrollToRow({ index: 0, align: 'start' });
     }
-  }, [currentPath, activeSection, activeFilter, activeTag, gridRef, listRef, useAnimatedDirectList, viewMode, entries.length, gridRows.length]);
+  }, [currentPath, activeSection, activeFilter, activeTag, gridRef, listRef, useAnimatedDirectList, viewMode, listRows.length, gridRows.length]);
 
   const canDropEntriesOnTarget = useCallback(
     (items: LocalEntry[], targetDirPath: string, copyMode: boolean): boolean => {
@@ -2228,6 +2357,8 @@ export const FileExplorer = memo(function FileExplorer({
       workspaceKey,
       videoProgressByPath,
       density,
+      zoomLevel,
+      folderColors,
       favorites,
       selectedPaths,
       focusedEntryPath,
@@ -2271,6 +2402,7 @@ export const FileExplorer = memo(function FileExplorer({
       favorites,
       floatingMenu,
       focusedEntryPath,
+      folderColors,
       handleDragEnd,
       handleDragStart,
       handleItemClick,
@@ -2294,12 +2426,13 @@ export const FileExplorer = memo(function FileExplorer({
       unlockedFolderPaths,
       workspaceKey,
       videoProgressByPath,
+      zoomLevel,
     ]
   );
 
   const listRowProps = useMemo<ListRowData>(
-    () => ({ ...sharedRowData, entries }),
-    [entries, sharedRowData]
+    () => ({ ...sharedRowData, rows: listRows }),
+    [listRows, sharedRowData]
   );
 
   const gridRowProps = useMemo<GridRowData>(
@@ -2309,37 +2442,59 @@ export const FileExplorer = memo(function FileExplorer({
 
   const getListRowHeight = useCallback(
     (index: number, data: ListRowData) => {
-      const compact = data.density === 'compact';
-      const entry = data.entries[index];
-      if (!entry) return 148;
+      const row = data.rows[index];
+      if (!row) return 148;
+      if (row.type === 'section-header') return row.isSecond ? 40 : 32;
+      const entry = row.entry;
       const hasHit =
         data.searchMode === 'content' && data.contentHitMap.has(entry.path);
       const hasSubPath = data.isGlobalQuery && Boolean(entry.parentPath);
-      if (compact) return hasHit || hasSubPath ? 50 : 36;
-      return hasHit || hasSubPath ? 58 : 44;
+      return getDirectListRowHeightPx(data.zoomLevel, data.density, hasHit, hasSubPath);
     },
     []
   );
 
   const getListRowKey = useCallback(
-    (index: number, data: ListRowData) =>
-      data.entries[index]?.path ?? '__workspace-trailing-spacer__',
+    (index: number, data: ListRowData) => {
+      const row = data.rows[index];
+      if (!row) return '__workspace-trailing-spacer__';
+      return row.type === 'section-header' ? row.id : row.entry.path;
+    },
     []
   );
 
   const getGridRowHeight = useCallback(
     (index: number, data: GridRowData) => {
       const compact = data.density === 'compact';
+      const zoom = data.zoomLevel;
       const row = data.rows[index];
       if (!row) return 148;
       if (row.type === 'section-header') return row.isSecond ? 40 : 30;
-      if (row.type === 'folder-row') return compact ? 56 : 66;
-      if (row.hasImage) {
-        if (compact) return row.hasHit ? 244 : 224;
-        return row.hasHit ? 268 : 248;
+      if (row.type === 'folder-row') {
+        if (zoom === 1) return 56;
+        if (zoom === 2) return 72;
+        if (zoom === 3) return compact ? 78 : 90;
+        if (zoom === 4) return 162;
+        return 204;
       }
-      if (compact) return row.hasHit ? 134 : 114;
-      return row.hasHit ? 148 : 126;
+      if (row.hasImage) {
+        const baseByZoom: Record<ExplorerZoomLevel, number> = {
+          1: 204,
+          2: 232,
+          3: compact ? 236 : 262,
+          4: 304,
+          5: 344,
+        };
+        return baseByZoom[zoom] + (row.hasHit ? 22 : 0);
+      }
+      const noThumbByZoom: Record<ExplorerZoomLevel, number> = {
+        1: 118,
+        2: 132,
+        3: compact ? 136 : 152,
+        4: 178,
+        5: 204,
+      };
+      return noThumbByZoom[zoom] + (row.hasHit ? 22 : 0);
     },
     []
   );
@@ -4086,6 +4241,8 @@ export const FileExplorer = memo(function FileExplorer({
               density={density}
               detailsOpen={detailsOpen}
               groupBy={groupBy}
+              zoomLevel={zoomLevel}
+              onChangeZoomLevel={(lvl) => setZoomLevel(lvl, true)}
               onChangeViewMode={onChangeViewMode}
               onChangeDensity={onChangeDensity}
               onChangeGroupBy={handleChangeGroupBy}
@@ -5232,7 +5389,7 @@ export const FileExplorer = memo(function FileExplorer({
                           </button>
                           {!collapsed && (
                             <div>
-                              {group.entries.map((entry) => {
+                              {group.entries.map((entry, idx) => {
                                 const isDropTarget =
                                   entry.kind === 'directory' &&
                                   dropTarget?.path === entry.path;
@@ -5240,21 +5397,17 @@ export const FileExplorer = memo(function FileExplorer({
                                   searchMode === 'content'
                                     ? contentHitMap.get(entry.path)
                                     : undefined;
-                                const rowHeightClass = contentHit
-                                  ? density === 'compact'
-                                    ? 'h-[60px]'
-                                    : 'h-[68px]'
-                                  : isGlobalQuery && entry.parentPath
-                                    ? density === 'compact'
-                                      ? 'h-[48px]'
-                                      : 'h-[58px]'
-                                    : density === 'compact'
-                                      ? 'h-[40px]'
-                                      : 'h-[50px]';
+                                const rowHeightPx = getDirectListRowHeightPx(
+                                  zoomLevel,
+                                  density,
+                                  Boolean(contentHit),
+                                  Boolean(isGlobalQuery && entry.parentPath)
+                                );
                                 return (
                                   <div
                                     key={entry.path}
-                                    className={`w-full ${rowHeightClass}`}
+                                    style={{ height: rowHeightPx }}
+                                    className="w-full"
                                   >
                                     <FileExplorerItem
                                       videoProgress={videoProgressByPath?.get(entry.path)}
@@ -5262,6 +5415,18 @@ export const FileExplorer = memo(function FileExplorer({
                                       workspaceKey={workspaceKey}
                                       variant="list"
                                       density={density}
+                                      zoomLevel={zoomLevel}
+                                      folderColor={
+                                        entry.kind === 'directory'
+                                          ? folderColors[
+                                              makeLocalFolderColorKey(
+                                                workspaceKey,
+                                                entry.path
+                                              )
+                                            ] ?? null
+                                          : null
+                                      }
+                                      isEvenRow={idx % 2 === 1}
                                       isFavorite={favorites.has(entry.path)}
                                       isSelected={selectedPaths.has(entry.path)}
                                       isFocused={focusedEntryPath === entry.path}
@@ -5320,7 +5485,28 @@ export const FileExplorer = memo(function FileExplorer({
                 >
                   <div key={navMotionKey} className="w-full">
                     <AnimatePresence mode="popLayout" initial={false}>
-                      {entries.map((entry, idx) => {
+                      {listRows.map((row, idx) => {
+                        if (row.type === 'section-header') {
+                          return (
+                            <div
+                              key={row.id}
+                              className={`flex items-end px-3 pb-1.5 ${
+                                row.isSecond
+                                  ? 'pt-4 mt-1 border-t border-slate-200/70 dark:border-slate-800/80'
+                                  : 'pt-2'
+                              }`}
+                            >
+                              <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                                {row.title}{' '}
+                                <span className="font-normal opacity-75">
+                                  · {row.count}
+                                </span>
+                              </h2>
+                            </div>
+                          );
+                        }
+
+                        const entry = row.entry;
                         const isDropTarget =
                           entry.kind === 'directory' &&
                           dropTarget?.path === entry.path;
@@ -5328,17 +5514,12 @@ export const FileExplorer = memo(function FileExplorer({
                           searchMode === 'content'
                             ? contentHitMap.get(entry.path)
                             : undefined;
-                        const rowHeightClass = contentHit
-                          ? density === 'compact'
-                            ? 'h-[60px]'
-                            : 'h-[68px]'
-                          : isGlobalQuery && entry.parentPath
-                            ? density === 'compact'
-                              ? 'h-[48px]'
-                              : 'h-[58px]'
-                            : density === 'compact'
-                              ? 'h-[40px]'
-                              : 'h-[50px]';
+                        const rowHeightPx = getDirectListRowHeightPx(
+                          zoomLevel,
+                          density,
+                          Boolean(contentHit),
+                          Boolean(isGlobalQuery && entry.parentPath)
+                        );
 
                         return (
                           <motion.div
@@ -5358,7 +5539,8 @@ export const FileExplorer = memo(function FileExplorer({
                               ease: EASE_OUT_EXPO,
                               layout: { duration: 0.2, ease: EASE_OUT_EXPO },
                             }}
-                            className={`w-full ${rowHeightClass}`}
+                            style={{ height: rowHeightPx }}
+                            className="w-full"
                           >
                             <FileExplorerItem
                               videoProgress={videoProgressByPath?.get(entry.path)}
@@ -5366,6 +5548,18 @@ export const FileExplorer = memo(function FileExplorer({
                               workspaceKey={workspaceKey}
                               variant="list"
                               density={density}
+                              zoomLevel={zoomLevel}
+                              folderColor={
+                                entry.kind === 'directory'
+                                  ? folderColors[
+                                      makeLocalFolderColorKey(
+                                        workspaceKey,
+                                        entry.path
+                                      )
+                                    ] ?? null
+                                  : null
+                              }
+                              isEvenRow={row.rowIndexInSection % 2 === 1}
                               isFavorite={favorites.has(entry.path)}
                               isSelected={selectedPaths.has(entry.path)}
                               isFocused={focusedEntryPath === entry.path}
@@ -5423,7 +5617,7 @@ export const FileExplorer = memo(function FileExplorer({
                     listRef={listRef}
                     className="h-full w-full"
                     defaultHeight={520}
-                    rowCount={entries.length + 1}
+                    rowCount={listRows.length + 1}
                     rowHeight={getListRowHeight}
                     rowKey={getListRowKey}
                     rowComponent={VirtualizedListRow}
@@ -5544,17 +5738,25 @@ export const FileExplorer = memo(function FileExplorer({
                                 {groupFolders.map((folder) => (
                                   <div
                                     key={folder.path}
-                                    className={
-                                      density === 'compact'
-                                        ? 'h-[50px]'
-                                        : 'h-[58px]'
-                                    }
+                                    className={getDirectGridFolderHeightClass(
+                                      zoomLevel,
+                                      density
+                                    )}
                                   >
                                     <FileExplorerItem
                                       entry={folder}
                                       workspaceKey={workspaceKey}
                                       variant="grid-folder"
                                       density={density}
+                                      zoomLevel={zoomLevel}
+                                      folderColor={
+                                        folderColors[
+                                          makeLocalFolderColorKey(
+                                            workspaceKey,
+                                            folder.path
+                                          )
+                                        ] ?? null
+                                      }
                                       isFavorite={false}
                                       isSelected={selectedPaths.has(folder.path)}
                                       isFocused={
@@ -5619,6 +5821,7 @@ export const FileExplorer = memo(function FileExplorer({
                                         workspaceKey={workspaceKey}
                                         variant="grid-file"
                                         density={density}
+                                        zoomLevel={zoomLevel}
                                         isFavorite={favorites.has(file.path)}
                                         isSelected={selectedPaths.has(file.path)}
                                         isFocused={focusedEntryPath === file.path}
@@ -5671,14 +5874,14 @@ export const FileExplorer = memo(function FileExplorer({
                   if (floatingMenu) setFloatingMenu(null);
                 }}
               >
-                <div key={navMotionKey} className="space-y-4 pb-24 pt-1">
+                <div key={navMotionKey} className="space-y-5 pb-24 pt-1">
                   {folders.length > 0 && (
                     <div>
-                      <h2 className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums pb-2">
-                        Pastas ({folders.length})
+                      <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums pb-2">
+                        Pastas <span className="font-normal opacity-75">· {folders.length}</span>
                       </h2>
                       <div
-                        className={`grid ${GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4'} ${density === 'compact' ? 'gap-2.5' : 'gap-3'}`}
+                        className={`grid ${GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4'} ${density === 'compact' || zoomLevel <= 2 ? 'gap-2.5' : 'gap-3'}`}
                       >
                         <AnimatePresence mode="popLayout" initial={false}>
                           {folders.map((folder, idx) => (
@@ -5698,13 +5901,25 @@ export const FileExplorer = memo(function FileExplorer({
                                 ease: EASE_OUT_EXPO,
                                 layout: { duration: 0.2, ease: EASE_OUT_EXPO },
                               }}
-                              className={density === 'compact' ? 'h-[50px]' : 'h-[58px]'}
+                              className={getDirectGridFolderHeightClass(
+                                zoomLevel,
+                                density
+                              )}
                             >
                               <FileExplorerItem
                                 entry={folder}
                                 workspaceKey={workspaceKey}
                                 variant="grid-folder"
                                 density={density}
+                                zoomLevel={zoomLevel}
+                                folderColor={
+                                  folderColors[
+                                    makeLocalFolderColorKey(
+                                      workspaceKey,
+                                      folder.path
+                                    )
+                                  ] ?? null
+                                }
                                 isFavorite={false}
                                 isSelected={selectedPaths.has(folder.path)}
                                 isFocused={detailsOpen && focusedEntryPath === folder.path}
@@ -5748,12 +5963,12 @@ export const FileExplorer = memo(function FileExplorer({
                   )}
 
                   {files.length > 0 && (
-                    <div>
-                      <h2 className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums pb-2">
-                        Arquivos ({files.length})
+                    <div className={folders.length > 0 ? 'pt-3 border-t border-slate-200/70 dark:border-slate-800/80' : ''}>
+                      <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums pb-2">
+                        Arquivos <span className="font-normal opacity-75">· {files.length}</span>
                       </h2>
                       <div
-                        className={`grid ${GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4'} ${density === 'compact' ? 'gap-2.5' : 'gap-3.5'}`}
+                        className={`grid ${GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4'} ${density === 'compact' || zoomLevel <= 2 ? 'gap-2.5' : 'gap-3.5'}`}
                       >
                         <AnimatePresence mode="popLayout" initial={false}>
                           {files.map((file, idx) => {
@@ -5786,6 +6001,7 @@ export const FileExplorer = memo(function FileExplorer({
                                   workspaceKey={workspaceKey}
                                   variant="grid-file"
                                   density={density}
+                                  zoomLevel={zoomLevel}
                                   isFavorite={favorites.has(file.path)}
                                   isSelected={selectedPaths.has(file.path)}
                                   isFocused={focusedEntryPath === file.path}
@@ -6534,6 +6750,25 @@ export const FileExplorer = memo(function FileExplorer({
               </>
             )}
 
+            {entry.kind === 'directory' && (
+              <>
+                <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+                <FolderColorMenuSection
+                  currentColor={
+                    folderColors[makeLocalFolderColorKey(workspaceKey, entry.path)] ??
+                    null
+                  }
+                  onSelectColor={(colorId) => {
+                    setFolderColor(
+                      makeLocalFolderColorKey(workspaceKey, entry.path),
+                      colorId
+                    );
+                    setFloatingMenu(null);
+                  }}
+                />
+              </>
+            )}
+
             {canMutate && (
               <>
                 <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
@@ -7072,6 +7307,11 @@ export const FileExplorer = memo(function FileExplorer({
           }}
         />
       )}
+      <ExplorerZoomHud
+        visible={zoomHudVisible}
+        zoomLevel={zoomLevel}
+        onChangeZoom={(lvl) => setZoomLevel(lvl, true)}
+      />
     </div>
   );
 });

@@ -1,13 +1,22 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, LayoutGrid, List } from 'lucide-react';
+import { Check, ChevronDown, LayoutGrid, List, Minus, Plus } from 'lucide-react';
 import type { GroupByMode, ListDensity, ViewMode } from '../types/files';
+import {
+  EXPLORER_ZOOM_LABELS,
+  MAX_EXPLORER_ZOOM,
+  MIN_EXPLORER_ZOOM,
+  clampExplorerZoom,
+  type ExplorerZoomLevel,
+} from '../utils/folderVisuals';
 
 interface ViewOptionsMenuProps {
   viewMode: ViewMode;
   density: ListDensity;
   detailsOpen: boolean;
   groupBy?: GroupByMode;
+  zoomLevel?: ExplorerZoomLevel;
+  onChangeZoomLevel?: (level: ExplorerZoomLevel) => void;
   onChangeViewMode: (mode: ViewMode) => void;
   onChangeDensity: (density: ListDensity) => void;
   onChangeGroupBy?: (groupBy: GroupByMode) => void;
@@ -32,6 +41,8 @@ export function ViewOptionsMenu({
   density,
   detailsOpen,
   groupBy = 'none',
+  zoomLevel,
+  onChangeZoomLevel,
   onChangeViewMode,
   onChangeDensity,
   onChangeGroupBy,
@@ -55,7 +66,7 @@ export function ViewOptionsMenu({
       const btn = buttonRef.current;
       if (!btn) return;
       const rect = btn.getBoundingClientRect();
-      const menuWidth = 240;
+      const menuWidth = 248;
       const margin = 8;
       const left = Math.max(
         margin,
@@ -162,13 +173,73 @@ export function ViewOptionsMenu({
               left: coords.left,
               maxHeight: coords.maxHeight,
             }}
-            className="fixed w-60 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 ld-glass-popover ld-animate-pop z-[95] overflow-y-auto shadow-2xl"
+            className="fixed w-62 p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 ld-glass-popover ld-animate-pop z-[95] overflow-y-auto shadow-2xl"
           >
             <p className="px-3 pt-1 pb-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
               Layout
             </p>
             {item('Lista', viewMode === 'list', () => onChangeViewMode('list'))}
             {item('Grade', viewMode === 'grid', () => onChangeViewMode('grid'))}
+            {zoomLevel !== undefined && onChangeZoomLevel && (
+              <>
+                <div className="my-1.5 border-t border-slate-100 dark:border-slate-800" />
+                <div className="px-2.5 pt-1 pb-1.5">
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      Tamanho das pastas
+                    </span>
+                    <kbd className="font-mono text-[10px] text-slate-400">
+                      Ctrl + Scroll
+                    </kbd>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={zoomLevel <= MIN_EXPLORER_ZOOM}
+                      onClick={() =>
+                        onChangeZoomLevel(clampExplorerZoom(zoomLevel - 1))
+                      }
+                      className="h-7 w-7 rounded-md border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 transition-colors"
+                      aria-label="Diminuir tamanho das pastas"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <div className="flex-1 text-center">
+                      <span className="text-xs font-medium text-slate-800 dark:text-slate-100 tabular-nums">
+                        {EXPLORER_ZOOM_LABELS[zoomLevel]}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={zoomLevel >= MAX_EXPLORER_ZOOM}
+                      onClick={() =>
+                        onChangeZoomLevel(clampExplorerZoom(zoomLevel + 1))
+                      }
+                      className="h-7 w-7 rounded-md border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 transition-colors"
+                      aria-label="Aumentar tamanho das pastas"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="mt-1.5 grid grid-cols-5 gap-1">
+                    {([1, 2, 3, 4, 5] as ExplorerZoomLevel[]).map((lvl) => (
+                      <button
+                        key={lvl}
+                        type="button"
+                        onClick={() => onChangeZoomLevel(lvl)}
+                        className={`h-1.5 rounded-full transition-colors ${
+                          lvl <= zoomLevel
+                            ? 'bg-blue-600 dark:bg-blue-400'
+                            : 'bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600'
+                        }`}
+                        title={EXPLORER_ZOOM_LABELS[lvl]}
+                        aria-label={`Tamanho ${EXPLORER_ZOOM_LABELS[lvl]}`}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
             <div className="my-1.5 border-t border-slate-100 dark:border-slate-800" />
             <p className="px-3 pt-1 pb-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
               Espaçamento
