@@ -6,6 +6,7 @@ import {
   Cloud,
   Folder,
   FolderOpen,
+  FolderPlus,
   HardDrive,
   Loader2,
   RefreshCw,
@@ -14,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  createDriveFolder,
   DriveAuthError,
   listDriveFiles,
   listSharedDrives,
@@ -29,13 +31,17 @@ interface BreadcrumbItem {
 
 export interface GoogleDriveFolderPickerModalProps {
   open: boolean;
-  kind: 'video' | 'music' | 'photo';
+  kind: 'video' | 'music' | 'photo' | 'organizer';
   accessToken: string | null;
   authBusy?: boolean;
   initialFolderId?: string | null;
   onSignIn: () => Promise<unknown> | void;
   onAuthExpired?: (msg: string) => void;
-  onSelectFolder: (folder: { folderId: string; folderName: string }) => void;
+  onSelectFolder: (folder: {
+    folderId: string;
+    folderName: string;
+    driveId?: string;
+  }) => void;
   onClose: () => void;
 }
 
@@ -63,6 +69,9 @@ export function GoogleDriveFolderPickerModal({
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [creatingBusy, setCreatingBusy] = useState(false);
 
   useEffect(() => {
     const id = window.setTimeout(() => setDebouncedSearch(search.trim()), 250);
@@ -76,6 +85,8 @@ export function GoogleDriveFolderPickerModal({
     setBreadcrumbs([{ id: 'root', name: 'Meu Drive' }]);
     setSearch('');
     setDebouncedSearch('');
+    setCreatingFolder(false);
+    setNewFolderName('');
     setError(null);
   }, [open]);
 
@@ -158,18 +169,25 @@ export function GoogleDriveFolderPickerModal({
 
   if (!open) return null;
 
+  const isOrganizer = kind === 'organizer';
   const mediaLabel =
-    kind === 'video' ? 'vídeos' : kind === 'photo' ? 'fotos' : 'músicas';
+    kind === 'video'
+      ? 'vídeos'
+      : kind === 'photo'
+        ? 'fotos'
+        : kind === 'organizer'
+          ? 'organizador'
+          : 'músicas';
   const accentBtn =
     kind === 'video'
       ? 'bg-[#E50914] hover:bg-[#c80812] text-white'
-      : kind === 'photo'
+      : kind === 'photo' || kind === 'organizer'
         ? 'bg-blue-600 hover:bg-blue-500 text-white'
         : 'bg-[#1DB954] hover:bg-[#19a349] text-black';
   const accentIcon =
     kind === 'video'
       ? 'text-[#E50914]'
-      : kind === 'photo'
+      : kind === 'photo' || kind === 'organizer'
         ? 'text-blue-400'
         : 'text-[#1DB954]';
 
@@ -177,6 +195,37 @@ export function GoogleDriveFolderPickerModal({
     section === 'my-drive' ||
     (section === 'shared' && breadcrumbs.length > 1) ||
     (section === 'shared-drives' && Boolean(activeDriveId));
+
+  const canCreateHere =
+    isOrganizer &&
+    !debouncedSearch &&
+    (section === 'my-drive' || (section === 'shared-drives' && Boolean(activeDriveId)));
+
+  const handleCreateSubfolder = async () => {
+    const trimmed = newFolderName.trim();
+    if (!trimmed || !accessToken || creatingBusy) return;
+    setCreatingBusy(true);
+    setError(null);
+    try {
+      const created = await createDriveFolder(accessToken, trimmed, currentFolder.id);
+      setCreatingFolder(false);
+      setNewFolderName('');
+      setBreadcrumbs((prev) => [...prev, { id: created.id, name: created.name }]);
+    } catch (err) {
+      if (err instanceof DriveAuthError) {
+        onAuthExpired?.(err.message);
+        setError('Sessão do Google Drive expirada. Conecte novamente.');
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível criar a pasta no Google Drive.'
+        );
+      }
+    } finally {
+      setCreatingBusy(false);
+    }
+  };
 
   const showingSharedDrivesRoot = section === 'shared-drives' && !activeDriveId;
 
@@ -186,7 +235,11 @@ export function GoogleDriveFolderPickerModal({
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label={`Associar pasta do Google Drive para ${mediaLabel}`}
+      aria-label={
+        isOrganizer
+          ? 'Escolher pasta do Organizador no Google Drive'
+          : `Associar pasta do Google Drive para ${mediaLabel}`
+      }
     >
       <div
         className="w-full max-w-lg rounded-2xl border border-white/15 bg-[#181818] text-zinc-100 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
@@ -200,10 +253,14 @@ export function GoogleDriveFolderPickerModal({
             </div>
             <div className="min-w-0">
               <h2 className="text-sm font-bold text-white truncate">
-                Associar pasta do Google Drive ({mediaLabel})
+                {isOrganizer
+                  ? 'Escolher pasta do Organizador no Google Drive'
+                  : `Associar pasta do Google Drive (${mediaLabel})`}
               </h2>
               <p className="text-[11px] text-zinc-400 truncate">
-                Lê subpastas, capas e arquivos direto do Drive quando você abrir.
+                {isOrganizer
+                  ? 'Lê e salva organizador.json, anexos e backups direto na pasta escolhida.'
+                  : 'Lê subpastas, capas e arquivos direto do Drive quando você abrir.'}
               </p>
             </div>
           </div>
@@ -227,7 +284,9 @@ export function GoogleDriveFolderPickerModal({
                 Conecte sua conta do Google Drive
               </h3>
               <p className="text-xs text-zinc-400 max-w-sm mx-auto mt-1.5">
-                O vínculo é opcional. Após conectar, escolha qual pasta do Drive deseja usar na biblioteca de {mediaLabel}.
+                {isOrganizer
+                  ? 'Após conectar com sua conta Google, escolha a pasta do Drive onde ficam (ou onde deseja salvar) os dados do seu Organizador.'
+                  : `O vínculo é opcional. Após conectar, escolha qual pasta do Drive deseja usar na biblioteca de ${mediaLabel}.`}
               </p>
             </div>
             <div className="flex items-center justify-center gap-2 pt-1">
@@ -243,7 +302,7 @@ export function GoogleDriveFolderPickerModal({
                   <Cloud className="w-4 h-4" />
                 )}
                 <span>
-                  {authBusy ? 'Conectando...' : 'Conectar Google Drive'}
+                  {authBusy ? 'Conectando...' : 'Entrar com o Google'}
                 </span>
               </button>
             </div>
@@ -346,7 +405,57 @@ export function GoogleDriveFolderPickerModal({
                     className="w-full h-8 pl-8 pr-3 rounded-lg bg-white/5 border border-white/10 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-white/30 disabled:opacity-50"
                   />
                 </div>
+                {canCreateHere && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatingFolder((v) => !v);
+                      setNewFolderName('');
+                    }}
+                    title="Criar nova pasta aqui"
+                    className="h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-zinc-100 inline-flex items-center gap-1.5 shrink-0"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                    <span>Nova pasta</span>
+                  </button>
+                )}
               </div>
+
+              {creatingFolder && canCreateHere && (
+                <form
+                  className="flex items-center gap-2"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleCreateSubfolder();
+                  }}
+                >
+                  <input
+                    type="text"
+                    value={newFolderName}
+                    onChange={(e) => setNewFolderName(e.target.value)}
+                    placeholder="Nome da nova pasta (ex.: Organizador)"
+                    autoFocus
+                    className="flex-1 h-8 px-2.5 rounded-lg bg-white/10 border border-white/20 text-xs text-white placeholder:text-zinc-400 focus:outline-none focus:border-blue-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newFolderName.trim() || creatingBusy}
+                    className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white disabled:opacity-50 inline-flex items-center gap-1"
+                  >
+                    {creatingBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Criar'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreatingFolder(false);
+                      setNewFolderName('');
+                    }}
+                    className="h-8 px-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-zinc-300"
+                  >
+                    Cancelar
+                  </button>
+                </form>
+              )}
 
               {/* Breadcrumbs */}
               <div className="flex items-center gap-1 text-[11px] text-zinc-400 overflow-x-auto no-scrollbar">
@@ -427,13 +536,14 @@ export function GoogleDriveFolderPickerModal({
                           onSelectFolder({
                             folderId: drive.id,
                             folderName: drive.name,
+                            driveId: drive.id,
                           });
                           onClose();
                         }}
                         className="h-7 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white inline-flex items-center gap-1 shrink-0 transition-colors"
                       >
                         <Check className="w-3 h-3" />
-                        <span>Associar</span>
+                        <span>{isOrganizer ? 'Selecionar' : 'Associar'}</span>
                       </button>
                     </div>
                   ))
@@ -486,13 +596,14 @@ export function GoogleDriveFolderPickerModal({
                           onSelectFolder({
                             folderId: targetId,
                             folderName: folder.name,
+                            driveId: folder.driveId || activeDriveId || undefined,
                           });
                           onClose();
                         }}
                         className="h-7 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white inline-flex items-center gap-1 shrink-0 transition-colors"
                       >
                         <Check className="w-3 h-3" />
-                        <span>Associar</span>
+                        <span>{isOrganizer ? 'Selecionar' : 'Associar'}</span>
                       </button>
                     </div>
                   );
@@ -525,13 +636,18 @@ export function GoogleDriveFolderPickerModal({
                       onSelectFolder({
                         folderId: currentFolder.id,
                         folderName: currentFolder.name,
+                        driveId: activeDriveId || undefined,
                       });
                       onClose();
                     }}
                     className={`h-8 px-3.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${accentBtn}`}
                   >
                     <Check className="w-3.5 h-3.5" />
-                    <span>Associar "{currentFolder.name}"</span>
+                    <span>
+                      {isOrganizer
+                        ? `Usar "${currentFolder.name}"`
+                        : `Associar "${currentFolder.name}"`}
+                    </span>
                   </button>
                 )}
               </div>

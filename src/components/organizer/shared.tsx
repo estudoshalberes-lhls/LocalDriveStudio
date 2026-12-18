@@ -1,6 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { ExtendedFileSystemDirectoryHandle } from '../../types/files';
-import { readAttachment } from '../../services/organizerStore';
+import { organizerFolderStorageKey, readAttachment, type OrganizerFolder } from '../../services/organizerStore';
 import { AlignLeft, CheckCircle2, CheckSquare, Circle, Clock, Paperclip, Repeat, Star, X } from 'lucide-react';
 import {
   LABEL_COLORS,
@@ -151,18 +150,19 @@ export function ColorPicker({ value, onPick, label }: { value?: LabelColor; onPi
 }
 
 // ---- images stored in the organizer folder (board photos, card covers)
-export const FolderContext = createContext<ExtendedFileSystemDirectoryHandle | null>(null);
+export const FolderContext = createContext<OrganizerFolder | null>(null);
 const urlCache = new Map<string, string>();
-export function useFolderImage(path?: string, folderOverride?: ExtendedFileSystemDirectoryHandle | null): string {
+export function useFolderImage(path?: string, folderOverride?: OrganizerFolder | null): string {
   const ctx = useContext(FolderContext);
   const folder = folderOverride ?? ctx;
-  const [url, setUrl] = useState(() => (path ? urlCache.get(path) ?? '' : ''));
+  const cacheKey = path && folder ? `${organizerFolderStorageKey(folder)}::${path}` : '';
+  const [url, setUrl] = useState(() => (cacheKey ? urlCache.get(cacheKey) ?? '' : ''));
   useEffect(() => {
-    if (!path || !folder) {
+    if (!path || !folder || !cacheKey) {
       setUrl('');
       return;
     }
-    const hit = urlCache.get(path);
+    const hit = urlCache.get(cacheKey);
     if (hit) {
       setUrl(hit);
       return;
@@ -171,14 +171,14 @@ export function useFolderImage(path?: string, folderOverride?: ExtendedFileSyste
     void readAttachment(folder, path)
       .then((f) => {
         const u = URL.createObjectURL(f);
-        urlCache.set(path, u);
+        urlCache.set(cacheKey, u);
         if (alive) setUrl(u);
       })
       .catch(() => alive && setUrl(''));
     return () => {
       alive = false;
     };
-  }, [folder, path]);
+  }, [cacheKey, folder, path]);
   return url;
 }
 

@@ -20,8 +20,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { ExtendedFileSystemDirectoryHandle } from '../../types/files';
-import { deleteAttachment, readAttachment, saveAttachment } from '../../services/organizerStore';
+import { deleteAttachment, readAttachment, saveAttachment, type OrganizerFolder } from '../../services/organizerStore';
 import {
   INBOX,
   REPEAT_LABEL,
@@ -45,7 +44,7 @@ import { ColorPicker, ColorSelect, coverClass, fieldClass, labelClass, MenuItem,
 interface Props {
   card: OrgCard;
   data: OrgData;
-  folder: ExtendedFileSystemDirectoryHandle;
+  folder: OrganizerFolder;
   update: Update;
   notify: Notify;
   onClose: () => void;
@@ -727,7 +726,7 @@ export function CardDialog({ card, data, folder, update, notify, onClose }: Prop
   );
 }
 
-function AttachmentThumb({ folder, path, type }: { folder: ExtendedFileSystemDirectoryHandle; path: string; type: string }) {
+function AttachmentThumb({ folder, path, type }: { folder: OrganizerFolder; path: string; type: string }) {
   const [url, setUrl] = useState('');
   useEffect(() => {
     if (!type.startsWith('image/')) return;

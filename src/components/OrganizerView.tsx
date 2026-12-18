@@ -4,6 +4,7 @@ import {
   BookOpen,
   CalendarClock,
   CalendarDays,
+  Check,
   ChevronDown,
   Cloud,
   CloudDownload,
@@ -11,6 +12,7 @@ import {
   Columns3,
   FolderOpen,
   GraduationCap,
+  HardDrive,
   Inbox,
   KanbanSquare,
   ListFilter,
@@ -28,13 +30,17 @@ import {
   listDriveFiles,
   type DriveFile,
 } from '../services/googleDriveApi';
+import { getGoogleDriveAccessToken } from '../services/googleDriveAuth';
 import { useGoogleDriveSession } from '../services/googleDriveSession';
-import type { ExtendedFileSystemDirectoryHandle } from '../types/files';
 import {
   clearOrganizerSnapshot,
   folderPermission,
+  inspectDriveOrganizerFolder,
   loadOrganizerFolder,
   loadOrganizerSnapshot,
+  makeDriveOrganizerFolder,
+  makeLocalOrganizerFolder,
+  organizerFolderStorageKey,
   organizerFolderSupported,
   organizerLastModified,
   pickOrganizerFolder,
@@ -42,7 +48,10 @@ import {
   saveOrganizerFolder,
   saveOrganizerSnapshot,
   writeOrganizer,
+  type DriveOrganizerFolderInspection,
+  type OrganizerFolder,
 } from '../services/organizerStore';
+import { GoogleDriveFolderPickerModal } from './GoogleDriveFolderPickerModal';
 import { EMPTY_FILTER, activeBoard, applyAutomations, filterActive, mergeOrganizer, matchesFilter, toIsoDate, type CardFilter, type OrgCard, type OrgData } from '../utils/organizer';
 import { deriveLock, type OrgLock } from '../utils/organizerCrypto';
 import { OPEN_CARD_EVENT, takePendingCard, writeOrganizerCache } from '../services/organizerBackground';
@@ -77,10 +86,10 @@ function loadPanels(): Panels {
 
 export function OrganizerView({ onNotify }: { onNotify: Notify }) {
   const supported = organizerFolderSupported();
-  const [folder, setFolder] = useState<ExtendedFileSystemDirectoryHandle | null>(null);
-  const folderRef = useRef<ExtendedFileSystemDirectoryHandle | null>(null);
+  const [folder, setFolder] = useState<OrganizerFolder | null>(null);
+  const folderRef = useRef<OrganizerFolder | null>(null);
   folderRef.current = folder;
-  const [phase, setPhase] = useState<'loading' | 'no-folder' | 'needs-permission' | 'locked' | 'ready' | 'error'>('loading');
+  const [phase, setPhase] = useState<'loading' | 'no-folder' | 'needs-permission' | 'needs-drive-auth' | 'locked' | 'ready' | 'error'>('loading');
   const [lock, setLock] = useState<OrgLock | null>(null);
   const lockRef = useRef<OrgLock | null>(null);
   lockRef.current = lock;
@@ -106,9 +115,19 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
   const [wide, setWide] = useState(() => typeof window === 'undefined' || window.matchMedia('(min-width: 1024px)').matches);
   const [tab, setTab] = useState<BoardTab>('board');
   const [studySubTab, setStudySubTab] = useState<StudySubTab>('schedule');
-  const [popover, setPopover] = useState<'views' | 'filter' | 'menu' | 'boards' | 'settings' | 'drive' | null>(null);
+  const [popover, setPopover] = useState<'views' | 'filter' | 'menu' | 'boards' | 'settings' | 'drive' | 'folder' | null>(null);
   const [filter, setFilter] = useState<CardFilter>(EMPTY_FILTER);
   const gdrive = useGoogleDriveSession();
+  const [driveFolderPickerOpen, setDriveFolderPickerOpen] = useState(false);
+  const [pendingDriveFolder, setPendingDriveFolder] = useState<{
+    folderId: string;
+    folderName: string;
+    driveId?: string;
+    inspecting: boolean;
+    inspection: DriveOrganizerFolderInspection | null;
+    error: string | null;
+  } | null>(null);
+  const [confirmingDriveFolder, setConfirmingDriveFolder] = useState(false);
   const [driveBackupsModalOpen, setDriveBackupsModalOpen] = useState(false);
   const [driveBackups, setDriveBackups] = useState<DriveFile[]>([]);
   const [driveBackupsLoading, setDriveBackupsLoading] = useState(false);
@@ -222,17 +241,19 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
 
   // ---------------------------------------------------------------- folder
   const openFolder = useCallback(
-    async (handle: ExtendedFileSystemDirectoryHandle, secret?: OrgLock | string | null) => {
+    async (target: OrganizerFolder, secret?: OrgLock | string | null) => {
       setPhase('loading');
+      setError('');
       try {
-        const res = await readOrganizer(handle, secret);
-        folderRef.current = handle;
+        const res = await readOrganizer(target, secret);
+        const snapKey = organizerFolderStorageKey(target);
+        folderRef.current = target;
         lockRef.current = res.lock;
-        setFolder(handle);
+        setFolder(target);
         setLock(res.lock);
         let initialData = applyAutomations(res.data);
         let recoveredFromSnapshot = false;
-        const snapshot = await loadOrganizerSnapshot(handle.name, res.lock ?? secret);
+        const snapshot = await loadOrganizerSnapshot(snapKey, res.lock ?? secret);
         if (snapshot && snapshot.data.updatedAt > initialData.updatedAt) {
           initialData = applyAutomations(mergeOrganizer(snapshot.data, initialData, initialData.updatedAt));
           recoveredFromSnapshot = true;
@@ -244,17 +265,33 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
         dirty.current = recoveredFromSnapshot;
         if (recoveredFromSnapshot) {
           try {
-            lastWrite.current = await writeOrganizer(handle, initialData, res.lock);
+            lastWrite.current = await writeOrganizer(target, initialData, res.lock);
             syncBase.current = initialData.updatedAt;
             dirty.current = false;
-            await clearOrganizerSnapshot(handle.name, initialData.updatedAt);
+            await clearOrganizerSnapshot(snapKey, initialData.updatedAt);
           } catch {
             dirty.current = true;
           }
         }
         setSaveState({ kind: 'saved', at: Date.now() });
         setPhase('ready');
-        if (res.created) onNotify({ type: 'success', title: 'Organizador criado', description: `Salvo em "${handle.name}".` });
+        if (res.created) {
+          onNotify({
+            type: 'success',
+            title: 'Organizador criado',
+            description:
+              target.kind === 'gdrive'
+                ? `Salvo na pasta "${target.name}" do Google Drive.`
+                : `Salvo em "${target.name}".`,
+          });
+        }
+        if (res.importedFromBackup) {
+          onNotify({
+            type: 'success',
+            title: 'Dados do Organizador importados do Drive',
+            description: `Carregado de "${res.importedFromBackup}" e salvo como organizador.json em "${target.name}".`,
+          });
+        }
         if (recoveredFromSnapshot) {
           onNotify({
             type: 'info',
@@ -266,24 +303,33 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
           onNotify({ type: 'warning', title: 'Arquivo do organizador estava danificado', description: `Restaurado da cópia ${res.restoredFromBackup}. A versão danificada foi guardada na pasta.` });
         }
       } catch (err) {
+        if (err instanceof DriveAuthError) {
+          folderRef.current = target;
+          setFolder(target);
+          gdrive.handleAuthExpired(err.message);
+          setError('');
+          setPhase('needs-drive-auth');
+          return;
+        }
         if (err instanceof Error && (err.name === 'OrganizerLockedError' || err.name === 'WrongPasswordError')) {
-          setFolder(handle);
+          folderRef.current = target;
+          setFolder(target);
           setError(err.name === 'WrongPasswordError' ? 'Senha incorreta.' : '');
           setPhase('locked');
           return;
         }
+        setFolder(target);
         setError(err instanceof Error ? err.message : 'Não foi possível ler a pasta.');
         setPhase('error');
       }
     },
-    [onNotify]
+    [gdrive, onNotify]
   );
 
+  const initialBootDone = useRef(false);
   useEffect(() => {
-    if (!supported) {
-      setPhase('no-folder');
-      return;
-    }
+    if (initialBootDone.current) return;
+    initialBootDone.current = true;
     void (async () => {
       const saved = await loadOrganizerFolder();
       if (!saved) {
@@ -291,10 +337,30 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
         return;
       }
       setFolder(saved);
+      folderRef.current = saved;
+      if (saved.kind === 'gdrive') {
+        if (getGoogleDriveAccessToken()) {
+          await openFolder(saved);
+        } else {
+          setPhase('needs-drive-auth');
+        }
+        return;
+      }
+      if (!supported) {
+        setPhase('no-folder');
+        return;
+      }
       if ((await folderPermission(saved)) === 'granted') await openFolder(saved);
       else setPhase('needs-permission');
     })();
   }, [openFolder, supported]);
+
+  // Auto-open saved Google Drive organizer folder as soon as Drive session connects/refreshes
+  useEffect(() => {
+    if (phase === 'needs-drive-auth' && folder?.kind === 'gdrive' && gdrive.accessToken) {
+      void openFolder(folder);
+    }
+  }, [folder, gdrive.accessToken, openFolder, phase]);
 
   const doSave = useCallback(async () => {
     const dir = folderRef.current;
@@ -307,6 +373,7 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
     inFlightSave.current = true;
     setSaveState({ kind: 'saving' });
     const snapshotUpdatedAt = current.updatedAt;
+    const snapKey = organizerFolderStorageKey(dir);
     let shouldRetry = false;
     try {
       let toWrite = current;
@@ -323,7 +390,7 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
       const writtenAt = await writeOrganizer(dir, toWrite, lockRef.current);
       lastWrite.current = writtenAt;
       syncBase.current = toWrite.updatedAt;
-      await clearOrganizerSnapshot(dir.name, snapshotUpdatedAt);
+      await clearOrganizerSnapshot(snapKey, snapshotUpdatedAt);
       // Only mark clean if no newer edits arrived while writing to disk
       if ((dataRef.current?.updatedAt ?? 0) <= snapshotUpdatedAt) {
         dirty.current = false;
@@ -334,8 +401,16 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
       }
     } catch (err) {
       dirty.current = true;
-      shouldRetry = true;
-      setSaveState({ kind: 'error', msg: err instanceof Error ? err.message : 'Erro ao salvar' });
+      if (err instanceof DriveAuthError) {
+        gdrive.handleAuthExpired(err.message);
+        setSaveState({
+          kind: 'error',
+          msg: 'Sessão do Drive expirada — reconecte para salvar',
+        });
+      } else {
+        shouldRetry = true;
+        setSaveState({ kind: 'error', msg: err instanceof Error ? err.message : 'Erro ao salvar' });
+      }
     } finally {
       inFlightSave.current = false;
       if (pendingSaveAfterFlight.current && dirty.current) {
@@ -346,10 +421,17 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
         retryTimer.current = window.setTimeout(() => {
           retryTimer.current = null;
           void doSave();
-        }, 1500);
+        }, dir.kind === 'gdrive' ? 3500 : 1500);
       }
     }
-  }, []);
+  }, [gdrive]);
+
+  // Flush any pending edits automatically once Google Drive session is renewed
+  useEffect(() => {
+    if (phase === 'ready' && folder?.kind === 'gdrive' && gdrive.accessToken && dirty.current) {
+      void doSave();
+    }
+  }, [doSave, folder?.kind, gdrive.accessToken, phase]);
 
   const flushSave = useCallback(async () => {
     if (saveTimer.current) {
@@ -367,7 +449,7 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
     const dir = folderRef.current;
     const current = dataRef.current;
     if (dir && current && dirty.current) {
-      void saveOrganizerSnapshot(dir.name, current, lockRef.current);
+      void saveOrganizerSnapshot(organizerFolderStorageKey(dir), current, lockRef.current);
     }
     await doSave();
   }, [doSave]);
@@ -394,12 +476,12 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
       const dir = folderRef.current;
       if (dir && computed) {
         const snapData = computed;
-        const snapName = dir.name;
+        const snapKey = organizerFolderStorageKey(dir);
         const snapLock = lockRef.current;
         if (snapshotTimer.current) window.clearTimeout(snapshotTimer.current);
         snapshotTimer.current = window.setTimeout(() => {
           snapshotTimer.current = null;
-          void saveOrganizerSnapshot(snapName, snapData, snapLock);
+          void saveOrganizerSnapshot(snapKey, snapData, snapLock);
         }, 50);
       }
       if (retryTimer.current) {
@@ -407,10 +489,11 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
         retryTimer.current = null;
       }
       if (saveTimer.current) window.clearTimeout(saveTimer.current);
+      const debounceMs = dir?.kind === 'gdrive' ? 700 : 250;
       saveTimer.current = window.setTimeout(() => {
         saveTimer.current = null;
         void doSave();
-      }, 250);
+      }, debounceMs);
     },
     [doSave]
   );
@@ -440,7 +523,13 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
     if (phase !== 'ready' || !folder) return;
     const onFocus = async () => {
       if (dirty.current || inFlightSave.current) return;
-      const mod = await organizerLastModified(folder);
+      if (folder.kind === 'gdrive' && !getGoogleDriveAccessToken()) return;
+      let mod = 0;
+      try {
+        mod = await organizerLastModified(folder);
+      } catch {
+        return;
+      }
       if (dirty.current || inFlightSave.current) return;
       if (mod && mod > lastWrite.current + 1000) {
         try {
@@ -451,8 +540,19 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
           setData(res.data);
           syncBase.current = res.data.updatedAt;
           lastWrite.current = res.lastModified;
-          onNotify({ type: 'info', title: 'Organizador atualizado', description: 'Carregadas as mudanças feitas fora deste programa.' });
+          onNotify({
+            type: 'info',
+            title: 'Organizador atualizado',
+            description:
+              folder.kind === 'gdrive'
+                ? 'Carregadas as mudanças recentes do Google Drive.'
+                : 'Carregadas as mudanças feitas fora deste programa.',
+          });
         } catch (err) {
+          if (err instanceof DriveAuthError) {
+            gdrive.handleAuthExpired(err.message);
+            return;
+          }
           // Password changed on another device: ask for it again.
           if (err instanceof Error && (err.name === 'WrongPasswordError' || err.name === 'OrganizerLockedError')) {
             setData(null);
@@ -464,13 +564,13 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
       }
     };
     window.addEventListener('focus', onFocus);
-    // Also every 20 s: changes made on the phone show up without clicking here.
-    const timer = window.setInterval(() => void onFocus(), 20000);
+    const intervalMs = folder.kind === 'gdrive' ? 30_000 : 20_000;
+    const timer = window.setInterval(() => void onFocus(), intervalMs);
     return () => {
       window.removeEventListener('focus', onFocus);
       window.clearInterval(timer);
     };
-  }, [folder, onNotify, phase]);
+  }, [folder, gdrive, onNotify, phase]);
 
   // Rules that depend on time (archive after N days, overdue cards) run every minute.
   useEffect(() => {
@@ -489,10 +589,10 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
     return () => window.clearTimeout(t);
   }, [data, lock]);
 
-  // Installed app: tell the phone server where this organizer lives.
+  // Installed app: tell the phone server where this organizer lives (local folder only).
   useEffect(() => {
-    if (phase !== 'ready' || !folder) return;
-    void shareOrganizerWithPhone(folder);
+    if (phase !== 'ready' || !folder || folder.kind !== 'local') return;
+    void shareOrganizerWithPhone(folder.handle);
   }, [folder, phase]);
 
   // "Open this card" (or edital) from a reminder or the main search.
@@ -537,21 +637,91 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
     setPhase('locked');
   }, [flushSave]);
 
-  const chooseFolder = async () => {
+  const chooseLocalFolder = async () => {
+    setPopover(null);
     try {
       const handle = await pickOrganizerFolder();
-      if ((await folderPermission(handle, true)) !== 'granted') {
+      const target = makeLocalOrganizerFolder(handle);
+      if ((await folderPermission(target, true)) !== 'granted') {
         onNotify({ type: 'error', title: 'Sem permissão para gravar nessa pasta' });
         return;
       }
       await flushSave();
-      await saveOrganizerFolder(handle);
-      await openFolder(handle);
+      await saveOrganizerFolder(target);
+      await openFolder(target);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       onNotify({ type: 'error', title: 'Não foi possível usar essa pasta', description: err instanceof Error ? err.message : undefined });
     }
   };
+
+  const openDriveFolderPicker = () => {
+    setPopover(null);
+    setDriveFolderPickerOpen(true);
+  };
+
+  const handleDriveFolderPicked = useCallback(
+    (picked: { folderId: string; folderName: string; driveId?: string }) => {
+      setPendingDriveFolder({
+        folderId: picked.folderId,
+        folderName: picked.folderName,
+        driveId: picked.driveId,
+        inspecting: true,
+        inspection: null,
+        error: null,
+      });
+      void inspectDriveOrganizerFolder(picked.folderId, gdrive.accessToken)
+        .then((inspection) => {
+          setPendingDriveFolder((cur) =>
+            cur && cur.folderId === picked.folderId
+              ? { ...cur, inspecting: false, inspection }
+              : cur
+          );
+        })
+        .catch((err) => {
+          if (err instanceof DriveAuthError) {
+            gdrive.handleAuthExpired(err.message);
+          }
+          setPendingDriveFolder((cur) =>
+            cur && cur.folderId === picked.folderId
+              ? {
+                  ...cur,
+                  inspecting: false,
+                  error:
+                    err instanceof Error
+                      ? err.message
+                      : 'Não foi possível inspecionar a pasta no Google Drive.',
+                }
+              : cur
+          );
+        });
+    },
+    [gdrive]
+  );
+
+  const handleConfirmDriveFolder = useCallback(async () => {
+    if (!pendingDriveFolder || confirmingDriveFolder) return;
+    setConfirmingDriveFolder(true);
+    try {
+      const target = makeDriveOrganizerFolder(
+        pendingDriveFolder.folderId,
+        pendingDriveFolder.folderName,
+        pendingDriveFolder.driveId
+      );
+      await flushSave();
+      await saveOrganizerFolder(target);
+      setPendingDriveFolder(null);
+      await openFolder(target);
+    } catch (err) {
+      onNotify({
+        type: 'error',
+        title: 'Não foi possível abrir a pasta do Google Drive',
+        description: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setConfirmingDriveFolder(false);
+    }
+  }, [confirmingDriveFolder, flushSave, onNotify, openFolder, pendingDriveFolder]);
 
   // Board photo, read from the organizer folder.
   const bgImage = useFolderImage(data ? activeBoard(data).backgroundImage : undefined, folder);
@@ -561,71 +731,255 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
   const labelNames = useMemo(() => new Map((data?.labels ?? []).map((l) => [l.id, l.name])), [data?.labels]);
   const visible = useCallback((c: OrgCard) => matchesFilter(c, filter, labelNames, today), [filter, labelNames, today]);
 
+  const drivePickerModals = (
+    <>
+      <GoogleDriveFolderPickerModal
+        open={driveFolderPickerOpen}
+        kind="organizer"
+        accessToken={gdrive.accessToken}
+        authBusy={gdrive.authBusy}
+        initialFolderId={folder?.kind === 'gdrive' ? folder.folderId : null}
+        onSignIn={() => gdrive.signIn()}
+        onAuthExpired={(msg) => gdrive.handleAuthExpired(msg)}
+        onSelectFolder={handleDriveFolderPicked}
+        onClose={() => setDriveFolderPickerOpen(false)}
+      />
+
+      {pendingDriveFolder && (
+        <div
+          className="fixed inset-0 z-[150] bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar pasta do Google Drive para o Organizador"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 shadow-2xl text-left">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-blue-600/10 dark:bg-blue-500/20 flex items-center justify-center shrink-0">
+                  <Cloud className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    Usar pasta “{pendingDriveFolder.folderName}” do Google Drive?
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Sincronização direta do Organizador na nuvem
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={confirmingDriveFolder}
+                onClick={() => setPendingDriveFolder(null)}
+                aria-label="Fechar"
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/50 p-3.5 text-xs text-slate-700 dark:text-slate-200 space-y-2">
+              {pendingDriveFolder.inspecting ? (
+                <div className="flex items-center gap-2 text-slate-500 dark:text-slate-400 py-1">
+                  <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                  <span>Verificando arquivos existentes na pasta…</span>
+                </div>
+              ) : pendingDriveFolder.error ? (
+                <p className="text-red-600 dark:text-red-400">{pendingDriveFolder.error}</p>
+              ) : pendingDriveFolder.inspection?.hasOrganizerFile ? (
+                <>
+                  <p className="font-medium text-emerald-700 dark:text-emerald-400">
+                    Arquivo organizador.json encontrado nesta pasta!
+                  </p>
+                  <p>
+                    Seus quadros, provas, editais, cronogramas e plantões serão abertos diretamente do Google Drive e atualizados automaticamente nesta pasta
+                    {pendingDriveFolder.inspection.modifiedTime
+                      ? ` (última atualização em ${new Date(pendingDriveFolder.inspection.modifiedTime).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })})`
+                      : ''}.
+                  </p>
+                  {pendingDriveFolder.inspection.organizerFileLocked && (
+                    <p className="text-amber-700 dark:text-amber-300 font-medium">
+                      Este organizador está protegido por senha — ela será solicitada ao abrir.
+                    </p>
+                  )}
+                </>
+              ) : pendingDriveFolder.inspection?.backupJsonFileName ? (
+                <>
+                  <p className="font-medium text-blue-700 dark:text-blue-300">
+                    Backup encontrado: {pendingDriveFolder.inspection.backupJsonFileName}
+                  </p>
+                  <p>
+                    Os dados desse backup serão carregados automaticamente e salvos como <strong>organizador.json</strong> nesta pasta do Google Drive.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="font-medium text-slate-900 dark:text-slate-100">
+                    Nenhum organizador.json encontrado ainda nesta pasta.
+                  </p>
+                  <p>
+                    Ao confirmar, o aplicativo criará e atualizará <strong>organizador.json</strong>, <strong>calendario.ics</strong>, <strong>anexos/</strong> e <strong>backups/</strong> dentro da pasta “{pendingDriveFolder.folderName}” no seu Google Drive.
+                  </p>
+                </>
+              )}
+            </div>
+
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={confirmingDriveFolder}
+                onClick={() => setPendingDriveFolder(null)}
+                className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={pendingDriveFolder.inspecting || Boolean(pendingDriveFolder.error) || confirmingDriveFolder}
+                onClick={() => void handleConfirmDriveFolder()}
+                className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold disabled:opacity-50"
+              >
+                {confirmingDriveFolder ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
+                <span>Confirmar e usar esta pasta</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
   // ---------------------------------------------------------------- screens
-  if (!supported || phase !== 'ready' || !data || !folder) {
+  if (phase !== 'ready' || !data || !folder) {
     return (
       <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-center gap-3 p-6 text-slate-900 dark:text-slate-100">
-        {phase === 'loading' && supported ? (
+        {phase === 'loading' || (phase === 'needs-drive-auth' && !gdrive.authReady) ? (
           <Loader2 className="w-6 h-6 animate-spin text-blue-600" aria-label="Carregando organizador" />
         ) : (
           <div className="ld-glass-main rounded-2xl p-6 sm:p-8 max-w-md w-full flex flex-col items-center gap-3 shadow-lg">
             <div className="w-12 h-12 rounded-xl bg-blue-600/10 dark:bg-blue-400/15 flex items-center justify-center">
-              <CalendarDays className="w-7 h-7 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+              {folder?.kind === 'gdrive' ? (
+                <Cloud className="w-7 h-7 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+              ) : (
+                <CalendarDays className="w-7 h-7 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+              )}
             </div>
             <h2 className="text-xl font-semibold">Organizador</h2>
-            {!supported ? (
-              <p className="text-sm text-slate-600 dark:text-slate-300">O organizador grava direto numa pasta do seu HD. Use o aplicativo instalado, o Chrome ou o Edge no computador.</p>
-            ) : (
-              <>
-                <p className="text-sm text-slate-600 dark:text-slate-300">
-                  Provas, cronograma de estudos com revisões espaçadas, múltiplas escalas de plantão e quadros de tarefas salvos em uma pasta local.
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Provas, cronograma de estudos com revisões espaçadas, múltiplas escalas de plantão e quadros de tarefas salvos numa pasta local ou direto no seu Google Drive.
+            </p>
+            {(phase === 'error' || (phase === 'locked' && error)) && (
+              <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+                {error}
+              </p>
+            )}
+            {phase === 'locked' && folder ? (
+              <form
+                className="flex flex-col items-center gap-2 w-full max-w-xs"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!password) return;
+                  setUnlocking(true);
+                  void openFolder(folder, password).finally(() => {
+                    setUnlocking(false);
+                    setPassword('');
+                  });
+                }}
+              >
+                <Lock className="w-5 h-5 text-slate-500" aria-hidden="true" />
+                <label htmlFor="ld-org-password" className="text-sm font-medium">
+                  Senha do organizador
+                </label>
+                <span className="text-xs text-slate-500 dark:text-slate-400 truncate max-w-full">
+                  {folder.name}
+                </span>
+                <input id="ld-org-password" type="password" autoComplete="current-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} className="h-10 w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 text-sm" />
+                <button type="submit" disabled={unlocking || !password} className="ld-btn-primary h-10 w-full rounded-lg text-sm font-medium disabled:opacity-60">
+                  {unlocking ? 'Abrindo…' : 'Desbloquear'}
+                </button>
+              </form>
+            ) : phase === 'needs-drive-auth' && folder?.kind === 'gdrive' ? (
+              <div className="w-full flex flex-col items-center gap-2.5 pt-1">
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  A pasta <strong>“{folder.name}”</strong> está no seu Google Drive. Entre com sua conta Google para abrir seus dados.
                 </p>
-                {(phase === 'error' || (phase === 'locked' && error)) && (
-                  <p role="alert" className="text-sm text-red-600 dark:text-red-400">
-                    {error}
-                  </p>
-                )}
-                {phase === 'locked' && folder ? (
-                  <form
-                    className="flex flex-col items-center gap-2 w-full max-w-xs"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (!password) return;
-                      setUnlocking(true);
-                      void openFolder(folder, password).finally(() => {
-                        setUnlocking(false);
-                        setPassword('');
-                      });
-                    }}
-                  >
-                    <Lock className="w-5 h-5 text-slate-500" aria-hidden="true" />
-                    <label htmlFor="ld-org-password" className="text-sm font-medium">
-                      Senha do organizador
-                    </label>
-                    <input id="ld-org-password" type="password" autoComplete="current-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} className="h-10 w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 text-sm" />
-                    <button type="submit" disabled={unlocking || !password} className="ld-btn-primary h-10 w-full rounded-lg text-sm font-medium disabled:opacity-60">
-                      {unlocking ? 'Abrindo…' : 'Desbloquear'}
+                <button
+                  type="button"
+                  disabled={gdrive.authBusy}
+                  onClick={() => void gdrive.signIn()}
+                  className="inline-flex items-center justify-center gap-2.5 h-10 px-5 rounded-lg bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 shadow-sm text-sm font-medium transition-colors disabled:opacity-60"
+                >
+                  {gdrive.authBusy ? (
+                    <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                  ) : (
+                    <svg viewBox="0 0 48 48" className="w-4 h-4 shrink-0" aria-hidden="true">
+                      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                      <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                    </svg>
+                  )}
+                  <span>{gdrive.authBusy ? 'Conectando…' : 'Entrar com o Google'}</span>
+                </button>
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                  <button type="button" onClick={openDriveFolderPicker} className="text-xs text-blue-700 dark:text-blue-300 hover:underline">
+                    Escolher outra pasta do Drive
+                  </button>
+                  {supported && (
+                    <button type="button" onClick={() => void chooseLocalFolder()} className="text-xs text-slate-600 dark:text-slate-400 hover:underline">
+                      Usar pasta local
                     </button>
-                  </form>
-                ) : phase === 'needs-permission' && folder ? (
-                  <>
-                    <button type="button" onClick={() => void (async () => { if ((await folderPermission(folder, true)) === 'granted') await openFolder(folder); })()} className="ld-btn-primary h-10 px-4 rounded-lg text-sm font-medium">
-                      Permitir acesso a “{folder.name}”
-                    </button>
-                    <button type="button" onClick={() => void chooseFolder()} className="text-sm text-blue-700 dark:text-blue-300 hover:underline">
-                      Usar outra pasta
-                    </button>
-                  </>
-                ) : (
-                  <button type="button" onClick={() => void chooseFolder()} className="ld-btn-primary inline-flex items-center gap-2 h-10 px-4 rounded-lg text-sm font-medium">
-                    <FolderOpen className="w-4 h-4" aria-hidden="true" /> Escolher pasta do organizador
+                  )}
+                </div>
+              </div>
+            ) : phase === 'needs-permission' && folder ? (
+              <div className="w-full flex flex-col items-center gap-2">
+                <button type="button" onClick={() => void (async () => { if ((await folderPermission(folder, true)) === 'granted') await openFolder(folder); })()} className="ld-btn-primary h-10 px-4 rounded-lg text-sm font-medium">
+                  Permitir acesso a “{folder.name}”
+                </button>
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                  <button type="button" onClick={() => void chooseLocalFolder()} className="text-xs text-blue-700 dark:text-blue-300 hover:underline">
+                    Usar outra pasta local
+                  </button>
+                  <button type="button" onClick={openDriveFolderPicker} className="text-xs text-blue-700 dark:text-blue-300 hover:underline">
+                    Usar pasta do Google Drive
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="w-full flex flex-col gap-2 pt-1">
+                {supported && (
+                  <button type="button" onClick={() => void chooseLocalFolder()} className="ld-btn-primary inline-flex items-center justify-center gap-2 h-10 px-4 rounded-lg text-sm font-medium">
+                    <FolderOpen className="w-4 h-4" aria-hidden="true" /> Escolher pasta do organizador (HD)
                   </button>
                 )}
-                <p className="text-xs text-slate-500 dark:text-slate-400">Dentro dela ficam organizador.json, calendario.ics (Google Agenda / Outlook), anexos/ e backups/ diários.</p>
-              </>
+                <button
+                  type="button"
+                  onClick={openDriveFolderPicker}
+                  className={`inline-flex items-center justify-center gap-2 h-10 px-4 rounded-lg text-sm font-medium transition-colors ${
+                    supported
+                      ? 'border border-slate-300 dark:border-slate-600 bg-white/80 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100'
+                      : 'ld-btn-primary'
+                  }`}
+                >
+                  <Cloud className={supported ? 'w-4 h-4 text-blue-600 dark:text-blue-400' : 'w-4 h-4'} aria-hidden="true" />
+                  <span>Escolher pasta do Google Drive</span>
+                </button>
+                {!supported && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Para usar uma pasta local do HD, abra no Chrome, Edge ou aplicativo instalado. Com o Google Drive funciona em qualquer navegador.
+                  </p>
+                )}
+              </div>
             )}
+            <p className="text-xs text-slate-500 dark:text-slate-400">Dentro da pasta escolhida ficam organizador.json, calendario.ics (Google Agenda / Outlook), anexos/ e backups/ diários.</p>
           </div>
         )}
+        {drivePickerModals}
       </div>
     );
   }
@@ -744,11 +1098,22 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
 
                   <button
                     type="button"
-                    onClick={() => void chooseFolder()}
-                    title="Trocar a pasta do organizador"
+                    onClick={() => setPopover(popover === 'folder' ? null : 'folder')}
+                    title={
+                      folder.kind === 'gdrive'
+                        ? `Pasta no Google Drive: ${folder.name} (clique para trocar)`
+                        : `Pasta local: ${folder.name} (clique para trocar)`
+                    }
+                    aria-expanded={popover === 'folder'}
                     className="hidden xl:inline-flex items-center gap-1.5 h-8 px-2 rounded-lg hover:bg-white/20 text-xs whitespace-nowrap"
                   >
-                    <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" /> {folder.name}
+                    {folder.kind === 'gdrive' ? (
+                      <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
+                    ) : (
+                      <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span className="max-w-[140px] truncate">{folder.name}</span>
+                    <ChevronDown className="w-3 h-3 opacity-75" aria-hidden="true" />
                   </button>
                   <span className={`hidden sm:inline text-xs tabular-nums ${lightBoard ? 'text-slate-700' : 'text-white/85'}`} role="status" aria-live="polite">
                     {savedLabel}
@@ -769,15 +1134,23 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
                   <button
                     type="button"
                     onClick={() => setPopover(popover === 'drive' ? null : 'drive')}
-                    aria-label="Backup opcional no Google Drive"
-                    title="Backup opcional no Google Drive (Editais, Provas e Tarefas)"
+                    aria-label="Pasta e backup no Google Drive"
+                    title={
+                      folder.kind === 'gdrive'
+                        ? `Sincronizando direto com "${folder.name}" no Google Drive`
+                        : 'Google Drive (escolher pasta ou fazer backup)'
+                    }
                     aria-expanded={popover === 'drive'}
                     className="relative h-8 w-8 rounded-lg hover:bg-white/20 flex items-center justify-center"
                   >
                     <Cloud className="w-4 h-4" />
-                    {gdrive.isConnected && (
+                    {(gdrive.isConnected || folder.kind === 'gdrive') && (
                       <span
-                        className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-400"
+                        className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+                          folder.kind === 'gdrive' && !gdrive.isConnected
+                            ? 'bg-amber-400'
+                            : 'bg-emerald-400'
+                        }`}
                         aria-hidden="true"
                       />
                     )}
@@ -801,22 +1174,75 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
                   >
                     <MoreHorizontal className="w-4 h-4" />
                   </button>
+                  {popover === 'folder' && (
+                    <Popover title="Pasta do organizador" onClose={() => setPopover(null)} className="left-48 top-12 w-72">
+                      <div className="px-2.5 py-2 mb-1 rounded-lg bg-slate-100/80 dark:bg-slate-800/80 text-xs">
+                        <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                          {folder.kind === 'gdrive' ? 'Sincronizando direto no Google Drive' : 'Salvando em pasta local'}
+                        </span>
+                        <span className="font-semibold text-slate-900 dark:text-slate-100 truncate block mt-0.5">
+                          {folder.name}
+                        </span>
+                      </div>
+                      <MenuItem
+                        icon={<Cloud className="w-4 h-4 text-blue-600 dark:text-blue-400" />}
+                        onClick={openDriveFolderPicker}
+                      >
+                        {folder.kind === 'gdrive' ? 'Trocar pasta do Google Drive…' : 'Usar pasta do Google Drive…'}
+                      </MenuItem>
+                      {supported && (
+                        <MenuItem
+                          icon={<HardDrive className="w-4 h-4 text-slate-600 dark:text-slate-300" />}
+                          onClick={() => void chooseLocalFolder()}
+                        >
+                          {folder.kind === 'local' ? 'Trocar pasta local…' : 'Usar pasta local do HD…'}
+                        </MenuItem>
+                      )}
+                    </Popover>
+                  )}
                   {popover === 'drive' && (
-                    <Popover title="Google Drive (opcional)" onClose={() => setPopover(null)} className="right-12 top-12 w-64">
+                    <Popover title="Google Drive" onClose={() => setPopover(null)} className="right-12 top-12 w-72">
+                      {folder.kind === 'gdrive' && (
+                        <div className="px-2.5 py-2 mb-1 rounded-lg bg-blue-50/90 dark:bg-blue-950/50 border border-blue-200/70 dark:border-blue-800/60 text-xs">
+                          <span className="block text-[11px] text-blue-700 dark:text-blue-300 font-medium">
+                            Pasta ativa no Google Drive
+                          </span>
+                          <span className="font-semibold text-slate-900 dark:text-slate-100 truncate block mt-0.5">
+                            {folder.name}
+                          </span>
+                        </div>
+                      )}
+                      <MenuItem
+                        icon={<Cloud className="w-4 h-4 text-blue-600 dark:text-blue-400" />}
+                        onClick={openDriveFolderPicker}
+                      >
+                        {folder.kind === 'gdrive' ? 'Trocar pasta do Google Drive…' : 'Selecionar pasta do Google Drive…'}
+                      </MenuItem>
+                      {folder.kind === 'gdrive' && supported && (
+                        <MenuItem
+                          icon={<HardDrive className="w-4 h-4 text-slate-600 dark:text-slate-300" />}
+                          onClick={() => void chooseLocalFolder()}
+                        >
+                          Voltar para pasta local do HD…
+                        </MenuItem>
+                      )}
+                      <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                       <MenuItem
                         icon={<CloudUpload className="w-4 h-4 text-blue-600 dark:text-blue-400" />}
                         onClick={handleBackupOrganizerToDrive}
                       >
-                        Salvar backup no Drive
+                        Salvar cópia de backup no Drive
                       </MenuItem>
                       <MenuItem
                         icon={<CloudDownload className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />}
                         onClick={handleOpenDriveRestoreModal}
                       >
-                        Restaurar backup do Drive...
+                        Mesclar backup do Drive…
                       </MenuItem>
                       <p className="px-2.5 pt-2 pb-1 text-[11px] text-slate-500 dark:text-slate-400 border-t border-slate-100 dark:border-slate-800 mt-1">
-                        Seus dados continuam salvos localmente. O Google Drive é 100% opcional.
+                        {folder.kind === 'gdrive'
+                          ? 'Todas as alterações são gravadas direto na pasta selecionada no seu Google Drive.'
+                          : 'Você pode usar uma pasta local ou vincular direto uma pasta do Google Drive.'}
                       </p>
                     </Popover>
                   )}
@@ -1078,6 +1504,7 @@ export function OrganizerView({ onNotify }: { onNotify: Notify }) {
             </div>
           </div>
         )}
+        {drivePickerModals}
       </div>
     </FolderContext.Provider>
   );
