@@ -17,6 +17,7 @@ import { registerNetworkHdClient } from './server/networkHdClient.ts';
 import { registerRemoteAccess } from './server/remoteAccess.ts';
 import { registerSubtitles } from './server/subtitles.ts';
 import { registerWebHdRelay } from './server/webHdRelay.ts';
+import { localHostOriginGuard, loopbackOnly } from './server/localAccessGuard.ts';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -1288,10 +1289,23 @@ async function createApp() {
     })
   );
 
+  // A1: anti DNS-rebinding/CSRF nas rotas locais (remote/LAN/WebHD têm
+  // guardas próprias e precisam da rede — ver localAccessGuard.ts).
+  app.use(localHostOriginGuard());
+
+  // A3: corpo JSON pequeno nas rotas de controle do relay WebHD (a resposta
+  // do host, que pode listar muitos arquivos, tem teto próprio maior). Estes
+  // parsers rodam antes do global; o global ignora corpo já parseado.
+  app.use('/api/web-hd/host/reply', express.json({ limit: '5mb' }));
+  app.use('/api/web-hd', express.json({ limit: '128kb' }));
+
   app.use(express.json({ limit: '70mb' }));
 
   const heavyApiLimiter = createRateLimiter(60, 60_000);
   const lightApiLimiter = createRateLimiter(240, 60_000);
+  // A1: conversão/mídia pesada só do próprio computador (a porta do desktop
+  // é previsível e o servidor escuta em 0.0.0.0 para o celular).
+  const localOnly = loopbackOnly();
 
   // Health & capabilities
   app.get('/api/health', lightApiLimiter, async (_req, res) => {
@@ -1317,6 +1331,7 @@ async function createApp() {
   // Async streaming conversion job queue (multipart/form-data + SSE progress)
   app.post(
     '/api/jobs/convert',
+    localOnly,
     heavyApiLimiter,
     upload.single('file'),
     async (req, res) => {
@@ -1367,7 +1382,7 @@ async function createApp() {
   );
 
   // SSE stream for conversion job progress
-  app.get('/api/jobs/:id/events', lightApiLimiter, (req, res) => {
+  app.get('/api/jobs/:id/events', localOnly, lightApiLimiter, (req, res) => {
     const jobId = String(req.params.id || '');
     if (!/^[a-f0-9]{16,32}$/.test(jobId)) {
       res.status(400).json({ error: 'Identificador de tarefa inválido.' });
@@ -1406,7 +1421,7 @@ async function createApp() {
   });
 
   // Binary stream download for completed conversion job
-  app.get('/api/jobs/:id/download', lightApiLimiter, async (req, res) => {
+  app.get('/api/jobs/:id/download', localOnly, lightApiLimiter, async (req, res) => {
     const jobId = String(req.params.id || '');
     if (!/^[a-f0-9]{16,32}$/.test(jobId)) {
       res.status(400).json({ error: 'Identificador de tarefa inválido.' });
@@ -1440,7 +1455,7 @@ async function createApp() {
   });
 
   // Cancel queued or running job
-  app.post('/api/jobs/:id/cancel', lightApiLimiter, (req, res) => {
+  app.post('/api/jobs/:id/cancel', localOnly, lightApiLimiter, (req, res) => {
     const jobId = String(req.params.id || '');
     const job = jobsMap.get(jobId);
     if (!job) {
@@ -1463,6 +1478,7 @@ async function createApp() {
   // Direct /api/convert supporting BOTH streaming multipart/form-data AND legacy JSON Base64
   app.post(
     '/api/convert',
+    localOnly,
     heavyApiLimiter,
     (req, res, next) => {
       if (req.is('multipart/form-data')) {
@@ -1589,6 +1605,7 @@ async function createApp() {
   // Image & PDF Optimization / Compression endpoint (multipart binary stream)
   app.post(
     '/api/optimize',
+    localOnly,
     heavyApiLimiter,
     upload.single('file'),
     async (req, res) => {
@@ -1703,6 +1720,7 @@ async function createApp() {
   // Fast WebP Thumbnail Generator with bounded SHA-256 disk cache
   app.post(
     '/api/thumbnail',
+    localOnly,
     lightApiLimiter,
     upload.single('file'),
     async (req, res) => {
@@ -1778,6 +1796,7 @@ async function createApp() {
   // Universal Multi-Format Video Decoder (remux or fast H.264/AAC MP4 with HTTP Range streaming)
   app.post(
     '/api/media/video-preview',
+    localOnly,
     heavyApiLimiter,
     videoPreviewUpload.single('file'),
     async (req, res) => {
@@ -1985,7 +2004,7 @@ async function createApp() {
     }
   );
 
-  app.get('/api/media/video-preview/:id', async (req, res) => {
+  app.get('/api/media/video-preview/:id', localOnly, async (req, res) => {
     const id = String(req.params.id || '');
     if (!/^[a-f0-9]{16,64}$/.test(id)) {
       res.status(400).json({ error: 'Sessão de vídeo inválida.' });
@@ -2024,7 +2043,7 @@ async function createApp() {
     }
   });
 
-  app.delete('/api/media/video-preview/:id', (req, res) => {
+  app.delete('/api/media/video-preview/:id', localOnly, (req, res) => {
     const id = String(req.params.id || '');
     if (/^[a-f0-9]{16,64}$/.test(id)) {
       disposeVideoPreviewSession(id);
@@ -2035,6 +2054,8 @@ async function createApp() {
   // Video Studio Tool: Create high-quality Animated GIF from video segment or Strip Audio Track (Mute video)
   app.post(
     '/api/media/video-tool',
+    localOnly,
+    heavyApiLimiter,
     videoPreviewUpload.single('file'),
     async (req, res) => {
       const uploaded = req.file;

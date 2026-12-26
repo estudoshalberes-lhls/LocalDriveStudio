@@ -355,7 +355,7 @@ function sharePage(session: TransferSession) {
   return layout(
     'Arquivos do computador',
     `<h1>${count === 1 ? 'Um arquivo para você' : `${count} arquivos para você`}</h1>
-     <p class="lead">Enviados do computador pela sua rede Wi-Fi. Toque em Baixar em cada um. O link vale até ${untilLabel(session.expiresAt)}.</p>
+     <p class="lead">Enviados do computador pela sua rede Wi-Fi. Toque em Baixar em cada um. O link vale até ${untilLabel(session.expiresAt)}. Atenção: esta página usa conexão não segura — quem está no mesmo Wi-Fi pode ver os arquivos. Use só em rede de confiança.</p>
      <ul class="list">${rows}</ul>`,
     ''
   );
@@ -367,7 +367,7 @@ function uploadPage(session: TransferSession, sentCount: number | null) {
       ? `<p class="ok" role="status">${sentCount === 1 ? '1 arquivo enviado' : `${sentCount} arquivos enviados`} para o computador.</p>`
       : '';
   const body = `<h1>Enviar para o computador</h1>
-    <p class="lead">Os arquivos vão direto para a pasta aberta no LocalDrive, pela sua rede Wi-Fi. Este link vale até ${untilLabel(session.expiresAt)}.</p>
+    <p class="lead">Os arquivos vão direto para a pasta aberta no LocalDrive, pela sua rede Wi-Fi. Este link vale até ${untilLabel(session.expiresAt)}. Atenção: esta página usa conexão não segura — quem está no mesmo Wi-Fi pode ver os arquivos enviados. Use só em rede de confiança.</p>
     ${notice}
     <form id="f" method="post" action="/lan/u/${session.token}/upload" enctype="multipart/form-data">
       <label class="pick">

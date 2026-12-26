@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { Express, RequestHandler } from 'express';
+import { isLoopbackAddress } from './lanUtils.ts';
 
 export const GOOGLE_DRIVE_OAUTH_SCOPES = [
   'openid',
@@ -368,6 +369,16 @@ async function deleteLocalSession(config: GoogleDriveOAuthConfig): Promise<void>
   }
 }
 
+function hasValidSessionCookie(
+  req: IncomingMessage,
+  config: GoogleDriveOAuthConfig
+): boolean {
+  const rawCookie = parseCookies(req.headers.cookie)[GDRIVE_RT_COOKIE];
+  if (!rawCookie) return false;
+  const parsed = unsealPayload<StoredRefreshSession>(rawCookie, config.sessionSecret);
+  return Boolean(parsed && typeof parsed.refreshToken === 'string' && parsed.refreshToken);
+}
+
 async function readStoredSession(
   req: IncomingMessage,
   config: GoogleDriveOAuthConfig
@@ -383,6 +394,11 @@ async function readStoredSession(
       return parsed;
     }
   }
+  // C1: a sessão salva em arquivo local é do dono deste computador. Sem o
+  // cookie selado, só um chamador loopback pode reaproveitá-la — senão
+  // qualquer aparelho da rede local pediria um access token do Drive
+  // (refresh), leria o perfil (status) ou revogaria a sessão (logout).
+  if (!isLoopbackAddress(req.socket?.remoteAddress)) return null;
   return await readLocalSession(config);
 }
 
@@ -835,6 +851,12 @@ export async function handleGoogleDriveAuthRequest(
     }
 
     const stored = await readStoredSession(req, config);
+    if (!stored && !hasValidSessionCookie(req, config) && !isLoopbackAddress(req.socket?.remoteAddress)) {
+      // Sem cookie e fora do próprio computador: não apaga o arquivo local
+      // nem revoga a sessão do dono (ver C1 em readStoredSession).
+      sendJson(res, 403, { ok: false, error: 'Logout permitido apenas neste computador ou com a sessão do navegador.' });
+      return;
+    }
     await clearStoredSession(res, config, isSecure);
 
     if (stored?.refreshToken) {

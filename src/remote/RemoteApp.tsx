@@ -231,7 +231,7 @@ export function RemoteApp() {
       {secure && !secure.active && !secureHidden && (
         <div className="shrink-0 flex items-center gap-2 px-4 py-2 bg-amber-50 dark:bg-amber-500/10 border-b border-amber-200 dark:border-amber-500/30 text-sm text-amber-900 dark:text-amber-200">
           <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span className="flex-1">Ative a conexão segura para usar offline, instalar como app e abrir o organizador com senha.</span>
+          <span className="flex-1">Conexão não segura: quem está no mesmo Wi-Fi pode ver os arquivos que você abrir aqui. Ative a conexão segura para proteger seus arquivos (e usar offline, instalar como app e abrir o organizador com senha).</span>
           <button type="button" onClick={() => setSecureHelp(true)} className="font-semibold underline">
             Ativar
           </button>

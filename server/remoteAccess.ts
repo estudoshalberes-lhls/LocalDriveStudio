@@ -38,6 +38,15 @@ interface Device {
   kind?: 'pc' | 'phone';
   pairedAt: number;
   lastSeen: number;
+  /** Server-side expiry (ms epoch). Absent on legacy devices: derived from lastSeen/pairedAt. */
+  expiresAt?: number;
+  /**
+   * True once the device paired (or was promoted) over HTTPS: its key is
+   * then refused over plain HTTP, so a sniffed HTTP request cannot reuse it.
+   * Only cookie (phone/browser) devices are promoted; PC Bearer devices keep
+   * working over HTTP (networkHdClient), see deviceOnly.
+   */
+  secureOnly?: boolean;
 }
 
 export interface RemoteStatus {
@@ -86,6 +95,9 @@ export interface RemoteAccessOptions {
 
 const COOKIE = 'ld_remote';
 const PAIR_TTL = 5 * 60 * 1000;
+/** Device validity: 90 days, sliding — renewed on every authenticated use. */
+const DEVICE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const DEVICE_COOKIE_MAX_AGE = Math.floor(DEVICE_TTL_MS / 1000);
 const MAX_UPLOAD = 8 * 1024 * 1024 * 1024;
 const VIDEO_INDEX_LIMIT = 20000;
 const SEARCH_RESULT_LIMIT = 200;
@@ -117,6 +129,14 @@ function readBearerToken(req: Request): string {
   const auth = req.headers.authorization || '';
   if (!auth.startsWith('Bearer ')) return '';
   return auth.slice(7).trim();
+}
+
+function isHttpsRequest(req: Request): boolean {
+  return Boolean(req.secure) || Boolean((req.socket as { encrypted?: boolean }).encrypted);
+}
+
+function deviceCookie(key: string, secure: boolean): string {
+  return `${COOKIE}=${key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${DEVICE_COOKIE_MAX_AGE}${secure ? '; Secure' : ''}`;
 }
 
 function deviceName(ua: string): string {
@@ -292,7 +312,13 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
     try {
       const data = JSON.parse(fsSync.readFileSync(stateFile, 'utf8'));
       devices = Array.isArray(data.devices)
-        ? data.devices.filter((d: Device) => d && typeof d.keyHash === 'string' && typeof d.id === 'string')
+        ? data.devices
+            .filter((d: Device) => d && typeof d.keyHash === 'string' && typeof d.id === 'string')
+            .map((d: Device) => ({
+              ...d,
+              expiresAt: typeof d.expiresAt === 'number' && Number.isFinite(d.expiresAt) ? d.expiresAt : undefined,
+              secureOnly: d.secureOnly === true ? true : undefined,
+            }))
         : [];
     } catch {
       devices = [];
@@ -432,7 +458,9 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
   };
 
   const deviceOnly = (req: Request, res: Response, next: NextFunction) => {
-    const key = readBearerToken(req) || readCookie(req, COOKIE);
+    const bearer = readBearerToken(req);
+    const key = bearer || readCookie(req, COOKIE);
+    const viaCookie = !bearer && Boolean(key);
     const keyDigest = key ? hash(key) : '';
     const dev = keyDigest
       ? devices.find((d) => timingSafeHexEqual(d.keyHash, keyDigest))
@@ -441,9 +469,43 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       res.status(401).json({ error: 'Este aparelho não está pareado. Gere um novo código no computador.' });
       return;
     }
-    if (Date.now() - dev.lastSeen > 60_000) {
-      dev.lastSeen = Date.now();
-      save();
+    const now = Date.now();
+    const https = isHttpsRequest(req);
+    // Expiry: 90 days. Legacy devices without expiresAt count from their
+    // last activity, so an actively used device is never kicked out by the
+    // upgrade; one idle for 90+ days must pair again.
+    const expiresAt = dev.expiresAt ?? Math.max(dev.lastSeen || 0, dev.pairedAt || 0) + DEVICE_TTL_MS;
+    if (now > expiresAt) {
+      res.status(401).json({
+        error: 'O pareamento deste aparelho expirou. Gere um novo código no computador e pareie de novo.',
+      });
+      return;
+    }
+    if (dev.secureOnly && !https) {
+      res.status(403).json({
+        error:
+          'Este aparelho já usa a conexão segura e não é mais aceito na conexão comum (http). Abra o endereço seguro (https) no celular.',
+      });
+      return;
+    }
+    let dirty = false;
+    // Promotion: a cookie device that arrives over HTTPS becomes secureOnly
+    // from now on (the same cookie is sent on https, port aside). Bearer
+    // (PC-to-PC) auth is deliberately NOT promoted: networkHdClient talks
+    // http on the LAN and would break; its token still expires/renews.
+    if (https && viaCookie && !dev.secureOnly) {
+      dev.secureOnly = true;
+      dirty = true;
+    }
+    // Sliding renewal on use.
+    dev.expiresAt = now + DEVICE_TTL_MS;
+    if (now - dev.lastSeen > 60_000) {
+      dev.lastSeen = now;
+      dirty = true;
+    }
+    if (dirty) save();
+    if (viaCookie && !res.headersSent) {
+      res.setHeader('Set-Cookie', deviceCookie(key, https || Boolean(dev.secureOnly)));
     }
     next();
   };
@@ -488,6 +550,11 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
     const now = Date.now();
     const ua = String(req.headers['user-agent'] || '');
     const isPhone = /iPhone|iPad|Android|Mobile/i.test(ua);
+    // Pairing over HTTPS binds the device to HTTPS from the start (Secure
+    // cookie + secureOnly). Pairing over HTTP stays as before — the QR must
+    // keep working before the certificate is installed — but with a 90-day
+    // sliding validity, and it is promoted on the first HTTPS visit.
+    const https = isHttpsRequest(req);
     devices.push({
       id: crypto.randomBytes(6).toString('hex'),
       keyHash: hash(key),
@@ -495,13 +562,12 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       kind: isPhone ? 'phone' : 'pc',
       pairedAt: now,
       lastSeen: now,
+      expiresAt: now + DEVICE_TTL_MS,
+      secureOnly: https ? true : undefined,
     });
     devices = devices.slice(-20);
     save();
-    res.setHeader(
-      'Set-Cookie',
-      `${COOKIE}=${key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${60 * 60 * 24 * 365}`
-    );
+    res.setHeader('Set-Cookie', deviceCookie(key, https));
     res.redirect(302, '/remoto');
   });
 
@@ -527,6 +593,9 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       kind: 'pc',
       pairedAt: now,
       lastSeen: now,
+      // Bearer PC devices get the same 90-day sliding expiry, but are not
+      // made secureOnly: networkHdClient uses http on the LAN.
+      expiresAt: now + DEVICE_TTL_MS,
     });
     devices = devices.slice(-20);
     save();

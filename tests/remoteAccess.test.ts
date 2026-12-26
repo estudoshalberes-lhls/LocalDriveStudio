@@ -89,6 +89,8 @@ describe('remote access server', () => {
     const set = res.headers.get('set-cookie') || '';
     assert.match(set, /HttpOnly/);
     assert.match(set, /SameSite=Strict/);
+    assert.match(set, /Max-Age=7776000/, '90 days, not 1 year');
+    assert.doesNotMatch(set, /Secure/, 'paired over http: no Secure flag yet');
     cookie = set.split(';')[0];
     assert.equal((await get(`/remoto/parear/${code}`)).status, 410, 'code works only once');
     const s = await (await get('/api/remote/session')).json();
@@ -190,5 +192,90 @@ describe('remote access server', () => {
     assert.equal((await get('/api/remote/session')).status, 401);
     ctl.disable();
     assert.equal((await get('/api/remote/session')).status, 503);
+  });
+});
+
+describe('remote device expiry and secureOnly (state-file manipulation)', () => {
+  // No real TLS needed: expiry/secureOnly live in the persisted device state,
+  // so editing the state file between enable() calls (which reloads it)
+  // exercises the same deviceOnly paths an HTTPS pairing/promotion produces.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ld-remote-state-'));
+  const stateFile = path.join(dir, 'remote.json');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ld-remote-share2-'));
+  let server: Server;
+  let base = '';
+  let ctl: RemoteController;
+  let cookie = '';
+
+  before(async () => {
+    const app = express();
+    ctl = registerRemoteAccess(app, {});
+    await new Promise<void>((resolve) => {
+      server = app.listen(0, '127.0.0.1', () => resolve());
+    });
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  after(() => {
+    ctl.disable();
+    server.close();
+  });
+
+  const session = () => fetch(`${base}/api/remote/session`, { headers: { cookie }, redirect: 'manual' });
+  const editState = (mutate: (dev: Record<string, unknown>) => void) => {
+    const data = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    mutate(data.devices[0]);
+    fs.writeFileSync(stateFile, JSON.stringify(data));
+  };
+  const reenable = () => ctl.enable({ shares: [{ id: 's1', name: 'HD', absPath: root, writable: false }], stateFile });
+
+  it('expires after 90 days, renews slidingly on use, and refuses secureOnly over http', async () => {
+    reenable();
+    const code = ctl.newPairingCode().pairing?.path.split('/').pop() ?? '';
+    const res = await fetch(`${base}/remoto/parear/${code}`, { redirect: 'manual' });
+    assert.equal(res.status, 302);
+    cookie = (res.headers.get('set-cookie') || '').split(';')[0];
+    assert.equal((await session()).status, 200);
+    const paired = ctl.status().devices[0] as { expiresAt?: number; secureOnly?: boolean };
+    assert.ok(paired.expiresAt && paired.expiresAt > Date.now() + 89 * 24 * 60 * 60 * 1000);
+    assert.ok(!paired.secureOnly, 'http pairing is not secureOnly');
+
+    // Expired device is refused.
+    ctl.disable();
+    editState((dev) => {
+      dev.expiresAt = Date.now() - 1000;
+    });
+    reenable();
+    assert.equal((await session()).status, 401);
+
+    // Nearly-expired device renews on use (sliding) and cookie is reissued.
+    ctl.disable();
+    editState((dev) => {
+      dev.expiresAt = Date.now() + 60_000;
+    });
+    reenable();
+    const renewed = await session();
+    assert.equal(renewed.status, 200);
+    assert.match(renewed.headers.get('set-cookie') || '', /Max-Age=7776000/);
+    const after = ctl.status().devices[0] as { expiresAt?: number };
+    assert.ok(after.expiresAt && after.expiresAt > Date.now() + 89 * 24 * 60 * 60 * 1000);
+
+    // Legacy device without expiresAt but recently seen is not kicked out.
+    ctl.disable();
+    editState((dev) => {
+      delete dev.expiresAt;
+      dev.lastSeen = Date.now();
+    });
+    reenable();
+    assert.equal((await session()).status, 200);
+
+    // Once secureOnly (paired/promoted over https), http is refused.
+    ctl.disable();
+    editState((dev) => {
+      dev.secureOnly = true;
+      dev.expiresAt = Date.now() + 60_000;
+    });
+    reenable();
+    assert.equal((await session()).status, 403);
+    ctl.disable();
   });
 });

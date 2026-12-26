@@ -889,6 +889,13 @@ class WebHdHostManager {
         };
         authenticatedClientId = clientId;
         this.p2pClients.set(clientId, entry);
+        // Single-use code (same rule as the HTTP relay): consume it after a
+        // successful auth so a seen/leaked code cannot pair another client.
+        // The already-authenticated connection is not affected; the host
+        // generates a new code (regenerateCode) for the next client.
+        this.p2pPairCodeClean = null;
+        this.pairCode = null;
+        this.pairCodeExpiresAt = null;
         this.refreshP2pClientsList();
         this.emit();
 
@@ -1303,6 +1310,14 @@ class WebHdHostManager {
 
   private async dispatchHostEvent(ev: Record<string, unknown>): Promise<void> {
     const type = String(ev.type || '');
+    if (type === 'pair-code-consumed') {
+      // The relay consumed the single-use code on a successful pairing;
+      // clear it from the UI until the host generates a new one.
+      this.pairCode = null;
+      this.pairCodeExpiresAt = null;
+      this.emit();
+      return;
+    }
     if (type === 'clients' && Array.isArray(ev.clients)) {
       this.clients = ev.clients as WebHdConnectedClient[];
       this.emit();

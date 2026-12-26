@@ -713,6 +713,9 @@ export function RemoteAccessModal({ onClose, connectedRoot, onOpenNetworkHd }: P
                         <li>O código vale por mais {minutesLeft} min (uso único por aparelho).</li>
                       </ol>
                       <p className="mt-2 text-[11px] font-mono text-slate-500 dark:text-slate-400 break-all">{link}</p>
+                      <p className="mt-2 text-[11px] text-amber-700 dark:text-amber-300">
+                        Atenção: o QR abre uma conexão não segura (http) — quem está no mesmo Wi-Fi pode ver os arquivos acessados pelo celular. Use só em rede de confiança e, depois de parear, ative a conexão segura (https) no celular.
+                      </p>
                       {st.secure && st.addresses[0] && (
                         <p className="mt-2 text-[11px] text-slate-600 dark:text-slate-300">
                           HTTPS no celular:{' '}
