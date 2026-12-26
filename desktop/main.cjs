@@ -454,7 +454,9 @@ function getUpdater() {
     const { autoUpdater } = require('electron-updater');
     // "Atualizar automaticamente": download in the background as soon as one is found.
     autoUpdater.autoDownload = updateState.autoCheck && !isPortable;
-    autoUpdater.autoInstallOnAppQuit = true;
+    // A6: sem assinatura digital, nada instala sozinho ao fechar — a
+    // instalação exige confirmação explícita (ver ld:update:install).
+    autoUpdater.autoInstallOnAppQuit = false;
     autoUpdater.allowPrerelease = false;
     autoUpdater.logger = null;
     autoUpdater.on('checking-for-update', () => setUpdateState({ status: 'checking', error: '' }));
@@ -530,10 +532,26 @@ const updateHandlers = {
     }
     return updateState;
   },
-  'ld:update:install': () => {
+  'ld:update:install': async () => {
     const up = getUpdater();
     if (!up || updateState.status !== 'ready') return updateState;
-    // Silent install over the current one, then reopen the app.
+    // A6: confirmação nativa mostrando versão e origem antes de instalar.
+    // O instalador ainda não tem assinatura digital, então a garantia é a
+    // conta do GitHub que publica as Releases — o usuário precisa saber.
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : BrowserWindow.getAllWindows()[0];
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning',
+      buttons: ['Instalar agora', 'Cancelar'],
+      defaultId: 1,
+      cancelId: 1,
+      title: 'Instalar atualização',
+      message: `Instalar a versão ${updateState.version} do LocalDrive Studio?`,
+      detail:
+        'Origem: Releases do repositório estudoshalberes-lhls/LocalDriveStudio-releases no GitHub. ' +
+        'O instalador ainda não tem assinatura digital; só continue se você reconhece esta atualização. ' +
+        'O aplicativo será fechado, atualizado e reaberto.',
+    });
+    if (response !== 0) return updateState;
     setImmediate(() => up.quitAndInstall(true, true));
     return updateState;
   },
@@ -694,138 +712,230 @@ for (const [channel, fn] of Object.entries(settingsHandlers)) {
 }
 
 // ---- Native Desktop FS Bridge (fast SSD I/O + archive extraction without Safe Browsing stalls) ----
+// Every path is checked by nativeFsGuard against the folders the user
+// connected, following symlinks/junctions with realpath: a link inside a
+// connected folder cannot redirect an operation outside it. Deletion goes
+// to the Recycle Bin (never permanent), copy/rename/extract refuse to
+// overwrite and report a conflict instead.
 const { execFile } = require('node:child_process');
+const nativeFsGuard = require('./nativeFsGuard.cjs');
 
-function isInsideRootDir(targetAbs, rootAbs) {
-  const norm = (p) => path.resolve(p).replace(/[\\/]+$/, '');
-  const t = norm(targetAbs);
-  const r = norm(rootAbs);
-  if (process.platform === 'win32') {
-    const tl = t.toLowerCase();
-    const rl = r.toLowerCase();
-    return tl === rl || tl.startsWith(rl + '\\');
-  }
-  return t === r || t.startsWith(r + '/');
-}
-
-function assertApprovedNativePath(event, targetPath) {
+function approvedNativePath(event, targetPath, options) {
   fromApp(event);
-  if (typeof targetPath !== 'string' || !targetPath || targetPath.length > 4096 || !path.isAbsolute(targetPath)) {
-    throw new Error('Caminho nativo inválido.');
-  }
-  const resolved = path.resolve(targetPath);
-  const roots = loadKnownFolders();
-  if (!roots.some((r) => isInsideRootDir(resolved, r))) {
-    throw new Error('Acesso negado fora das pastas conectadas pelo usuário.');
-  }
-  return resolved;
+  return nativeFsGuard.resolveApprovedPath(targetPath, loadKnownFolders(), options);
 }
+
+const conflictResult = (name) => ({
+  ok: false,
+  conflict: true,
+  error: `Já existe um item com esse nome: ${name}. Nada foi sobrescrito.`,
+});
 
 const nativeFsHandlers = {
   'ld:fs:list-dir': async (event, dirAbs) => {
-    const resolved = assertApprovedNativePath(event, dirAbs);
-    const dirents = await fs.promises.readdir(resolved, { withFileTypes: true });
-    const out = [];
-    for (const d of dirents) {
-      const full = path.join(resolved, d.name);
-      let size = 0;
-      let lastModified = 0;
-      const isDir = d.isDirectory();
-      if (!isDir) {
-        try {
-          const st = await fs.promises.stat(full);
-          size = st.size;
-          lastModified = Math.round(st.mtimeMs);
-        } catch {
-          // unreadable/locked file — still return name
-        }
-      }
-      out.push({
-        name: d.name,
-        kind: isDir ? 'directory' : 'file',
-        size,
-        lastModified,
-      });
-    }
-    return out;
+    const approved = await approvedNativePath(event, dirAbs, { mustExist: true, allowRoot: true });
+    const st = await fs.promises.stat(approved.path);
+    if (!st.isDirectory()) throw new Error('O caminho não é uma pasta.');
+    return nativeFsGuard.listDirectory(approved.path);
   },
   'ld:fs:stat': async (event, targetAbs) => {
-    const resolved = assertApprovedNativePath(event, targetAbs);
-    const st = await fs.promises.stat(resolved);
+    const approved = await approvedNativePath(event, targetAbs, { mustExist: true, allowRoot: true });
+    const st = await fs.promises.stat(approved.path);
     return {
       isDirectory: st.isDirectory(),
       size: st.size,
       lastModified: Math.round(st.mtimeMs),
+      isSymlink: approved.isSymlink,
     };
   },
   'ld:fs:copy-file': async (event, srcAbs, destAbs) => {
-    const src = assertApprovedNativePath(event, srcAbs);
-    const dest = assertApprovedNativePath(event, destAbs);
-    await fs.promises.mkdir(path.dirname(dest), { recursive: true });
-    await fs.promises.copyFile(src, dest);
-    const st = await fs.promises.stat(dest);
+    const src = await approvedNativePath(event, srcAbs, { mustExist: true, allowRoot: false });
+    const srcStat = await fs.promises.stat(src.path);
+    if (!srcStat.isFile()) throw new Error('Só arquivos podem ser copiados por aqui.');
+    const dest = await approvedNativePath(event, destAbs, { mustExist: false, allowRoot: true, followFinalSymlink: false });
+    if (dest.exists) return { ...conflictResult(path.basename(dest.path)), size: 0, lastModified: 0 };
+    const parentReal = await nativeFsGuard.ensureApprovedDirectory(path.dirname(path.resolve(destAbs)), loadKnownFolders());
+    const destFinal = path.join(parentReal, path.basename(dest.path));
+    try {
+      // COPYFILE_EXCL: never truncate an existing destination.
+      await fs.promises.copyFile(src.path, destFinal, fs.constants.COPYFILE_EXCL);
+    } catch (err) {
+      if (err && err.code === 'EEXIST') return { ...conflictResult(path.basename(destFinal)), size: 0, lastModified: 0 };
+      throw err;
+    }
+    const st = await fs.promises.stat(destFinal);
     return { ok: true, size: st.size, lastModified: Math.round(st.mtimeMs) };
   },
   'ld:fs:mkdir': async (event, dirAbs) => {
-    const resolved = assertApprovedNativePath(event, dirAbs);
-    await fs.promises.mkdir(resolved, { recursive: true });
+    fromApp(event);
+    await nativeFsGuard.ensureApprovedDirectory(dirAbs, loadKnownFolders());
     return { ok: true };
   },
   'ld:fs:rename': async (event, oldAbs, newAbs) => {
-    const oldP = assertApprovedNativePath(event, oldAbs);
-    const newP = assertApprovedNativePath(event, newAbs);
-    await fs.promises.rename(oldP, newP);
+    const oldApproved = await approvedNativePath(event, oldAbs, { mustExist: true, allowRoot: false, followFinalSymlink: false });
+    const dest = await approvedNativePath(event, newAbs, { mustExist: false, allowRoot: true, followFinalSymlink: false });
+    if (dest.exists) return conflictResult(path.basename(dest.path));
+    const parentReal = await nativeFsGuard.ensureApprovedDirectory(path.dirname(path.resolve(newAbs)), loadKnownFolders());
+    const destFinal = path.join(parentReal, path.basename(dest.path));
+    const oldStat = await fs.promises.lstat(oldApproved.path);
+    if (oldStat.isDirectory() && nativeFsGuard.isInside(destFinal, oldApproved.path)) {
+      throw new Error('Uma pasta não pode ser movida para dentro dela mesma.');
+    }
+    // Re-check right before renaming: rename(2) would silently replace an
+    // existing destination on POSIX (Windows already refuses).
+    const appeared = await fs.promises.lstat(destFinal).catch(() => null);
+    if (appeared) return conflictResult(path.basename(destFinal));
+    await fs.promises.rename(oldApproved.path, destFinal);
     return { ok: true };
   },
-  'ld:fs:remove': async (event, targetAbs, recursive) => {
-    const resolved = assertApprovedNativePath(event, targetAbs);
-    await fs.promises.rm(resolved, { recursive: Boolean(recursive), force: true });
+  // `recursive` is kept for bridge compatibility: the Recycle Bin always
+  // takes the whole item. There is no permanent-delete fallback — if the
+  // trash refuses, the caller gets an error and nothing is erased.
+  'ld:fs:remove': async (event, targetAbs, _recursive) => {
+    const approved = await approvedNativePath(event, targetAbs, { mustExist: false, allowRoot: false, followFinalSymlink: false });
+    if (!approved.exists) return { ok: true }; // already gone
+    try {
+      await shell.trashItem(approved.path);
+    } catch {
+      throw new Error('Não foi possível mover para a Lixeira. Nada foi apagado permanentemente.');
+    }
     return { ok: true };
   },
   'ld:fs:extract-archive': async (event, archiveAbs, destAbs) => {
-    const src = assertApprovedNativePath(event, archiveAbs);
-    const dest = assertApprovedNativePath(event, destAbs);
-    await fs.promises.mkdir(dest, { recursive: true });
-    const ext = path.extname(src).toLowerCase();
+    const srcApproved = await approvedNativePath(event, archiveAbs, { mustExist: true, allowRoot: false });
+    const src = srcApproved.path;
+    const srcStat = await fs.promises.stat(src);
+    if (!srcStat.isFile()) return { ok: false, error: 'O arquivo compactado não foi encontrado.' };
+    const ext = nativeFsGuard.archiveExtension(src);
+    if (!ext) {
+      return { ok: false, error: `Formato não suportado para extração nativa. Use: ${nativeFsGuard.ARCHIVE_EXTENSIONS.join(', ')}.` };
+    }
+    fromApp(event);
+    const dest = await nativeFsGuard.ensureApprovedDirectory(destAbs, loadKnownFolders());
 
-    const runTool = (cmd, args) =>
+    const runTool = (cmd, args, { timeout = 180000, maxBuffer = 16 * 1024 * 1024 } = {}) =>
       new Promise((resolve, reject) => {
-        execFile(cmd, args, { windowsHide: true, timeout: 180000 }, (err, stdout, stderr) => {
-          if (err) reject(new Error(stderr || err.message));
-          else resolve(stdout || '');
+        execFile(cmd, args, { windowsHide: true, timeout, maxBuffer }, (err, stdout, stderr) => {
+          if (err) {
+            const failure = new Error((stderr && stderr.trim()) || err.message);
+            failure.code = err.code;
+            reject(failure);
+          } else resolve(stdout || '');
         });
       });
+    const listOpts = { timeout: 60000, maxBuffer: 64 * 1024 * 1024 };
 
-    // Try system tar (built into Windows 10/11 via bsdtar, supports .zip, .tar, .tar.gz, .7z, and often .rar)
-    // or 7z / WinRAR CLI if installed on the user's machine.
-    const candidates = [];
-    if (ext === '.tar' || ext === '.tgz' || ext === '.gz' || src.toLowerCase().endsWith('.tar.gz')) {
-      candidates.push(['tar', ['-xf', src, '-C', dest]]);
-    }
-    if (process.platform === 'win32') {
-      candidates.push(
-        ['C:\\Program Files\\7-Zip\\7z.exe', ['x', src, `-o${dest}`, '-y']],
-        ['C:\\Program Files (x86)\\7-Zip\\7z.exe', ['x', src, `-o${dest}`, '-y']],
-        ['7z', ['x', src, `-o${dest}`, '-y']],
-        ['C:\\Program Files\\WinRAR\\UnRAR.exe', ['x', '-o+', src, `${dest}\\`]],
-        ['tar', ['-xf', src, '-C', dest]]
-      );
-    } else {
-      candidates.push(
-        ['7z', ['x', src, `-o${dest}`, '-y']],
-        ['unrar', ['x', '-o+', src, `${dest}/`]],
-        ['tar', ['-xf', src, '-C', dest]]
-      );
-    }
+    // Each candidate can LIST before extracting, so unsafe entries (absolute
+    // paths, '..', drive letters, link entries) are refused up front instead
+    // of trusting each extractor's own Zip-Slip behavior. Extraction itself
+    // goes to a fresh temporary folder inside the destination — the '-y' /
+    // '-o+' overwrite flags can only affect that empty folder — and the
+    // result is validated and moved without overwriting anything.
+    const tarTool = {
+      name: 'tar',
+      list: async () => {
+        const entries = nativeFsGuard.parseTarList(await runTool('tar', ['-tf', src], listOpts));
+        const verbose = nativeFsGuard.parseTarVerbose(await runTool('tar', ['-tvf', src], listOpts));
+        return { entries, hasLink: verbose.hasLink, unreadable: verbose.count !== entries.length };
+      },
+      extract: (tmp) => runTool('tar', ['-xf', src, '-C', tmp]),
+    };
+    const sevenZipTool = (cmd) => ({
+      name: '7z',
+      list: async () => nativeFsGuard.parse7zList(await runTool(cmd, ['l', '-slt', '-y', src], listOpts)),
+      extract: (tmp) => runTool(cmd, ['x', src, `-o${tmp}`, '-y', '-bso0', '-bsp0']),
+    });
+    const unrarTool = (cmd) => ({
+      name: 'UnRAR',
+      list: async () => {
+        try {
+          const technical = nativeFsGuard.parseUnrarTechnical(await runTool(cmd, ['lt', '-y', src], listOpts));
+          if (technical.entries.length) return technical;
+        } catch (err) {
+          if (err && err.code === 'ENOENT') throw err;
+        }
+        return { entries: nativeFsGuard.parseUnrarList(await runTool(cmd, ['lb', '-y', src], listOpts)), hasLink: false };
+      },
+      extract: (tmp) => runTool(cmd, ['x', '-o+', '-idq', src, tmp + path.sep]),
+    });
+
+    const sevenZipCandidates =
+      process.platform === 'win32'
+        ? ['C:\\Program Files\\7-Zip\\7z.exe', 'C:\\Program Files (x86)\\7-Zip\\7z.exe', '7z'].map(sevenZipTool)
+        : [sevenZipTool('7z')];
+    const unrarCandidates =
+      ext === '.rar'
+        ? process.platform === 'win32'
+          ? [unrarTool('C:\\Program Files\\WinRAR\\UnRAR.exe'), unrarTool('unrar')]
+          : [unrarTool('unrar')]
+        : [];
+    const isTarFamily = ext === '.tar' || ext === '.tgz' || ext === '.tar.gz';
+    const candidates = isTarFamily
+      ? [tarTool, ...sevenZipCandidates]
+      : [...sevenZipCandidates, ...unrarCandidates, tarTool];
+
+    // Only ever deletes the temporary folder this handler just created.
+    const cleanupTemp = async (tmp) => {
+      if (path.dirname(tmp) !== dest || !path.basename(tmp).startsWith('.localdrive-extract-')) return;
+      await fs.promises.rm(tmp, { recursive: true, force: true }).catch(() => {});
+    };
 
     let lastErr = null;
-    for (const [cmd, args] of candidates) {
+    for (const tool of candidates) {
+      let listing;
       try {
-        await runTool(cmd, args);
-        return { ok: true, tool: path.basename(cmd) };
+        listing = await tool.list();
       } catch (err) {
-        lastErr = err;
+        lastErr = err; // tool missing or cannot read this format: try the next
+        continue;
       }
+      // A listing we could read but must refuse: abort instead of letting
+      // another extractor have a go at the same unsafe archive.
+      if (listing.unreadable || listing.hasLink) {
+        return { ok: false, error: 'O arquivo compactado contém links ou entradas que não puderam ser conferidas; nada foi extraído por segurança.' };
+      }
+      if (listing.entries.length > nativeFsGuard.EXTRACT_ENTRY_LIMIT) {
+        return { ok: false, error: `O arquivo compactado tem mais de ${nativeFsGuard.EXTRACT_ENTRY_LIMIT} itens.` };
+      }
+      const checked = nativeFsGuard.validateArchiveEntries(listing.entries);
+      if (!checked.ok) {
+        return { ok: false, error: `O arquivo compactado contém caminhos inseguros (ex.: "${checked.invalid[0]}"); nada foi extraído.` };
+      }
+
+      const tmp = await fs.promises.mkdtemp(path.join(dest, '.localdrive-extract-'));
+      try {
+        await tool.extract(tmp);
+      } catch (err) {
+        await cleanupTemp(tmp); // never retry the next tool over a partial extraction
+        lastErr = err;
+        continue;
+      }
+      let tree;
+      try {
+        tree = await nativeFsGuard.validateExtractedTree(tmp);
+      } catch (err) {
+        await cleanupTemp(tmp);
+        return { ok: false, error: err instanceof Error ? err.message : 'O conteúdo extraído não passou na conferência de segurança.' };
+      }
+      const conflicts = await nativeFsGuard.findExtractConflicts(dest, tree);
+      if (conflicts.length) {
+        await cleanupTemp(tmp);
+        return {
+          ok: false,
+          conflict: true,
+          conflicts: conflicts.slice(0, 20),
+          error: `Já existe um item com esse nome: ${conflicts[0]}${conflicts.length > 1 ? ` (e mais ${conflicts.length - 1})` : ''}. Nada foi extraído nem sobrescrito.`,
+        };
+      }
+      try {
+        await nativeFsGuard.moveExtractedTree(tmp, dest, tree);
+      } catch (err) {
+        await cleanupTemp(tmp);
+        if (err && err.code === 'EEXIST') return { ok: false, conflict: true, error: err.message };
+        return { ok: false, error: err instanceof Error ? err.message : 'Não foi possível mover os arquivos extraídos.' };
+      }
+      await cleanupTemp(tmp);
+      return { ok: true, tool: tool.name };
     }
     return {
       ok: false,

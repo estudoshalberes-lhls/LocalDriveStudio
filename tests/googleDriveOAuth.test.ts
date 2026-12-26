@@ -28,6 +28,7 @@ function createMockReq(opts: {
   method?: string;
   url: string;
   headers?: Record<string, string>;
+  remoteAddress?: string;
 }): IncomingMessage {
   return {
     method: opts.method ?? 'GET',
@@ -37,7 +38,7 @@ function createMockReq(opts: {
       'x-forwarded-proto': 'https',
       ...(opts.headers ?? {}),
     },
-    socket: {},
+    socket: { remoteAddress: opts.remoteAddress },
   } as unknown as IncomingMessage;
 }
 
@@ -319,6 +320,85 @@ describe('googleDriveOAuth: fluxo Authorization Code + refresh_token', () => {
       });
       assert.equal(revokedRes.statusCode, 401);
       assert.equal(JSON.parse(revokedRes.body).reason, 'revoked');
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('C1: sessão do arquivo local não vaza para aparelho da rede (sem cookie)', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ld-gdrive-c1-'));
+    const tokenFile = path.join(tmpDir, 'gdrive-oauth.enc');
+    const env: NodeJS.ProcessEnv = {
+      GOOGLE_OAUTH_CLIENT_ID: 'client-id-123',
+      GOOGLE_OAUTH_CLIENT_SECRET: 'client-secret-456',
+      GOOGLE_OAUTH_SESSION_SECRET: 'session-secret-de-teste-32-chars!',
+      LOCALDRIVE_GDRIVE_TOKEN_FILE: tokenFile,
+    };
+    try {
+      await fs.writeFile(
+        tokenFile,
+        sealPayload(
+          {
+            refreshToken: 'rt-do-dono',
+            user: { uid: 'u1', email: 'dono@gmail.com', displayName: 'Dono', photoURL: null },
+            savedAt: Date.now(),
+          },
+          env.GOOGLE_OAUTH_SESSION_SECRET!
+        ),
+        'utf8'
+      );
+      let googleCalls = 0;
+      const countingFetch: typeof fetch = async () => {
+        googleCalls += 1;
+        return new Response(JSON.stringify({ access_token: 'nao-deveria-sair', expires_in: 3600 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      };
+
+      // Aparelho da LAN, sem cookie: refresh/status/logout não usam o arquivo.
+      const lan = { remoteAddress: '192.168.1.50' };
+      const refreshRes = createMockRes();
+      await handleGoogleDriveAuthRequest(
+        createMockReq({ method: 'POST', url: '/api/gdrive/auth/refresh', ...lan }),
+        refreshRes as unknown as ServerResponse,
+        'refresh',
+        { env, fetchImpl: countingFetch }
+      );
+      assert.equal(refreshRes.statusCode, 401);
+      assert.ok(!refreshRes.body.includes('nao-deveria-sair'));
+
+      const statusRes = createMockRes();
+      await handleGoogleDriveAuthRequest(
+        createMockReq({ url: '/api/gdrive/auth/status', ...lan }),
+        statusRes as unknown as ServerResponse,
+        'status',
+        { env, fetchImpl: countingFetch }
+      );
+      assert.equal(JSON.parse(statusRes.body).hasSession, false);
+      assert.ok(!statusRes.body.includes('dono@gmail.com'));
+
+      const logoutRes = createMockRes();
+      await handleGoogleDriveAuthRequest(
+        createMockReq({ method: 'POST', url: '/api/gdrive/auth/logout', ...lan }),
+        logoutRes as unknown as ServerResponse,
+        'logout',
+        { env, fetchImpl: countingFetch }
+      );
+      assert.equal(logoutRes.statusCode, 403);
+      await fs.access(tokenFile); // arquivo do dono continua lá
+      assert.equal(googleCalls, 0);
+
+      // O próprio computador (loopback), sem cookie, reaproveita a sessão.
+      const localRes = createMockRes();
+      await handleGoogleDriveAuthRequest(
+        createMockReq({ method: 'POST', url: '/api/gdrive/auth/refresh', remoteAddress: '127.0.0.1' }),
+        localRes as unknown as ServerResponse,
+        'refresh',
+        { env, fetchImpl: countingFetch }
+      );
+      assert.equal(localRes.statusCode, 200);
+      assert.equal(JSON.parse(localRes.body).accessToken, 'nao-deveria-sair');
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

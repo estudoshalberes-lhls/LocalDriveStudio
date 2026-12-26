@@ -10,16 +10,32 @@ export interface NativeDirEntry {
   kind: 'file' | 'directory';
   size: number;
   lastModified: number;
+  /** True for a symlink/junction; links are reported, never followed. */
+  isSymlink?: boolean;
+}
+
+/** Copy/rename/extract never overwrite: an existing destination is a conflict. */
+export interface NativeFsConflict {
+  ok: false;
+  conflict: true;
+  error: string;
 }
 
 export interface NativeFsApi {
   listDir(dirAbs: string): Promise<NativeDirEntry[]>;
-  stat(targetAbs: string): Promise<{ isDirectory: boolean; size: number; lastModified: number }>;
-  copyFile(srcAbs: string, destAbs: string): Promise<{ ok: boolean; size: number; lastModified: number }>;
+  stat(targetAbs: string): Promise<{ isDirectory: boolean; size: number; lastModified: number; isSymlink?: boolean }>;
+  copyFile(
+    srcAbs: string,
+    destAbs: string
+  ): Promise<{ ok: true; size: number; lastModified: number } | (NativeFsConflict & { size: number; lastModified: number })>;
   mkdir(dirAbs: string): Promise<{ ok: boolean }>;
-  rename(oldAbs: string, newAbs: string): Promise<{ ok: boolean }>;
+  rename(oldAbs: string, newAbs: string): Promise<{ ok: true } | NativeFsConflict>;
+  /** Moves the item to the Recycle Bin; rejects if that fails (never deletes permanently). */
   remove(targetAbs: string, recursive?: boolean): Promise<{ ok: boolean }>;
-  extractArchive(archiveAbs: string, destAbs: string): Promise<{ ok: boolean; tool?: string; error?: string }>;
+  extractArchive(
+    archiveAbs: string,
+    destAbs: string
+  ): Promise<{ ok: boolean; tool?: string; error?: string; conflict?: boolean; conflicts?: string[] }>;
 }
 
 interface DesktopApi {
@@ -246,7 +262,7 @@ export async function nativeExtractArchiveToFolder(
   rootHandle: ExtendedFileSystemDirectoryHandle,
   archiveRelPath: string,
   destRelFolder: string
-): Promise<{ ok: boolean; tool?: string; error?: string }> {
+): Promise<{ ok: boolean; tool?: string; error?: string; conflict?: boolean; conflicts?: string[] }> {
   const nfs = getNativeFsApi();
   if (!nfs) {
     return { ok: false, error: 'Extração nativa disponível apenas no aplicativo desktop.' };
@@ -264,6 +280,10 @@ export async function nativeExtractArchiveToFolder(
  * In the installed desktop app, attempts a zero-overhead OS-level file copy inside
  * connected folders (bypasses browser Mojo IPC and Safe Browsing stalls).
  * Returns null if unavailable so the caller seamlessly falls back to `writeBlobFast`.
+ * The native copy never overwrites: when the destination already exists it
+ * reports a conflict and this returns null too, so the caller's fallback
+ * decides what to do with the existing file (the native path itself will
+ * not truncate it).
  */
 export async function tryNativeCopyFile(
   sourceRoot: ExtendedFileSystemDirectoryHandle,

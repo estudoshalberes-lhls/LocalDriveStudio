@@ -32,3 +32,22 @@ As pastas conectadas, notas, playlists e preferências ficam no perfil do Window
 - **Testar sem instalar:** `bun run desktop:start` abre o app de desktop direto da pasta do projeto.
 
 A versão mostrada no instalador vem de `desktopVersion` no `package.json`.
+
+## Atualização automática e assinatura digital
+
+O app instalado verifica as Releases do repositório público
+`LocalDriveStudio-releases`, baixa a nova versão em segundo plano e **só
+instala com confirmação explícita** numa janela do sistema que mostra a
+versão e a origem (nada instala sozinho ao fechar o app).
+
+O instalador **ainda não tem assinatura digital** (code signing). Enquanto
+isso não muda, a integridade da atualização depende da conta do GitHub que
+publica as Releases. Passo restante para fechar esse item:
+
+1. Obter um certificado de assinatura de código (OV ou EV) ou usar o
+   **Azure Trusted Signing**, e configurar a assinatura no
+   `electron-builder` (variáveis `CSC_LINK`/`CSC_KEY_PASSWORD` ou a
+   integração do Trusted Signing) no workflow que gera os `.exe`.
+2. Restringir o token `RELEASES_TOKEN` ao mínimo: só publicar releases no
+   repositório `LocalDriveStudio-releases`, com validade curta e rotação.
+3. Proteger a conta do GitHub com 2FA (de preferência chave de hardware).

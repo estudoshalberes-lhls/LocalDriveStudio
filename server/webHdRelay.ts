@@ -14,6 +14,15 @@ import type { Express as ExpressApp, Request, Response } from 'express';
  * Security:
  * - Pairing codes: 8 unambiguous chars (XXXX-XXXX, 40-bit space, 10 min TTL),
  *   timing-safe SHA-256 verification, and per-IP brute-force rate limiting.
+ *   A code is single-use: it is consumed on the first successful pairing and
+ *   the host must generate a new one (host/new-code) for the next client.
+ * - X-Forwarded-For is only trusted behind an explicitly configured proxy
+ *   (LOCALDRIVE_TRUST_PROXY=1/true or VERCEL=1/true); otherwise the socket
+ *   address is used, so rotating the header cannot reset rate limits.
+ * - Rooms per creator IP, register rate, event queues and pending
+ *   RPCs/downloads/uploads are all capped (429 when exceeded), and control
+ *   request bodies / RPC params have small size caps enforced here, even if
+ *   the app-wide JSON limit is much larger.
  * - Host secrets & client tokens stored strictly as SHA-256 hashes.
  * - Server validates share existence and writable flag on every write/upload
  *   before forwarding to the Host (defense-in-depth).
@@ -43,8 +52,10 @@ interface HostRoom {
   hostSecretHash: string;
   computerName: string;
   shares: WebHdShareInfo[];
-  pairCodeHash: string;
+  /** Null after the code is consumed by a successful pairing (single-use). */
+  pairCodeHash: string | null;
   pairCodeExpiresAt: number;
+  creatorIp: string;
   hostQueue: Array<Record<string, unknown>>;
   hostWaiter: {
     res: Response;
@@ -58,6 +69,7 @@ interface HostRoom {
 
 interface PendingRpc {
   hostId: string;
+  clientId?: string;
   res: Response;
   timer: NodeJS.Timeout;
 }
@@ -65,6 +77,7 @@ interface PendingRpc {
 interface PendingDownload {
   transferId: string;
   hostId: string;
+  clientId?: string;
   clientRes: Response;
   claimed: boolean;
   timer: NodeJS.Timeout;
@@ -73,6 +86,7 @@ interface PendingDownload {
 interface PendingUpload {
   transferId: string;
   hostId: string;
+  clientId?: string;
   clientReq: Request;
   clientRes: Response;
   claimed: boolean;
@@ -92,6 +106,22 @@ const MAX_CLIENTS_PER_HOST = 16;
 const MAX_SHARES_PER_HOST = 24;
 const PAIR_FAIL_WINDOW_MS = 15 * 60 * 1000;
 const PAIR_FAIL_LIMIT = 15;
+const MAX_ROOMS_PER_IP = 5;
+const REGISTER_WINDOW_MS = 10 * 60 * 1000;
+const REGISTER_LIMIT_PER_IP = 20;
+const MAX_HOST_QUEUE = 200;
+const MAX_CLIENT_QUEUE = 100;
+const MAX_PENDING_RPCS_PER_HOST = 32;
+const MAX_PENDING_RPCS_PER_CLIENT = 16;
+const MAX_PENDING_TRANSFERS_PER_HOST = 8;
+const MAX_PENDING_TRANSFERS_PER_CLIENT = 8;
+/** Caps for JSON control bodies, enforced in the relay itself (the app-wide
+ * JSON limit may be far larger and must not apply to pairing/RPC params). */
+const MAX_CONTROL_BODY_BYTES = 64 * 1024;
+const MAX_RPC_BODY_BYTES = 32 * 1024;
+const MAX_RPC_PARAMS_BYTES = 16 * 1024;
+/** Host replies carry directory listings, so they get a larger (still capped) budget. */
+const MAX_REPLY_BODY_BYTES = 4 * 1024 * 1024;
 
 const WRITE_OPS = new Set(['mkdir', 'rename', 'delete']);
 const RPC_OPS = new Set(['list', 'search', 'mkdir', 'rename', 'delete']);
@@ -163,12 +193,45 @@ function sanitizeMime(raw: unknown): string {
     : 'application/octet-stream';
 }
 
+function trustProxyEnabled(): boolean {
+  const on = (v: string | undefined) => /^(1|true)$/i.test((v || '').trim());
+  return on(process.env.LOCALDRIVE_TRUST_PROXY) || on(process.env.VERCEL);
+}
+
 function extractClientIp(req: Request): string {
-  const xff = req.headers['x-forwarded-for'];
-  if (typeof xff === 'string' && xff.trim()) {
-    return xff.split(',')[0].trim().slice(0, 64);
+  // Only trust X-Forwarded-For behind a known proxy (explicit opt-in).
+  // Running directly (desktop/LAN), any client could rotate the header to
+  // reset per-IP rate limits, so the socket address is authoritative.
+  if (trustProxyEnabled()) {
+    const xff = req.headers['x-forwarded-for'];
+    if (typeof xff === 'string' && xff.trim()) {
+      return xff.split(',')[0].trim().slice(0, 64);
+    }
   }
   return (req.socket.remoteAddress || 'unknown').slice(0, 64);
+}
+
+/**
+ * Rejects oversized JSON control bodies inside the relay. Checks the declared
+ * Content-Length and, because a global JSON parser may already have accepted
+ * a huge body (or the request may be chunked), the serialized body size too.
+ * Returns true when the request was rejected (413 already sent).
+ */
+function rejectOversizedBody(req: Request, res: Response, limitBytes: number): boolean {
+  const declared = Number(req.headers['content-length'] || 0);
+  let serialized = 0;
+  if (req.body && typeof req.body === 'object') {
+    try {
+      serialized = Buffer.byteLength(JSON.stringify(req.body), 'utf8');
+    } catch {
+      serialized = limitBytes + 1;
+    }
+  }
+  if (declared > limitBytes || serialized > limitBytes) {
+    res.status(413).json({ ok: false, error: 'Requisição grande demais.' });
+    return true;
+  }
+  return false;
 }
 
 function headerStr(req: Request, name: string): string {
@@ -182,6 +245,7 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
   const pendingDownloads = new Map<string, PendingDownload>();
   const pendingUploads = new Map<string, PendingUpload>();
   const pairFailures = new Map<string, { count: number; resetAt: number }>();
+  const registerAttempts = new Map<string, { count: number; resetAt: number }>();
 
   const isPairRateLimited = (ip: string): boolean => {
     const now = Date.now();
@@ -214,8 +278,48 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
     }));
   };
 
-  const pushHostEvent = (room: HostRoom, event: Record<string, unknown>) => {
-    room.hostQueue.push(event);
+  const NON_CRITICAL_HOST_EVENTS = new Set(['clients']);
+  const NON_CRITICAL_CLIENT_EVENTS = new Set(['shares-updated']);
+
+  /**
+   * Enqueues an event respecting the queue cap. Non-critical events are
+   * dropped (or evicted) when full; critical ones evict the oldest
+   * non-critical event. Returns false when the event could not be queued.
+   * Callers that must not lose the event (RPC/download/upload) check the cap
+   * up front and answer 429 instead of creating a pending entry.
+   */
+  const enqueueCapped = (
+    queue: Array<Record<string, unknown>>,
+    event: Record<string, unknown>,
+    cap: number,
+    nonCritical: Set<string>
+  ): boolean => {
+    if (queue.length >= cap) {
+      if (nonCritical.has(String(event.type || ''))) return false;
+      const evictAt = queue.findIndex((e) => nonCritical.has(String(e.type || '')));
+      if (evictAt === -1) return false;
+      queue.splice(evictAt, 1);
+    }
+    queue.push(event);
+    return true;
+  };
+
+  const countPending = <T extends { hostId: string; clientId?: string }>(
+    map: Map<string, T>,
+    hostId: string,
+    clientId?: string
+  ): number => {
+    let n = 0;
+    for (const p of map.values()) {
+      if (p.hostId !== hostId) continue;
+      if (clientId !== undefined && p.clientId !== clientId) continue;
+      n += 1;
+    }
+    return n;
+  };
+
+  const pushHostEvent = (room: HostRoom, event: Record<string, unknown>): boolean => {
+    const queued = enqueueCapped(room.hostQueue, event, MAX_HOST_QUEUE, NON_CRITICAL_HOST_EVENTS);
     if (room.hostWaiter) {
       const waiter = room.hostWaiter;
       room.hostWaiter = null;
@@ -226,10 +330,11 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
         waiter.res.json({ events, clients: publicClients(room) });
       }
     }
+    return queued;
   };
 
-  const pushClientEvent = (client: PairedClient, event: Record<string, unknown>) => {
-    client.queue.push(event);
+  const pushClientEvent = (client: PairedClient, event: Record<string, unknown>): boolean => {
+    const queued = enqueueCapped(client.queue, event, MAX_CLIENT_QUEUE, NON_CRITICAL_CLIENT_EVENTS);
     if (client.waiter) {
       const waiter = client.waiter;
       client.waiter = null;
@@ -240,6 +345,7 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
         waiter.res.json({ events });
       }
     }
+    return queued;
   };
 
   const broadcastToClients = (room: HostRoom, event: Record<string, unknown>) => {
@@ -344,6 +450,29 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
   // --- HOST ROUTES ---
   app.post('/api/web-hd/host/register', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (rejectOversizedBody(req, res, MAX_CONTROL_BODY_BYTES)) return;
+    const creatorIp = extractClientIp(req);
+    const nowReg = Date.now();
+    const regRec = registerAttempts.get(creatorIp);
+    if (!regRec || nowReg >= regRec.resetAt) {
+      registerAttempts.set(creatorIp, { count: 1, resetAt: nowReg + REGISTER_WINDOW_MS });
+    } else {
+      regRec.count += 1;
+      if (regRec.count > REGISTER_LIMIT_PER_IP) {
+        res.status(429).json({
+          error: 'Muitas sessões de compartilhamento criadas. Aguarde alguns minutos e tente de novo.',
+        });
+        return;
+      }
+    }
+    let roomsFromIp = 0;
+    for (const room of rooms.values()) if (room.creatorIp === creatorIp) roomsFromIp += 1;
+    if (roomsFromIp >= MAX_ROOMS_PER_IP) {
+      res.status(429).json({
+        error: 'Limite de sessões de compartilhamento simultâneas atingido neste aparelho/rede. Encerre uma sessão e tente de novo.',
+      });
+      return;
+    }
     if (rooms.size >= MAX_ROOMS) {
       res.status(503).json({
         error: 'Limite de sessões simultâneas atingido no servidor. Tente novamente em instantes.',
@@ -362,6 +491,7 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
       shares: sanitizeShares(body.shares),
       pairCodeHash: sha256Hex(clean),
       pairCodeExpiresAt: now + PAIR_TTL_MS,
+      creatorIp,
       hostQueue: [],
       hostWaiter: null,
       lastHostSeen: now,
@@ -383,6 +513,7 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
 
   app.post('/api/web-hd/host/shares', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (rejectOversizedBody(req, res, MAX_CONTROL_BODY_BYTES)) return;
     const room = authHost(req, res);
     if (!room) return;
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -403,6 +534,7 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
 
   app.post('/api/web-hd/host/new-code', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (rejectOversizedBody(req, res, MAX_CONTROL_BODY_BYTES)) return;
     const room = authHost(req, res);
     if (!room) return;
     const { clean, formatted } = generatePairCode();
@@ -416,6 +548,7 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
 
   app.post('/api/web-hd/host/revoke', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (rejectOversizedBody(req, res, MAX_CONTROL_BODY_BYTES)) return;
     const room = authHost(req, res);
     if (!room) return;
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -434,6 +567,7 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
 
   app.post('/api/web-hd/host/stop', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (rejectOversizedBody(req, res, MAX_CONTROL_BODY_BYTES)) return;
     const room = authHost(req, res);
     if (!room) return;
     destroyRoom(room.hostId);
@@ -482,6 +616,7 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
 
   app.post('/api/web-hd/host/reply', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (rejectOversizedBody(req, res, MAX_REPLY_BODY_BYTES)) return;
     const room = authHost(req, res);
     if (!room) return;
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -559,6 +694,7 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
 
   app.post('/api/web-hd/host/stream-fail/:transferId', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (rejectOversizedBody(req, res, MAX_CONTROL_BODY_BYTES)) return;
     const room = authHost(req, res);
     if (!room) return;
     const transferId = String(req.params.transferId || '');
@@ -625,6 +761,7 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
     }, TRANSFER_TIMEOUT_MS);
     pendingRpcs.set(doneReqId, {
       hostId: room.hostId,
+      clientId: up.clientId,
       res: clientRes,
       timer: doneTimer,
     });
@@ -643,6 +780,7 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
   // --- CLIENT ROUTES ---
   app.post('/api/web-hd/client/pair', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (rejectOversizedBody(req, res, MAX_CONTROL_BODY_BYTES)) return;
     const ip = extractClientIp(req);
     if (isPairRateLimited(ip)) {
       res.status(429).json({
@@ -666,7 +804,7 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
     for (const room of rooms.values()) {
       if (!isHostOnline(room)) continue;
       if (now > room.pairCodeExpiresAt) continue;
-      if (timingSafeHexEqual(room.pairCodeHash, candidateHash)) {
+      if (room.pairCodeHash && timingSafeHexEqual(room.pairCodeHash, candidateHash)) {
         matchedRoom = room;
         break;
       }
@@ -703,6 +841,11 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
     };
     matchedRoom.clients.set(clientId, client);
     matchedRoom.lastActivity = now;
+    // Single-use code: consume it so a leaked/seen code cannot pair more
+    // clients. The host generates a fresh one via host/new-code when needed.
+    matchedRoom.pairCodeHash = null;
+    matchedRoom.pairCodeExpiresAt = 0;
+    pushHostEvent(matchedRoom, { type: 'pair-code-consumed', hostId: matchedRoom.hostId });
     notifyHostClients(matchedRoom);
 
     res.json({
@@ -777,9 +920,10 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
 
   app.post('/api/web-hd/client/rpc', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    if (rejectOversizedBody(req, res, MAX_RPC_BODY_BYTES)) return;
     const auth = authClient(req, res);
     if (!auth) return;
-    const { room } = auth;
+    const { room, client } = auth;
 
     if (!isHostOnline(room)) {
       res.status(503).json({ ok: false, error: 'O computador hospedeiro está offline.' });
@@ -802,6 +946,29 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
       res.status(403).json({ ok: false, error: 'Esta pasta foi compartilhada apenas para leitura.' });
       return;
     }
+    const params =
+      body.params && typeof body.params === 'object' ? (body.params as Record<string, unknown>) : {};
+    let paramsBytes = 0;
+    try {
+      paramsBytes = Buffer.byteLength(JSON.stringify(params), 'utf8');
+    } catch {
+      paramsBytes = MAX_RPC_PARAMS_BYTES + 1;
+    }
+    if (paramsBytes > MAX_RPC_PARAMS_BYTES) {
+      res.status(413).json({ ok: false, error: 'Parâmetros da operação grandes demais.' });
+      return;
+    }
+    if (
+      room.hostQueue.length >= MAX_HOST_QUEUE ||
+      countPending(pendingRpcs, room.hostId) >= MAX_PENDING_RPCS_PER_HOST ||
+      countPending(pendingRpcs, room.hostId, client.id) >= MAX_PENDING_RPCS_PER_CLIENT
+    ) {
+      res.status(429).json({
+        ok: false,
+        error: 'Muitas operações pendentes no computador hospedeiro. Aguarde e tente de novo.',
+      });
+      return;
+    }
 
     const reqId = `rpc_${crypto.randomBytes(8).toString('hex')}`;
     const timer = setTimeout(() => {
@@ -814,7 +981,7 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
       }
     }, RPC_TIMEOUT_MS);
 
-    pendingRpcs.set(reqId, { hostId: room.hostId, res, timer });
+    pendingRpcs.set(reqId, { hostId: room.hostId, clientId: client.id, res, timer });
     res.on('close', () => {
       if (!res.writableEnded && pendingRpcs.has(reqId)) {
         clearTimeout(timer);
@@ -827,15 +994,16 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
       reqId,
       op,
       shareId: share.id,
-      params: body.params && typeof body.params === 'object' ? body.params : {},
+      params,
     });
   });
 
   app.post('/api/web-hd/client/file-download', (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-transform');
+    if (rejectOversizedBody(req, res, MAX_CONTROL_BODY_BYTES)) return;
     const auth = authClient(req, res);
     if (!auth) return;
-    const { room } = auth;
+    const { room, client } = auth;
 
     if (!isHostOnline(room)) {
       res.status(503).json({ error: 'O computador hospedeiro está offline.' });
@@ -853,6 +1021,16 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
       res.status(404).json({ error: 'Pasta compartilhada não encontrada.' });
       return;
     }
+    if (
+      room.hostQueue.length >= MAX_HOST_QUEUE ||
+      countPending(pendingDownloads, room.hostId) >= MAX_PENDING_TRANSFERS_PER_HOST ||
+      countPending(pendingDownloads, room.hostId, client.id) >= MAX_PENDING_TRANSFERS_PER_CLIENT
+    ) {
+      res.status(429).json({
+        error: 'Muitos downloads pendentes no computador hospedeiro. Aguarde e tente de novo.',
+      });
+      return;
+    }
 
     const transferId = `dl_${crypto.randomBytes(8).toString('hex')}`;
     const timer = setTimeout(() => {
@@ -865,6 +1043,7 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
     pendingDownloads.set(transferId, {
       transferId,
       hostId: room.hostId,
+      clientId: client.id,
       clientRes: res,
       claimed: false,
       timer,
@@ -894,7 +1073,7 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
       req.resume();
       return;
     }
-    const { room } = auth;
+    const { room, client } = auth;
 
     if (!isHostOnline(room)) {
       req.resume();
@@ -915,6 +1094,17 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
       res.status(403).json({ error: 'Esta pasta foi compartilhada apenas para leitura.' });
       return;
     }
+    if (
+      room.hostQueue.length >= MAX_HOST_QUEUE ||
+      countPending(pendingUploads, room.hostId) >= MAX_PENDING_TRANSFERS_PER_HOST ||
+      countPending(pendingUploads, room.hostId, client.id) >= MAX_PENDING_TRANSFERS_PER_CLIENT
+    ) {
+      req.resume();
+      res.status(429).json({
+        error: 'Muitos envios pendentes no computador hospedeiro. Aguarde e tente de novo.',
+      });
+      return;
+    }
 
     // Pause incoming upload stream until the Host starts pulling it
     req.pause();
@@ -931,6 +1121,7 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
     pendingUploads.set(transferId, {
       transferId,
       hostId: room.hostId,
+      clientId: client.id,
       clientReq: req,
       clientRes: res,
       claimed: false,
@@ -965,6 +1156,9 @@ export function registerWebHdRelay(app: ExpressApp, _server?: http.Server): void
     }
     for (const [ip, rec] of pairFailures.entries()) {
       if (now >= rec.resetAt) pairFailures.delete(ip);
+    }
+    for (const [ip, rec] of registerAttempts.entries()) {
+      if (now >= rec.resetAt) registerAttempts.delete(ip);
     }
   }, 30_000);
   gc.unref?.();
