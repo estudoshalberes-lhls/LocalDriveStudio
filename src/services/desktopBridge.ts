@@ -5,6 +5,23 @@
  */
 import type { ExtendedFileSystemDirectoryHandle } from '../types/files';
 
+export interface NativeDirEntry {
+  name: string;
+  kind: 'file' | 'directory';
+  size: number;
+  lastModified: number;
+}
+
+export interface NativeFsApi {
+  listDir(dirAbs: string): Promise<NativeDirEntry[]>;
+  stat(targetAbs: string): Promise<{ isDirectory: boolean; size: number; lastModified: number }>;
+  copyFile(srcAbs: string, destAbs: string): Promise<{ ok: boolean; size: number; lastModified: number }>;
+  mkdir(dirAbs: string): Promise<{ ok: boolean }>;
+  rename(oldAbs: string, newAbs: string): Promise<{ ok: boolean }>;
+  remove(targetAbs: string, recursive?: boolean): Promise<{ ok: boolean }>;
+  extractArchive(archiveAbs: string, destAbs: string): Promise<{ ok: boolean; tool?: string; error?: string }>;
+}
+
 interface DesktopApi {
   getPathForFile(file: File): string;
   openPath(absPath: string): Promise<{ ok: boolean; cancelled?: boolean; error?: string }>;
@@ -13,6 +30,7 @@ interface DesktopApi {
   remote?: RemoteApi;
   update?: UpdateApi;
   desktop?: DesktopSettingsApi;
+  nativeFs?: NativeFsApi;
   progress?: {
     list(absRoot: string): Promise<Record<string, { position: number; duration: number; updatedAt: number }>>;
     put(absPath: string, rec: { position: number; duration: number; updatedAt: number } | null): Promise<boolean>;
@@ -214,3 +232,60 @@ export async function shareOrganizerWithPhone(folder: ExtendedFileSystemDirector
     // the phone just won't see the organizer
   }
 }
+
+/** Fast native filesystem API exposed by the Electron desktop app (null in browsers). */
+export function getNativeFsApi(): NativeFsApi | null {
+  return api()?.nativeFs ?? null;
+}
+
+/**
+ * In the installed desktop app, extracts `.rar`, `.7z`, `.tar`, `.tar.gz`, `.zip`
+ * directly on disk using native system tools (7-Zip / UnRAR / tar).
+ */
+export async function nativeExtractArchiveToFolder(
+  rootHandle: ExtendedFileSystemDirectoryHandle,
+  archiveRelPath: string,
+  destRelFolder: string
+): Promise<{ ok: boolean; tool?: string; error?: string }> {
+  const nfs = getNativeFsApi();
+  if (!nfs) {
+    return { ok: false, error: 'Extração nativa disponível apenas no aplicativo desktop.' };
+  }
+  const rootAbs = await getFolderAbsolutePath(rootHandle, false);
+  if (!rootAbs) {
+    return { ok: false, error: 'Caminho absoluto da pasta conectada não resolvido.' };
+  }
+  const archiveAbs = joinAbsolute(rootAbs, archiveRelPath);
+  const destAbs = joinAbsolute(rootAbs, destRelFolder);
+  return await nfs.extractArchive(archiveAbs, destAbs);
+}
+
+/**
+ * In the installed desktop app, attempts a zero-overhead OS-level file copy inside
+ * connected folders (bypasses browser Mojo IPC and Safe Browsing stalls).
+ * Returns null if unavailable so the caller seamlessly falls back to `writeBlobFast`.
+ */
+export async function tryNativeCopyFile(
+  sourceRoot: ExtendedFileSystemDirectoryHandle,
+  sourceRelPath: string,
+  destRoot: ExtendedFileSystemDirectoryHandle,
+  destRelPath: string
+): Promise<{ size: number; lastModified: number } | null> {
+  const nfs = getNativeFsApi();
+  if (!nfs) return null;
+  try {
+    const [srcRootAbs, destRootAbs] = await Promise.all([
+      getFolderAbsolutePath(sourceRoot, false),
+      getFolderAbsolutePath(destRoot, false),
+    ]);
+    if (!srcRootAbs || !destRootAbs) return null;
+    const res = await nfs.copyFile(
+      joinAbsolute(srcRootAbs, sourceRelPath),
+      joinAbsolute(destRootAbs, destRelPath)
+    );
+    return res.ok ? { size: res.size, lastModified: res.lastModified } : null;
+  } catch {
+    return null;
+  }
+}
+

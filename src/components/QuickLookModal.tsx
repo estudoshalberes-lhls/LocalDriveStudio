@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import JSZip from 'jszip';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import mammoth from 'mammoth';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -20,6 +19,7 @@ import {
   readEntryFile,
   readEntryTextSlice,
 } from '../services/fileSystem';
+import { inspectArchiveBuffer } from '../services/archiveInspector';
 import type { LocalEntry } from '../types/files';
 import { ENCODING_LABELS } from '../utils/encoding';
 import {
@@ -70,6 +70,8 @@ type QuickLookPreviewState =
     }
   | {
       kind: 'zip';
+      formatLabel: string;
+      notice?: string;
       items: { name: string; size: number; dir: boolean }[];
       totalCount: number;
     }
@@ -88,8 +90,11 @@ export function QuickLookModal({
   onDownload,
 }: QuickLookModalProps) {
   const [preview, setPreview] = useState<QuickLookPreviewState>({ kind: 'loading' });
+  const [pdfPageNum, setPdfPageNum] = useState(1);
+  const [pdfRenderingPage, setPdfRenderingPage] = useState(false);
   const pdfCanvasRef = useRef<HTMLCanvasElement>(null);
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
+  const pdfRenderTokenRef = useRef(0);
 
   const fileSiblings = useMemo(
     () => siblings.filter((s) => s.kind === 'file'),
@@ -105,6 +110,45 @@ export function QuickLookModal({
       ? fileSiblings[currentIdx + 1]
       : null;
 
+  const renderPdfPage = useCallback(async (pageNumber: number) => {
+    const pdfDoc = pdfDocRef.current;
+    if (!pdfDoc) return;
+    const clamped = Math.max(1, Math.min(pdfDoc.numPages, pageNumber));
+    const token = ++pdfRenderTokenRef.current;
+    setPdfPageNum(clamped);
+    setPdfRenderingPage(true);
+    try {
+      const page = await pdfDoc.getPage(clamped);
+      if (token !== pdfRenderTokenRef.current) return;
+      const viewport = page.getViewport({ scale: 1.35 });
+      setPreview({
+        kind: 'pdf',
+        pageCount: pdfDoc.numPages,
+        width: viewport.width,
+        height: viewport.height,
+      });
+      window.requestAnimationFrame(async () => {
+        const canvas = pdfCanvasRef.current;
+        if (!canvas || token !== pdfRenderTokenRef.current) return;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.floor(viewport.width * dpr);
+        canvas.height = Math.floor(viewport.height * dpr);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        await page.render({
+          canvasContext: ctx,
+          canvas,
+          viewport,
+          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+        }).promise;
+      });
+    } finally {
+      if (token === pdfRenderTokenRef.current) {
+        setPdfRenderingPage(false);
+      }
+    }
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -117,17 +161,45 @@ export function QuickLookModal({
       } else if (e.key === 'Enter') {
         e.preventDefault();
         onOpenEditor(entry);
-      } else if (e.key === 'ArrowLeft' && prevEntry) {
+      } else if (e.key === 'PageDown' && preview.kind === 'pdf' && pdfPageNum < preview.pageCount) {
+        e.preventDefault();
+        void renderPdfPage(pdfPageNum + 1);
+      } else if (e.key === 'PageUp' && preview.kind === 'pdf' && pdfPageNum > 1) {
+        e.preventDefault();
+        void renderPdfPage(pdfPageNum - 1);
+      } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowUp') && prevEntry) {
         e.preventDefault();
         onNavigate(prevEntry);
-      } else if (e.key === 'ArrowRight' && nextEntry) {
+      } else if ((e.key === 'ArrowRight' || e.key === 'ArrowDown') && nextEntry) {
         e.preventDefault();
         onNavigate(nextEntry);
+      } else if (e.key === 'Home' && fileSiblings.length > 0 && currentIdx > 0) {
+        e.preventDefault();
+        onNavigate(fileSiblings[0]);
+      } else if (
+        e.key === 'End' &&
+        fileSiblings.length > 0 &&
+        currentIdx < fileSiblings.length - 1
+      ) {
+        e.preventDefault();
+        onNavigate(fileSiblings[fileSiblings.length - 1]);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [entry, nextEntry, onClose, onNavigate, onOpenEditor, prevEntry]);
+  }, [
+    currentIdx,
+    entry,
+    fileSiblings,
+    nextEntry,
+    onClose,
+    onNavigate,
+    onOpenEditor,
+    pdfPageNum,
+    prevEntry,
+    preview,
+    renderPdfPage,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -178,8 +250,9 @@ export function QuickLookModal({
           }
         }
 
-        // 3. PDF: stream via object URL and render page 1 only
+        // 3. PDF: stream via object URL and render interactive page stepper starting at page 1
         if (entry.editorKind === 'pdf') {
+          setPdfPageNum(1);
           const file = await readEntryFile(entry);
           if (cancelled) return;
           objectUrl = URL.createObjectURL(file);
@@ -193,29 +266,7 @@ export function QuickLookModal({
             return;
           }
           pdfDocRef.current = pdfDoc;
-          const page1 = await pdfDoc.getPage(1);
-          const viewport = page1.getViewport({ scale: 1.35 });
-          setPreview({
-            kind: 'pdf',
-            pageCount: pdfDoc.numPages,
-            width: viewport.width,
-            height: viewport.height,
-          });
-          window.requestAnimationFrame(async () => {
-            const canvas = pdfCanvasRef.current;
-            if (!canvas || cancelled) return;
-            const dpr = Math.min(window.devicePixelRatio || 1, 2);
-            canvas.width = Math.floor(viewport.width * dpr);
-            canvas.height = Math.floor(viewport.height * dpr);
-            const ctx = canvas.getContext('2d');
-            if (!ctx) return;
-            await page1.render({
-              canvasContext: ctx,
-              canvas,
-              viewport,
-              transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
-            }).promise;
-          });
+          await renderPdfPage(1);
           return;
         }
 
@@ -300,19 +351,19 @@ export function QuickLookModal({
           return;
         }
 
-        // 7. ZIP contents preview
+        // 7. Archive contents preview (ZIP, RAR4/5, TAR, TAR.GZ, GZIP, 7Z)
         if (entry.editorKind === 'zip') {
           const buf = await readEntryAsArrayBuffer(entry);
-          const zip = await JSZip.loadAsync(buf);
+          const inspected = await inspectArchiveBuffer(buf, entry.name);
           if (cancelled) return;
-          const all = Object.values(zip.files);
           setPreview({
             kind: 'zip',
-            totalCount: all.length,
-            items: all.slice(0, 40).map((f) => ({
-              name: f.name,
-              size: (f as unknown as { _data?: { uncompressedSize?: number } })._data
-                ?.uncompressedSize ?? 0,
+            formatLabel: inspected.formatLabel,
+            notice: inspected.notice,
+            totalCount: inspected.entries.length,
+            items: inspected.entries.slice(0, 50).map((f) => ({
+              name: f.path,
+              size: f.size,
               dir: f.dir,
             })),
           });
@@ -374,11 +425,12 @@ export function QuickLookModal({
         URL.revokeObjectURL(objectUrl);
       }
       if (pdfDocRef.current) {
+        pdfRenderTokenRef.current += 1;
         void pdfDocRef.current.cleanup().catch(() => {});
         pdfDocRef.current = null;
       }
     };
-  }, [entry]);
+  }, [entry, renderPdfPage]);
 
   return (
     <div
@@ -539,7 +591,7 @@ export function QuickLookModal({
           )}
 
           {preview.kind === 'pdf' && (
-            <div className="flex flex-col items-center gap-2">
+            <div className="flex flex-col items-center gap-2.5">
               <canvas
                 ref={pdfCanvasRef}
                 style={{
@@ -548,9 +600,35 @@ export function QuickLookModal({
                 }}
                 className="rounded shadow-md bg-white border border-slate-200 dark:border-slate-800"
               />
-              <p className="text-xs text-slate-500 tabular-nums">
-                Página 1 de {preview.pageCount} · Pressione Enter para abrir no leitor completo
-              </p>
+              <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                {preview.pageCount > 1 && (
+                  <button
+                    type="button"
+                    disabled={pdfPageNum <= 1 || pdfRenderingPage}
+                    onClick={() => void renderPdfPage(pdfPageNum - 1)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                    title="Página anterior (PageUp)"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Anterior</span>
+                  </button>
+                )}
+                <span>
+                  Página {pdfPageNum} de {preview.pageCount}
+                </span>
+                {preview.pageCount > 1 && (
+                  <button
+                    type="button"
+                    disabled={pdfPageNum >= preview.pageCount || pdfRenderingPage}
+                    onClick={() => void renderPdfPage(pdfPageNum + 1)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
+                    title="Próxima página (PageDown)"
+                  >
+                    <span>Próxima</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -602,23 +680,44 @@ export function QuickLookModal({
 
           {preview.kind === 'zip' && (
             <div className="w-full self-stretch flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-              <div className="px-4 py-2 border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500">
-                {preview.totalCount} item(ns) no arquivo ZIP
+              <div className="px-4 py-2 border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 font-bold text-[10px]">
+                    {preview.formatLabel}
+                  </span>
+                  <span>
+                    {preview.totalCount} item(ns) no arquivo compactado
+                  </span>
+                </div>
+                {preview.totalCount > preview.items.length && (
+                  <span>Exibindo primeiros {preview.items.length}</span>
+                )}
               </div>
+              {preview.notice && (
+                <div className="px-4 py-2 bg-amber-50/80 dark:bg-amber-950/30 border-b border-amber-200/70 dark:border-amber-900/50 text-[11px] text-amber-800 dark:text-amber-200">
+                  {preview.notice}
+                </div>
+              )}
               <div className="flex-1 overflow-auto divide-y divide-slate-100 dark:divide-slate-800">
-                {preview.items.map((item) => (
-                  <div
-                    key={item.name}
-                    className="flex items-center justify-between px-4 py-2 text-xs"
-                  >
-                    <span className="font-mono text-slate-800 dark:text-slate-200 truncate">
-                      {item.name}
-                    </span>
-                    <span className="text-slate-400 tabular-nums shrink-0 ml-4">
-                      {item.dir ? 'Pasta' : formatBytes(item.size)}
-                    </span>
+                {preview.items.length === 0 ? (
+                  <div className="px-4 py-8 text-center text-xs text-slate-500">
+                    Abra o visualizador completo para extrair este arquivo {preview.formatLabel}.
                   </div>
-                ))}
+                ) : (
+                  preview.items.map((item) => (
+                    <div
+                      key={item.name}
+                      className="flex items-center justify-between px-4 py-2 text-xs"
+                    >
+                      <span className="font-mono text-slate-800 dark:text-slate-200 truncate">
+                        {item.name}
+                      </span>
+                      <span className="text-slate-400 tabular-nums shrink-0 ml-4">
+                        {item.dir ? 'Pasta' : item.size > 0 ? formatBytes(item.size) : '—'}
+                      </span>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
           )}
@@ -662,7 +761,9 @@ export function QuickLookModal({
 
         {/* Footer keyboard hint */}
         <footer className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between">
-          <span>Espaço / Esc para fechar · Setas para navegar · Enter para abrir</span>
+          <span>
+            Espaço / Esc fechar · Setas / Home / End navegar · PgUp / PgDn páginas PDF · Enter abrir
+          </span>
           {fileSiblings.length > 0 && currentIdx >= 0 && (
             <span className="tabular-nums">
               {currentIdx + 1} de {fileSiblings.length}

@@ -51,6 +51,172 @@ export interface TransferProgressSnapshot {
 }
 
 /**
+ * Cooperative pause/resume gate for active file transfers.
+ * Workers check `waitIfPaused(signal)` between chunks or items without losing progress
+ * and immediately wake with AbortError if cancelled while paused.
+ */
+export class TransferPauseController {
+  private paused = false;
+  private waiters: Array<() => void> = [];
+  private readonly listeners = new Set<(paused: boolean) => void>();
+
+  get isPaused(): boolean {
+    return this.paused;
+  }
+
+  pause(): void {
+    if (this.paused) return;
+    this.paused = true;
+    for (const cb of this.listeners) cb(true);
+  }
+
+  resume(): void {
+    if (!this.paused) return;
+    this.paused = false;
+    const pending = this.waiters.splice(0, this.waiters.length);
+    for (const resolve of pending) resolve();
+    for (const cb of this.listeners) cb(false);
+  }
+
+  toggle(): boolean {
+    if (this.paused) this.resume();
+    else this.pause();
+    return this.paused;
+  }
+
+  subscribe(listener: (paused: boolean) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  async waitIfPaused(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {
+      throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+    }
+    if (!this.paused) return;
+
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        const idx = this.waiters.indexOf(onResume);
+        if (idx >= 0) this.waiters.splice(idx, 1);
+        reject(new DOMException('Operação cancelada pelo usuário.', 'AbortError'));
+      };
+      const onResume = () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      if (signal?.aborted) {
+        reject(new DOMException('Operação cancelada pelo usuário.', 'AbortError'));
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.waiters.push(onResume);
+    });
+  }
+}
+
+export interface TransferIntegrityResult {
+  ok: boolean;
+  mode: 'full-sha256' | 'sample-sha256' | 'size-only';
+  hashHex?: string;
+  reason?: string;
+}
+
+const SAMPLE_VERIFY_WINDOW_BYTES = 64 * 1024;
+
+async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  const bytes = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+async function computeSampledBlobDigest(blob: Blob): Promise<string> {
+  const size = blob.size;
+  const win = SAMPLE_VERIFY_WINDOW_BYTES;
+  const midStart = Math.max(0, Math.floor(size / 2) - Math.floor(win / 2));
+  const tailStart = Math.max(0, size - win);
+  const [headBuf, midBuf, tailBuf] = await Promise.all([
+    blob.slice(0, Math.min(size, win)).arrayBuffer(),
+    blob.slice(midStart, Math.min(size, midStart + win)).arrayBuffer(),
+    blob.slice(tailStart, size).arrayBuffer(),
+  ]);
+  const combined = new Uint8Array(
+    headBuf.byteLength + midBuf.byteLength + tailBuf.byteLength + 8
+  );
+  let offset = 0;
+  combined.set(new Uint8Array(headBuf), offset);
+  offset += headBuf.byteLength;
+  combined.set(new Uint8Array(midBuf), offset);
+  offset += midBuf.byteLength;
+  combined.set(new Uint8Array(tailBuf), offset);
+  offset += tailBuf.byteLength;
+  const view = new DataView(combined.buffer);
+  view.setFloat64(offset, size, true);
+  return sha256Hex(combined.buffer);
+}
+
+/**
+ * Fast post-copy integrity check:
+ * - Verifies exact byte size match.
+ * - <= 16 MB: full SHA-256 digest comparison.
+ * - > 16 MB: 3-point 64 KB head+middle+tail SHA-256 comparison (instant even for multi-GB files).
+ */
+export async function verifyTransferredFileIntegrity(
+  source: Blob,
+  target: Blob
+): Promise<TransferIntegrityResult> {
+  if (source.size !== target.size) {
+    return {
+      ok: false,
+      mode: 'size-only',
+      reason: `Tamanho divergente após gravação (${target.size} de ${source.size} bytes).`,
+    };
+  }
+  if (source.size === 0) {
+    return { ok: true, mode: 'size-only' };
+  }
+  if (typeof crypto === 'undefined' || !crypto.subtle) {
+    return { ok: true, mode: 'size-only' };
+  }
+
+  if (source.size <= DIRECT_WRITE_THRESHOLD_BYTES) {
+    const [srcBuf, dstBuf] = await Promise.all([
+      source.arrayBuffer(),
+      target.arrayBuffer(),
+    ]);
+    const [srcHash, dstHash] = await Promise.all([
+      sha256Hex(srcBuf),
+      sha256Hex(dstBuf),
+    ]);
+    if (srcHash !== dstHash) {
+      return {
+        ok: false,
+        mode: 'full-sha256',
+        reason: 'Checksum SHA-256 divergente entre origem e destino.',
+      };
+    }
+    return { ok: true, mode: 'full-sha256', hashHex: dstHash };
+  }
+
+  const [srcHash, dstHash] = await Promise.all([
+    computeSampledBlobDigest(source),
+    computeSampledBlobDigest(target),
+  ]);
+  if (srcHash !== dstHash) {
+    return {
+      ok: false,
+      mode: 'sample-sha256',
+      reason: 'Verificação rápida SHA-256 (início/meio/fim) divergiu no destino.',
+    };
+  }
+  return { ok: true, mode: 'sample-sha256', hashHex: dstHash };
+}
+
+/**
  * High-speed Blob/File writer into a FileSystemWritableFileStream.
  * - `<= 16 MB`: single-shot ArrayBuffer read + single IPC write.
  * - `> 16 MB`: double-buffered 8 MB pipelined read-ahead overlapped with disk writes
@@ -62,10 +228,14 @@ export async function writeBlobFast(
   writable: FileSystemWritableFileStream,
   onBytesDelta?: (delta: number) => void,
   signal?: AbortSignal,
-  forceSlicedChunks = false
+  forceSlicedChunks = false,
+  pauseController?: TransferPauseController
 ): Promise<number> {
   if (signal?.aborted) {
     throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+  }
+  if (pauseController?.isPaused) {
+    await pauseController.waitIfPaused(signal);
   }
 
   const expectedSize = source.size;
@@ -82,6 +252,9 @@ export async function writeBlobFast(
     const buffer = await source.arrayBuffer();
     if (signal?.aborted) {
       throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+    }
+    if (pauseController?.isPaused) {
+      await pauseController.waitIfPaused(signal);
     }
     if (buffer.byteLength !== expectedSize) {
       throw new IncompleteTransferError(expectedSize, buffer.byteLength);
@@ -110,6 +283,9 @@ export async function writeBlobFast(
 
   try {
     while (pendingRead !== null) {
+      if (pauseController?.isPaused) {
+        await pauseController.waitIfPaused(signal);
+      }
       if (signal?.aborted) {
         pendingRead.catch(() => {});
         throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
@@ -210,11 +386,13 @@ export async function runAdaptiveTransferPool<T>(
   options?: {
     maxSlots?: number;
     signal?: AbortSignal;
+    pauseController?: TransferPauseController;
   }
 ): Promise<{ aborted: boolean }> {
   if (items.length === 0) return { aborted: false };
   const maxSlots = Math.max(1, options?.maxSlots ?? 6);
   const signal = options?.signal;
+  const pauseController = options?.pauseController;
 
   let nextIdx = 0;
   let activeSlots = 0;
@@ -223,11 +401,20 @@ export async function runAdaptiveTransferPool<T>(
 
   return await new Promise<{ aborted: boolean }>((resolve, reject) => {
     let settled = false;
+    let unsubscribePause: (() => void) | null = null;
+
+    const cleanup = () => {
+      if (unsubscribePause) {
+        unsubscribePause();
+        unsubscribePause = null;
+      }
+    };
 
     const finishIfDone = () => {
       if (settled) return;
       if (activeCount === 0 && (aborted || nextIdx >= items.length)) {
         settled = true;
+        cleanup();
         resolve({ aborted });
       }
     };
@@ -239,8 +426,12 @@ export async function runAdaptiveTransferPool<T>(
         finishIfDone();
         return;
       }
+      if (pauseController?.isPaused) {
+        return;
+      }
 
       while (nextIdx < items.length) {
+        if (pauseController?.isPaused) break;
         const item = items[nextIdx];
         const weight = computeFileSlotWeight(getItemBytes(item), maxSlots);
         // Always allow at least 1 task if nothing is running; otherwise respect slot budget
@@ -259,6 +450,7 @@ export async function runAdaptiveTransferPool<T>(
               aborted = true;
             } else if (!settled) {
               settled = true;
+              cleanup();
               reject(err);
             }
           })
@@ -273,6 +465,17 @@ export async function runAdaptiveTransferPool<T>(
 
       finishIfDone();
     };
+
+    if (pauseController) {
+      unsubscribePause = pauseController.subscribe((paused) => {
+        if (!paused) schedule();
+      });
+    }
+    const onAbort = () => {
+      aborted = true;
+      finishIfDone();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     schedule();
   });
@@ -414,7 +617,25 @@ export function createTransferProgressTracker(
     });
   };
 
+  let pausedAt: number | null = null;
+  let totalPausedMs = 0;
+
   return {
+    pause() {
+      if (pausedAt === null) {
+        pausedAt = performance.now();
+      }
+    },
+    resume() {
+      if (pausedAt !== null) {
+        totalPausedMs += performance.now() - pausedAt;
+        pausedAt = null;
+        samples.splice(0, samples.length, {
+          t: performance.now(),
+          bytes: bytesTransferred,
+        });
+      }
+    },
     addBytes(delta: number, itemName: string) {
       if (delta !== 0) {
         bytesTransferred = Math.max(0, bytesTransferred + delta);
@@ -435,8 +656,11 @@ export function createTransferProgressTracker(
       return completedItems;
     },
     get averageSpeedBps() {
-      const totalSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
-      return bytesTransferred / totalSec;
+      const elapsedMs = Math.max(
+        50,
+        performance.now() - startedAt - totalPausedMs
+      );
+      return bytesTransferred / (elapsedMs / 1000);
     },
   };
 }

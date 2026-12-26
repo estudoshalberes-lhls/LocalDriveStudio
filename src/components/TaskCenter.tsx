@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowUp,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Loader2,
+  Pause,
+  Play,
+  ShieldCheck,
   Square,
   X,
   XCircle,
@@ -15,9 +19,13 @@ import { formatBytes } from '../utils/fileHelpers';
 interface TaskCenterProps {
   tasks: BackgroundTask[];
   onCancelTask: (taskId: string) => void;
+  onTogglePauseTask?: (taskId: string) => void;
+  onPrioritizeTask?: (taskId: string) => void;
   onDismissTask: (taskId: string) => void;
   onClearFinished: () => void;
   onAutoArchiveFinished?: () => void;
+  verifyIntegrityEnabled?: boolean;
+  onToggleVerifyIntegrity?: () => void;
   autoCloseDelayMs?: number;
   bottomOffsetClass?: string;
 }
@@ -37,9 +45,13 @@ function formatEta(seconds: number): string {
 export function TaskCenter({
   tasks,
   onCancelTask,
+  onTogglePauseTask,
+  onPrioritizeTask,
   onDismissTask,
   onClearFinished,
   onAutoArchiveFinished,
+  verifyIntegrityEnabled = false,
+  onToggleVerifyIntegrity,
   autoCloseDelayMs = 1800,
   bottomOffsetClass = 'bottom-4',
 }: TaskCenterProps) {
@@ -47,8 +59,12 @@ export function TaskCenter({
   const [hovered, setHovered] = useState(false);
 
   const activeCount = tasks.filter(
-    (t) => t.status === 'running' || t.status === 'queued'
+    (t) =>
+      t.status === 'running' ||
+      t.status === 'queued' ||
+      t.status === 'paused'
   ).length;
+  const pausedCount = tasks.filter((t) => t.status === 'paused').length;
   const hasErrorTask = tasks.some((t) => t.status === 'error');
   const prevActiveCountRef = useRef(activeCount);
 
@@ -101,7 +117,11 @@ export function TaskCenter({
           className="flex items-center gap-2 min-w-0 text-left flex-1"
         >
           {activeCount > 0 ? (
-            <Loader2 className="w-4 h-4 text-blue-600 dark:text-blue-400 animate-spin shrink-0" />
+            pausedCount === activeCount ? (
+              <Pause className="w-4 h-4 text-amber-500 shrink-0" />
+            ) : (
+              <Loader2 className="w-4 h-4 text-blue-600 dark:text-blue-400 animate-spin shrink-0" />
+            )
           ) : hasErrorTask ? (
             <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
           ) : (
@@ -110,7 +130,9 @@ export function TaskCenter({
           <div className="min-w-0 flex-1">
             <span className="block text-xs font-semibold text-slate-900 dark:text-slate-100 truncate tabular-nums">
               {activeCount > 0
-                ? `${activeCount} ${activeCount === 1 ? 'operação em andamento' : 'operações em andamento'}`
+                ? pausedCount === activeCount
+                  ? `${pausedCount} ${pausedCount === 1 ? 'transferência pausada' : 'transferências pausadas'}`
+                  : `${activeCount} ${activeCount === 1 ? 'operação em andamento' : 'operações em andamento'}`
                 : 'Operações concluídas'}
             </span>
             {activeCount === 0 && (
@@ -124,6 +146,26 @@ export function TaskCenter({
         </button>
 
         <div className="flex items-center gap-1 shrink-0">
+          {onToggleVerifyIntegrity && (
+            <button
+              type="button"
+              onClick={onToggleVerifyIntegrity}
+              className={`p-1 rounded-md transition-colors ${
+                verifyIntegrityEnabled
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                  : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-700'
+              }`}
+              title={
+                verifyIntegrityEnabled
+                  ? 'Verificação SHA-256 pós-cópia ativa (clique para desativar)'
+                  : 'Ativar verificação SHA-256 pós-cópia em novas transferências'
+              }
+              aria-label="Alternar verificação de integridade SHA-256"
+              aria-pressed={verifyIntegrityEnabled}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+            </button>
+          )}
           {finishedCount > 0 && (
             <button
               type="button"
@@ -150,9 +192,11 @@ export function TaskCenter({
 
       {!collapsed && (
         <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-          {tasks.map((task) => {
+          {tasks.map((task, idx) => {
+            const isPaused = task.status === 'paused';
+            const isQueued = task.status === 'queued';
             const isRunning =
-              task.status === 'running' || task.status === 'queued';
+              task.status === 'running' || isQueued || isPaused;
             const clampedPct = Math.max(0, Math.min(100, Math.round(task.progress)));
             const hasByteTelemetry =
               typeof task.totalBytes === 'number' && task.totalBytes > 0;
@@ -172,7 +216,7 @@ export function TaskCenter({
                   ? (task.totalBytes! - transferred) / task.speedBps
                   : null;
             const etaLabel =
-              resolvedEtaSeconds !== null && resolvedEtaSeconds > 0
+              !isPaused && resolvedEtaSeconds !== null && resolvedEtaSeconds > 0
                 ? formatEta(resolvedEtaSeconds)
                 : '';
 
@@ -186,33 +230,79 @@ export function TaskCenter({
                       <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
                     ) : task.status === 'cancelled' ? (
                       <XCircle className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                    ) : isPaused ? (
+                      <Pause className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
                     ) : (
                       <Loader2 className="w-4 h-4 text-blue-600 dark:text-blue-400 animate-spin shrink-0 mt-0.5" />
                     )}
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
-                        {task.title}
-                      </p>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {task.title}
+                        </p>
+                        {task.verified && (
+                          <span
+                            title="Integridade SHA-256 verificada após a cópia"
+                            className="inline-flex items-center text-emerald-600 dark:text-emerald-400 shrink-0"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                          </span>
+                        )}
+                      </div>
                       {(task.currentItemName || task.detail) && (
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                          {isRunning && task.currentItemName
-                            ? task.currentItemName
-                            : task.detail}
+                          {isPaused
+                            ? `Pausado · ${task.currentItemName || task.detail}`
+                            : isRunning && task.currentItemName
+                              ? task.currentItemName
+                              : task.detail}
                         </p>
                       )}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1 shrink-0">
                     <span
                       className={`text-[11px] font-mono tabular-nums ${
                         task.status === 'done'
                           ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
-                          : 'text-slate-500 dark:text-slate-400'
+                          : isPaused
+                            ? 'text-amber-600 dark:text-amber-400 font-medium'
+                            : 'text-slate-500 dark:text-slate-400'
                       }`}
                     >
                       {clampedPct}%
                     </span>
+                    {isQueued && idx > 0 && onPrioritizeTask && (
+                      <button
+                        type="button"
+                        onClick={() => onPrioritizeTask(task.id)}
+                        className="p-1 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-blue-950/50 dark:hover:text-blue-300 transition-colors"
+                        title="Mover para o topo da fila"
+                        aria-label="Priorizar tarefa na fila"
+                      >
+                        <ArrowUp className="w-3 h-3" />
+                      </button>
+                    )}
+                    {isRunning && task.pausable && onTogglePauseTask && (
+                      <button
+                        type="button"
+                        onClick={() => onTogglePauseTask(task.id)}
+                        className={`p-1 rounded border transition-colors ${
+                          isPaused
+                            ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 hover:bg-amber-100'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                        title={isPaused ? 'Retomar transferência' : 'Pausar transferência'}
+                        aria-label={isPaused ? 'Retomar transferência' : 'Pausar transferência'}
+                      >
+                        {isPaused ? (
+                          <Play className="w-3 h-3 fill-current" />
+                        ) : (
+                          <Pause className="w-3 h-3" />
+                        )}
+                      </button>
+                    )}
                     {isRunning && task.cancellable ? (
                       <button
                         type="button"
@@ -250,7 +340,9 @@ export function TaskCenter({
                       className={`h-full rounded-full transition-[width] duration-150 ${
                         task.status === 'done'
                           ? 'bg-emerald-500 dark:bg-emerald-500'
-                          : 'bg-blue-600 dark:bg-blue-500'
+                          : isPaused
+                            ? 'bg-amber-500 dark:bg-amber-400'
+                            : 'bg-blue-600 dark:bg-blue-500'
                       }`}
                       style={{
                         width: `${isRunning ? Math.max(3, clampedPct) : clampedPct}%`,
@@ -270,11 +362,18 @@ export function TaskCenter({
                         ? ` · ${task.completedItems ?? 0}/${task.totalItems}`
                         : ''}
                     </span>
-                    {typeof task.speedBps === 'number' && task.speedBps > 0 && (
-                      <span className="shrink-0 text-blue-600 dark:text-blue-400">
-                        {formatBytes(task.speedBps)}/s
-                        {etaLabel ? ` · ${etaLabel}` : ''}
+                    {isPaused ? (
+                      <span className="shrink-0 text-amber-600 dark:text-amber-400 font-medium">
+                        Pausado
                       </span>
+                    ) : (
+                      typeof task.speedBps === 'number' &&
+                      task.speedBps > 0 && (
+                        <span className="shrink-0 text-blue-600 dark:text-blue-400">
+                          {formatBytes(task.speedBps)}/s
+                          {etaLabel ? ` · ${etaLabel}` : ''}
+                        </span>
+                      )
                     )}
                   </div>
                 )}

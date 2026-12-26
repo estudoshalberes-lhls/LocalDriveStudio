@@ -139,6 +139,7 @@ interface EditorModalProps {
     archiveName: string,
     items: { relativePath: string; data: Uint8Array }[]
   ) => Promise<void>;
+  onNativeExtractArchive?: (entry: LocalEntry) => Promise<void>;
   onNotify: (toast: {
     type: 'success' | 'error' | 'warning' | 'info';
     title: string;
@@ -217,6 +218,7 @@ export function EditorModal({
   onSaved,
   onSaveCompanionFile,
   onExtractZipFiles,
+  onNativeExtractArchive,
   onNotify,
   autoPlayNextVideo = false,
   onToggleAutoPlayNextVideo,
@@ -2058,6 +2060,11 @@ export function EditorModal({
                   canExtractToDisk={permissionMode === 'granted'}
                   onError={setEditorError}
                   onExtractFiles={onExtractZipFiles}
+                  onNativeExtractArchive={
+                    onNativeExtractArchive
+                      ? () => onNativeExtractArchive(entry)
+                      : undefined
+                  }
                   onSaveArchiveBlob={
                     permissionMode === 'granted'
                       ? async (blob) => {

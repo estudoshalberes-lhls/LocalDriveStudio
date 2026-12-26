@@ -1272,6 +1272,8 @@ export interface FileExplorerItemProps {
   folderSizeInfo?: FolderSizeInfo;
   /** Largest sibling folder size in bytes for subtle proportional bar in list view. */
   maxSiblingFolderBytes?: number;
+  /** Optional hover pre-warmer for instant 0ms folder opening. */
+  onPrefetchFolder?: (entry: LocalEntry) => void;
 }
 
 export const FileExplorerItem = memo(function FileExplorerItem({
@@ -1312,6 +1314,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   onTargetDragOver,
   onTargetDragLeave,
   onTargetDrop,
+  onPrefetchFolder,
 }: FileExplorerItemProps) {
   const isCompact = density === 'compact' || zoomLevel <= 2;
   const isDirectory = entry.kind === 'directory';
@@ -1341,6 +1344,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
     entry.kind === 'file' && (isImgFile || isVidFile) && !isMenuOpen && !isDragging;
 
   const hoverTimerRef = useRef<number | null>(null);
+  const prefetchTimerRef = useRef<number | null>(null);
   const [hoverAnchor, setHoverAnchor] = useState<HoverPreviewAnchor | null>(null);
 
   const clearHoverPreview = useCallback(() => {
@@ -1351,13 +1355,36 @@ export const FileExplorerItem = memo(function FileExplorerItem({
     setHoverAnchor(null);
   }, []);
 
+  const clearFolderPrefetch = useCallback(() => {
+    if (prefetchTimerRef.current !== null) {
+      window.clearTimeout(prefetchTimerRef.current);
+      prefetchTimerRef.current = null;
+    }
+  }, []);
+
+  const handleFolderMouseEnter = useCallback(() => {
+    if (!isDirectory || !onPrefetchFolder || folderLockState === 'locked') return;
+    if (prefetchTimerRef.current !== null) {
+      window.clearTimeout(prefetchTimerRef.current);
+    }
+    prefetchTimerRef.current = window.setTimeout(() => {
+      prefetchTimerRef.current = null;
+      onPrefetchFolder(entry);
+    }, 150);
+  }, [entry, folderLockState, isDirectory, onPrefetchFolder]);
+
   useEffect(() => {
     if (!supportsHoverPreview) {
       clearHoverPreview();
     }
   }, [clearHoverPreview, supportsHoverPreview]);
 
-  useEffect(() => clearHoverPreview, [clearHoverPreview]);
+  useEffect(() => {
+    return () => {
+      clearHoverPreview();
+      clearFolderPrefetch();
+    };
+  }, [clearFolderPrefetch, clearHoverPreview]);
 
   const handlePreviewMouseEnter = useCallback(
     (e: React.MouseEvent<HTMLElement>) => {
@@ -1465,9 +1492,27 @@ export const FileExplorerItem = memo(function FileExplorerItem({
       <div
         data-entry-path={entry.path}
         draggable={canMutate && !isTransferring}
-        onMouseEnter={supportsHoverPreview ? handlePreviewMouseEnter : undefined}
-        onMouseLeave={supportsHoverPreview ? clearHoverPreview : undefined}
-        onMouseDown={supportsHoverPreview ? clearHoverPreview : undefined}
+        onMouseEnter={
+          isDirectory
+            ? handleFolderMouseEnter
+            : supportsHoverPreview
+              ? handlePreviewMouseEnter
+              : undefined
+        }
+        onMouseLeave={
+          isDirectory
+            ? clearFolderPrefetch
+            : supportsHoverPreview
+              ? clearHoverPreview
+              : undefined
+        }
+        onMouseDown={
+          isDirectory
+            ? clearFolderPrefetch
+            : supportsHoverPreview
+              ? clearHoverPreview
+              : undefined
+        }
         onDragStart={(e) => {
           clearHoverPreview();
           onDragStart(e, entry);
@@ -1763,6 +1808,9 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         <div
           data-entry-path={entry.path}
           draggable={canMutate && !isTransferring}
+          onMouseEnter={handleFolderMouseEnter}
+          onMouseLeave={clearFolderPrefetch}
+          onMouseDown={clearFolderPrefetch}
           onDragStart={(e) => onDragStart(e, entry)}
           onDragEnd={onDragEnd}
           onDragOver={(e) => onTargetDragOver(e, entry.path, entry.name)}
@@ -1894,6 +1942,9 @@ export const FileExplorerItem = memo(function FileExplorerItem({
       <div
         data-entry-path={entry.path}
         draggable={canMutate && !isTransferring}
+        onMouseEnter={handleFolderMouseEnter}
+        onMouseLeave={clearFolderPrefetch}
+        onMouseDown={clearFolderPrefetch}
         onDragStart={(e) => onDragStart(e, entry)}
         onDragEnd={onDragEnd}
         onDragOver={(e) => onTargetDragOver(e, entry.path, entry.name)}

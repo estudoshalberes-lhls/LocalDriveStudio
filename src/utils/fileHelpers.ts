@@ -8,6 +8,7 @@ const PDF_EXTENSIONS = new Set(['pdf']);
 const EPUB_EXTENSIONS = new Set(['epub']);
 const SQLITE_EXTENSIONS = new Set(['sqlite', 'sqlite3', 'db']);
 const FONT_EXTENSIONS = new Set(['ttf', 'otf', 'woff', 'woff2']);
+const ARCHIVE_EXTENSIONS = new Set(['zip', 'rar', '7z', 'tar', 'tgz', 'gz']);
 const TEXT_EXTENSIONS = new Set([
   'txt',
   'md',
@@ -149,7 +150,7 @@ export function classifyFile(
   if (SQLITE_EXTENSIONS.has(ext)) {
     return { category: 'other', editorKind: 'sqlite' };
   }
-  if (ext === 'zip') {
+  if (ARCHIVE_EXTENSIONS.has(ext)) {
     return { category: 'other', editorKind: 'zip' };
   }
 
@@ -193,6 +194,10 @@ export function isSqliteExtension(ext: string): boolean {
   return SQLITE_EXTENSIONS.has(ext.toLowerCase());
 }
 
+export function isArchiveExtension(ext: string): boolean {
+  return ARCHIVE_EXTENSIONS.has(ext.toLowerCase());
+}
+
 export function getCategoryLabel(category: FileCategory, extension?: string): string {
   const extLower = extension?.toLowerCase() ?? '';
   switch (category) {
@@ -217,6 +222,11 @@ export function getCategoryLabel(category: FileCategory, extension?: string): st
     default:
       if (extLower === 'ldenc') return 'Cofre Criptografado';
       if (extLower === 'zip') return 'Arquivo ZIP';
+      if (extLower === 'rar') return 'Arquivo RAR';
+      if (extLower === '7z') return 'Arquivo 7-Zip';
+      if (extLower === 'tar' || extLower === 'tgz' || extLower === 'gz') {
+        return 'Arquivo TAR/GZIP';
+      }
       if (SQLITE_EXTENSIONS.has(extLower)) return 'Banco SQLite';
       if (isFontExtension(extLower)) return `Fonte (${extLower.toUpperCase()})`;
       return extension ? `Arquivo ${extension.toUpperCase()}` : 'Arquivo';
@@ -495,6 +505,11 @@ export function guessMimeType(fileName: string): string {
     sqlite3: 'application/vnd.sqlite3',
     db: 'application/vnd.sqlite3',
     zip: 'application/zip',
+    rar: 'application/vnd.rar',
+    '7z': 'application/x-7z-compressed',
+    tar: 'application/x-tar',
+    tgz: 'application/gzip',
+    gz: 'application/gzip',
     ldenc: 'application/octet-stream',
   };
   return map[ext] || 'application/octet-stream';

@@ -1,4 +1,4 @@
-import { getDesktopSettingsApi, getUpdateApi, isDesktopApp, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
+import { getDesktopSettingsApi, getUpdateApi, isDesktopApp, nativeExtractArchiveToFolder, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
 import { requestOpenCard, useOrganizerReminders } from './services/organizerBackground';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -144,8 +144,10 @@ import {
   moveEntryToTrash,
   moveOrCopyEntryBetweenRoots,
   moveOrCopyEntryToDirectory,
+  patchIndexedEntriesForDirectory,
   permanentlyDeleteTrashEntry,
   pickLocalDirectory,
+  prefetchDirectoryEntries,
   readEntryAsText,
   readEntryFile,
   renameEntryInDirectory,
@@ -326,6 +328,7 @@ import {
   createTransferProgressTracker,
   DirectoryNameReservation,
   runAdaptiveTransferPool,
+  TransferPauseController,
 } from './services/transferEngine';
 import {
   countMediaEntriesByFolder,
@@ -693,6 +696,25 @@ function AppContent({
   >([]);
   const archivedTaskIdsRef = useRef<Set<string>>(new Set());
   const taskAbortMapRef = useRef<Map<string, AbortController>>(new Map());
+  const taskPauseMapRef = useRef<Map<string, TransferPauseController>>(new Map());
+  const [verifyTransfersIntegrity, setVerifyTransfersIntegrity] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('ld_verify_transfers_sha256') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const handleToggleVerifyIntegrity = useCallback(() => {
+    setVerifyTransfersIntegrity((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('ld_verify_transfers_sha256', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
   const taskThrottleMapRef = useRef<Map<string, number>>(new Map());
   const [openHistoryOnMount, setOpenHistoryOnMount] = useState(false);
   const [batchImageEntries, setBatchImageEntries] = useState<LocalEntry[]>([]);
@@ -754,24 +776,32 @@ function AppContent({
     void saveOperationHistory([]);
   }, []);
 
-  const createTask = useCallback((title: string, cancellable = true) => {
-    const id = `task-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const controller = new AbortController();
-    if (cancellable) {
-      taskAbortMapRef.current.set(id, controller);
-    }
-    const created: BackgroundTask = {
-      id,
-      title,
-      status: 'running',
-      progress: 0,
-      cancellable,
-      createdAt: Date.now(),
-    };
-    tasksRef.current = [created, ...tasksRef.current.slice(0, 14)];
-    setTasks((prev) => [created, ...prev.slice(0, 14)]);
-    return { taskId: id, signal: controller.signal };
-  }, []);
+  const createTask = useCallback(
+    (title: string, cancellable = true, pausable = false) => {
+      const id = `task-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const controller = new AbortController();
+      const pauseController = pausable ? new TransferPauseController() : undefined;
+      if (cancellable) {
+        taskAbortMapRef.current.set(id, controller);
+      }
+      if (pauseController) {
+        taskPauseMapRef.current.set(id, pauseController);
+      }
+      const created: BackgroundTask = {
+        id,
+        title,
+        status: 'running',
+        progress: 0,
+        cancellable,
+        pausable,
+        createdAt: Date.now(),
+      };
+      tasksRef.current = [created, ...tasksRef.current.slice(0, 14)];
+      setTasks((prev) => [created, ...prev.slice(0, 14)]);
+      return { taskId: id, signal: controller.signal, pauseController };
+    },
+    []
+  );
 
   const updateTask = useCallback(
     (taskId: string, patch: Partial<BackgroundTask>) => {
@@ -782,6 +812,7 @@ function AppContent({
 
       if (isTerminal) {
         taskAbortMapRef.current.delete(taskId);
+        taskPauseMapRef.current.delete(taskId);
         taskThrottleMapRef.current.delete(taskId);
         const existing = tasksRef.current.find((t) => t.id === taskId);
         if (existing && patch.status) {
@@ -812,8 +843,36 @@ function AppContent({
     [updateTask]
   );
 
+  const handleTogglePauseTask = useCallback((taskId: string) => {
+    const pauseCtrl = taskPauseMapRef.current.get(taskId);
+    if (!pauseCtrl) return;
+    const paused = pauseCtrl.toggle();
+    setTasks((prev) =>
+      prev.map((t) =>
+        t.id === taskId && (t.status === 'running' || t.status === 'paused')
+          ? { ...t, status: paused ? 'paused' : 'running' }
+          : t
+      )
+    );
+  }, []);
+
+  const handlePrioritizeTask = useCallback((taskId: string) => {
+    setTasks((prev) => {
+      const idx = prev.findIndex((t) => t.id === taskId);
+      if (idx <= 0) return prev;
+      const target = { ...prev[idx], priority: (prev[idx].priority ?? 0) + 1 };
+      const rest = prev.filter((t) => t.id !== taskId);
+      return [target, ...rest];
+    });
+  }, []);
+
   const handleCancelTask = useCallback(
     (taskId: string) => {
+      const pauseCtrl = taskPauseMapRef.current.get(taskId);
+      if (pauseCtrl) {
+        pauseCtrl.resume();
+        taskPauseMapRef.current.delete(taskId);
+      }
       const controller = taskAbortMapRef.current.get(taskId);
       if (controller) {
         controller.abort();
@@ -845,13 +904,19 @@ function AppContent({
 
   const handleDismissTask = useCallback((taskId: string) => {
     taskAbortMapRef.current.delete(taskId);
+    taskPauseMapRef.current.delete(taskId);
     taskThrottleMapRef.current.delete(taskId);
     setTasks((prev) => prev.filter((t) => t.id !== taskId));
   }, []);
 
   const handleClearFinishedTasks = useCallback(() => {
     setTasks((prev) =>
-      prev.filter((t) => t.status === 'running' || t.status === 'queued')
+      prev.filter(
+        (t) =>
+          t.status === 'running' ||
+          t.status === 'queued' ||
+          t.status === 'paused'
+      )
     );
   }, []);
 
@@ -1808,6 +1873,11 @@ function AppContent({
         setCachedDirectoryEntries(activeHandle, targetPath, list);
         setCurrentEntries(list);
         setCurrentPath(targetPath);
+        setIndexedEntries((prev) =>
+          prev.length > 0
+            ? patchIndexedEntriesForDirectory(prev, targetPath, list)
+            : prev
+        );
       } catch (err) {
         if (seq !== dirLoadSeqRef.current || ac.signal.aborted) return;
         addToast({
@@ -2688,7 +2758,7 @@ function AppContent({
           : `Importando ${totalItems} arquivos`;
 
       if (rootHandle && permissionMode === 'granted') {
-        const { taskId, signal } = createTask(taskTitle, true);
+        const { taskId, signal, pauseController } = createTask(taskTitle, true, true);
         updateTask(taskId, {
           progress: 0,
           bytesTransferred: 0,
@@ -2703,6 +2773,8 @@ function AppContent({
           const { imported, failed, aborted } =
             await importExternalFilesToDirectory(targetDir, destPath, files, {
               signal,
+              pauseController,
+              verifyIntegrity: verifyTransfersIntegrity,
               onProgress: (info: FileTransferProgress) => {
                 const pct =
                   info.totalBytes > 0
@@ -2764,6 +2836,7 @@ function AppContent({
             updateTask(taskId, {
               status: 'done',
               progress: 100,
+              verified: verifyTransfersIntegrity && failed.length === 0,
               bytesTransferred: actualBytes,
               totalBytes: actualBytes,
               completedItems: imported.length,
@@ -2945,8 +3018,9 @@ function AppContent({
       const totalItems = validFiles.length;
 
       if (rootHandle && permissionMode === 'granted') {
-        const { taskId, signal } = createTask(
+        const { taskId, signal, pauseController } = createTask(
           `Importando pasta "${inferredFolderName}"`,
+          true,
           true
         );
         updateTask(taskId, {
@@ -2963,6 +3037,8 @@ function AppContent({
           const { importedCount, folderName, failed, aborted } =
             await importExternalFolderToDirectory(targetDir, destPath, files, {
               signal,
+              pauseController,
+              verifyIntegrity: verifyTransfersIntegrity,
               onProgress: (info: FileTransferProgress) => {
                 const pct =
                   info.totalBytes > 0
@@ -3007,6 +3083,7 @@ function AppContent({
             updateTask(taskId, {
               status: 'done',
               progress: 100,
+              verified: verifyTransfersIntegrity && failed.length === 0,
               bytesTransferred: totalBytes,
               totalBytes,
               completedItems: importedCount,
@@ -10103,14 +10180,37 @@ function AppContent({
     });
   }, [loadDirectoryContents, refreshRecursiveIndex, refreshTrashItems]);
 
+  const closedTabsHistoryRef = useRef<ExplorerTab[]>([]);
+  const [closedTabsCount, setClosedTabsCount] = useState(0);
+
+  const pushClosedTabs = useCallback((closed: ExplorerTab[]) => {
+    if (closed.length === 0) return;
+    const next = [...closedTabsHistoryRef.current, ...closed].slice(-20);
+    closedTabsHistoryRef.current = next;
+    setClosedTabsCount(next.length);
+  }, []);
+
+  const handlePrefetchFolder = useCallback((entry: LocalEntry) => {
+    if (entry.kind !== 'directory') return;
+    const handle = rootHandleRef.current;
+    if (!handle) return;
+    const dirOverride =
+      entry.handle && entry.handle.kind === 'directory'
+        ? (entry.handle as ExtendedFileSystemDirectoryHandle)
+        : undefined;
+    void prefetchDirectoryEntries(handle, entry.path, dirOverride);
+  }, []);
+
   const handleCloseTab = useCallback(
     (tabId: string) => {
       let nextFallbackTab: ExplorerTab | null = null;
+      let closedTab: ExplorerTab | null = null;
       setTabs((prev) => {
         if (prev.length <= 1) return prev;
         const idx = prev.findIndex((t) => t.id === tabId);
         if (idx === -1) return prev;
         if (prev[idx].pinned) return prev;
+        closedTab = prev[idx];
         const nextTabs = prev.filter((t) => t.id !== tabId);
         if (tabId === activeTabId) {
           const fallback = nextTabs[Math.max(0, idx - 1)] ?? nextTabs[0];
@@ -10137,19 +10237,38 @@ function AppContent({
         }
         return nextTabs;
       });
+      if (closedTab) {
+        pushClosedTabs([closedTab]);
+      }
       if (nextFallbackTab) {
         void activateTabWorkspaceAndLocation(nextFallbackTab);
       }
     },
-    [activateTabWorkspaceAndLocation, activeTabId]
+    [activateTabWorkspaceAndLocation, activeTabId, pushClosedTabs]
   );
+
+  const handleReopenClosedTab = useCallback(() => {
+    const lastClosed = closedTabsHistoryRef.current.pop();
+    setClosedTabsCount(closedTabsHistoryRef.current.length);
+    if (!lastClosed) return;
+    const restored: ExplorerTab = {
+      ...lastClosed,
+      id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      pinned: false,
+    };
+    setTabs((prev) => deduplicateAndOrderTabs([...prev, restored]));
+    setActiveTabId(restored.id);
+    void activateTabWorkspaceAndLocation(restored);
+  }, [activateTabWorkspaceAndLocation, deduplicateAndOrderTabs]);
 
   const handleCloseOtherTabs = useCallback(
     (keepTabId: string) => {
       let nextFallbackTab: ExplorerTab | null = null;
+      let removed: ExplorerTab[] = [];
       setTabs((prev) => {
         const nextTabs = prev.filter((t) => t.id === keepTabId || Boolean(t.pinned));
         if (nextTabs.length === 0 || nextTabs.length === prev.length) return prev;
+        removed = prev.filter((t) => t.id !== keepTabId && !t.pinned);
         if (!nextTabs.some((t) => t.id === activeTabId)) {
           const fallback = nextTabs.find((t) => t.id === keepTabId) ?? nextTabs[0];
           if (fallback) {
@@ -10159,21 +10278,26 @@ function AppContent({
         }
         return nextTabs;
       });
+      if (removed.length > 0) {
+        pushClosedTabs(removed);
+      }
       if (nextFallbackTab) {
         void activateTabWorkspaceAndLocation(nextFallbackTab);
       }
     },
-    [activateTabWorkspaceAndLocation, activeTabId]
+    [activateTabWorkspaceAndLocation, activeTabId, pushClosedTabs]
   );
 
   const handleCloseTabsToRight = useCallback(
     (tabId: string) => {
       let nextFallbackTab: ExplorerTab | null = null;
+      let removed: ExplorerTab[] = [];
       setTabs((prev) => {
         const idx = prev.findIndex((t) => t.id === tabId);
         if (idx === -1) return prev;
         const nextTabs = prev.filter((t, i) => i <= idx || Boolean(t.pinned));
         if (nextTabs.length === 0 || nextTabs.length === prev.length) return prev;
+        removed = prev.filter((t, i) => i > idx && !t.pinned);
         if (!nextTabs.some((t) => t.id === activeTabId)) {
           const fallback = nextTabs[idx] ?? nextTabs[nextTabs.length - 1];
           if (fallback) {
@@ -10183,11 +10307,14 @@ function AppContent({
         }
         return nextTabs;
       });
+      if (removed.length > 0) {
+        pushClosedTabs(removed);
+      }
       if (nextFallbackTab) {
         void activateTabWorkspaceAndLocation(nextFallbackTab);
       }
     },
-    [activateTabWorkspaceAndLocation, activeTabId]
+    [activateTabWorkspaceAndLocation, activeTabId, pushClosedTabs]
   );
 
   const handleGoUp = useCallback(() => {
@@ -11035,6 +11162,7 @@ function AppContent({
     onAddTab: () => handleAddTab(),
     onCloseTab: handleCloseTab,
     onSelectTab: handleSelectTab,
+    onReopenClosedTab: handleReopenClosedTab,
   });
 
   // Global keyboard shortcuts: customizable shortcuts (Ctrl+K, Ctrl+F, F2, Alt+C, Batch Rename/Find/Images, etc.)
@@ -15481,6 +15609,9 @@ function AppContent({
                 onCloseTab={handleCloseTab}
                 onCloseOtherTabs={handleCloseOtherTabs}
                 onCloseTabsToRight={handleCloseTabsToRight}
+                onReopenClosedTab={handleReopenClosedTab}
+                closedTabsCount={closedTabsCount}
+                onPrefetchFolder={handlePrefetchFolder}
                 onTogglePinTab={handleTogglePinTab}
                 onReorderTabs={handleReorderTabs}
                 onPinFolderToTab={handlePinFolderToTab}
@@ -15902,6 +16033,65 @@ function AppContent({
           }
           onExtractZipFiles={(archiveName, items) =>
             handleExtractZipFiles(archiveName, items, openEntry.parentPath)
+          }
+          onNativeExtractArchive={
+            isDesktopApp() && rootHandle
+              ? async (archiveEntry) => {
+                  const baseName = archiveEntry.name.replace(
+                    /\.(tar\.gz|tgz|zip|rar|7z|tar|gz)$/i,
+                    ''
+                  );
+                  const destRel = archiveEntry.parentPath
+                    ? `${archiveEntry.parentPath}/${baseName}`
+                    : baseName;
+                  const { taskId } = createTask(
+                    `Extraindo ${archiveEntry.name} (nativo)`,
+                    false
+                  );
+                  try {
+                    const res = await nativeExtractArchiveToFolder(
+                      rootHandle,
+                      archiveEntry.path,
+                      destRel
+                    );
+                    if (!res.ok) {
+                      updateTask(taskId, {
+                        status: 'error',
+                        detail: res.error || 'Falha na extração nativa.',
+                      });
+                      addToast({
+                        type: 'error',
+                        title: 'Falha ao extrair no Desktop',
+                        description:
+                          res.error ||
+                          'Instale 7-Zip ou WinRAR para descompactar este formato.',
+                      });
+                      return;
+                    }
+                    await loadDirectoryContents(currentPath);
+                    void refreshRecursiveIndex(rootHandle);
+                    updateTask(taskId, {
+                      status: 'done',
+                      progress: 100,
+                      detail: `Extraído em "${baseName}"`,
+                    });
+                    addToast({
+                      type: 'success',
+                      title: 'Arquivo extraído com sucesso',
+                      description: `Conteúdo salvo na pasta "${baseName}".`,
+                    });
+                  } catch (err) {
+                    const msg =
+                      err instanceof Error ? err.message : 'Erro ao extrair arquivo.';
+                    updateTask(taskId, { status: 'error', detail: msg });
+                    addToast({
+                      type: 'error',
+                      title: 'Erro ao extrair arquivo',
+                      description: msg,
+                    });
+                  }
+                }
+              : undefined
           }
           onNotify={addToast}
           autoPlayNextVideo={autoPlayNextVideo}
@@ -17285,9 +17475,13 @@ function AppContent({
         <TaskCenter
           tasks={tasks}
           onCancelTask={handleCancelTask}
+          onTogglePauseTask={handleTogglePauseTask}
+          onPrioritizeTask={handlePrioritizeTask}
           onDismissTask={handleDismissTask}
           onClearFinished={handleClearFinishedTasks}
           onAutoArchiveFinished={handleClearFinishedTasks}
+          verifyIntegrityEnabled={verifyTransfersIntegrity}
+          onToggleVerifyIntegrity={handleToggleVerifyIntegrity}
           bottomOffsetClass="inline"
         />
       </div>

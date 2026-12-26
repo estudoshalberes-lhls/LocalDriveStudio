@@ -12,7 +12,9 @@ import {
   Folder,
   FolderOutput,
   Image as ImageIcon,
+  Info,
   Loader2,
+  Lock,
   Plus,
   Save,
   Search,
@@ -24,6 +26,12 @@ import {
   downloadBlobAsFile,
   readEntryAsArrayBuffer,
 } from '../../services/fileSystem';
+import {
+  detectArchiveFormat,
+  inspectArchiveBuffer,
+  type ArchiveEntryInfo,
+  type ArchiveFormat,
+} from '../../services/archiveInspector';
 import type { LocalEntry } from '../../types/files';
 import {
   classifyFile,
@@ -43,7 +51,11 @@ interface ZipNodeEntry {
   compressedSize: number;
   date: number;
   ext: string;
-  zipObj: JSZip.JSZipObject;
+  encrypted?: boolean;
+  method?: string;
+  canExtractInBrowser: boolean;
+  zipObj?: JSZip.JSZipObject;
+  extractBytes?: () => Promise<Uint8Array>;
 }
 
 interface ZipViewerProps {
@@ -54,6 +66,7 @@ interface ZipViewerProps {
     archiveName: string,
     items: { relativePath: string; data: Uint8Array }[]
   ) => Promise<void>;
+  onNativeExtractArchive?: () => Promise<void>;
   onSaveArchiveBlob?: (blob: Blob) => Promise<void>;
 }
 
@@ -103,10 +116,47 @@ function parseZipEntries(zip: JSZip): ZipNodeEntry[] {
       compressedSize: internalData?.compressedSize ?? 0,
       date: zipObj.date ? zipObj.date.getTime() : Date.now(),
       ext: zipObj.dir ? '' : getExtension(name),
+      canExtractInBrowser: true,
+      method: 'ZIP',
       zipObj,
+      extractBytes: zipObj.dir ? undefined : () => zipObj.async('uint8array'),
     });
   });
   return parsed;
+}
+
+function mapInspectedEntries(entries: ArchiveEntryInfo[]): ZipNodeEntry[] {
+  const parsed: ZipNodeEntry[] = [];
+  for (const item of entries) {
+    const cleanPath = item.path.replace(/^\/+/, '').replace(/\/+$/, '');
+    if (!cleanPath || cleanPath.startsWith('__MACOSX/')) continue;
+    parsed.push({
+      path: cleanPath,
+      name: item.name,
+      dir: item.dir,
+      size: item.size,
+      compressedSize: item.compressedSize,
+      date: item.date ? item.date.getTime() : 0,
+      ext: item.ext,
+      encrypted: item.encrypted,
+      method: item.method,
+      canExtractInBrowser: item.canExtractInBrowser,
+      extractBytes: item.extractBytes,
+    });
+  }
+  return parsed;
+}
+
+async function readNodeBytes(item: ZipNodeEntry): Promise<Uint8Array> {
+  if (item.zipObj) {
+    return item.zipObj.async('uint8array');
+  }
+  if (item.extractBytes) {
+    return item.extractBytes();
+  }
+  throw new Error(
+    'Este item requer extração nativa (aplicativo desktop ou utilitário do sistema).'
+  );
 }
 
 export function ZipViewer({
@@ -114,9 +164,14 @@ export function ZipViewer({
   canExtractToDisk,
   onError,
   onExtractFiles,
+  onNativeExtractArchive,
   onSaveArchiveBlob,
 }: ZipViewerProps) {
   const [loading, setLoading] = useState(true);
+  const [archiveFormat, setArchiveFormat] = useState<ArchiveFormat>('zip');
+  const [formatLabel, setFormatLabel] = useState('ZIP');
+  const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
+  const [canExtractAllInBrowser, setCanExtractAllInBrowser] = useState(true);
   const [allEntries, setAllEntries] = useState<ZipNodeEntry[]>([]);
   const [innerPath, setInnerPath] = useState('');
   const [search, setSearch] = useState('');
@@ -128,6 +183,8 @@ export function ZipViewer({
 
   const zipRef = useRef<JSZip | null>(null);
   const addFileInputRef = useRef<HTMLInputElement>(null);
+
+  const isMutableZip = archiveFormat === 'zip' && zipRef.current !== null;
 
   // Inline preview + text editor state
   const [previewItem, setPreviewItem] = useState<{
@@ -155,14 +212,38 @@ export function ZipViewer({
     setPreviewItem(null);
     setEditingText(false);
     setZipDirty(false);
+    setArchiveNotice(null);
+    zipRef.current = null;
 
     void (async () => {
       try {
         const buffer = await readEntryAsArrayBuffer(entry);
-        const zip = await JSZip.loadAsync(buffer);
         if (cancelled) return;
-        zipRef.current = zip;
-        setAllEntries(parseZipEntries(zip));
+        const headerBytes = new Uint8Array(
+          buffer,
+          0,
+          Math.min(buffer.byteLength, 512)
+        );
+        const detected = detectArchiveFormat(entry.name, headerBytes);
+
+        if (detected === 'zip') {
+          const zip = await JSZip.loadAsync(buffer);
+          if (cancelled) return;
+          zipRef.current = zip;
+          setArchiveFormat('zip');
+          setFormatLabel('ZIP');
+          setCanExtractAllInBrowser(true);
+          setArchiveNotice(null);
+          setAllEntries(parseZipEntries(zip));
+        } else {
+          const inspected = await inspectArchiveBuffer(buffer, entry.name);
+          if (cancelled) return;
+          setArchiveFormat(inspected.format);
+          setFormatLabel(inspected.formatLabel);
+          setCanExtractAllInBrowser(inspected.canExtractAllInBrowser);
+          setArchiveNotice(inspected.notice ?? null);
+          setAllEntries(mapInspectedEntries(inspected.entries));
+        }
       } catch (err) {
         if (!cancelled) {
           onError(
@@ -195,6 +276,11 @@ export function ZipViewer({
   const fileOnlyEntries = useMemo(
     () => allEntries.filter((e) => !e.dir),
     [allEntries]
+  );
+
+  const extractableFilesCount = useMemo(
+    () => fileOnlyEntries.filter((e) => e.canExtractInBrowser).length,
+    [fileOnlyEntries]
   );
 
   const totalUncompressedBytes = useMemo(
@@ -241,6 +327,7 @@ export function ZipViewer({
             compressedSize: 0,
             date: item.date,
             ext: '',
+            canExtractInBrowser: item.canExtractInBrowser,
             zipObj: item.zipObj,
           });
         }
@@ -327,7 +414,6 @@ export function ZipViewer({
     if (!zip || selectedPaths.size === 0) return;
     for (const sel of selectedPaths) {
       zip.remove(sel);
-      // Also remove nested files if sel is a directory
       const prefix = `${sel}/`;
       for (const item of allEntries) {
         if (item.path.startsWith(prefix)) {
@@ -344,53 +430,61 @@ export function ZipViewer({
     setZipDirty(true);
   }, [allEntries, previewItem, refreshParsedEntries, selectedPaths]);
 
-  const handlePreviewEntry = useCallback(async (item: ZipNodeEntry) => {
-    if (item.dir) return;
-    setLoadingPreview(true);
-    setEditingText(false);
-    try {
-      if (isImageExtension(item.ext)) {
-        const blob = await item.zipObj.async('blob');
-        const typedBlob = new Blob([blob], { type: guessMimeType(item.name) });
-        const url = URL.createObjectURL(typedBlob);
-        setPreviewItem({
-          name: item.name,
-          path: item.path,
-          kind: 'image',
-          content: url,
-          size: blob.size,
-        });
-      } else if (item.ext === 'pdf') {
-        const blob = await item.zipObj.async('blob');
-        const pdfBlob = new Blob([blob], { type: 'application/pdf' });
-        const url = URL.createObjectURL(pdfBlob);
-        setPreviewItem({
-          name: item.name,
-          path: item.path,
-          kind: 'pdf',
-          content: url,
-          size: blob.size,
-        });
-      } else if (PREVIEWABLE_TEXT_EXTS.has(item.ext)) {
-        const text = await item.zipObj.async('string');
-        const truncated = text.length > 200_000;
-        const shown = truncated
-          ? `${text.slice(0, 200_000)}\n\n... [conteúdo truncado na prévia]`
-          : text;
-        setPreviewItem({
-          name: item.name,
-          path: item.path,
-          kind: 'text',
-          content: shown,
-          size: item.size || text.length,
-          truncated,
-        });
-        setDraftText(text);
+  const handlePreviewEntry = useCallback(
+    async (item: ZipNodeEntry) => {
+      if (item.dir || !item.canExtractInBrowser) return;
+      setLoadingPreview(true);
+      setEditingText(false);
+      try {
+        const bytes = await readNodeBytes(item);
+        const copied = new Uint8Array(bytes.byteLength);
+        copied.set(bytes);
+        if (isImageExtension(item.ext)) {
+          const typedBlob = new Blob([copied], { type: guessMimeType(item.name) });
+          const url = URL.createObjectURL(typedBlob);
+          setPreviewItem({
+            name: item.name,
+            path: item.path,
+            kind: 'image',
+            content: url,
+            size: typedBlob.size,
+          });
+        } else if (item.ext === 'pdf') {
+          const pdfBlob = new Blob([copied], { type: 'application/pdf' });
+          const url = URL.createObjectURL(pdfBlob);
+          setPreviewItem({
+            name: item.name,
+            path: item.path,
+            kind: 'pdf',
+            content: url,
+            size: pdfBlob.size,
+          });
+        } else if (PREVIEWABLE_TEXT_EXTS.has(item.ext)) {
+          const text = new TextDecoder('utf-8', { fatal: false }).decode(copied);
+          const truncated = text.length > 200_000;
+          const shown = truncated
+            ? `${text.slice(0, 200_000)}\n\n... [conteúdo truncado na prévia]`
+            : text;
+          setPreviewItem({
+            name: item.name,
+            path: item.path,
+            kind: 'text',
+            content: shown,
+            size: item.size || text.length,
+            truncated,
+          });
+          setDraftText(text);
+        }
+      } catch (err) {
+        onError(
+          err instanceof Error ? err.message : 'Não foi possível pré-visualizar o item.'
+        );
+      } finally {
+        setLoadingPreview(false);
       }
-    } finally {
-      setLoadingPreview(false);
-    }
-  }, []);
+    },
+    [onError]
+  );
 
   const handleSaveInlineTextEdit = () => {
     const zip = zipRef.current;
@@ -412,14 +506,21 @@ export function ZipViewer({
   };
 
   const handleDownloadSingle = async (item: ZipNodeEntry) => {
-    if (item.dir) return;
-    const blob = await item.zipObj.async('blob');
-    downloadBlobAsFile(blob, item.name, guessMimeType(item.name));
+    if (item.dir || !item.canExtractInBrowser) return;
+    try {
+      const bytes = await readNodeBytes(item);
+      const copied = new Uint8Array(bytes.byteLength);
+      copied.set(bytes);
+      const blob = new Blob([copied], { type: guessMimeType(item.name) });
+      downloadBlobAsFile(blob, item.name, guessMimeType(item.name));
+    } catch (err) {
+      onError(err instanceof Error ? err.message : 'Não foi possível baixar este item.');
+    }
   };
 
   const handleExtract = async (mode: 'all' | 'selected') => {
     if (!onExtractFiles) return;
-    const targets =
+    const rawTargets =
       mode === 'all'
         ? fileOnlyEntries
         : fileOnlyEntries.filter(
@@ -430,15 +531,37 @@ export function ZipViewer({
               )
           );
 
-    if (targets.length === 0) return;
+    const targets = rawTargets.filter((f) => f.canExtractInBrowser);
+    if (targets.length === 0) {
+      if (onNativeExtractArchive) {
+        setExtracting(true);
+        try {
+          await onNativeExtractArchive();
+        } finally {
+          setExtracting(false);
+        }
+      }
+      return;
+    }
+
     setExtracting(true);
     try {
       const items: { relativePath: string; data: Uint8Array }[] = [];
       for (const fileItem of targets) {
-        const data = await fileItem.zipObj.async('uint8array');
+        const data = await readNodeBytes(fileItem);
         items.push({ relativePath: fileItem.path, data });
       }
       await onExtractFiles(entry.name, items);
+    } finally {
+      setExtracting(false);
+    }
+  };
+
+  const handleNativeExtract = async () => {
+    if (!onNativeExtractArchive) return;
+    setExtracting(true);
+    try {
+      await onNativeExtractArchive();
     } finally {
       setExtracting(false);
     }
@@ -458,7 +581,7 @@ export function ZipViewer({
   return (
     <div
       onDragOver={(e) => {
-        if (e.dataTransfer.types.includes('Files')) {
+        if (isMutableZip && e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
           if (!dragOver) setDragOver(true);
         }
@@ -466,7 +589,7 @@ export function ZipViewer({
       onDragLeave={() => setDragOver(false)}
       onDrop={(e) => {
         setDragOver(false);
-        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        if (isMutableZip && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
           e.preventDefault();
           void handleAddExternalFiles(e.dataTransfer.files);
         }
@@ -486,7 +609,7 @@ export function ZipViewer({
         }}
       />
 
-      {dragOver && (
+      {dragOver && isMutableZip && (
         <div className="absolute inset-0 z-30 bg-blue-600/15 backdrop-blur-[1px] flex items-center justify-center pointer-events-none">
           <div className="px-5 py-3 rounded-xl bg-white dark:bg-slate-900 border border-blue-500 shadow-xl flex items-center gap-2.5 text-sm font-semibold text-blue-700 dark:text-blue-300">
             <Upload className="w-4 h-4" />
@@ -502,12 +625,19 @@ export function ZipViewer({
         <div className="flex items-center gap-3 min-w-0 flex-wrap">
           <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
             <Archive className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 font-bold text-[10px] tracking-wide">
+              {formatLabel}
+            </span>
             <span className="font-medium text-slate-800 dark:text-slate-200">
               {fileOnlyEntries.length}{' '}
               {fileOnlyEntries.length === 1 ? 'arquivo' : 'arquivos'}
             </span>
-            <span aria-hidden="true">·</span>
-            <span>{formatBytes(totalUncompressedBytes)} extraídos</span>
+            {totalUncompressedBytes > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{formatBytes(totalUncompressedBytes)} extraídos</span>
+              </>
+            )}
           </div>
 
           <div className="relative w-52 sm:w-60">
@@ -533,17 +663,19 @@ export function ZipViewer({
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-          <button
-            type="button"
-            onClick={() => addFileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-            title="Adicionar arquivos dentro deste ZIP (ou arraste e solte)"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Adicionar ao ZIP</span>
-          </button>
+          {isMutableZip && (
+            <button
+              type="button"
+              onClick={() => addFileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              title="Adicionar arquivos dentro deste ZIP (ou arraste e solte)"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Adicionar ao ZIP</span>
+            </button>
+          )}
 
-          {selectedPaths.size > 0 && (
+          {isMutableZip && selectedPaths.size > 0 && (
             <button
               type="button"
               onClick={handleDeleteSelectedFromZip}
@@ -554,7 +686,7 @@ export function ZipViewer({
             </button>
           )}
 
-          {zipDirty && (
+          {isMutableZip && zipDirty && (
             <button
               type="button"
               disabled={savingZip}
@@ -574,22 +706,26 @@ export function ZipViewer({
             </button>
           )}
 
-          {canExtractToDisk && onExtractFiles && selectedPaths.size > 0 && (
-            <button
-              type="button"
-              disabled={extracting}
-              onClick={() => void handleExtract('selected')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 disabled:opacity-50"
-            >
-              {extracting ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <FolderOutput className="w-3.5 h-3.5" />
-              )}
-              <span>Extrair selecionados ({selectedPaths.size})</span>
-            </button>
-          )}
-          {canExtractToDisk && onExtractFiles && (
+          {canExtractToDisk &&
+            onExtractFiles &&
+            extractableFilesCount > 0 &&
+            selectedPaths.size > 0 && (
+              <button
+                type="button"
+                disabled={extracting}
+                onClick={() => void handleExtract('selected')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 disabled:opacity-50"
+              >
+                {extracting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FolderOutput className="w-3.5 h-3.5" />
+                )}
+                <span>Extrair selecionados ({selectedPaths.size})</span>
+              </button>
+            )}
+
+          {canExtractToDisk && onExtractFiles && extractableFilesCount > 0 && (
             <button
               type="button"
               disabled={extracting || fileOnlyEntries.length === 0}
@@ -604,8 +740,32 @@ export function ZipViewer({
               <span>Extrair tudo</span>
             </button>
           )}
+
+          {!canExtractAllInBrowser && onNativeExtractArchive && (
+            <button
+              type="button"
+              disabled={extracting}
+              onClick={() => void handleNativeExtract()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white transition-colors"
+              title="Descompactar nativamente via 7-Zip / UnRAR / tar no HD local"
+            >
+              {extracting ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FolderOutput className="w-3.5 h-3.5" />
+              )}
+              <span>Extrair no Desktop</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {archiveNotice && (
+        <div className="flex items-center gap-2 px-4 sm:px-6 py-2 bg-amber-50/90 dark:bg-amber-950/30 border-b border-amber-200/70 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-200 shrink-0">
+          <Info className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span>{archiveNotice}</span>
+        </div>
+      )}
 
       {/* Inner breadcrumbs */}
       {!search.trim() && (
@@ -644,7 +804,9 @@ export function ZipViewer({
             })}
           </div>
           <span className="text-[11px] text-slate-400">
-            Arraste arquivos do computador para adicionar sem descompactar
+            {isMutableZip
+              ? 'Arraste arquivos do computador para adicionar sem descompactar'
+              : `Visualizador ${formatLabel} · navegação direta sem descompactar`}
           </span>
         </div>
       )}
@@ -654,7 +816,7 @@ export function ZipViewer({
         <div className="flex-1 min-w-0 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70">
           {visibleRows.length === 0 ? (
             <div className="py-16 text-center text-xs text-slate-500 dark:text-slate-400">
-              Nenhum item encontrado neste diretório do ZIP.
+              Nenhum item encontrado neste diretório do arquivo {formatLabel}.
             </div>
           ) : (
             visibleRows.map((item) => {
@@ -665,6 +827,7 @@ export function ZipViewer({
               );
               const canPreview =
                 !item.dir &&
+                item.canExtractInBrowser &&
                 (PREVIEWABLE_TEXT_EXTS.has(item.ext) ||
                   isImageExtension(item.ext) ||
                   item.ext === 'pdf');
@@ -676,7 +839,7 @@ export function ZipViewer({
                       setInnerPath(item.path);
                     } else if (canPreview) {
                       void handlePreviewEntry(item);
-                    } else {
+                    } else if (item.canExtractInBrowser) {
                       void handleDownloadSingle(item);
                     }
                   }}
@@ -687,21 +850,23 @@ export function ZipViewer({
                   }`}
                 >
                   <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleSelect(item.path);
-                      }}
-                      className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
-                        checked
-                          ? 'bg-blue-600 border-blue-600 text-white'
-                          : 'border-slate-300 dark:border-slate-600 hover:border-blue-500'
-                      }`}
-                      aria-label={`Selecionar ${item.name}`}
-                    >
-                      {checked && <Check className="w-3 h-3" />}
-                    </button>
+                    {(isMutableZip || item.canExtractInBrowser) && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleSelect(item.path);
+                        }}
+                        className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                          checked
+                            ? 'bg-blue-600 border-blue-600 text-white'
+                            : 'border-slate-300 dark:border-slate-600 hover:border-blue-500'
+                        }`}
+                        aria-label={`Selecionar ${item.name}`}
+                      >
+                        {checked && <Check className="w-3 h-3" />}
+                      </button>
+                    )}
 
                     {item.dir ? (
                       <Folder className="w-4 h-4 text-amber-500 shrink-0" />
@@ -720,22 +885,32 @@ export function ZipViewer({
                         else if (canPreview) void handlePreviewEntry(item);
                       }}
                     >
-                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
-                        {item.name}
-                      </p>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {item.name}
+                        </p>
+                        {item.encrypted && (
+                          <Lock
+                            className="w-3 h-3 text-amber-500 shrink-0"
+                            aria-label="Protegido por senha"
+                          />
+                        )}
+                      </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
                         {search.trim()
                           ? item.path
                           : item.dir
                             ? `${item.compressedSize} itens`
-                            : formatDate(item.date)}
+                            : item.date > 0
+                              ? formatDate(item.date)
+                              : item.method || formatLabel}
                       </p>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
                     <span className="text-xs tabular-nums text-slate-500 dark:text-slate-400">
-                      {formatBytes(item.size)}
+                      {item.size > 0 || item.dir ? formatBytes(item.size) : '—'}
                     </span>
                     {!item.dir && canPreview && (
                       <button
@@ -745,12 +920,12 @@ export function ZipViewer({
                           void handlePreviewEntry(item);
                         }}
                         className="p-1.5 rounded-md text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/60"
-                        title="Pré-visualizar / editar"
+                        title="Pré-visualizar"
                       >
                         <Eye className="w-3.5 h-3.5" />
                       </button>
                     )}
-                    {!item.dir && (
+                    {!item.dir && item.canExtractInBrowser && (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -787,27 +962,29 @@ export function ZipViewer({
                 </span>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                {previewItem?.kind === 'text' && !previewItem.truncated && (
-                  editingText ? (
-                    <button
-                      type="button"
-                      onClick={handleSaveInlineTextEdit}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-medium"
-                    >
-                      <Check className="w-3 h-3" />
-                      <span>Aplicar</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setEditingText(true)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium"
-                    >
-                      <Edit3 className="w-3 h-3" />
-                      <span>Editar</span>
-                    </button>
-                  )
-                )}
+                {isMutableZip &&
+                  previewItem?.kind === 'text' &&
+                  !previewItem.truncated && (
+                    editingText ? (
+                      <button
+                        type="button"
+                        onClick={handleSaveInlineTextEdit}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-medium"
+                      >
+                        <Check className="w-3 h-3" />
+                        <span>Aplicar</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setEditingText(true)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        <span>Editar</span>
+                      </button>
+                    )
+                  )}
                 <button
                   type="button"
                   onClick={() => {
@@ -843,7 +1020,7 @@ export function ZipViewer({
                   className="w-full h-full min-h-[420px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white"
                 />
               ) : previewItem ? (
-                editingText ? (
+                editingText && isMutableZip ? (
                   <textarea
                     value={draftText}
                     onChange={(e) => setDraftText(e.target.value)}

@@ -27,6 +27,8 @@ import {
   IncompleteTransferError,
   runAdaptiveTransferPool,
   runConcurrentPool,
+  TransferPauseController,
+  verifyTransferredFileIntegrity,
   writeBlobFast,
 } from './transferEngine';
 
@@ -216,6 +218,97 @@ export function invalidateDirectoryCache(
         handleMap.delete(cachedPath);
       }
     }
+  }
+}
+
+/**
+ * Incrementally patches a global `indexedEntries` array for a single directory
+ * in O(N) memory time without re-scanning the entire drive.
+ * - Replaces all direct children of `dirPath` with `freshDirEntries`.
+ * - Prunes descendants of any subfolder that was removed from `dirPath`.
+ */
+export function patchIndexedEntriesForDirectory(
+  prevIndexed: readonly LocalEntry[],
+  dirPath: string,
+  freshDirEntries: readonly LocalEntry[]
+): LocalEntry[] {
+  const normDir = normalizeCachePath(dirPath);
+  const freshChildPaths = new Set<string>();
+  const freshSubdirPaths = new Set<string>();
+  for (const entry of freshDirEntries) {
+    freshChildPaths.add(entry.path);
+    if (entry.kind === 'directory') {
+      freshSubdirPaths.add(entry.path);
+    }
+  }
+
+  // Detect any subdirectories that used to exist directly inside `normDir` and were removed
+  const removedSubdirPrefixes: string[] = [];
+  for (const entry of prevIndexed) {
+    if (
+      entry.kind === 'directory' &&
+      normalizeCachePath(entry.parentPath) === normDir &&
+      !freshSubdirPaths.has(entry.path)
+    ) {
+      removedSubdirPrefixes.push(`${entry.path}/`);
+    }
+  }
+
+  const kept: LocalEntry[] = [];
+  for (const entry of prevIndexed) {
+    // Drop previous direct children of `normDir` (replaced by `freshDirEntries`)
+    if (normalizeCachePath(entry.parentPath) === normDir) continue;
+    // Drop descendants of removed subdirectories
+    if (
+      removedSubdirPrefixes.length > 0 &&
+      removedSubdirPrefixes.some((prefix) => entry.path.startsWith(prefix))
+    ) {
+      continue;
+    }
+    kept.push(entry);
+  }
+
+  return [...kept, ...freshDirEntries];
+}
+
+const inFlightPrefetchesByRoot = new WeakMap<
+  ExtendedFileSystemDirectoryHandle,
+  Set<string>
+>();
+
+/**
+ * Silently pre-warms the LRU directory cache on folder hover (deduplicated per root+path).
+ * Never throws and aborts immediately if the directory is already cached.
+ */
+export async function prefetchDirectoryEntries(
+  rootHandle: ExtendedFileSystemDirectoryHandle | null | undefined,
+  relativePath: string,
+  dirHandleOverride?: ExtendedFileSystemDirectoryHandle | null
+): Promise<boolean> {
+  if (!rootHandle) return false;
+  const key = normalizeCachePath(relativePath);
+  if (getCachedDirectoryEntries(rootHandle, key)) return false;
+
+  let activeSet = inFlightPrefetchesByRoot.get(rootHandle);
+  if (!activeSet) {
+    activeSet = new Set<string>();
+    inFlightPrefetchesByRoot.set(rootHandle, activeSet);
+  }
+  if (activeSet.has(key)) return false;
+  activeSet.add(key);
+
+  try {
+    const dirHandle =
+      dirHandleOverride ?? (await resolveDirectoryByPath(rootHandle, key));
+    const list = await listDirectoryEntries(dirHandle, key, {
+      skipMagicSniff: true,
+    });
+    setCachedDirectoryEntries(rootHandle, key, list);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    activeSet.delete(key);
   }
 }
 
@@ -1457,6 +1550,8 @@ async function writeBlobVerifiedToDirectory(
   source: Blob,
   options?: {
     signal?: AbortSignal;
+    pauseController?: TransferPauseController;
+    verifyIntegrity?: boolean;
     onBytesDelta?: (delta: number) => void;
     forceSlicedChunks?: boolean;
     allowStagingFallback?: boolean;
@@ -1464,6 +1559,9 @@ async function writeBlobVerifiedToDirectory(
 ): Promise<ExtendedFileSystemFileHandle> {
   if (options?.signal?.aborted) {
     throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+  }
+  if (options?.pauseController?.isPaused) {
+    await options.pauseController.waitIfPaused(options.signal);
   }
 
   const writeOnce = async (
@@ -1485,7 +1583,8 @@ async function writeBlobVerifiedToDirectory(
           options?.onBytesDelta?.(delta);
         },
         options?.signal,
-        options?.forceSlicedChunks ?? false
+        options?.forceSlicedChunks ?? false,
+        options?.pauseController
       );
       await writable.close();
       writable = null;
@@ -1502,6 +1601,19 @@ async function writeBlobVerifiedToDirectory(
           );
           (err as Error & { __postCloseMismatch?: boolean }).__postCloseMismatch = true;
           throw err;
+        }
+        if (options?.verifyIntegrity) {
+          const check = await verifyTransferredFileIntegrity(source, committed);
+          if (!check.ok) {
+            const err = new IncompleteTransferError(
+              source.size,
+              committed.size,
+              check.reason ||
+                `Falha na verificação de integridade SHA-256 de "${targetName}".`
+            );
+            (err as Error & { __postCloseMismatch?: boolean }).__postCloseMismatch = true;
+            throw err;
+          }
         }
       }
 
@@ -2639,6 +2751,8 @@ export async function importExternalFilesToDirectory(
   files: File[],
   options?: {
     signal?: AbortSignal;
+    pauseController?: TransferPauseController;
+    verifyIntegrity?: boolean;
     onProgress?: (info: FileTransferProgress) => void;
   }
 ): Promise<{
@@ -2667,50 +2781,67 @@ export async function importExternalFilesToDirectory(
     options?.onProgress,
     80
   );
+  const unsubPause = options?.pauseController?.subscribe((paused) => {
+    if (paused) tracker.pause();
+    else tracker.resume();
+  });
   if (files.length > 0) {
     tracker.emitNow(files[0].name);
   }
 
-  const { aborted } = await runAdaptiveTransferPool(
-    files,
-    (f) => f.size,
-    async (file) => {
-      if (options?.signal?.aborted) {
-        throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
-      }
-      try {
-        const sanitized = file.name.replace(/[<>:"/\\|?*]/g, '_').trim();
-        if (!sanitized || sanitized === '.' || sanitized === '..') {
-          throw new Error('Nome de arquivo inválido.');
+  try {
+    const { aborted } = await runAdaptiveTransferPool(
+      files,
+      (f) => f.size,
+      async (file) => {
+        if (options?.pauseController?.isPaused) {
+          await options.pauseController.waitIfPaused(options.signal);
         }
-        const uniqueName = nameReservation.reserveUnique(sanitized, 'file');
-        const fileHandle = await writeBlobVerifiedToDirectory(
-          dirHandle,
-          uniqueName,
-          file,
-          {
-            signal: options?.signal,
-            onBytesDelta: (delta) => tracker.addBytes(delta, file.name),
-          }
-        );
-        const entry = await buildEntryFromHandle(fileHandle, parentPath);
-        imported.push(entry);
-        tracker.completeItem(file.name);
-      } catch (err) {
-        if (isUserAbortError(err, options?.signal)) {
+        if (options?.signal?.aborted) {
           throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
         }
-        failed.push({
-          name: file.name,
-          error: err instanceof Error ? err.message : 'Erro ao gravar arquivo.',
-        });
-        tracker.completeItem(file.name);
+        try {
+          const sanitized = file.name.replace(/[<>:"/\\|?*]/g, '_').trim();
+          if (!sanitized || sanitized === '.' || sanitized === '..') {
+            throw new Error('Nome de arquivo inválido.');
+          }
+          const uniqueName = nameReservation.reserveUnique(sanitized, 'file');
+          const fileHandle = await writeBlobVerifiedToDirectory(
+            dirHandle,
+            uniqueName,
+            file,
+            {
+              signal: options?.signal,
+              pauseController: options?.pauseController,
+              verifyIntegrity: options?.verifyIntegrity,
+              onBytesDelta: (delta) => tracker.addBytes(delta, file.name),
+            }
+          );
+          const entry = await buildEntryFromHandle(fileHandle, parentPath);
+          imported.push(entry);
+          tracker.completeItem(file.name);
+        } catch (err) {
+          if (isUserAbortError(err, options?.signal)) {
+            throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+          }
+          failed.push({
+            name: file.name,
+            error: err instanceof Error ? err.message : 'Erro ao gravar arquivo.',
+          });
+          tracker.completeItem(file.name);
+        }
+      },
+      {
+        maxSlots: 6,
+        signal: options?.signal,
+        pauseController: options?.pauseController,
       }
-    },
-    { maxSlots: 6, signal: options?.signal }
-  );
+    );
 
-  return { imported, failed, aborted };
+    return { imported, failed, aborted };
+  } finally {
+    unsubPause?.();
+  }
 }
 
 export async function importExternalFolderToDirectory(
@@ -2719,6 +2850,8 @@ export async function importExternalFolderToDirectory(
   files: File[],
   options?: {
     signal?: AbortSignal;
+    pauseController?: TransferPauseController;
+    verifyIntegrity?: boolean;
     onProgress?: (info: FileTransferProgress) => void;
   }
 ): Promise<{
@@ -2808,52 +2941,70 @@ export async function importExternalFolderToDirectory(
     tracker.emitNow(validFiles[0].name);
   }
 
-  const { aborted } = await runAdaptiveTransferPool(
-    validFiles,
-    (f) => f.size,
-    async (file) => {
-      if (options?.signal?.aborted) {
-        throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
-      }
-      const rel =
-        (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
-        file.name;
-      try {
-        const parts = rel.split('/').filter(Boolean);
-        if (parts.length > 1 && rootFolderName === 'Pasta importada') {
-          rootFolderName = parts[0];
-        }
-        const rawFileName = parts.pop() || file.name;
-        const sanitizedName = rawFileName.replace(/[<>:"/\\|?*]/g, '_').trim();
-        if (!sanitizedName || sanitizedName === '.' || sanitizedName === '..') {
-          throw new Error('Nome de arquivo inválido.');
-        }
+  const unsubPause = options?.pauseController?.subscribe((paused) => {
+    if (paused) tracker.pause();
+    else tracker.resume();
+  });
 
-        const { handle: targetDir, key: dirKey } = await ensureSubDir(parts);
-        const reservation = await getReservationForDir(dirKey, targetDir);
-        const uniqueName = reservation.reserveUnique(sanitizedName, 'file');
-        await writeBlobVerifiedToDirectory(targetDir, uniqueName, file, {
-          signal: options?.signal,
-          onBytesDelta: (delta) => tracker.addBytes(delta, rel),
-        });
-        importedCount += 1;
-        tracker.completeItem(rel);
-      } catch (err) {
-        if (isUserAbortError(err, options?.signal)) {
+  try {
+    const { aborted } = await runAdaptiveTransferPool(
+      validFiles,
+      (f) => f.size,
+      async (file) => {
+        if (options?.pauseController?.isPaused) {
+          await options.pauseController.waitIfPaused(options.signal);
+        }
+        if (options?.signal?.aborted) {
           throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
         }
-        failed.push({
-          name: file.name,
-          error: err instanceof Error ? err.message : 'Erro ao gravar arquivo.',
-        });
-        tracker.completeItem(file.name);
-      }
-    },
-    { maxSlots: 6, signal: options?.signal }
-  );
+        const rel =
+          (file as File & { webkitRelativePath?: string }).webkitRelativePath ||
+          file.name;
+        try {
+          const parts = rel.split('/').filter(Boolean);
+          if (parts.length > 1 && rootFolderName === 'Pasta importada') {
+            rootFolderName = parts[0];
+          }
+          const rawFileName = parts.pop() || file.name;
+          const sanitizedName = rawFileName.replace(/[<>:"/\\|?*]/g, '_').trim();
+          if (!sanitizedName || sanitizedName === '.' || sanitizedName === '..') {
+            throw new Error('Nome de arquivo inválido.');
+          }
 
-  void parentPath;
-  return { importedCount, folderName: rootFolderName, failed, aborted };
+          const { handle: targetDir, key: dirKey } = await ensureSubDir(parts);
+          const reservation = await getReservationForDir(dirKey, targetDir);
+          const uniqueName = reservation.reserveUnique(sanitizedName, 'file');
+          await writeBlobVerifiedToDirectory(targetDir, uniqueName, file, {
+            signal: options?.signal,
+            pauseController: options?.pauseController,
+            verifyIntegrity: options?.verifyIntegrity,
+            onBytesDelta: (delta) => tracker.addBytes(delta, rel),
+          });
+          importedCount += 1;
+          tracker.completeItem(rel);
+        } catch (err) {
+          if (isUserAbortError(err, options?.signal)) {
+            throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+          }
+          failed.push({
+            name: file.name,
+            error: err instanceof Error ? err.message : 'Erro ao gravar arquivo.',
+          });
+          tracker.completeItem(file.name);
+        }
+      },
+      {
+        maxSlots: 6,
+        signal: options?.signal,
+        pauseController: options?.pauseController,
+      }
+    );
+
+    void parentPath;
+    return { importedCount, folderName: rootFolderName, failed, aborted };
+  } finally {
+    unsubPause?.();
+  }
 }
 
 async function addDirectoryHandleToZip(

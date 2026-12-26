@@ -40,6 +40,7 @@ import {
   FileText,
   FileUp,
   Film,
+  Folder,
   FolderInput,
   FolderOpen,
   FolderOutput,
@@ -304,6 +305,9 @@ export interface FileExplorerProps {
   onCloseTab?: (tabId: string) => void;
   onCloseOtherTabs?: (tabId: string) => void;
   onCloseTabsToRight?: (tabId: string) => void;
+  onReopenClosedTab?: () => void;
+  closedTabsCount?: number;
+  onPrefetchFolder?: (entry: LocalEntry) => void;
   onTogglePinTab?: (tabId: string) => void;
   onReorderTabs?: (
     draggedTabId: string,
@@ -518,6 +522,7 @@ interface SharedVirtualRowData {
     targetDirPath: string
   ) => void;
   onTargetDrop: (e: React.DragEvent<HTMLElement>, targetDirPath: string) => void;
+  onPrefetchFolder?: (entry: LocalEntry) => void;
 }
 
 type ListVirtualRow =
@@ -583,6 +588,7 @@ function VirtualizedListRow({
   onTargetDragOver,
   onTargetDragLeave,
   onTargetDrop,
+  onPrefetchFolder,
 }: RowComponentProps<ListRowData>) {
   const row = rows[index];
   if (!row) {
@@ -670,6 +676,7 @@ function VirtualizedListRow({
           onTargetDragOver={onTargetDragOver}
           onTargetDragLeave={onTargetDragLeave}
           onTargetDrop={onTargetDrop}
+          onPrefetchFolder={onPrefetchFolder}
         />
       </div>
     </div>
@@ -719,6 +726,7 @@ function VirtualizedGridRow({
   onTargetDragOver,
   onTargetDragLeave,
   onTargetDrop,
+  onPrefetchFolder,
 }: RowComponentProps<GridRowData>) {
   const row = rows[index];
   if (!row) {
@@ -805,6 +813,7 @@ function VirtualizedGridRow({
                 onTargetDragOver={onTargetDragOver}
                 onTargetDragLeave={onTargetDragLeave}
                 onTargetDrop={onTargetDrop}
+                onPrefetchFolder={onPrefetchFolder}
               />
             </div>
           ))}
@@ -986,6 +995,9 @@ export const FileExplorer = memo(function FileExplorer({
   onCloseTab,
   onCloseOtherTabs,
   onCloseTabsToRight,
+  onReopenClosedTab,
+  closedTabsCount = 0,
+  onPrefetchFolder,
   onTogglePinTab,
   onReorderTabs,
   onPinFolderToTab,
@@ -1309,16 +1321,47 @@ export const FileExplorer = memo(function FileExplorer({
     [rootName, tags]
   );
 
-  const commitPathEdit = useCallback(() => {
-    const cleaned = pathDraft
-      .trim()
-      .replace(/\\/g, '/')
-      .replace(/^\/+|\/+$/g, '');
-    setEditingPath(false);
-    if (cleaned !== currentPath) {
-      onNavigatePath(cleaned);
+  const [pathSuggestionIdx, setPathSuggestionIdx] = useState(0);
+
+  const pathSuggestions = useMemo(() => {
+    if (!editingPath) return [];
+    const raw = pathDraft.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+    const lower = raw.toLowerCase();
+    const candidates = availableDirectoryPaths.filter((p) => p.length > 0);
+    if (!lower) {
+      return candidates.slice(0, 8);
     }
-  }, [currentPath, onNavigatePath, pathDraft]);
+    const prefixMatches: string[] = [];
+    const containsMatches: string[] = [];
+    for (const p of candidates) {
+      const pl = p.toLowerCase();
+      if (pl.startsWith(lower)) {
+        prefixMatches.push(p);
+      } else if (pl.includes(lower)) {
+        containsMatches.push(p);
+      }
+      if (prefixMatches.length + containsMatches.length >= 16) break;
+    }
+    return [...prefixMatches, ...containsMatches].slice(0, 8);
+  }, [availableDirectoryPaths, editingPath, pathDraft]);
+
+  useEffect(() => {
+    setPathSuggestionIdx(0);
+  }, [pathDraft, editingPath]);
+
+  const commitPathEdit = useCallback(
+    (overridePath?: string) => {
+      const cleaned = (overridePath ?? pathDraft)
+        .trim()
+        .replace(/\\/g, '/')
+        .replace(/^\/+|\/+$/g, '');
+      setEditingPath(false);
+      if (cleaned !== currentPath) {
+        onNavigatePath(cleaned);
+      }
+    },
+    [currentPath, onNavigatePath, pathDraft]
+  );
 
   // Marquee / Rubber-band drag selection state
   const [marqueeBox, setMarqueeBox] = useState<{
@@ -2516,6 +2559,7 @@ export const FileExplorer = memo(function FileExplorer({
       onTargetDragOver: handleTargetDragOver,
       onTargetDragLeave: handleTargetDragLeave,
       onTargetDrop: handleTargetDrop,
+      onPrefetchFolder,
     }),
     [
       activeZip,
@@ -2544,6 +2588,7 @@ export const FileExplorer = memo(function FileExplorer({
       maxSiblingFolderBytes,
       mergedFolderSizeMap,
       onFocusEntry,
+      onPrefetchFolder,
       onToggleFavorite,
       onToggleSelectEntry,
       searchMode,
@@ -3350,6 +3395,18 @@ export const FileExplorer = memo(function FileExplorer({
                 </button>
               )}
 
+              {onReopenClosedTab && closedTabsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onReopenClosedTab}
+                  className="p-1.5 mb-1 rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-blue-600 dark:hover:text-blue-400 transition-colors shrink-0"
+                  title="Reabrir última aba fechada (Ctrl+Shift+T)"
+                  aria-label="Reabrir última aba fechada"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+
               {tabCtxMenu && (() => {
                 const targetTab = tabCtxMenu.tab;
                 const targetIdx = tabs.findIndex((t) => t.id === targetTab.id);
@@ -3981,11 +4038,46 @@ export const FileExplorer = memo(function FileExplorer({
                       if (e.key === 'Escape') {
                         e.preventDefault();
                         setEditingPath(false);
+                      } else if (e.key === 'ArrowDown' && pathSuggestions.length > 0) {
+                        e.preventDefault();
+                        setPathSuggestionIdx((i) => (i + 1) % pathSuggestions.length);
+                      } else if (e.key === 'ArrowUp' && pathSuggestions.length > 0) {
+                        e.preventDefault();
+                        setPathSuggestionIdx((i) => (i - 1 + pathSuggestions.length) % pathSuggestions.length);
+                      } else if (e.key === 'Tab' && pathSuggestions.length > 0) {
+                        e.preventDefault();
+                        setPathDraft(pathSuggestions[pathSuggestionIdx] ?? pathSuggestions[0]);
                       }
                     }}
                     placeholder="Digite o caminho relativo (vazio = raiz)..."
                     className="w-full h-8 px-3 rounded-lg border border-blue-400 dark:border-blue-600 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
+                    aria-autocomplete="list"
                   />
+                  {pathSuggestions.length > 0 && (
+                    <div
+                      role="listbox"
+                      className="absolute left-0 right-0 top-full mt-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1 z-50 max-h-56 overflow-y-auto"
+                    >
+                      {pathSuggestions.map((sugPath, idx) => (
+                        <button
+                          key={sugPath}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            commitPathEdit(sugPath);
+                          }}
+                          className={`w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs font-mono transition-colors ${
+                            idx === pathSuggestionIdx
+                              ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 font-medium'
+                              : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <Folder className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span className="truncate">{sugPath}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <button
                   type="submit"

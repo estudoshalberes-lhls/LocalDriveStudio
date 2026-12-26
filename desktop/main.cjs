@@ -693,6 +693,151 @@ for (const [channel, fn] of Object.entries(settingsHandlers)) {
   });
 }
 
+// ---- Native Desktop FS Bridge (fast SSD I/O + archive extraction without Safe Browsing stalls) ----
+const { execFile } = require('node:child_process');
+
+function isInsideRootDir(targetAbs, rootAbs) {
+  const norm = (p) => path.resolve(p).replace(/[\\/]+$/, '');
+  const t = norm(targetAbs);
+  const r = norm(rootAbs);
+  if (process.platform === 'win32') {
+    const tl = t.toLowerCase();
+    const rl = r.toLowerCase();
+    return tl === rl || tl.startsWith(rl + '\\');
+  }
+  return t === r || t.startsWith(r + '/');
+}
+
+function assertApprovedNativePath(event, targetPath) {
+  fromApp(event);
+  if (typeof targetPath !== 'string' || !targetPath || targetPath.length > 4096 || !path.isAbsolute(targetPath)) {
+    throw new Error('Caminho nativo inválido.');
+  }
+  const resolved = path.resolve(targetPath);
+  const roots = loadKnownFolders();
+  if (!roots.some((r) => isInsideRootDir(resolved, r))) {
+    throw new Error('Acesso negado fora das pastas conectadas pelo usuário.');
+  }
+  return resolved;
+}
+
+const nativeFsHandlers = {
+  'ld:fs:list-dir': async (event, dirAbs) => {
+    const resolved = assertApprovedNativePath(event, dirAbs);
+    const dirents = await fs.promises.readdir(resolved, { withFileTypes: true });
+    const out = [];
+    for (const d of dirents) {
+      const full = path.join(resolved, d.name);
+      let size = 0;
+      let lastModified = 0;
+      const isDir = d.isDirectory();
+      if (!isDir) {
+        try {
+          const st = await fs.promises.stat(full);
+          size = st.size;
+          lastModified = Math.round(st.mtimeMs);
+        } catch {
+          // unreadable/locked file — still return name
+        }
+      }
+      out.push({
+        name: d.name,
+        kind: isDir ? 'directory' : 'file',
+        size,
+        lastModified,
+      });
+    }
+    return out;
+  },
+  'ld:fs:stat': async (event, targetAbs) => {
+    const resolved = assertApprovedNativePath(event, targetAbs);
+    const st = await fs.promises.stat(resolved);
+    return {
+      isDirectory: st.isDirectory(),
+      size: st.size,
+      lastModified: Math.round(st.mtimeMs),
+    };
+  },
+  'ld:fs:copy-file': async (event, srcAbs, destAbs) => {
+    const src = assertApprovedNativePath(event, srcAbs);
+    const dest = assertApprovedNativePath(event, destAbs);
+    await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+    await fs.promises.copyFile(src, dest);
+    const st = await fs.promises.stat(dest);
+    return { ok: true, size: st.size, lastModified: Math.round(st.mtimeMs) };
+  },
+  'ld:fs:mkdir': async (event, dirAbs) => {
+    const resolved = assertApprovedNativePath(event, dirAbs);
+    await fs.promises.mkdir(resolved, { recursive: true });
+    return { ok: true };
+  },
+  'ld:fs:rename': async (event, oldAbs, newAbs) => {
+    const oldP = assertApprovedNativePath(event, oldAbs);
+    const newP = assertApprovedNativePath(event, newAbs);
+    await fs.promises.rename(oldP, newP);
+    return { ok: true };
+  },
+  'ld:fs:remove': async (event, targetAbs, recursive) => {
+    const resolved = assertApprovedNativePath(event, targetAbs);
+    await fs.promises.rm(resolved, { recursive: Boolean(recursive), force: true });
+    return { ok: true };
+  },
+  'ld:fs:extract-archive': async (event, archiveAbs, destAbs) => {
+    const src = assertApprovedNativePath(event, archiveAbs);
+    const dest = assertApprovedNativePath(event, destAbs);
+    await fs.promises.mkdir(dest, { recursive: true });
+    const ext = path.extname(src).toLowerCase();
+
+    const runTool = (cmd, args) =>
+      new Promise((resolve, reject) => {
+        execFile(cmd, args, { windowsHide: true, timeout: 180000 }, (err, stdout, stderr) => {
+          if (err) reject(new Error(stderr || err.message));
+          else resolve(stdout || '');
+        });
+      });
+
+    // Try system tar (built into Windows 10/11 via bsdtar, supports .zip, .tar, .tar.gz, .7z, and often .rar)
+    // or 7z / WinRAR CLI if installed on the user's machine.
+    const candidates = [];
+    if (ext === '.tar' || ext === '.tgz' || ext === '.gz' || src.toLowerCase().endsWith('.tar.gz')) {
+      candidates.push(['tar', ['-xf', src, '-C', dest]]);
+    }
+    if (process.platform === 'win32') {
+      candidates.push(
+        ['C:\\Program Files\\7-Zip\\7z.exe', ['x', src, `-o${dest}`, '-y']],
+        ['C:\\Program Files (x86)\\7-Zip\\7z.exe', ['x', src, `-o${dest}`, '-y']],
+        ['7z', ['x', src, `-o${dest}`, '-y']],
+        ['C:\\Program Files\\WinRAR\\UnRAR.exe', ['x', '-o+', src, `${dest}\\`]],
+        ['tar', ['-xf', src, '-C', dest]]
+      );
+    } else {
+      candidates.push(
+        ['7z', ['x', src, `-o${dest}`, '-y']],
+        ['unrar', ['x', '-o+', src, `${dest}/`]],
+        ['tar', ['-xf', src, '-C', dest]]
+      );
+    }
+
+    let lastErr = null;
+    for (const [cmd, args] of candidates) {
+      try {
+        await runTool(cmd, args);
+        return { ok: true, tool: path.basename(cmd) };
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    return {
+      ok: false,
+      error: lastErr instanceof Error ? lastErr.message : 'Nenhum extrator nativo (7-Zip / UnRAR / tar) encontrado.',
+    };
+  },
+};
+
+for (const [channel, fn] of Object.entries(nativeFsHandlers)) {
+  ipcMain.handle(channel, async (event, ...args) => fn(event, ...args));
+}
+
 function createWindow() {
   const state = loadWindowState();
   mainWindow = new BrowserWindow({

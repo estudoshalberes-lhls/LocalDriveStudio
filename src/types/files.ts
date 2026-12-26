@@ -365,6 +365,7 @@ export interface SmartFolder {
 export type BackgroundTaskStatus =
   | 'queued'
   | 'running'
+  | 'paused'
   | 'done'
   | 'error'
   | 'cancelled';
@@ -376,6 +377,9 @@ export interface BackgroundTask {
   progress: number; // 0 - 100
   status: BackgroundTaskStatus;
   cancellable?: boolean;
+  pausable?: boolean;
+  verified?: boolean;
+  priority?: number;
   createdAt: number;
   bytesTransferred?: number;
   totalBytes?: number;

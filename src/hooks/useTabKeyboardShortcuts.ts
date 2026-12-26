@@ -8,12 +8,14 @@ interface UseTabKeyboardShortcutsOptions {
   onAddTab: () => void;
   onCloseTab: (tabId: string) => void;
   onSelectTab: (tabId: string) => void;
+  onReopenClosedTab?: () => void;
 }
 
 /**
  * Modular desktop tab navigation shortcuts:
- * - Alt+T (or Ctrl+T in PWA / fullscreen): open a new tab
- * - Alt+W (or Ctrl+W in PWA / fullscreen when > 1 tab): close active tab
+ * - Alt+T (or Ctrl+Alt+T): open a new tab
+ * - Ctrl+Shift+T (or Alt+Shift+T): reopen the last closed tab
+ * - Alt+W: close active unpinned tab
  * - Ctrl+PageDown / Ctrl+PageUp: cycle next / previous tab
  */
 export function useTabKeyboardShortcuts({
@@ -23,6 +25,7 @@ export function useTabKeyboardShortcuts({
   onAddTab,
   onCloseTab,
   onSelectTab,
+  onReopenClosedTab,
 }: UseTabKeyboardShortcutsOptions): void {
   useEffect(() => {
     if (!enabled) return;
@@ -41,10 +44,22 @@ export function useTabKeyboardShortcuts({
 
       const key = e.key.toLowerCase();
 
-      // Open new tab: Alt+T (always safe in browser) or Ctrl+Shift+T / Ctrl+T in PWA
+      // Reopen last closed tab: Ctrl+Shift+T / Cmd+Shift+T / Alt+Shift+T
+      if (
+        onReopenClosedTab &&
+        e.shiftKey &&
+        key === 't' &&
+        (e.ctrlKey || e.metaKey || e.altKey)
+      ) {
+        e.preventDefault();
+        onReopenClosedTab();
+        return;
+      }
+
+      // Open new tab: Alt+T (always safe in browser) or Ctrl+Alt+T
       if (
         (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && key === 't') ||
-        ((e.ctrlKey || e.metaKey) && e.altKey && key === 't')
+        ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && key === 't')
       ) {
         e.preventDefault();
         onAddTab();
@@ -86,5 +101,5 @@ export function useTabKeyboardShortcuts({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeTabId, enabled, onAddTab, onCloseTab, onSelectTab, tabs]);
+  }, [activeTabId, enabled, onAddTab, onCloseTab, onReopenClosedTab, onSelectTab, tabs]);
 }

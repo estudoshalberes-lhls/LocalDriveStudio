@@ -60,4 +60,14 @@ contextBridge.exposeInMainWorld('localDriveDesktop', {
   },
   /** Shows the item selected in Explorer / Finder / the file manager. */
   showInFolder: (absPath) => ipcRenderer.invoke('ld:show-in-folder', String(absPath)),
+  /** Fast native disk I/O & archive extraction inside approved folders. */
+  nativeFs: {
+    listDir: (dirAbs) => ipcRenderer.invoke('ld:fs:list-dir', String(dirAbs)),
+    stat: (targetAbs) => ipcRenderer.invoke('ld:fs:stat', String(targetAbs)),
+    copyFile: (srcAbs, destAbs) => ipcRenderer.invoke('ld:fs:copy-file', String(srcAbs), String(destAbs)),
+    mkdir: (dirAbs) => ipcRenderer.invoke('ld:fs:mkdir', String(dirAbs)),
+    rename: (oldAbs, newAbs) => ipcRenderer.invoke('ld:fs:rename', String(oldAbs), String(newAbs)),
+    remove: (targetAbs, recursive) => ipcRenderer.invoke('ld:fs:remove', String(targetAbs), Boolean(recursive)),
+    extractArchive: (archiveAbs, destAbs) => ipcRenderer.invoke('ld:fs:extract-archive', String(archiveAbs), String(destAbs)),
+  },
 });

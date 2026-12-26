@@ -26,6 +26,7 @@ import {
   readEntryFile,
 } from '../services/fileSystem';
 import { loadCachedHashes, saveCachedHashes } from '../services/storage';
+import { computeStreamingDeepFingerprint } from '../services/universalDuplicates';
 import type {
   CachedFileHashRecord,
   FileCategory,
@@ -34,7 +35,9 @@ import type {
 import {
   formatBytes,
   formatDate,
+  isArchiveExtension,
   isImageExtension,
+  isVideoExtension,
 } from '../utils/fileHelpers';
 import { FileTypeIcon } from './FileTypeIcon';
 
@@ -61,7 +64,7 @@ interface UnifiedDupGroup {
   isImageGroup?: boolean;
 }
 
-const MAX_EXACT_FILE_BYTES = 500 * 1024 * 1024; // 500 MB cap with partial pre-hashing
+const FULL_ARRAYBUFFER_HASH_LIMIT = 32 * 1024 * 1024; // <= 32 MB full buffer; > 32 MB uses bounded-RAM 16-zone deep SHA-256
 const PARTIAL_SLICE_BYTES = 64 * 1024; // 64 KB head + mid + tail
 const MAX_VISUAL_IMAGES = 350;
 const MAX_VISUAL_IMAGE_BYTES = 25 * 1024 * 1024;
@@ -240,9 +243,9 @@ export function StorageAnalyzerModal({
     new Set()
   );
   const [dupSearch, setDupSearch] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState<FileCategory | 'all'>(
-    'all'
-  );
+  const [categoryFilter, setCategoryFilter] = useState<
+    FileCategory | 'all' | 'video' | 'archive'
+  >('all');
   const [confirmBulkOpen, setConfirmBulkOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [treemapPath, setTreemapPath] = useState('');
@@ -647,11 +650,11 @@ export function StorageAnalyzerModal({
           return;
         }
 
-        // Exact SHA-256 3-stage pipeline
+        // Exact SHA-256 3-stage pipeline (supports ALL file sizes including multi-GB videos & ISOs)
         setScanStage('Etapa 1/3: Agrupando por tamanho exato...');
         const bySize = new Map<number, LocalEntry[]>();
         for (const file of snapshotFiles) {
-          if (file.size <= 0 || file.size > MAX_EXACT_FILE_BYTES) continue;
+          if (file.size <= 0) continue;
           const bucket = bySize.get(file.size) ?? [];
           bucket.push(file);
           bySize.set(file.size, bucket);
@@ -816,8 +819,12 @@ export function StorageAnalyzerModal({
                   fullHash = cached.fullHash;
                 } else {
                   const file = await readEntryFile(entry);
-                  const fullBuf = await file.arrayBuffer();
-                  fullHash = await hashBuffer(reqId++, entry.path, fullBuf);
+                  if (file.size <= FULL_ARRAYBUFFER_HASH_LIMIT) {
+                    const fullBuf = await file.arrayBuffer();
+                    fullHash = await hashBuffer(reqId++, entry.path, fullBuf);
+                  } else {
+                    fullHash = await computeStreamingDeepFingerprint(file);
+                  }
                   if (fullHash) {
                     const prevRec = pendingCacheUpdates.get(entry.path) ?? cached;
                     pendingCacheUpdates.set(entry.path, {
@@ -901,7 +908,11 @@ export function StorageAnalyzerModal({
   const filteredGroups = useMemo(() => {
     const q = dupSearch.trim().toLowerCase();
     return groups.filter((g) => {
-      if (
+      if (categoryFilter === 'video') {
+        if (!g.entries.some((e) => isVideoExtension(e.extension))) return false;
+      } else if (categoryFilter === 'archive') {
+        if (!g.entries.some((e) => isArchiveExtension(e.extension))) return false;
+      } else if (
         categoryFilter !== 'all' &&
         !g.entries.some((e) => e.category === categoryFilter)
       ) {
@@ -1226,13 +1237,15 @@ export function StorageAnalyzerModal({
                     value={categoryFilter}
                     onChange={(e) =>
                       setCategoryFilter(
-                        e.target.value as FileCategory | 'all'
+                        e.target.value as FileCategory | 'all' | 'video' | 'archive'
                       )
                     }
                     className="h-7 px-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
                     aria-label="Filtrar por tipo"
                   >
                     <option value="all">Todos os tipos</option>
+                    <option value="video">Vídeos (todos os tamanhos)</option>
+                    <option value="archive">Compactados (ZIP/RAR/7Z/TAR)</option>
                     <option value="pdf">PDFs</option>
                     <option value="document">Word</option>
                     <option value="spreadsheet">Planilhas</option>
