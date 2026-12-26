@@ -130,15 +130,140 @@ export async function requestHandlePermission(
   }
 }
 
+// Per-root in-memory cache of resolved subdirectory handles to avoid repeating N segment IPC calls
+const dirHandleCacheByRoot = new WeakMap<
+  ExtendedFileSystemDirectoryHandle,
+  Map<string, ExtendedFileSystemDirectoryHandle>
+>();
+
+// Per-root LRU cache of directory entry snapshots for instant Back/Forward/Tab navigation
+const DIR_LISTING_CACHE_MAX = 40;
+const DIR_LISTING_CACHE_TTL_MS = 15_000;
+
+interface CachedDirListing {
+  entries: LocalEntry[];
+  cachedAt: number;
+}
+
+const dirListingCacheByRoot = new WeakMap<
+  ExtendedFileSystemDirectoryHandle,
+  Map<string, CachedDirListing>
+>();
+
+function normalizeCachePath(relativePath: string): string {
+  return relativePath.replace(/^\/+|\/+$/g, '');
+}
+
+export function getCachedDirectoryEntries(
+  rootHandle: ExtendedFileSystemDirectoryHandle | null | undefined,
+  relativePath: string,
+  maxAgeMs = DIR_LISTING_CACHE_TTL_MS
+): LocalEntry[] | null {
+  if (!rootHandle) return null;
+  const rootMap = dirListingCacheByRoot.get(rootHandle);
+  if (!rootMap) return null;
+  const key = normalizeCachePath(relativePath);
+  const hit = rootMap.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.cachedAt > maxAgeMs) {
+    rootMap.delete(key);
+    return null;
+  }
+  // Refresh LRU order
+  rootMap.delete(key);
+  rootMap.set(key, hit);
+  return hit.entries;
+}
+
+export function setCachedDirectoryEntries(
+  rootHandle: ExtendedFileSystemDirectoryHandle | null | undefined,
+  relativePath: string,
+  entries: LocalEntry[]
+): void {
+  if (!rootHandle) return;
+  let rootMap = dirListingCacheByRoot.get(rootHandle);
+  if (!rootMap) {
+    rootMap = new Map<string, CachedDirListing>();
+    dirListingCacheByRoot.set(rootHandle, rootMap);
+  }
+  const key = normalizeCachePath(relativePath);
+  rootMap.delete(key);
+  rootMap.set(key, { entries, cachedAt: Date.now() });
+  while (rootMap.size > DIR_LISTING_CACHE_MAX) {
+    const oldestKey = rootMap.keys().next().value;
+    if (oldestKey === undefined) break;
+    rootMap.delete(oldestKey);
+  }
+}
+
+export function invalidateDirectoryCache(
+  rootHandle: ExtendedFileSystemDirectoryHandle | null | undefined,
+  relativePath?: string | null
+): void {
+  if (!rootHandle) return;
+  const listingMap = dirListingCacheByRoot.get(rootHandle);
+  const handleMap = dirHandleCacheByRoot.get(rootHandle);
+  if (relativePath === undefined || relativePath === null || relativePath === '*') {
+    listingMap?.clear();
+    handleMap?.clear();
+    return;
+  }
+  const key = normalizeCachePath(relativePath);
+  listingMap?.delete(key);
+  if (handleMap) {
+    for (const cachedPath of Array.from(handleMap.keys())) {
+      if (cachedPath === key || cachedPath.startsWith(`${key}/`)) {
+        handleMap.delete(cachedPath);
+      }
+    }
+  }
+}
+
 export async function resolveDirectoryByPath(
   rootHandle: ExtendedFileSystemDirectoryHandle,
   relativePath: string
 ): Promise<ExtendedFileSystemDirectoryHandle> {
-  if (!relativePath) return rootHandle;
-  const segments = relativePath.split('/').filter(Boolean);
+  const normalized = normalizeCachePath(relativePath);
+  if (!normalized) return rootHandle;
+
+  let handleMap = dirHandleCacheByRoot.get(rootHandle);
+  const cached = handleMap?.get(normalized);
+  if (cached) {
+    return cached;
+  }
+
+  const segments = normalized.split('/').filter(Boolean);
   let current = rootHandle;
+  let built = '';
   for (const segment of segments) {
-    current = await current.getDirectoryHandle(segment);
+    built = built ? `${built}/${segment}` : segment;
+    const hit = handleMap?.get(built);
+    if (hit) {
+      current = hit;
+      continue;
+    }
+    try {
+      current = await current.getDirectoryHandle(segment);
+    } catch (err) {
+      // Cached ancestor handle may have gone stale after rename/move — clear cache and retry cleanly from root
+      if (handleMap && handleMap.size > 0) {
+        handleMap.clear();
+        let fresh = rootHandle;
+        let freshBuilt = '';
+        for (const seg of segments) {
+          freshBuilt = freshBuilt ? `${freshBuilt}/${seg}` : seg;
+          fresh = await fresh.getDirectoryHandle(seg);
+          handleMap.set(freshBuilt, fresh);
+        }
+        return fresh;
+      }
+      throw err;
+    }
+    if (!handleMap) {
+      handleMap = new Map<string, ExtendedFileSystemDirectoryHandle>();
+      dirHandleCacheByRoot.set(rootHandle, handleMap);
+    }
+    handleMap.set(built, current);
   }
   return current;
 }
@@ -172,7 +297,8 @@ export function isIgnoredSystemEntry(name: string): boolean {
     lower.endsWith('.crswap') ||
     lower.startsWith('~$') ||
     lower.startsWith('.~lock.') ||
-    lower.startsWith('.ld-replace-')
+    lower.startsWith('.ld-replace-') ||
+    lower.startsWith('.ld-xfer-')
   );
 }
 
@@ -249,47 +375,51 @@ function readFileWithTimeout(
   });
 }
 
-const SKIP_MAGIC_SNIFF_EXTS = new Set([
-  'ldenc',
-  'zip',
-  'rar',
-  '7z',
-  'tar',
-  'gz',
-  'bz2',
-  'xz',
-  'tgz',
-  'iso',
-  'exe',
-  'dll',
-  'msi',
-  'msix',
-  'apk',
-  'dmg',
-  'pkg',
-  'deb',
-  'rpm',
-  'lnk',
-  'cab',
-  'sys',
-  'pdb',
-  'torrent',
-  'srt',
-  'vtt',
-  'ass',
-  'ssa',
-  'lrc',
-  'sub',
-  'idx',
-  'nfo',
-  'sfv',
-  'crdownload',
-  'part',
-]);
+function buildPreliminaryEntryFromHandle(
+  handle: ExtendedFileSystemFileHandle | ExtendedFileSystemDirectoryHandle,
+  parentPath: string
+): LocalEntry {
+  const path = parentPath ? `${parentPath}/${handle.name}` : handle.name;
+  const { category, editorKind } = classifyFile(handle.name, handle.kind);
+
+  if (handle.kind === 'directory') {
+    return {
+      path,
+      parentPath,
+      name: handle.name,
+      kind: 'directory',
+      extension: '',
+      category: 'folder',
+      editorKind: 'unsupported',
+      size: 0,
+      lastModified: 0,
+      mimeType: '',
+      handle,
+    };
+  }
+
+  return {
+    path,
+    parentPath,
+    name: handle.name,
+    kind: 'file',
+    extension: getExtension(handle.name),
+    category,
+    editorKind,
+    size: 0,
+    lastModified: 0,
+    mimeType: guessMimeType(handle.name),
+    handle,
+  };
+}
 
 async function buildEntryFromHandle(
   handle: ExtendedFileSystemFileHandle | ExtendedFileSystemDirectoryHandle,
-  parentPath: string
+  parentPath: string,
+  options?: {
+    skipMagicSniff?: boolean;
+    timeoutMs?: number;
+  }
 ): Promise<LocalEntry> {
   const path = parentPath ? `${parentPath}/${handle.name}` : handle.name;
   const { category, editorKind } = classifyFile(handle.name, handle.kind);
@@ -317,25 +447,21 @@ async function buildEntryFromHandle(
   let resolvedEditorKind = editorKind;
   let mimeType = guessMimeType(handle.name);
   try {
-    const file = await readFileWithTimeout(handle, 2000);
+    const file = await readFileWithTimeout(handle, options?.timeoutMs ?? 800);
     size = file.size;
     lastModified = file.lastModified;
     if (file.type) {
       mimeType = file.type;
     }
-    // Inspect magic bytes (first 512B) only when extension is missing or ambiguous,
-    // avoiding slow disk opens / AV scans on known binary archives & executables.
-    if (
-      size > 0 &&
-      (!extension ||
-        (resolvedEditorKind === 'unsupported' &&
-          !SKIP_MAGIC_SNIFF_EXTS.has(extension.toLowerCase())))
-    ) {
+    // Only sniff magic bytes (first 512B) when a file has NO extension at all.
+    // Opening files with arbitrary/unknown extensions (e.g. .pak, .sav, .r01, .rom, .bin)
+    // during folder listing triggers OS disk opens & Windows Defender scans that freeze UI.
+    if (!options?.skipMagicSniff && size > 0 && !extension) {
       try {
         const headSlice = await file.slice(0, Math.min(size, 512)).arrayBuffer();
         const sig = detectFileSignature(new Uint8Array(headSlice));
         if (sig) {
-          if (!extension) extension = sig.extension;
+          extension = sig.extension;
           resolvedCategory = sig.category;
           resolvedEditorKind = sig.editorKind;
           if (!file.type) mimeType = sig.mimeType;
@@ -363,14 +489,35 @@ async function buildEntryFromHandle(
   };
 }
 
+export interface ListDirectoryOptions {
+  /** Abort listing early when the user navigates to another folder. */
+  signal?: AbortSignal;
+  /** Skip magic-byte sniffing even for extensionless files (used by background watchers). */
+  skipMagicSniff?: boolean;
+  /**
+   * Optional progressive callback for large folders (> 60 files): immediately fires with
+   * folders + instant file stubs (name/icon/category/handle) before `getFile()` metadata completes,
+   * and optionally emits intermediate hydrated snapshots so the UI stays instant & responsive.
+   */
+  onPreliminaryEntries?: (entries: LocalEntry[]) => void;
+}
+
+const PROGRESSIVE_LIST_THRESHOLD = 60;
+const LIST_METADATA_CONCURRENCY = 24;
+
 export async function listDirectoryEntries(
   dirHandle: ExtendedFileSystemDirectoryHandle,
-  currentPath: string
+  currentPath: string,
+  options?: ListDirectoryOptions
 ): Promise<LocalEntry[]> {
-  const entries: LocalEntry[] = [];
+  const signal = options?.signal;
+  const folders: LocalEntry[] = [];
   const fileHandles: ExtendedFileSystemFileHandle[] = [];
 
   for await (const rawHandle of dirHandle.values()) {
+    if (signal?.aborted) {
+      return [];
+    }
     const handle = rawHandle as
       | ExtendedFileSystemFileHandle
       | ExtendedFileSystemDirectoryHandle;
@@ -379,32 +526,81 @@ export async function listDirectoryEntries(
       continue;
     }
     if (handle.kind === 'directory') {
-      const path = currentPath ? `${currentPath}/${handle.name}` : handle.name;
-      entries.push({
-        path,
-        parentPath: currentPath,
-        name: handle.name,
-        kind: 'directory',
-        extension: '',
-        category: 'folder',
-        editorKind: 'unsupported',
-        size: 0,
-        lastModified: 0,
-        mimeType: '',
-        handle,
-      });
+      folders.push(buildPreliminaryEntryFromHandle(handle, currentPath));
     } else {
       fileHandles.push(handle as ExtendedFileSystemFileHandle);
     }
   }
 
+  if (signal?.aborted) {
+    return [];
+  }
+
+  if (fileHandles.length === 0) {
+    return folders;
+  }
+
+  // Fast path for large folders: immediately expose all folders + file names/icons while metadata loads
+  const useProgressive =
+    Boolean(options?.onPreliminaryEntries) &&
+    fileHandles.length > PROGRESSIVE_LIST_THRESHOLD;
+
+  if (useProgressive) {
+    const hydratedFiles = fileHandles.map((fh) =>
+      buildPreliminaryEntryFromHandle(fh, currentPath)
+    );
+    options!.onPreliminaryEntries!([...folders, ...hydratedFiles]);
+
+    let completedSinceEmit = 0;
+    const emitBatchSize = Math.max(80, Math.floor(fileHandles.length / 4));
+
+    await runConcurrentPool(
+      fileHandles,
+      LIST_METADATA_CONCURRENCY,
+      async (fh, idx) => {
+        if (signal?.aborted) return;
+        const full = await buildEntryFromHandle(fh, currentPath, {
+          skipMagicSniff: options?.skipMagicSniff,
+          timeoutMs: 800,
+        });
+        hydratedFiles[idx] = full;
+        completedSinceEmit += 1;
+        if (
+          !signal?.aborted &&
+          completedSinceEmit >= emitBatchSize &&
+          idx < fileHandles.length - 1
+        ) {
+          completedSinceEmit = 0;
+          options!.onPreliminaryEntries!([...folders, ...hydratedFiles]);
+        }
+      },
+      signal
+    );
+
+    if (signal?.aborted) {
+      return [];
+    }
+    return [...folders, ...hydratedFiles];
+  }
+
   const results = await runConcurrentPool(
     fileHandles,
-    64,
-    (fh) => buildEntryFromHandle(fh, currentPath)
+    LIST_METADATA_CONCURRENCY,
+    (fh) =>
+      buildEntryFromHandle(fh, currentPath, {
+        skipMagicSniff: options?.skipMagicSniff,
+        timeoutMs: 800,
+      }),
+    signal
   );
+
+  if (signal?.aborted) {
+    return [];
+  }
+
+  const entries: LocalEntry[] = [...folders];
   for (const res of results) {
-    if (res.status === 'fulfilled') {
+    if (res && res.status === 'fulfilled') {
       entries.push(res.value);
     }
   }
@@ -477,8 +673,12 @@ export async function indexDirectoryRecursive(
         const targetFiles = fileHandles.slice(0, remaining);
         const results = await runConcurrentPool(
           targetFiles,
-          48,
-          (fh) => buildEntryFromHandle(fh, parentPath)
+          20,
+          (fh) =>
+            buildEntryFromHandle(fh, parentPath, {
+              skipMagicSniff: true,
+              timeoutMs: 600,
+            })
         );
         for (const res of results) {
           if (res.status === 'fulfilled' && collected.length < maxEntries) {

@@ -133,9 +133,11 @@ import {
   emptyTrashDirectory,
   entryExistsInDirectory,
   estimateEntryBytes,
+  getCachedDirectoryEntries,
   importExternalFilesToDirectory,
   importExternalFolderToDirectory,
   indexDirectoryRecursive,
+  invalidateDirectoryCache,
   isFileSystemAccessSupported,
   listDirectoryEntries,
   listTrashEntries,
@@ -151,6 +153,7 @@ import {
   resolveDirectoryByPath,
   resolveFileByPath,
   restoreTrashEntry,
+  setCachedDirectoryEntries,
   writeEntryToDisk,
   writeNewBinaryFileInDirectory,
   type FileTemplateKind,
@@ -249,7 +252,7 @@ import {
   findActiveProtectedAncestor,
   findBlockingLockedAncestor,
   normalizeFolderPath,
-  readDiskFolderLockMarker,
+  readDiskFolderLockMarkerFromHandle,
   remapFolderLocksOnRename,
   removeDiskFolderLockMarker,
   removeFolderLocksUnderPath,
@@ -584,6 +587,10 @@ function AppContent({
   const activeWorkspaceIdRef = useRef<string | null>(null);
   const activeTabIdRef = useRef('tab-1');
   const dirLoadSeqRef = useRef(0);
+  const dirLoadAbortRef = useRef<AbortController | null>(null);
+  const unlockedDiskProbeCacheRef = useRef(
+    new WeakMap<ExtendedFileSystemDirectoryHandle, Set<string>>()
+  );
   const indexSeqRef = useRef(0);
   const loadingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasHydratedRef = useRef(false);
@@ -1622,7 +1629,11 @@ function AppContent({
       targetPath: string,
       handleOverride?: ExtendedFileSystemDirectoryHandle | null,
       fallbackOverride?: FallbackTree | null,
-      opts?: { bypassLockCheck?: boolean }
+      opts?: {
+        bypassLockCheck?: boolean;
+        dirHandleOverride?: ExtendedFileSystemDirectoryHandle | null;
+        skipCache?: boolean;
+      }
     ) => {
       const activeHandle =
         handleOverride !== undefined ? handleOverride : rootHandleRef.current;
@@ -1631,33 +1642,15 @@ function AppContent({
           ? fallbackOverride
           : fallbackTreeRef.current;
 
-      // Enforce password-protected folder locks before entering any subfolder
       const normalizedTarget = normalizeFolderPath(targetPath);
+
+      // Fast in-memory check against known locked ancestors before touching disk
       if (!opts?.bypassLockCheck && normalizedTarget) {
-        let activeLocks = folderLocksRef.current;
-        let blocking = findBlockingLockedAncestor(
+        const blocking = findBlockingLockedAncestor(
           normalizedTarget,
-          activeLocks,
+          folderLocksRef.current,
           unlockedFolderPathsRef.current
         );
-        if (!blocking && activeHandle) {
-          const diskRec = await readDiskFolderLockMarker(
-            activeHandle,
-            normalizedTarget
-          );
-          if (diskRec) {
-            activeLocks = {
-              ...activeLocks,
-              [diskRec.folderPath]: diskRec,
-            };
-            persistFolderLocks(activeLocks);
-            blocking = findBlockingLockedAncestor(
-              normalizedTarget,
-              activeLocks,
-              unlockedFolderPathsRef.current
-            );
-          }
-        }
         if (blocking) {
           const folderName =
             blocking.folderPath.split('/').pop() || blocking.folderPath;
@@ -1670,7 +1663,11 @@ function AppContent({
                 targetPath,
                 handleOverride,
                 fallbackOverride,
-                { bypassLockCheck: true }
+                {
+                  bypassLockCheck: true,
+                  dirHandleOverride: opts?.dirHandleOverride,
+                  skipCache: opts?.skipCache,
+                }
               );
             },
           });
@@ -1678,6 +1675,11 @@ function AppContent({
         }
       }
 
+      // Cancel any previous in-flight directory listing immediately
+      if (dirLoadAbortRef.current) {
+        dirLoadAbortRef.current.abort();
+        dirLoadAbortRef.current = null;
+      }
       const seq = ++dirLoadSeqRef.current;
       if (loadingTimerRef.current) {
         clearTimeout(loadingTimerRef.current);
@@ -1701,9 +1703,22 @@ function AppContent({
         return;
       }
 
-      // Only show loading indicator if reading takes > 180ms (prevents rapid flashing)
+      const ac = new AbortController();
+      dirLoadAbortRef.current = ac;
+
       const isSameDirectory = targetPath === currentPathRef.current;
-      if (!isSameDirectory) {
+      const useCache = !isSameDirectory && !opts?.skipCache;
+      const cached = useCache
+        ? getCachedDirectoryEntries(activeHandle, targetPath)
+        : null;
+
+      // Instant 0ms paint from LRU directory cache while silently revalidating from disk
+      if (cached) {
+        setCurrentEntries(cached);
+        setCurrentPath(targetPath);
+        setLoadingDir(false);
+      } else if (!isSameDirectory) {
+        // Only show loading indicator if reading takes > 180ms (prevents rapid flashing)
         loadingTimerRef.current = setTimeout(() => {
           if (seq === dirLoadSeqRef.current) {
             setLoadingDir(true);
@@ -1712,13 +1727,89 @@ function AppContent({
       }
 
       try {
-        const dirHandle = await resolveDirectoryByPath(activeHandle, targetPath);
-        const list = await listDirectoryEntries(dirHandle, targetPath);
-        if (seq !== dirLoadSeqRef.current) return;
+        // Resolve the target directory handle ONCE (reuse direct handle from clicked folder when available)
+        let dirHandle = opts?.dirHandleOverride ?? null;
+        if (!dirHandle) {
+          dirHandle = await resolveDirectoryByPath(activeHandle, targetPath);
+        }
+        if (seq !== dirLoadSeqRef.current || ac.signal.aborted) return;
+
+        // Check on-disk lock marker only once per root+folder (uses already-resolved dirHandle)
+        if (!opts?.bypassLockCheck && normalizedTarget) {
+          let probedSet = unlockedDiskProbeCacheRef.current.get(activeHandle);
+          if (!probedSet?.has(normalizedTarget)) {
+            const diskRec = await readDiskFolderLockMarkerFromHandle(
+              dirHandle,
+              normalizedTarget
+            );
+            if (seq !== dirLoadSeqRef.current || ac.signal.aborted) return;
+            if (diskRec) {
+              const nextLocks = {
+                ...folderLocksRef.current,
+                [diskRec.folderPath]: diskRec,
+              };
+              persistFolderLocks(nextLocks);
+              const blocking = findBlockingLockedAncestor(
+                normalizedTarget,
+                nextLocks,
+                unlockedFolderPathsRef.current
+              );
+              if (blocking) {
+                if (cached) {
+                  setCurrentEntries([]);
+                }
+                const folderName =
+                  blocking.folderPath.split('/').pop() || blocking.folderPath;
+                setFolderLockModal({
+                  mode: 'unlock',
+                  folderPath: blocking.folderPath,
+                  folderName,
+                  onUnlocked: () => {
+                    void loadDirectoryContents(
+                      targetPath,
+                      handleOverride,
+                      fallbackOverride,
+                      {
+                        bypassLockCheck: true,
+                        dirHandleOverride: dirHandle,
+                        skipCache: true,
+                      }
+                    );
+                  },
+                });
+                return;
+              }
+            } else {
+              if (!probedSet) {
+                probedSet = new Set<string>();
+                unlockedDiskProbeCacheRef.current.set(activeHandle, probedSet);
+              }
+              probedSet.add(normalizedTarget);
+            }
+          }
+        }
+
+        const list = await listDirectoryEntries(dirHandle, targetPath, {
+          signal: ac.signal,
+          onPreliminaryEntries: cached
+            ? undefined
+            : (prelimEntries) => {
+                if (seq !== dirLoadSeqRef.current || ac.signal.aborted) return;
+                if (loadingTimerRef.current) {
+                  clearTimeout(loadingTimerRef.current);
+                  loadingTimerRef.current = null;
+                }
+                setLoadingDir(false);
+                setCurrentEntries(prelimEntries);
+                setCurrentPath(targetPath);
+              },
+        });
+        if (seq !== dirLoadSeqRef.current || ac.signal.aborted) return;
+        setCachedDirectoryEntries(activeHandle, targetPath, list);
         setCurrentEntries(list);
         setCurrentPath(targetPath);
       } catch (err) {
-        if (seq !== dirLoadSeqRef.current) return;
+        if (seq !== dirLoadSeqRef.current || ac.signal.aborted) return;
         addToast({
           type: 'error',
           title: 'Erro ao ler pasta local',
@@ -2028,7 +2119,10 @@ function AppContent({
         setOsRecentExternalChanges((prev) =>
           [...diff.items, ...prev].slice(0, 20)
         );
-        await loadDirectoryContents(dirPath, rootHandle, null);
+        invalidateDirectoryCache(rootHandle, dirPath);
+        await loadDirectoryContents(dirPath, rootHandle, null, {
+          skipCache: true,
+        });
         setSplitRefreshSignal((n) => n + 1);
         void refreshRecursiveIndex(rootHandle);
         void refreshTrashItems(rootHandle);
@@ -3178,7 +3272,13 @@ function AppContent({
         setActiveSection('drive');
         setActiveFilter('all');
         setSearchQuery('');
-        await loadDirectoryContents(entry.path);
+        const dirHandleOverride =
+          entry.handle && entry.handle.kind === 'directory'
+            ? (entry.handle as ExtendedFileSystemDirectoryHandle)
+            : undefined;
+        await loadDirectoryContents(entry.path, undefined, undefined, {
+          dirHandleOverride,
+        });
         return;
       }
 
@@ -9636,7 +9736,10 @@ function AppContent({
       ? await osWatcherRef.current.triggerCheck('manual')
       : false;
     if (!foundChanges) {
-      await loadDirectoryContents(currentPath, rootHandle, null);
+      invalidateDirectoryCache(rootHandle, currentPath);
+      await loadDirectoryContents(currentPath, rootHandle, null, {
+        skipCache: true,
+      });
       setSplitRefreshSignal((n) => n + 1);
       void refreshRecursiveIndex(rootHandle);
       void refreshTrashItems(rootHandle);

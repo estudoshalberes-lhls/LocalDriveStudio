@@ -95,7 +95,7 @@ import {
   ListEnd,
   ListPlus,
 } from 'lucide-react';
-import { AnimatePresence, motion, MotionConfig, type Variants } from 'motion/react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   List as VirtualList,
   useListRef,
@@ -538,33 +538,9 @@ interface GridRowData extends SharedVirtualRowData {
   gridCols: number;
 }
 
-const ANIMATED_LIST_THRESHOLD = 160;
+const ANIMATED_LIST_THRESHOLD = 0;
 const EASE_OUT_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
 const EASE_IN_EXIT: [number, number, number, number] = [0.4, 0, 1, 1];
-
-const DIRECTORY_SLIDE_VARIANTS: Variants = {
-  initial: (dir: number) => ({
-    opacity: 0,
-    x: dir === 0 ? 0 : dir > 0 ? 48 : -48,
-  }),
-  animate: {
-    opacity: 1,
-    x: 0,
-    transition: {
-      x: { duration: 0.24, ease: EASE_OUT_EXPO },
-      opacity: { duration: 0.18, ease: 'easeOut' },
-    },
-  },
-  exit: (dir: number) => ({
-    opacity: 0,
-    x: dir === 0 ? 0 : dir > 0 ? -36 : 36,
-    pointerEvents: 'none',
-    transition: {
-      x: { duration: 0.18, ease: EASE_IN_EXIT },
-      opacity: { duration: 0.14, ease: 'easeIn' },
-    },
-  }),
-};
 
 function VirtualizedListRow({
   ariaAttributes,
@@ -647,13 +623,7 @@ function VirtualizedListRow({
 
   return (
     <div {...ariaAttributes} style={style}>
-      <motion.div
-        key={entry.path}
-        initial={{ opacity: 0, y: 6 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
-        className="h-full w-full"
-      >
+      <div className="h-full w-full">
         <FileExplorerItem
           videoProgress={videoProgressByPath?.get(entry.path)}
           entry={entry}
@@ -701,7 +671,7 @@ function VirtualizedListRow({
           onTargetDragLeave={onTargetDragLeave}
           onTargetDrop={onTargetDrop}
         />
-      </motion.div>
+      </div>
     </div>
   );
 }
@@ -791,13 +761,7 @@ function VirtualizedGridRow({
           className={`grid ${colsClass} ${compact ? 'gap-2.5' : 'gap-3'} h-full`}
         >
           {row.items.map((folder) => (
-            <motion.div
-              key={folder.path}
-              initial={{ opacity: 0, scale: 0.96, y: 6 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
-              className="h-full"
-            >
+            <div key={folder.path} className="h-full">
               <FileExplorerItem
                 entry={folder}
                 workspaceKey={workspaceKey}
@@ -842,7 +806,7 @@ function VirtualizedGridRow({
                 onTargetDragLeave={onTargetDragLeave}
                 onTargetDrop={onTargetDrop}
               />
-            </motion.div>
+            </div>
           ))}
         </div>
       </div>
@@ -863,13 +827,7 @@ function VirtualizedGridRow({
           const contentHit =
             searchMode === 'content' ? contentHitMap.get(file.path) : undefined;
           return (
-            <motion.div
-              key={file.path}
-              initial={{ opacity: 0, scale: 0.96, y: 6 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
-              className="h-full"
-            >
+            <div key={file.path} className="h-full">
               <FileExplorerItem
                 videoProgress={videoProgressByPath?.get(file.path)}
                 entry={file}
@@ -904,7 +862,7 @@ function VirtualizedGridRow({
                 onTargetDragLeave={onTargetDragLeave}
                 onTargetDrop={onTargetDrop}
               />
-            </motion.div>
+            </div>
           );
         })}
       </div>
@@ -1408,66 +1366,6 @@ export const FileExplorer = memo(function FileExplorer({
   const useAnimatedDirectList = entries.length <= ANIMATED_LIST_THRESHOLD;
   const dirSlideKey = `${activeSection}:${currentPath}:${activeFilter}:${activeTag?.id ?? ''}`;
   const navMotionKey = `${dirSlideKey}:${viewMode}`;
-  const currentPathDepth = currentPath
-    ? currentPath.split('/').filter(Boolean).length
-    : 0;
-
-  const prevNavRef = useRef<{
-    key: string;
-    section: SidebarSection;
-    path: string;
-    depth: number;
-    historyIdx: number;
-    dir: number;
-  }>({
-    key: dirSlideKey,
-    section: activeSection,
-    path: currentPath,
-    depth: currentPathDepth,
-    historyIdx: navHistoryIdx,
-    dir: 0,
-  });
-
-  if (prevNavRef.current.key !== dirSlideKey) {
-    const prev = prevNavRef.current;
-    let nextDir = 0;
-    if (
-      activeSection === 'drive' &&
-      prev.section === 'drive' &&
-      currentPath !== prev.path
-    ) {
-      if (currentPathDepth !== prev.depth) {
-        nextDir = currentPathDepth > prev.depth ? 1 : -1;
-      } else if (navHistoryIdx !== prev.historyIdx) {
-        nextDir = navHistoryIdx > prev.historyIdx ? 1 : -1;
-      } else {
-        nextDir = currentPath.localeCompare(prev.path) >= 0 ? 1 : -1;
-      }
-    } else if (activeSection !== prev.section) {
-      const sectionOrder: Record<SidebarSection, number> = {
-        dashboard: 0,
-        drive: 1,
-        'google-drive': 2,
-        'network-hd': 3,
-        organizer: 4,
-        notes: 5,
-        recent: 6,
-        favorites: 7,
-        trash: 8,
-      };
-      nextDir =
-        sectionOrder[activeSection] > sectionOrder[prev.section] ? 1 : -1;
-    }
-    prevNavRef.current = {
-      key: dirSlideKey,
-      section: activeSection,
-      path: currentPath,
-      depth: currentPathDepth,
-      historyIdx: navHistoryIdx,
-      dir: nextDir,
-    };
-  }
-  const slideDirection = prevNavRef.current.dir;
 
   // Keep latest values in refs for stable drag/click callbacks
   const entriesRef = useRef(entries);
@@ -5457,16 +5355,7 @@ export const FileExplorer = memo(function FileExplorer({
       >
         <MotionConfig reducedMotion="user">
           <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
-            <AnimatePresence mode="popLayout" initial={false} custom={slideDirection}>
-              <motion.div
-                key={dirSlideKey}
-                custom={slideDirection}
-                variants={DIRECTORY_SLIDE_VARIANTS}
-                initial="initial"
-                animate="animate"
-                exit="exit"
-                className="flex-1 min-h-0 flex flex-col w-full"
-              >
+            <div className="flex-1 min-h-0 flex flex-col w-full">
         {activeSection === 'trash' ? (
           <div className="flex-1 min-h-0 flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-xs text-slate-600 dark:text-slate-300 shrink-0">
@@ -6195,13 +6084,7 @@ export const FileExplorer = memo(function FileExplorer({
                   </div>
                 </div>
               ) : (
-                <motion.div
-                  key={navMotionKey}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  transition={{ duration: 0.14, ease: EASE_OUT_EXPO }}
-                  className="flex-1 min-h-0"
-                >
+                <div className="flex-1 min-h-0">
                   <VirtualList
                     listRef={listRef}
                     className="h-full w-full"
@@ -6216,7 +6099,7 @@ export const FileExplorer = memo(function FileExplorer({
                       if (floatingMenu) setFloatingMenu(null);
                     }}
                   />
-                </motion.div>
+                </div>
               )}
             </MotionConfig>
           </div>
@@ -6673,13 +6556,7 @@ export const FileExplorer = memo(function FileExplorer({
                 </div>
               </div>
             ) : (
-              <motion.div
-                key={navMotionKey}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ duration: 0.14, ease: EASE_OUT_EXPO }}
-                className="flex-1 min-h-0"
-              >
+              <div className="flex-1 min-h-0">
                 <VirtualList
                   listRef={gridRef}
                   className="h-full w-full"
@@ -6694,13 +6571,12 @@ export const FileExplorer = memo(function FileExplorer({
                     if (floatingMenu) setFloatingMenu(null);
                   }}
                 />
-              </motion.div>
+              </div>
             )}
           </MotionConfig>
           </div>
         )}
-              </motion.div>
-            </AnimatePresence>
+            </div>
           </div>
         </MotionConfig>
       </div>

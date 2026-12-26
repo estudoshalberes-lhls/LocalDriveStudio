@@ -38,9 +38,12 @@ import {
 import {
   checkHandlePermission,
   createFolderInDirectory,
+  getCachedDirectoryEntries,
+  invalidateDirectoryCache,
   listDirectoryEntries,
   requestHandlePermission,
   resolveDirectoryByPath,
+  setCachedDirectoryEntries,
 } from '../services/fileSystem';
 import {
   doesEventTouchDirectory,
@@ -429,9 +432,12 @@ export function SplitPaneExplorer({
     });
   }, [onChangePanePath, panePath, rootName, workspaceId]);
 
+  const lastPaneRefreshKeyRef = useRef(`${refreshSignal}:${syncTick}`);
+
   useEffect(() => {
     if (source !== 'local') return;
     let cancelled = false;
+    const ac = new AbortController();
     setSelectedPaths(new Set());
     lastSelectedLocalIndexRef.current = null;
 
@@ -447,11 +453,29 @@ export function SplitPaneExplorer({
       return;
     }
 
-    setLoading(true);
+    const refreshKey = `${refreshSignal}:${syncTick}`;
+    const forceFresh = refreshKey !== lastPaneRefreshKeyRef.current;
+    lastPaneRefreshKeyRef.current = refreshKey;
+
+    if (forceFresh) {
+      invalidateDirectoryCache(rootHandle, panePath);
+    }
+
+    const cached = forceFresh
+      ? null
+      : getCachedDirectoryEntries(rootHandle, panePath);
+    if (cached) {
+      setPanePermState('granted');
+      setEntries(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+
     void (async () => {
       try {
         const perm = await checkHandlePermission(rootHandle, 'readwrite');
-        if (cancelled) return;
+        if (cancelled || ac.signal.aborted) return;
         if (perm !== 'granted') {
           setPanePermState(perm === 'denied' ? 'denied' : 'prompt');
           setEntries([]);
@@ -460,19 +484,31 @@ export function SplitPaneExplorer({
         }
         setPanePermState('granted');
         const dir = await resolveDirectoryByPath(rootHandle, panePath);
-        const list = await listDirectoryEntries(dir, panePath);
-        if (!cancelled) {
+        if (cancelled || ac.signal.aborted) return;
+        const list = await listDirectoryEntries(dir, panePath, {
+          signal: ac.signal,
+          onPreliminaryEntries: cached
+            ? undefined
+            : (prelim) => {
+                if (cancelled || ac.signal.aborted) return;
+                setEntries(prelim);
+                setLoading(false);
+              },
+        });
+        if (!cancelled && !ac.signal.aborted) {
+          setCachedDirectoryEntries(rootHandle, panePath, list);
           setEntries(list);
         }
       } catch {
-        if (!cancelled) setEntries([]);
+        if (!cancelled && !ac.signal.aborted && !cached) setEntries([]);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && !ac.signal.aborted) setLoading(false);
       }
     })();
 
     return () => {
       cancelled = true;
+      ac.abort();
     };
   }, [
     fallbackTree,

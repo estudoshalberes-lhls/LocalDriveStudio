@@ -257,13 +257,12 @@ export async function removeDiskFolderLockMarker(
   }
 }
 
-export async function readDiskFolderLockMarker(
-  rootHandle: ExtendedFileSystemDirectoryHandle | null,
+export async function readDiskFolderLockMarkerFromHandle(
+  dirHandle: ExtendedFileSystemDirectoryHandle | null,
   folderPath: string
 ): Promise<FolderLockRecord | null> {
-  if (!rootHandle || !folderPath) return null;
+  if (!dirHandle || !folderPath) return null;
   try {
-    const dirHandle = await resolveDirectoryByPath(rootHandle, folderPath);
     const fileHandle = await dirHandle.getFileHandle(FOLDER_LOCK_FILE_NAME);
     const file = await fileHandle.getFile();
     const raw = JSON.parse(await file.text()) as Partial<FolderLockRecord>;
@@ -284,6 +283,19 @@ export async function readDiskFolderLockMarker(
       };
     }
     return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function readDiskFolderLockMarker(
+  rootHandle: ExtendedFileSystemDirectoryHandle | null,
+  folderPath: string
+): Promise<FolderLockRecord | null> {
+  if (!rootHandle || !folderPath) return null;
+  try {
+    const dirHandle = await resolveDirectoryByPath(rootHandle, folderPath);
+    return await readDiskFolderLockMarkerFromHandle(dirHandle, folderPath);
   } catch {
     return null;
   }

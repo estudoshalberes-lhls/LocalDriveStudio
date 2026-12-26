@@ -203,7 +203,9 @@ export function startOsDirectoryWatcher(
       const dirPath = getCurrentPath();
       const dirHandle = await resolveDirectoryByPath(rootHandle, dirPath);
       if (stopped) return false;
-      const liveEntries = await listDirectoryEntries(dirHandle, dirPath);
+      const liveEntries = await listDirectoryEntries(dirHandle, dirPath, {
+        skipMagicSniff: true,
+      });
       if (stopped) return false;
       // Ensure user didn't navigate away while reading the directory
       if (dirPath !== getCurrentPath()) return false;
@@ -307,16 +309,25 @@ export function startOsDirectoryWatcher(
 
   void setupObserver();
 
-  // Adaptive lightweight polling: ensures subfolder changes and non-Observer browsers stay synced
+  // Adaptive lightweight polling: scales interval by folder size so large folders never stutter
   const startPolling = () => {
     pollTimer = setInterval(() => {
       if (stopped || document.visibilityState !== 'visible') return;
-      // When native recursive observer is active, check less frequently as a safety net
-      if (activeMode === 'observer-recursive' && Date.now() - lastCheckAt < 7500) {
-        return;
+      const elapsed = Date.now() - lastCheckAt;
+      if (activeMode === 'observer-recursive') {
+        if (elapsed < 30_000) return;
+      } else {
+        const entryCount = getCurrentEntries().length;
+        const adaptiveMinMs =
+          entryCount > 500
+            ? 25_000
+            : entryCount > 120
+              ? 12_000
+              : Math.max(4500, pollIntervalMs);
+        if (elapsed < adaptiveMinMs) return;
       }
       void checkActiveDirectory('poll');
-    }, Math.max(1800, pollIntervalMs));
+    }, Math.max(2500, pollIntervalMs));
   };
   startPolling();
 

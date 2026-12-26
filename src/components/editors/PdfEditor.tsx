@@ -1895,49 +1895,6 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
             // keep default A4
           }
 
-          // Extract PDF Outline (Bookmarks) if present
-          try {
-            const rawOutline = await proxy.getOutline();
-            if (rawOutline && rawOutline.length > 0 && !cancelled) {
-              const flattened: PdfOutlineNode[] = [];
-              const walkOutline = async (
-                items: typeof rawOutline,
-                level: number
-              ) => {
-                for (let i = 0; i < items.length; i++) {
-                  const item = items[i];
-                  let resolvedPage: number | null = null;
-                  try {
-                    let dest = item.dest;
-                    if (typeof dest === 'string') {
-                      dest = await proxy.getDestination(dest);
-                    }
-                    if (Array.isArray(dest) && dest[0]) {
-                      resolvedPage = await proxy.getPageIndex(dest[0]);
-                    }
-                  } catch {
-                    resolvedPage = null;
-                  }
-                  flattened.push({
-                    id: `out-${level}-${i}-${flattened.length}`,
-                    title: item.title || 'Seção',
-                    pageIndex: resolvedPage,
-                    level,
-                  });
-                  if (item.items && item.items.length > 0 && level < 3) {
-                    await walkOutline(item.items, level + 1);
-                  }
-                }
-              };
-              await walkOutline(rawOutline, 0);
-              if (!cancelled) setOutlineItems(flattened);
-            } else if (!cancelled) {
-              setOutlineItems([]);
-            }
-          } catch {
-            if (!cancelled) setOutlineItems([]);
-          }
-
           const initialPages: LogicalPdfPage[] = Array.from(
             { length: proxy.numPages },
             (_, idx) => ({
@@ -1957,7 +1914,53 @@ export const PdfEditor = forwardRef<EditorHandle, BaseEditorProps>(
           setHistoryPast([]);
           setHistoryFuture([]);
           setSearchMatches([]);
+          setOutlineItems([]);
           markDirty(false);
+          setLoading(false);
+
+          // Extract PDF Outline (Bookmarks) asynchronously in the background without blocking first page render
+          void (async () => {
+            try {
+              const rawOutline = await proxy.getOutline();
+              if (rawOutline && rawOutline.length > 0 && !cancelled) {
+                const flattened: PdfOutlineNode[] = [];
+                const walkOutline = async (
+                  items: typeof rawOutline,
+                  level: number
+                ) => {
+                  for (let i = 0; i < items.length; i++) {
+                    if (cancelled) return;
+                    const item = items[i];
+                    let resolvedPage: number | null = null;
+                    try {
+                      let dest = item.dest;
+                      if (typeof dest === 'string') {
+                        dest = await proxy.getDestination(dest);
+                      }
+                      if (Array.isArray(dest) && dest[0]) {
+                        resolvedPage = await proxy.getPageIndex(dest[0]);
+                      }
+                    } catch {
+                      resolvedPage = null;
+                    }
+                    flattened.push({
+                      id: `out-${level}-${i}-${flattened.length}`,
+                      title: item.title || 'Seção',
+                      pageIndex: resolvedPage,
+                      level,
+                    });
+                    if (item.items && item.items.length > 0 && level < 3) {
+                      await walkOutline(item.items, level + 1);
+                    }
+                  }
+                };
+                await walkOutline(rawOutline, 0);
+                if (!cancelled) setOutlineItems(flattened);
+              }
+            } catch {
+              if (!cancelled) setOutlineItems([]);
+            }
+          })();
         } catch (err) {
           if (!cancelled) {
             onError(

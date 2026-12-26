@@ -54,6 +54,40 @@ import {
 } from '../utils/folderSizeCalc';
 
 const THUMB_MAX_DIM = 240;
+const MAX_IMAGE_THUMB_BYTES = 40 * 1024 * 1024;
+const MAX_PDF_THUMB_BYTES = 50 * 1024 * 1024;
+const MAX_EPUB_THUMB_BYTES = 30 * 1024 * 1024;
+const MEMORY_THUMB_CACHE_MAX = 400;
+
+const memoryThumbCache = new Map<string, string>();
+
+function makeMemoryThumbKey(
+  workspaceKey: string | undefined,
+  prefix: string,
+  path: string,
+  size: number,
+  lastModified: number
+): string {
+  return `${workspaceKey ?? '_'}|${prefix}|${path}|${size}|${lastModified}`;
+}
+
+function getMemoryThumb(key: string): string | null {
+  const hit = memoryThumbCache.get(key);
+  if (!hit) return null;
+  memoryThumbCache.delete(key);
+  memoryThumbCache.set(key, hit);
+  return hit;
+}
+
+function setMemoryThumb(key: string, dataUrl: string): void {
+  if (memoryThumbCache.has(key)) {
+    memoryThumbCache.delete(key);
+  } else if (memoryThumbCache.size >= MEMORY_THUMB_CACHE_MAX) {
+    const oldest = memoryThumbCache.keys().next().value;
+    if (oldest !== undefined) memoryThumbCache.delete(oldest);
+  }
+  memoryThumbCache.set(key, dataUrl);
+}
 
 function getGridThumbHeightClass(
   zoomLevel: ExplorerZoomLevel,
@@ -151,10 +185,25 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
   const containerRef = useRef<HTMLDivElement>(null);
   const entryRef = useRef(entry);
   entryRef.current = entry;
-  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  const memKey = makeMemoryThumbKey(
+    workspaceKey,
+    'img',
+    entry.path,
+    entry.size,
+    entry.lastModified
+  );
+  const [thumbUrl, setThumbUrl] = useState<string | null>(() =>
+    getMemoryThumb(memKey)
+  );
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    const memHit = getMemoryThumb(memKey);
+    if (memHit) {
+      setFailed(false);
+      setThumbUrl(memHit);
+      return;
+    }
     const el = containerRef.current;
     if (!el) return;
     const ac = new AbortController();
@@ -178,20 +227,25 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
           );
           if (cancelled) return;
           if (cached) {
+            setMemoryThumb(memKey, cached);
             setThumbUrl(cached);
             return;
           }
         }
 
+        if (current.size > MAX_IMAGE_THUMB_BYTES) return;
+
         await enqueueThumbnailTask(async () => {
           if (cancelled || ac.signal.aborted) return;
           const file = await readEntryFile(current);
           if (cancelled || ac.signal.aborted) return;
+          if (file.size > MAX_IMAGE_THUMB_BYTES) return;
 
           if (current.extension.toLowerCase() !== 'svg') {
             const compactDataUrl = await buildDownscaledThumbnailDataUrl(file, ac.signal);
             if (cancelled || ac.signal.aborted) return;
             if (compactDataUrl) {
+              setMemoryThumb(memKey, compactDataUrl);
               setThumbUrl(compactDataUrl);
               if (workspaceKey) {
                 void saveCachedThumbnail(
@@ -241,7 +295,7 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
       observer.disconnect();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [entry.path, entry.size, entry.lastModified, workspaceKey]);
+  }, [memKey, workspaceKey]);
 
   return (
     <div
@@ -308,15 +362,30 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
   const containerRef = useRef<HTMLDivElement>(null);
   const entryRef = useRef(entry);
   entryRef.current = entry;
-  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  const memKey = makeMemoryThumbKey(
+    workspaceKey,
+    'vid',
+    entry.path,
+    entry.size,
+    entry.lastModified
+  );
+  const [thumbUrl, setThumbUrl] = useState<string | null>(() =>
+    getMemoryThumb(memKey)
+  );
   const [durationSec, setDurationSec] = useState<number | null>(null);
 
   useEffect(() => {
+    const memHit = getMemoryThumb(memKey);
+    if (memHit) {
+      setThumbUrl(memHit);
+      return;
+    }
     const el = containerRef.current;
     if (!el) return;
     const ac = new AbortController();
     let cancelled = false;
     let loaded = false;
+    setThumbUrl(null);
 
     const loadVideoThumb = async () => {
       if (loaded || cancelled) return;
@@ -338,6 +407,7 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
           );
           if (cancelled) return;
           if (cached) {
+            setMemoryThumb(memKey, cached);
             setThumbUrl(cached);
             return;
           }
@@ -380,6 +450,7 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
             if (ctx) {
               ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
               const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+              setMemoryThumb(memKey, dataUrl);
               setThumbUrl(dataUrl);
               if (workspaceKey) {
                 void saveCachedThumbnail(
@@ -420,7 +491,7 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
       ac.abort();
       observer.disconnect();
     };
-  }, [entry.path, entry.size, entry.lastModified, workspaceKey]);
+  }, [memKey, workspaceKey]);
 
   return (
     <div
@@ -462,17 +533,34 @@ const GridPdfThumbnail = memo(function GridPdfThumbnail({
   const containerRef = useRef<HTMLDivElement>(null);
   const entryRef = useRef(entry);
   entryRef.current = entry;
-  const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  const memKey = makeMemoryThumbKey(
+    workspaceKey,
+    'pdf',
+    entry.path,
+    entry.size,
+    entry.lastModified
+  );
+  const [thumbUrl, setThumbUrl] = useState<string | null>(() =>
+    getMemoryThumb(memKey)
+  );
   const [pageCount, setPageCount] = useState<number | null>(null);
 
   useEffect(() => {
+    const memHit = getMemoryThumb(memKey);
+    if (memHit) {
+      setThumbUrl(memHit);
+      return;
+    }
     const el = containerRef.current;
     if (!el) return;
+    const ac = new AbortController();
     let cancelled = false;
     let loaded = false;
+    setThumbUrl(null);
+    setPageCount(null);
 
     const loadPdfThumb = async () => {
-      if (loaded) return;
+      if (loaded || cancelled) return;
       loaded = true;
       const current = entryRef.current;
       try {
@@ -485,47 +573,62 @@ const GridPdfThumbnail = memo(function GridPdfThumbnail({
           );
           if (cancelled) return;
           if (cached) {
+            setMemoryThumb(memKey, cached);
             setThumbUrl(cached);
             return;
           }
         }
-        const file = await readEntryFile(current);
-        if (cancelled) return;
-        const buf = await file.arrayBuffer();
-        if (cancelled) return;
-        const pdfjsLib = await loadPdfjs();
-        const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
-        const cleanupPdf = () => {
-          void (pdf as unknown as { destroy?: () => Promise<void> }).destroy?.();
-        };
-        if (cancelled) {
-          cleanupPdf();
-          return;
-        }
-        setPageCount(pdf.numPages);
-        const page = await pdf.getPage(1);
-        const viewport = page.getViewport({ scale: 0.45 });
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.floor(viewport.width));
-        canvas.height = Math.max(1, Math.floor(viewport.height));
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
-          if (!cancelled) {
-            setThumbUrl(dataUrl);
-            if (workspaceKey) {
-              void saveCachedThumbnail(
-                workspaceKey,
-                `pdf:${current.path}`,
-                current.size,
-                current.lastModified,
-                dataUrl
-              );
+        if (current.size > MAX_PDF_THUMB_BYTES) return;
+        await enqueueThumbnailTask(async () => {
+          if (cancelled || ac.signal.aborted) return;
+          const file = await readEntryFile(current);
+          if (cancelled || ac.signal.aborted) return;
+          if (file.size > MAX_PDF_THUMB_BYTES) return;
+          const pdfjsLib = await loadPdfjs();
+          if (cancelled || ac.signal.aborted) return;
+          const objectUrl = URL.createObjectURL(file);
+          let pdf: Awaited<ReturnType<typeof pdfjsLib.getDocument>['promise']> | null = null;
+          try {
+            const loadingTask = pdfjsLib.getDocument({
+              url: objectUrl,
+              rangeChunkSize: 65536,
+              disableAutoFetch: true,
+              disableStream: false,
+            });
+            pdf = await loadingTask.promise;
+            if (cancelled || ac.signal.aborted) return;
+            setPageCount(pdf.numPages);
+            const page = await pdf.getPage(1);
+            if (cancelled || ac.signal.aborted) return;
+            const viewport = page.getViewport({ scale: 0.45 });
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.floor(viewport.width));
+            canvas.height = Math.max(1, Math.floor(viewport.height));
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+              const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+              if (!cancelled && !ac.signal.aborted) {
+                setMemoryThumb(memKey, dataUrl);
+                setThumbUrl(dataUrl);
+                if (workspaceKey) {
+                  void saveCachedThumbnail(
+                    workspaceKey,
+                    `pdf:${current.path}`,
+                    current.size,
+                    current.lastModified,
+                    dataUrl
+                  );
+                }
+              }
             }
+          } finally {
+            if (pdf) {
+              void (pdf as unknown as { destroy?: () => Promise<void> }).destroy?.();
+            }
+            URL.revokeObjectURL(objectUrl);
           }
-        }
-        cleanupPdf();
+        }, ac.signal);
       } catch {
         // Fallback to icon
       }
@@ -543,9 +646,10 @@ const GridPdfThumbnail = memo(function GridPdfThumbnail({
     observer.observe(el);
     return () => {
       cancelled = true;
+      ac.abort();
       observer.disconnect();
     };
-  }, [entry.path, entry.size, entry.lastModified, workspaceKey]);
+  }, [memKey, workspaceKey]);
 
   return (
     <div
@@ -589,9 +693,23 @@ const GridAudioThumbnail = memo(function GridAudioThumbnail({
   const containerRef = useRef<HTMLDivElement>(null);
   const entryRef = useRef(entry);
   entryRef.current = entry;
-  const [coverUrl, setCoverUrl] = useState<string | null>(null);
+  const memKey = makeMemoryThumbKey(
+    workspaceKey,
+    'aud',
+    entry.path,
+    entry.size,
+    entry.lastModified
+  );
+  const [coverUrl, setCoverUrl] = useState<string | null>(() =>
+    getMemoryThumb(memKey)
+  );
 
   useEffect(() => {
+    const memHit = getMemoryThumb(memKey);
+    if (memHit) {
+      setCoverUrl(memHit);
+      return;
+    }
     const el = containerRef.current;
     if (!el) return;
     const ac = new AbortController();
@@ -613,6 +731,7 @@ const GridAudioThumbnail = memo(function GridAudioThumbnail({
           );
           if (cancelled) return;
           if (cached) {
+            setMemoryThumb(memKey, cached);
             setCoverUrl(cached);
             return;
           }
@@ -633,6 +752,7 @@ const GridAudioThumbnail = memo(function GridAudioThumbnail({
               ac.signal
             )) || tags.coverDataUrl;
           if (!cancelled && downscaled) {
+            setMemoryThumb(memKey, downscaled);
             setCoverUrl(downscaled);
             if (workspaceKey) {
               void saveCachedThumbnail(
@@ -665,7 +785,7 @@ const GridAudioThumbnail = memo(function GridAudioThumbnail({
       ac.abort();
       observer.disconnect();
     };
-  }, [entry.path, entry.size, entry.lastModified, workspaceKey]);
+  }, [memKey, workspaceKey]);
 
   return (
     <div
@@ -707,9 +827,23 @@ const GridEpubThumbnail = memo(function GridEpubThumbnail({
   const containerRef = useRef<HTMLDivElement>(null);
   const entryRef = useRef(entry);
   entryRef.current = entry;
-  const [coverUrl, setCoverUrl] = useState<string | null>(null);
+  const memKey = makeMemoryThumbKey(
+    workspaceKey,
+    'epub',
+    entry.path,
+    entry.size,
+    entry.lastModified
+  );
+  const [coverUrl, setCoverUrl] = useState<string | null>(() =>
+    getMemoryThumb(memKey)
+  );
 
   useEffect(() => {
+    const memHit = getMemoryThumb(memKey);
+    if (memHit) {
+      setCoverUrl(memHit);
+      return;
+    }
     const el = containerRef.current;
     if (!el) return;
     const ac = new AbortController();
@@ -731,14 +865,17 @@ const GridEpubThumbnail = memo(function GridEpubThumbnail({
           );
           if (cancelled) return;
           if (cached) {
+            setMemoryThumb(memKey, cached);
             setCoverUrl(cached);
             return;
           }
         }
+        if (current.size > MAX_EPUB_THUMB_BYTES) return;
         await enqueueThumbnailTask(async () => {
           if (cancelled || ac.signal.aborted) return;
           const file = await readEntryFile(current);
           if (cancelled || ac.signal.aborted) return;
+          if (file.size > MAX_EPUB_THUMB_BYTES) return;
           const JSZip = (await import('jszip')).default;
           const zip = await JSZip.loadAsync(await file.arrayBuffer());
           const containerXml = await zip
@@ -786,6 +923,7 @@ const GridEpubThumbnail = memo(function GridEpubThumbnail({
             ac.signal
           );
           if (!cancelled && downscaled) {
+            setMemoryThumb(memKey, downscaled);
             setCoverUrl(downscaled);
             if (workspaceKey) {
               void saveCachedThumbnail(
@@ -818,7 +956,7 @@ const GridEpubThumbnail = memo(function GridEpubThumbnail({
       ac.abort();
       observer.disconnect();
     };
-  }, [entry.path, entry.size, entry.lastModified, workspaceKey]);
+  }, [memKey, workspaceKey]);
 
   return (
     <div

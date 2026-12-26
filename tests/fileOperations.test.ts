@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import {
   createFolderInDirectory,
   entryExistsInDirectory,
+  getCachedDirectoryEntries,
   importExternalFilesToDirectory,
+  invalidateDirectoryCache,
   listDirectoryEntries,
   moveOrCopyEntryToDirectory,
   renameEntryInDirectory,
+  setCachedDirectoryEntries,
 } from '../src/services/fileSystem';
 import type {
   ExtendedFileSystemDirectoryHandle,
@@ -497,4 +500,93 @@ describe('fileSystem operations on handles', () => {
     for await (const h of rootHandle.values()) remaining.push(h.name);
     assert.deepEqual(remaining, []);
   });
+
+  it('skips magic-byte disk reads on files with unknown extensions (.pak, .r01, .sav)', async () => {
+    const { rootHandle } = createMemoryFsRoot('FastRoot');
+    for (const name of ['game.pak', 'archive.r01', 'slot1.sav']) {
+      const fh = await rootHandle.getFileHandle(name, { create: true });
+      const w = await fh.createWritable();
+      await w.write(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]));
+      await w.close();
+    }
+
+    let sliceCalls = 0;
+    const origValues = rootHandle.values.bind(rootHandle);
+    (rootHandle as unknown as { values: () => AsyncIterable<unknown> }).values = async function* () {
+      for await (const h of origValues()) {
+        if (h.kind === 'file') {
+          const fh = h as ExtendedFileSystemFileHandle;
+          const origGetFile = fh.getFile.bind(fh);
+          (fh as unknown as { getFile: typeof origGetFile }).getFile = async () => {
+            const f = await origGetFile();
+            const origSlice = f.slice.bind(f);
+            (f as unknown as { slice: typeof origSlice }).slice = (...args) => {
+              sliceCalls++;
+              return origSlice(...args);
+            };
+            return f;
+          };
+        }
+        yield h;
+      }
+    };
+
+    const entries = await listDirectoryEntries(rootHandle, '');
+    assert.equal(entries.length, 3);
+    assert.equal(sliceCalls, 0);
+  });
+
+  it('emits preliminary entries progressively on large folders (>60 files) and honors AbortSignal', async () => {
+    const { rootHandle } = createMemoryFsRoot('BigFolderRoot');
+    for (let i = 0; i < 75; i++) {
+      const fh = await rootHandle.getFileHandle(`file_${String(i).padStart(3, '0')}.txt`, {
+        create: true,
+      });
+      const w = await fh.createWritable();
+      await w.write('hello world');
+      await w.close();
+    }
+
+    let preliminaryCalls = 0;
+    let firstPreliminaryCount = 0;
+    const full = await listDirectoryEntries(rootHandle, '', {
+      onPreliminaryEntries: (prelim) => {
+        preliminaryCalls++;
+        if (preliminaryCalls === 1) firstPreliminaryCount = prelim.length;
+      },
+    });
+    assert.ok(preliminaryCalls >= 1);
+    assert.equal(firstPreliminaryCount, 75);
+    assert.equal(full.length, 75);
+    assert.equal(full[0].size, 11);
+
+    // Aborted signal returns immediately without reading all files
+    const ac = new AbortController();
+    ac.abort();
+    const aborted = await listDirectoryEntries(rootHandle, '', { signal: ac.signal });
+    assert.equal(aborted.length, 0);
+  });
+
+  it('caches and invalidates directory listings per root handle', async () => {
+    const { rootHandle } = createMemoryFsRoot('CacheRoot');
+    const fh = await rootHandle.getFileHandle('nota.txt', { create: true });
+    const w = await fh.createWritable();
+    await w.write('ok');
+    await w.close();
+
+    const entries = await listDirectoryEntries(rootHandle, 'Docs');
+    setCachedDirectoryEntries(rootHandle, 'Docs', entries);
+    setCachedDirectoryEntries(rootHandle, 'Fotos', entries);
+
+    assert.equal(getCachedDirectoryEntries(rootHandle, 'Docs')?.length, 1);
+    assert.equal(getCachedDirectoryEntries(rootHandle, 'Fotos')?.length, 1);
+
+    invalidateDirectoryCache(rootHandle, 'Docs');
+    assert.equal(getCachedDirectoryEntries(rootHandle, 'Docs'), null);
+    assert.equal(getCachedDirectoryEntries(rootHandle, 'Fotos')?.length, 1);
+
+    invalidateDirectoryCache(rootHandle);
+    assert.equal(getCachedDirectoryEntries(rootHandle, 'Fotos'), null);
+  });
 });
+
