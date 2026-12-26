@@ -971,7 +971,7 @@ export const Sidebar = memo(function Sidebar({
         </div>
 
         <div className="space-y-0.5">
-          <p className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500/90 dark:text-slate-400/80">
+          <p className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             Locais
           </p>
           {navItems.filter((item) => item.id !== 'trash').map((item) => {
@@ -1112,7 +1112,7 @@ export const Sidebar = memo(function Sidebar({
 
         {(onOpenMusicLibrary || onOpenVideoLibrary || onOpenPhotoLibrary) && (
           <div className="space-y-0.5 pt-1.5 border-t border-slate-300/45 dark:border-white/[0.06]">
-            <p className="px-2 pt-0.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500/90 dark:text-slate-400/80">
+            <p className="px-2 pt-0.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               Mídia
             </p>
             {onOpenMusicLibrary && (
@@ -1209,7 +1209,7 @@ export const Sidebar = memo(function Sidebar({
           <button
             type="button"
             onClick={() => setOpenFilters((o) => !o)}
-            className="w-full flex items-center justify-between px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500/90 dark:text-slate-400/80 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+            className="w-full flex items-center justify-between px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
           >
             <span>Filtrar por tipo</span>
             {openFilters ? (

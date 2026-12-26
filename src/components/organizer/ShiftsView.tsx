@@ -459,7 +459,7 @@ export function ShiftsView({ data, today, cursor: externalCursor, onCursorChange
                         : postHit
                           ? 'bg-indigo-50/70 dark:bg-indigo-950/30 border-indigo-200/80 dark:border-indigo-800/60 hover:bg-indigo-100/70 dark:hover:bg-indigo-950/50'
                           : 'bg-white/75 dark:bg-slate-900/60 border-slate-200/80 dark:border-slate-700/80 hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
-                    } ${otherMonth ? 'opacity-45' : ''} ${
+                    } ${otherMonth ? 'border-dashed saturate-50' : ''} ${
                       d === today ? 'ring-2 ring-blue-500 ring-offset-1 dark:ring-offset-slate-900' : ''
                     }`}
                   >

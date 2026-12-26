@@ -1302,12 +1302,14 @@ function AppContent({
     if (!up) return;
     let told = '';
     return up.onState((st) => {
-      if ((st.status === 'available' || st.status === 'ready') && st.version && told !== st.version + st.status) {
+      // Automatic mode downloads by itself: only speak up once it is ready.
+      const worthTelling = st.status === 'ready' || (st.status === 'available' && (st.portable || !st.autoCheck));
+      if (worthTelling && st.version && told !== st.version + st.status) {
         told = st.version + st.status;
         addToast({
           type: 'info',
           title: st.status === 'ready' ? `Versão ${st.version} pronta para instalar` : `Nova versão disponível: ${st.version}`,
-          description: st.status === 'ready' ? 'Será instalada ao fechar o programa.' : 'Atualize sem precisar desinstalar.',
+          description: st.status === 'ready' ? 'Será instalada ao sair do programa.' : 'Atualize sem precisar desinstalar.',
           action: { label: st.status === 'ready' ? 'Instalar agora' : 'Ver', onClick: () => setUpdateOpen(true) },
         });
       }

@@ -8,7 +8,7 @@ async function openFixture(page: Page) {
   await page.goto('/');
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.getByRole('button', { name: /Abrir pasta em modo cópia/ }).first().click(),
+    page.getByRole('button', { name: /Abrir (pasta )?em modo cópia/ }).first().click(),
   ]);
   await chooser.setFiles(FIXTURE);
   await expect(page.locator('[data-entry-path="Biologia"]').first()).toBeVisible({ timeout: 15_000 });
@@ -30,7 +30,7 @@ test('página inicial abre sem erros e acessível', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto('/');
-  await expect(page.getByRole('button', { name: /Abrir pasta em modo cópia/ }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: /Abrir (pasta )?em modo cópia/ }).first()).toBeVisible();
   await expectAccessible(page);
   await expectNoHorizontalScroll(page);
   expect(errors).toEqual([]);

@@ -6,7 +6,7 @@
  * Chromium engine, so everything that works in Chrome — opening folders on
  * disk, saving in place, video, PDF, WebAssembly — works here too.
  */
-const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, nativeImage, dialog, ipcMain, session, shell } = require('electron');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
@@ -452,7 +452,8 @@ function getUpdater() {
   }
   try {
     const { autoUpdater } = require('electron-updater');
-    autoUpdater.autoDownload = false;
+    // "Atualizar automaticamente": download in the background as soon as one is found.
+    autoUpdater.autoDownload = updateState.autoCheck && !isPortable;
     autoUpdater.autoInstallOnAppQuit = true;
     autoUpdater.allowPrerelease = false;
     autoUpdater.logger = null;
@@ -462,7 +463,10 @@ function getUpdater() {
       setUpdateState({ status: 'available', version: info.version, notes: plainNotes(info.releaseNotes), releaseDate: info.releaseDate || '' })
     );
     autoUpdater.on('download-progress', (p) => setUpdateState({ status: 'downloading', progress: Math.round(p.percent || 0) }));
-    autoUpdater.on('update-downloaded', (info) => setUpdateState({ status: 'ready', version: info.version, progress: 100 }));
+    autoUpdater.on('update-downloaded', (info) => {
+      setUpdateState({ status: 'ready', version: info.version, progress: 100 });
+      notifyUpdateReady(info.version);
+    });
     autoUpdater.on('error', (err) => {
       const msg = String((err && err.message) || err);
       const friendly = /404|Cannot find latest|No published versions/i.test(msg)
@@ -479,7 +483,20 @@ function getUpdater() {
   return updaterInstance;
 }
 
+/** With the window hidden in the tray the in-app message is not seen: use Windows. */
+let notifiedVersion = '';
+function notifyUpdateReady(version) {
+  if (notifiedVersion === version || !Notification.isSupported()) return;
+  if (BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible() && !w.isMinimized())) return;
+  notifiedVersion = version;
+  const note = new Notification({ title: APP_TITLE, body: `Versão ${version} baixada. Clique para instalar.` });
+  note.on('click', () => showMainWindow());
+  note.show();
+}
+
 async function checkForUpdates() {
+  // A check now would discard a download in progress or already finished.
+  if (updateState.status === 'downloading' || updateState.status === 'ready') return updateState;
   const up = getUpdater();
   if (!up) {
     setUpdateState({ status: 'unsupported', error: 'Atualizações funcionam apenas no aplicativo instalado.' });
@@ -523,7 +540,10 @@ const updateHandlers = {
   'ld:update:set-auto': (on) => {
     updateState.autoCheck = Boolean(on);
     saveUpdateConfig();
+    const up = getUpdater();
+    if (up) up.autoDownload = updateState.autoCheck && !isPortable;
     setUpdateState({});
+    if (updateState.autoCheck) void checkForUpdates();
     return updateState;
   },
 };
@@ -534,12 +554,17 @@ for (const [channel, fn] of Object.entries(updateHandlers)) {
   });
 }
 
+const CHECK_EVERY = 6 * 60 * 60 * 1000;
 function scheduleAutoUpdateCheck() {
   loadUpdateConfig();
-  if (!updateState.autoCheck || !app.isPackaged) return;
-  // At most once every 6 hours, a little after start so it never slows the opening.
-  if (Date.now() - updateState.lastChecked < 6 * 60 * 60 * 1000) return;
-  setTimeout(() => void checkForUpdates(), 15000);
+  if (!app.isPackaged) return;
+  const tick = () => {
+    if (updateState.autoCheck) void checkForUpdates();
+  };
+  // A little after start so it never slows the opening, then while the app
+  // stays open (it can sit in the tray for days).
+  setTimeout(tick, 15000);
+  setInterval(tick, CHECK_EVERY);
 }
 
 // ---- Tray and start with Windows -------------------------------------------
