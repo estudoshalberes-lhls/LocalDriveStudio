@@ -2767,6 +2767,7 @@ export const FileExplorer = memo(function FileExplorer({
               <button
                 type="button"
                 onClick={onOpenSplitWithGoogleDrive}
+                aria-label={splitViewOpen && splitPaneSource === 'google-drive' ? 'Fechar Google Drive' : 'Painel duplo · Drive'}
                 className={`h-7 px-2.5 rounded-md border inline-flex items-center gap-1.5 text-xs font-medium transition-colors ${
                   splitViewOpen && splitPaneSource === 'google-drive'
                     ? 'border-[var(--ld-accent-solid)] bg-[var(--ld-accent-soft)] text-[var(--ld-accent-solid)]'

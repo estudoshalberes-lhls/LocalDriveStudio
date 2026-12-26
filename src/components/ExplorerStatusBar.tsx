@@ -102,7 +102,7 @@ export function ExplorerStatusBar({
         )}
 
         {extraStatusLabel && (
-          <span className="hidden md:inline text-slate-400 dark:text-slate-500 truncate">
+          <span className="hidden md:inline text-slate-600 dark:text-slate-400 truncate">
             · {extraStatusLabel}
           </span>
         )}

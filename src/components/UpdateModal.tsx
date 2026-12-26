@@ -107,7 +107,7 @@ export function UpdateModal({ onClose }: { onClose: () => void }) {
 
         <label className="mt-4 flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
           <input type="checkbox" checked={Boolean(st?.autoCheck)} onChange={(e) => void api.setAutoCheck(e.target.checked).then(setSt)} className="accent-blue-600" />
-          Procurar atualizações automaticamente ao abrir
+          Atualizar automaticamente (procura e baixa sozinho)
         </label>
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Última verificação: {when(st?.lastChecked ?? 0)}</p>
       </div>
