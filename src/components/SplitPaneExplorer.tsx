@@ -77,6 +77,7 @@ import {
   collectUploadItemsFromLocalEntries,
 } from '../services/googleDriveBridge';
 import { useGoogleDriveSession } from '../services/googleDriveSession';
+import { recoverExternalTempFile } from '../services/serverApi';
 import type {
   ExtendedFileSystemDirectoryHandle,
   FallbackTree,
@@ -1361,12 +1362,32 @@ export function SplitPaneExplorer({
     if (types.includes('Files')) {
       const captured = captureExternalDropPayload(e.dataTransfer);
       if (source === 'google-drive') {
-        const { items } = await collectUploadItemsFromExternalDrop(captured);
-        if (items.length === 0) {
+        const { items, emptyArchiveDrops } =
+          await collectUploadItemsFromExternalDrop(captured, {
+            recoverTempFile: recoverExternalTempFile,
+          });
+        if (emptyArchiveDrops.length > 0) {
+          const preview = emptyArchiveDrops.slice(0, 3).join(', ');
+          const extra =
+            emptyArchiveDrops.length > 3
+              ? ` (+${emptyArchiveDrops.length - 3})`
+              : '';
           onNotify?.({
             type: 'warning',
-            title: 'Nenhum arquivo encontrado ao soltar',
+            title:
+              emptyArchiveDrops.length === 1
+                ? 'Arquivo sem conteúdo bloqueado (WinRAR / compactador)'
+                : `${emptyArchiveDrops.length} arquivos sem conteúdo bloqueados`,
+            description: `O navegador recebeu "${preview}${extra}" com 0 bytes. Extraia o arquivo para uma pasta antes de arrastar ou use o botão Enviar.`,
           });
+        }
+        if (items.length === 0) {
+          if (emptyArchiveDrops.length === 0) {
+            onNotify?.({
+              type: 'warning',
+              title: 'Nenhum arquivo encontrado ao soltar',
+            });
+          }
           return;
         }
         gdrive.requestDriveUpload(items, {

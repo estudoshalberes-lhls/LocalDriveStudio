@@ -5,8 +5,10 @@ import {
   createTransferProgressTracker,
   DirectoryNameReservation,
   DIRECT_WRITE_THRESHOLD_BYTES,
+  IncompleteTransferError,
   runAdaptiveTransferPool,
   runConcurrentPool,
+  STREAM_CHUNK_BYTES,
   writeBlobFast,
 } from '../src/services/transferEngine';
 
@@ -153,5 +155,96 @@ describe('transferEngine (high-speed I/O & adaptive concurrency)', () => {
       out.map((r) => (r.status === 'fulfilled' ? r.value : -1)),
       [10, 20, 30, 40]
     );
+  });
+
+  it('uses 8 MB double-buffered pipelined chunks for >16 MB files (drastically fewer IPCs than 64 KB streams)', async () => {
+    const bigSize = DIRECT_WRITE_THRESHOLD_BYTES + 256 * 1024;
+    const blob = new Blob([new Uint8Array(bigSize)]);
+    let writeCalls = 0;
+    let totalWritten = 0;
+
+    const mockWritable = {
+      async write(chunk: ArrayBuffer | Uint8Array) {
+        writeCalls += 1;
+        totalWritten += chunk.byteLength;
+      },
+      async close() {},
+      async abort() {},
+    } as unknown as FileSystemWritableFileStream;
+
+    const written = await writeBlobFast(blob, mockWritable);
+    assert.equal(written, bigSize);
+    assert.equal(totalWritten, bigSize);
+    assert.equal(writeCalls, Math.ceil(bigSize / STREAM_CHUNK_BYTES));
+  });
+
+  it('rejects with IncompleteTransferError instead of writing 0 bytes when a source File reads empty', async () => {
+    const brokenSmallRar = {
+      size: 1024,
+      async arrayBuffer() {
+        return new ArrayBuffer(0);
+      },
+      slice() {
+        return {
+          async arrayBuffer() {
+            return new ArrayBuffer(0);
+          },
+        };
+      },
+    } as unknown as Blob;
+
+    let writeCalls = 0;
+    const mockWritable = {
+      async write() {
+        writeCalls += 1;
+      },
+      async close() {},
+      async abort() {},
+    } as unknown as FileSystemWritableFileStream;
+
+    await assert.rejects(
+      () => writeBlobFast(brokenSmallRar, mockWritable),
+      (err: unknown) =>
+        err instanceof IncompleteTransferError &&
+        err.expectedBytes === 1024 &&
+        err.actualBytes === 0
+    );
+    assert.equal(writeCalls, 0);
+
+    const brokenLargeRar = {
+      size: DIRECT_WRITE_THRESHOLD_BYTES + 1024,
+      slice() {
+        return {
+          async arrayBuffer() {
+            return new ArrayBuffer(0);
+          },
+        };
+      },
+    } as unknown as Blob;
+
+    await assert.rejects(
+      () => writeBlobFast(brokenLargeRar, mockWritable),
+      (err: unknown) =>
+        err instanceof IncompleteTransferError && err.actualBytes === 0
+    );
+  });
+
+  it('computes etaSeconds and averageSpeedBps in createTransferProgressTracker', () => {
+    const etas: Array<number | null> = [];
+    const tracker = createTransferProgressTracker(
+      2,
+      10_000,
+      (snap) => etas.push(snap.etaSeconds),
+      0
+    );
+    tracker.addBytes(2_500, 'pacote.rar');
+    assert.ok(etas.length >= 1);
+    assert.ok(typeof etas[0] === 'number' && etas[0]! > 0);
+
+    tracker.addBytes(7_500, 'pacote.rar');
+    tracker.completeItem('pacote.rar');
+    tracker.completeItem('pacote.rar');
+    assert.equal(etas[etas.length - 1], 0);
+    assert.ok(tracker.averageSpeedBps > 0);
   });
 });

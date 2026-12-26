@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   ArrowDown,
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   BookmarkPlus,
   Calendar,
@@ -31,8 +33,13 @@ import {
   X,
 } from 'lucide-react';
 import {
+  buildOrganizeExamplePath,
   buildOrganizeGroups,
   DEFAULT_CUSTOM_RULES,
+  formatOrganizeModesLabel,
+  getEffectiveOrganizeModes,
+  isCombinableOrganizeMode,
+  MAX_COMBINED_ORGANIZE_MODES,
   MODE_LABELS,
   ORGANIZE_PRESETS,
   parseExifDateMs,
@@ -124,7 +131,20 @@ export function FolderOrganizerModal({
   const [scope, setScope] = useState<OrganizeScope>(() =>
     selectedDirectFiles.length > 0 ? 'selected' : 'current'
   );
-  const [mode, setMode] = useState<OrganizeRuleMode>('type');
+  const [selectedModes, setSelectedModes] = useState<OrganizeRuleMode[]>([
+    'type',
+  ]);
+  const mode: OrganizeRuleMode = selectedModes[0] ?? 'type';
+  const hasPhotoExifMode = selectedModes.includes('photo-exif');
+  const hasMediaMusicMode = selectedModes.includes('media-music');
+  const hasExtensionMode = selectedModes.includes('extension');
+  const hasDateMode =
+    selectedModes.includes('date') || selectedModes.includes('photo-exif');
+  const hasCustomMode = selectedModes.includes('custom');
+  const activeModesSummary = useMemo(
+    () => formatOrganizeModesLabel(mode, selectedModes),
+    [mode, selectedModes]
+  );
   const [extensionFormat, setExtensionFormat] =
     useState<ExtensionFolderFormat>('upper');
   const [dateTemplate, setDateTemplate] =
@@ -188,11 +208,13 @@ export function FolderOrganizerModal({
     const cleanPath = sanitizeFolderSubpath(currentFolderPath);
     const rule: WatchedFolderRule = {
       id: `watch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name: `Vigia: ${currentFolderLabel} (${MODE_LABELS[mode] ?? mode})`,
+      name: `Vigia: ${currentFolderLabel} (${activeModesSummary})`,
       folderPath: cleanPath,
       enabled: true,
       mode,
+      modes: selectedModes.length > 1 ? [...selectedModes] : undefined,
       extensionFormat,
+      dateTemplate,
       baseSubfolder: sanitizeFolderSubpath(baseSubfolder),
       operation,
       conflictMode,
@@ -261,9 +283,9 @@ export function FolderOrganizerModal({
     return directFiles;
   }, [directFiles, recursiveFiles, scope, selectedDirectFiles]);
 
-  // Background EXIF scan when mode === 'photo-exif'
+  // Background EXIF scan when 'photo-exif' is active (standalone or combined)
   useEffect(() => {
-    if (mode !== 'photo-exif') return;
+    if (!hasPhotoExifMode) return;
     const jpegs = sourceFiles.filter((f) => {
       const ext = f.extension.toLowerCase().replace(/^\./, '');
       return ext === 'jpg' || ext === 'jpeg';
@@ -316,11 +338,11 @@ export function FolderOrganizerModal({
     return () => {
       cancelled = true;
     };
-  }, [mode, sourceFiles]);
+  }, [hasPhotoExifMode, sourceFiles]);
 
-  // Background cached ID3 tags load when mode === 'media-music'
+  // Background cached ID3 tags load when 'media-music' is active (standalone or combined)
   useEffect(() => {
-    if (mode !== 'media-music' || !workspaceKey || sourceFiles.length === 0) {
+    if (!hasMediaMusicMode || !workspaceKey || sourceFiles.length === 0) {
       return;
     }
     let cancelled = false;
@@ -340,13 +362,14 @@ export function FolderOrganizerModal({
     return () => {
       cancelled = true;
     };
-  }, [mode, sourceFiles, workspaceKey]);
+  }, [hasMediaMusicMode, sourceFiles, workspaceKey]);
 
   const plannedGroups = useMemo<OrganizeFolderPlanGroup[]>(
     () =>
       buildOrganizeGroups({
         entries: sourceFiles,
         mode,
+        modes: selectedModes,
         minAgeDays,
         customRules,
         extensionFormat,
@@ -357,8 +380,8 @@ export function FolderOrganizerModal({
         activeFolderPath: currentFolderPath,
         searchFilter,
         keepCompanionsTogether,
-        exifDatesMap: mode === 'photo-exif' ? exifDatesMap : undefined,
-        musicTagsMap: mode === 'media-music' ? musicTagsMap : undefined,
+        exifDatesMap: hasPhotoExifMode ? exifDatesMap : undefined,
+        musicTagsMap: hasMediaMusicMode ? musicTagsMap : undefined,
       }),
     [
       baseSubfolder,
@@ -368,14 +391,27 @@ export function FolderOrganizerModal({
       dateTemplate,
       exifDatesMap,
       extensionFormat,
+      hasMediaMusicMode,
+      hasPhotoExifMode,
       ignoreAlreadyOrganized,
       keepCompanionsTogether,
       minAgeDays,
       mode,
       musicTagsMap,
       searchFilter,
+      selectedModes,
       sourceFiles,
     ]
+  );
+
+  const exampleFolderPath = useMemo(
+    () =>
+      buildOrganizeExamplePath(selectedModes, {
+        extensionFormat,
+        dateTemplate,
+        baseSubfolder,
+      }),
+    [baseSubfolder, dateTemplate, extensionFormat, selectedModes]
   );
 
   const activeGroups = useMemo<OrganizeFolderPlanGroup[]>(() => {
@@ -404,7 +440,7 @@ export function FolderOrganizerModal({
 
   const applyPreset = (preset: OrganizePreset) => {
     setActivePresetId(preset.id);
-    setMode(preset.mode);
+    setSelectedModes(getEffectiveOrganizeModes(preset.mode, preset.modes));
     if (preset.scope) {
       if (preset.scope === 'recursive' && recursiveFiles.length > 0) {
         setScope('recursive');
@@ -423,6 +459,62 @@ export function FolderOrganizerModal({
       setRemoveEmptyFolders(preset.removeEmptyFolders);
     }
     if (preset.conflictMode) setConflictMode(preset.conflictMode);
+    setCustomFolderNames({});
+    setExcludedFilePaths(new Set());
+  };
+
+  const toggleOrganizeMode = (clickedId: OrganizeRuleMode) => {
+    setActivePresetId(null);
+    if (!isCombinableOrganizeMode(clickedId)) {
+      setSelectedModes([clickedId]);
+      if (clickedId === 'flatten' && recursiveFiles.length > 0) {
+        setScope('recursive');
+        setRemoveEmptyFolders(true);
+      }
+      setCustomFolderNames({});
+      setExcludedFilePaths(new Set());
+      return;
+    }
+
+    setSelectedModes((prev) => {
+      const combinablePrev = prev.filter(isCombinableOrganizeMode);
+      const existingIndex = combinablePrev.indexOf(clickedId);
+      if (existingIndex >= 0) {
+        if (combinablePrev.length === 1) return combinablePrev;
+        return combinablePrev.filter((m) => m !== clickedId);
+      }
+      if (combinablePrev.length >= MAX_COMBINED_ORGANIZE_MODES) {
+        return [
+          ...combinablePrev.slice(0, MAX_COMBINED_ORGANIZE_MODES - 1),
+          clickedId,
+        ];
+      }
+      return [...combinablePrev, clickedId];
+    });
+    setCustomFolderNames({});
+    setExcludedFilePaths(new Set());
+  };
+
+  const moveSelectedModeOrder = (index: number, delta: -1 | 1) => {
+    setActivePresetId(null);
+    setSelectedModes((prev) => {
+      const target = index + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(index, 1);
+      copy.splice(target, 0, item);
+      return copy;
+    });
+    setCustomFolderNames({});
+    setExcludedFilePaths(new Set());
+  };
+
+  const removeSelectedMode = (targetMode: OrganizeRuleMode) => {
+    setActivePresetId(null);
+    setSelectedModes((prev) => {
+      if (prev.length <= 1) return prev;
+      return prev.filter((m) => m !== targetMode);
+    });
     setCustomFolderNames({});
     setExcludedFilePaths(new Set());
   };
@@ -545,17 +637,17 @@ export function FolderOrganizerModal({
     if (!workspaceKey) return;
     const trimmed =
       routineName.trim() ||
-      `${MODE_LABELS[mode]}${minAgeDays > 0 ? ` (> ${minAgeDays}d)` : ''}`;
+      `${activeModesSummary}${minAgeDays > 0 ? ` (> ${minAgeDays}d)` : ''}`;
     const created: FolderOrganizeRoutine = {
       id: `rt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: trimmed,
       mode,
+      modes: selectedModes.length > 1 ? [...selectedModes] : undefined,
       minAgeDays,
-      customRules: mode === 'custom' ? customRules : undefined,
+      customRules: hasCustomMode ? customRules : undefined,
       baseSubfolder: sanitizeFolderSubpath(baseSubfolder) || undefined,
-      extensionFormat: mode === 'extension' ? extensionFormat : undefined,
-      dateTemplate:
-        mode === 'date' || mode === 'photo-exif' ? dateTemplate : undefined,
+      extensionFormat: hasExtensionMode ? extensionFormat : undefined,
+      dateTemplate: hasDateMode ? dateTemplate : undefined,
       keepCompanionsTogether,
       removeEmptyFolders,
       createdAt: Date.now(),
@@ -575,9 +667,11 @@ export function FolderOrganizerModal({
 
   const handleRunRoutine = async (routine: FolderOrganizeRoutine) => {
     if (running) return;
+    const routineModes = getEffectiveOrganizeModes(routine.mode, routine.modes);
     const groups = buildOrganizeGroups({
       entries: sourceFiles,
       mode: routine.mode,
+      modes: routineModes,
       minAgeDays: routine.minAgeDays,
       customRules: routine.customRules ?? customRules,
       extensionFormat: routine.extensionFormat ?? extensionFormat,
@@ -587,14 +681,19 @@ export function FolderOrganizerModal({
       keepCompanionsTogether:
         routine.keepCompanionsTogether ?? keepCompanionsTogether,
       activeFolderPath: currentFolderPath,
-      exifDatesMap: routine.mode === 'photo-exif' ? exifDatesMap : undefined,
-      musicTagsMap: routine.mode === 'media-music' ? musicTagsMap : undefined,
+      exifDatesMap: routineModes.includes('photo-exif')
+        ? exifDatesMap
+        : undefined,
+      musicTagsMap: routineModes.includes('media-music')
+        ? musicTagsMap
+        : undefined,
     });
     if (groups.length === 0) return;
     setRunning(true);
     try {
       await onOrganize(groups, {
         mode: routine.mode,
+        modes: routineModes.length > 1 ? routineModes : undefined,
         operation,
         conflictMode,
         baseSubfolder: routine.baseSubfolder ?? baseSubfolder,
@@ -621,6 +720,7 @@ export function FolderOrganizerModal({
     try {
       await onOrganize(activeGroups, {
         mode,
+        modes: selectedModes.length > 1 ? selectedModes : undefined,
         operation,
         conflictMode,
         baseSubfolder: sanitizeFolderSubpath(baseSubfolder) || undefined,
@@ -962,11 +1062,16 @@ export function FolderOrganizerModal({
             {/* Step 2: How to organize */}
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                  2. Como organizar
-                </span>
                 <div className="flex flex-wrap items-center gap-2">
-                  {mode === 'photo-exif' && exifScanStatus.total > 0 && (
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    2. Como organizar
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Clique em 1 ou mais critérios para combinar (ex.: Tipo + Data)
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {hasPhotoExifMode && exifScanStatus.total > 0 && (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 tabular-nums">
                       {exifScanStatus.scanning && (
                         <Loader2 className="w-3 h-3 animate-spin" />
@@ -974,7 +1079,7 @@ export function FolderOrganizerModal({
                       EXIF: {exifScanStatus.found}/{exifScanStatus.total} fotos
                     </span>
                   )}
-                  {mode === 'extension' && (
+                  {hasExtensionMode && (
                     <select
                       value={extensionFormat}
                       disabled={running}
@@ -992,7 +1097,7 @@ export function FolderOrganizerModal({
                       <option value="descriptive">Nome: Arquivos PDF...</option>
                     </select>
                   )}
-                  {(mode === 'date' || mode === 'photo-exif') && (
+                  {hasDateMode && (
                     <select
                       value={dateTemplate}
                       disabled={running}
@@ -1029,36 +1134,130 @@ export function FolderOrganizerModal({
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
-                {modeCards.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    disabled={running}
-                    onClick={() => {
-                      setActivePresetId(null);
-                      setMode(opt.id);
-                      if (opt.id === 'flatten' && recursiveFiles.length > 0) {
-                        setScope('recursive');
-                        setRemoveEmptyFolders(true);
-                      }
-                      setCustomFolderNames({});
-                      setExcludedFilePaths(new Set());
-                    }}
-                    className={`p-2.5 rounded-xl border text-left transition-colors ${
-                      mode === opt.id
-                        ? 'border-blue-500 bg-blue-50/80 dark:bg-blue-950/50 text-blue-900 dark:text-blue-100'
-                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 text-xs font-semibold">
-                      {opt.icon}
-                      <span className="truncate">{opt.label}</span>
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                      {opt.desc}
-                    </div>
-                  </button>
-                ))}
+                {modeCards.map((opt) => {
+                  const selectedIdx = selectedModes.indexOf(opt.id);
+                  const isSelected = selectedIdx >= 0;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={running}
+                      aria-pressed={isSelected}
+                      onClick={() => toggleOrganizeMode(opt.id)}
+                      className={`relative p-2.5 rounded-xl border text-left transition-colors ${
+                        isSelected
+                          ? 'border-blue-500 bg-blue-50/80 dark:bg-blue-950/50 text-blue-900 dark:text-blue-100 ring-1 ring-blue-500/30'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5 text-xs font-semibold">
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          {opt.icon}
+                          <span className="truncate">{opt.label}</span>
+                        </span>
+                        {isSelected && (
+                          <span
+                            className="shrink-0 px-1.5 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-bold tabular-nums leading-none"
+                            title={
+                              selectedModes.length > 1
+                                ? `Nível ${selectedIdx + 1} da hierarquia de pastas`
+                                : 'Critério ativo'
+                            }
+                          >
+                            {selectedIdx + 1}º
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                        {opt.desc}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Active folder hierarchy order & live path preview */}
+              <div className="rounded-xl border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/25 px-3 py-2.5 flex flex-col gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 mr-0.5">
+                      Ordem das pastas:
+                    </span>
+                    {selectedModes.map((m, idx) => (
+                      <span
+                        key={m}
+                        className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 text-[11px] font-medium text-slate-800 dark:text-slate-100 shadow-2xs"
+                      >
+                        <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 tabular-nums">
+                          {idx + 1}º
+                        </span>
+                        <span>{MODE_LABELS[m] ?? m}</span>
+                        {selectedModes.length > 1 && (
+                          <span className="inline-flex items-center ml-0.5 border-l border-slate-200 dark:border-slate-700 pl-0.5">
+                            <button
+                              type="button"
+                              disabled={running || idx === 0}
+                              onClick={() => moveSelectedModeOrder(idx, -1)}
+                              className="p-0.5 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-300 disabled:opacity-30"
+                              title="Mover nível para antes"
+                              aria-label={`Mover ${MODE_LABELS[m] ?? m} para antes`}
+                            >
+                              <ArrowLeft className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={running || idx === selectedModes.length - 1}
+                              onClick={() => moveSelectedModeOrder(idx, 1)}
+                              className="p-0.5 rounded text-slate-400 hover:text-blue-600 dark:hover:text-blue-300 disabled:opacity-30"
+                              title="Mover nível para depois"
+                              aria-label={`Mover ${MODE_LABELS[m] ?? m} para depois`}
+                            >
+                              <ArrowRight className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={running}
+                              onClick={() => removeSelectedMode(m)}
+                              className="p-0.5 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                              title="Remover critério"
+                              aria-label={`Remover ${MODE_LABELS[m] ?? m}`}
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                  {selectedModes.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={running}
+                      onClick={() => {
+                        setActivePresetId(null);
+                        setSelectedModes([selectedModes[0]]);
+                        setCustomFolderNames({});
+                        setExcludedFilePaths(new Set());
+                      }}
+                      className="text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:underline whitespace-nowrap"
+                    >
+                      Usar só 1
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Exemplo:
+                  </span>
+                  <code className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-white/90 dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700 text-slate-800 dark:text-slate-100">
+                    /{exampleFolderPath}
+                  </code>
+                  {selectedModes.length === 1 && isCombinableOrganizeMode(mode) && (
+                    <span className="text-slate-400 dark:text-slate-500">
+                      · Dica: clique em outro cartão acima (ex.: Ano / mês) para combinar até {MAX_COMBINED_ORGANIZE_MODES} níveis
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* Destination & behavior bar */}
@@ -1123,7 +1322,7 @@ export function FolderOrganizerModal({
             </div>
 
             {/* Smart Compound Rules Editor */}
-            {mode === 'custom' && (
+            {hasCustomMode && (
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 p-3.5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -1609,9 +1808,14 @@ export function FolderOrganizerModal({
                 {routines.length > 0 && (
                   <div className="space-y-1.5 max-h-28 overflow-y-auto">
                     {routines.map((rt) => {
+                      const rtModes = getEffectiveOrganizeModes(
+                        rt.mode,
+                        rt.modes
+                      );
                       const matchCount = buildOrganizeGroups({
                         entries: sourceFiles,
                         mode: rt.mode,
+                        modes: rtModes,
                         minAgeDays: rt.minAgeDays,
                         customRules: rt.customRules ?? customRules,
                         extensionFormat: rt.extensionFormat ?? extensionFormat,
@@ -1632,7 +1836,7 @@ export function FolderOrganizerModal({
                               {rt.name}
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                              {MODE_LABELS[rt.mode] ?? rt.mode}
+                              {formatOrganizeModesLabel(rt.mode, rt.modes)}
                               {rt.baseSubfolder ? ` · /${rt.baseSubfolder}` : ''}
                               {rt.minAgeDays > 0 ? ` · > ${rt.minAgeDays}d` : ''}
                               {rt.lastRunAt
@@ -1645,7 +1849,7 @@ export function FolderOrganizerModal({
                               type="button"
                               disabled={running}
                               onClick={() => {
-                                setMode(rt.mode);
+                                setSelectedModes(rtModes);
                                 setMinAgeDays(rt.minAgeDays);
                                 setBaseSubfolder(rt.baseSubfolder ?? '');
                                 if (rt.extensionFormat) {
@@ -1859,7 +2063,7 @@ export function FolderOrganizerModal({
                   <span>Pasta vigiada (Auto-Regras em tempo real)</span>
                 </span>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Cria uma vigia usando a configuração atual ({MODE_LABELS[mode]}
+                  Cria uma vigia usando a configuração atual ({activeModesSummary}
                   ) sempre que novos arquivos entrarem em "{currentFolderLabel}".
                 </p>
               </div>
@@ -1891,7 +2095,7 @@ export function FolderOrganizerModal({
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
                         Pasta: /{rule.folderPath || 'Raiz'} ·{' '}
-                        {MODE_LABELS[rule.mode] ?? rule.mode}
+                        {formatOrganizeModesLabel(rule.mode, rule.modes)}
                         {rule.baseSubfolder ? ` · /${rule.baseSubfolder}` : ''}
                         {rule.lastRunAt
                           ? ` · Última ação: ${formatDate(rule.lastRunAt)}`

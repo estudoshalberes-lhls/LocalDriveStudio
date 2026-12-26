@@ -222,20 +222,20 @@ export function TopBar({
   };
 
   return (
-    <header className="h-16 px-4 sm:px-6 border-b ld-glass-topbar flex items-center justify-between gap-3 sm:gap-4 shrink-0 relative z-40">
-      <div className="flex items-center gap-2.5 flex-1 max-w-2xl min-w-0">
+    <header className="h-10 px-2.5 sm:px-3 border-b ld-glass-topbar flex items-center justify-between gap-2 shrink-0 relative z-40">
+      <div className="flex items-center gap-2 flex-1 max-w-2xl min-w-0">
         <button
           type="button"
           onClick={onOpenMobileMenu}
-          className="hidden p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-900/5 dark:hover:bg-white/[0.06] shrink-0"
+          className="hidden p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-900/5 dark:hover:bg-white/[0.06] shrink-0"
           aria-label="Abrir navegação"
         >
-          <Menu className="w-5 h-5" />
+          <Menu className="w-4 h-4" />
         </button>
 
         <div className="relative flex-1 min-w-0">
-          <div className="flex items-center rounded-xl border ld-search-glass">
-            <Search className="w-4 h-4 text-slate-400 ml-3.5 shrink-0 pointer-events-none" />
+          <div className="flex items-center rounded-md border ld-search-glass">
+            <Search className="w-3.5 h-3.5 text-slate-400 ml-2.5 shrink-0 pointer-events-none" />
             <input
               ref={searchInputRef}
               type="text"
@@ -246,9 +246,9 @@ export function TopBar({
               placeholder={
                 searchMode === 'content'
                   ? 'Buscar palavras dentro de textos, .md, .docx e .pdf...'
-                  : 'Buscar arquivos ou usar ext:pdf, maior:10mb, hoje, -rascunho...'
+                  : 'Buscar arquivos, ext:pdf, maior:10mb, hoje...'
               }
-              className="flex-1 min-w-0 h-10 px-2.5 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none"
+              className="flex-1 min-w-0 h-7 px-2 bg-transparent text-[12.5px] text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none"
               aria-label="Buscar arquivos"
             />
             {!searchQuery && (
@@ -403,26 +403,29 @@ export function TopBar({
         </div>
       </div>
 
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-1 shrink-0">
         <button
           type="button"
           onClick={onOpenCommandPalette}
-          className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-200 dark:hover:border-slate-700 transition-colors whitespace-nowrap"
+          className="hidden md:inline-flex items-center gap-1.5 h-7 px-2 text-[11.5px] font-medium rounded-md border border-slate-300/80 dark:border-white/[0.09] bg-white/75 dark:bg-white/[0.03] text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-white/[0.07] hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap"
           aria-label="Abrir paleta de comandos"
           title={`Abrir paleta de comandos (${shortcuts?.commandPalette || 'Ctrl+K'})`}
         >
-          <Command className="w-4 h-4" />
+          <Command className="w-3 h-3 shrink-0" />
+          <span className="hidden xl:inline">Comandos</span>
+          <kbd className="font-mono text-[10px] text-slate-400 dark:text-slate-500">
+            {shortcuts?.commandPalette || 'Ctrl+K'}
+          </kbd>
         </button>
-
 
         {onToggleFocusMode && (
           <button
             type="button"
             onClick={onToggleFocusMode}
-            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border transition-all whitespace-nowrap ${
+            className={`hidden sm:inline-flex items-center justify-center h-7 w-7 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
               focusMode
                 ? 'ld-nav-item-active border-transparent'
-                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-900/5 dark:hover:bg-white/[0.06] hover:border-slate-200/70 dark:hover:border-white/[0.08]'
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.07]'
             }`}
             title={
               focusMode
@@ -437,7 +440,6 @@ export function TopBar({
             ) : (
               <Maximize2 className="w-3.5 h-3.5" />
             )}
-
           </button>
         )}
 
@@ -450,17 +452,17 @@ export function TopBar({
           <button
             type="button"
             onClick={() => setHistoryOpen((o) => !o)}
-            className={`relative p-2.5 rounded-lg border transition-all ${
+            className={`relative h-7 w-7 rounded-md border inline-flex items-center justify-center transition-colors ${
               historyOpen
                 ? 'ld-nav-item-active border-transparent'
-                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-900/5 dark:hover:bg-white/[0.06] hover:border-slate-200/70 dark:hover:border-white/[0.08]'
+                : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.07]'
             }`}
             title={`Histórico de operações (${operationHistory.length})`}
             aria-label="Histórico de operações"
           >
-            <History className="w-4 h-4" />
+            <History className="w-3.5 h-3.5" />
             {operationHistory.length > 0 && (
-              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-blue-600 text-white text-[11px] font-semibold flex items-center justify-center tabular-nums">
+              <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[var(--ld-accent-solid)] text-white text-[9.5px] font-semibold flex items-center justify-center tabular-nums">
                 {operationHistory.length > 99 ? '99+' : operationHistory.length}
               </span>
             )}
@@ -560,14 +562,14 @@ export function TopBar({
             type="button"
             disabled={!canCreateInActiveDir}
             onClick={() => setMenuOpen((o) => !o)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium rounded-lg ld-btn-primary disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+            className="h-7 inline-flex items-center gap-1 px-2.5 text-xs font-medium rounded-md ld-btn-primary disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
             title={
               canCreateInActiveDir
                 ? 'Criar novo arquivo ou pasta na pasta ativa'
                 : 'Conecte uma pasta local com permissão de escrita para criar itens'
             }
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-3.5 h-3.5" />
             <span>Novo</span>
           </button>
 
@@ -669,15 +671,15 @@ export function TopBar({
                 onToggleTheme();
               }
             }}
-            className="p-2.5 rounded-lg border transition-colors border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-slate-200 dark:hover:border-slate-700"
+            className="h-7 w-7 rounded-md border inline-flex items-center justify-center transition-colors border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-900/[0.06] dark:hover:bg-white/[0.07]"
             title={theme === 'dark' ? 'Tema escuro (clique para alterar)' : 'Tema claro (clique para alterar)'}
             aria-label="Selecionar tema da interface"
             aria-expanded={themeMenuOpen}
           >
             {theme === 'dark' ? (
-              <Moon className="w-4 h-4" />
+              <Moon className="w-3.5 h-3.5" />
             ) : (
-              <Sun className="w-4 h-4" />
+              <Sun className="w-3.5 h-3.5" />
             )}
           </button>
 
@@ -799,7 +801,7 @@ export function TopBar({
                   </div>
                   <div className="px-2 pb-1">
                     <div
-                      className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-100/90 dark:bg-white/[0.06]"
+                      className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-100/90 dark:bg-white/[0.06]"
                       role="group"
                       aria-label="Estilo de superfície"
                     >
@@ -808,26 +810,42 @@ export function TopBar({
                         onClick={() =>
                           onChangeAppearancePrefs({ surface: 'glass' })
                         }
-                        className={`px-2 py-1.5 text-[11px] font-semibold rounded-md transition-all ${
+                        className={`px-1.5 py-1.5 text-[11px] font-semibold rounded-md transition-all ${
                           appearancePrefs.surface === 'glass'
                             ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
                             : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                         }`}
                       >
-                        Translúcido
+                        Mica
                       </button>
                       <button
                         type="button"
                         onClick={() =>
                           onChangeAppearancePrefs({ surface: 'solid' })
                         }
-                        className={`px-2 py-1.5 text-[11px] font-semibold rounded-md transition-all ${
+                        className={`px-1.5 py-1.5 text-[11px] font-semibold rounded-md transition-all ${
                           appearancePrefs.surface === 'solid'
                             ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs'
                             : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                         }`}
                       >
                         Sólido
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (theme !== 'dark' && onSelectTheme) {
+                            onSelectTheme('dark');
+                          }
+                          onChangeAppearancePrefs({ surface: 'oled' });
+                        }}
+                        className={`px-1.5 py-1.5 text-[11px] font-semibold rounded-md transition-all ${
+                          appearancePrefs.surface === 'oled' && theme === 'dark'
+                            ? 'bg-black text-white ring-1 ring-white/20'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        OLED
                       </button>
                     </div>
                   </div>

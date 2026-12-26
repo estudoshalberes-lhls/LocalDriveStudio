@@ -45,6 +45,10 @@ import {
   type ShortcutMap,
 } from './utils/appShortcuts';
 import {
+  advanceTypeAheadBuffer,
+  findTypeAheadMatch,
+} from './utils/typeAhead';
+import {
   FileConflictModal,
   type ConflictResolutionAction,
   type FileConflictPrompt,
@@ -239,7 +243,7 @@ import {
   saveAppearancePrefs,
   type AppearancePrefs,
 } from './utils/appearancePrefs';
-import { MODE_LABELS } from './services/folderOrganizer';
+import { formatOrganizeModesLabel } from './services/folderOrganizer';
 import {
   createFolderLockRecord,
   findActiveProtectedAncestor,
@@ -1220,12 +1224,41 @@ function AppContent({
     Record<string, MediaResumeRecord>
   >({});
 
-  // Local Trash & Multi-step Undo stack (Ctrl+Z)
+  // Local Trash & Multi-step Undo/Redo stacks (Ctrl+Z / Ctrl+Y)
   const [trashItems, setTrashItems] = useState<TrashItemMeta[]>([]);
   const [undoStack, setUndoStack] = useState<UndoOperation[]>([]);
+  const [redoStack, setRedoStack] = useState<
+    Array<
+      | {
+          id: string;
+          type: 'rename';
+          label: string;
+          entry: LocalEntry;
+          newName: string;
+        }
+      | {
+          id: string;
+          type: 'move';
+          label: string;
+          items: Array<{ entry: LocalEntry; targetParentPath: string }>;
+        }
+      | {
+          id: string;
+          type: 'trash';
+          label: string;
+          entries: LocalEntry[];
+        }
+    >
+  >([]);
   const [undoOp, setUndoOp] = useState<UndoOperation | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [typeAheadQuery, setTypeAheadQuery] = useState('');
+  const typeAheadStateRef = useRef<{ buffer: string; lastKeyAt: number }>({
+    buffer: '',
+    lastKeyAt: 0,
+  });
+  const typeAheadClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [batchVideoEntries, setBatchVideoEntries] = useState<LocalEntry[]>([]);
   const [quickLookEntry, setQuickLookEntry] = useState<LocalEntry | null>(null);
   const [activeConflict, setActiveConflict] =
@@ -1491,6 +1524,7 @@ function AppContent({
       clearTimeout(undoTimerRef.current);
     }
     setUndoStack((prev) => [...prev.slice(-24), op]);
+    setRedoStack([]);
     setUndoOp(op);
     undoTimerRef.current = setTimeout(() => {
       setUndoOp(null);
@@ -2587,6 +2621,7 @@ function AppContent({
                     bytesTransferred: info.bytesTransferred,
                     totalBytes: info.totalBytes,
                     speedBps: info.speedBps,
+                    etaSeconds: info.etaSeconds,
                     completedItems: info.completedItems,
                     totalItems: info.totalItems,
                     currentItemName: info.currentItemName,
@@ -2846,6 +2881,7 @@ function AppContent({
                     bytesTransferred: info.bytesTransferred,
                     totalBytes: info.totalBytes,
                     speedBps: info.speedBps,
+                    etaSeconds: info.etaSeconds,
                     completedItems: info.completedItems,
                     totalItems: info.totalItems,
                     currentItemName: info.currentItemName,
@@ -4049,6 +4085,7 @@ function AppContent({
               bytesTransferred: info.bytesTransferred,
               totalBytes: info.totalBytes,
               speedBps: info.speedBps,
+              etaSeconds: info.etaSeconds,
               completedItems: info.completedItems,
               totalItems: info.totalItems,
               currentItemName: info.currentItemName,
@@ -4146,7 +4183,11 @@ function AppContent({
               );
             }
           } catch (err) {
-            if (err instanceof DOMException && err.name === 'AbortError') {
+            if (
+              taskCtx.signal.aborted &&
+              err instanceof DOMException &&
+              err.name === 'AbortError'
+            ) {
               throw err;
             }
             tracker.completeItem(entry.name);
@@ -5265,6 +5306,7 @@ function AppContent({
     const { taskId } = createTask(`Desfazendo: ${targetUndo.label}`, false);
     try {
       if (targetUndo.type === 'trash') {
+        const restoredEntries: LocalEntry[] = [];
         for (let i = 0; i < targetUndo.items.length; i++) {
           const item = targetUndo.items[i];
           updateTaskThrottled(taskId, {
@@ -5273,17 +5315,44 @@ function AppContent({
             totalItems: targetUndo.items.length,
             currentItemName: item.originalName,
           }, i === 0);
-          await restoreTrashEntry(rootHandle, item);
+          const restored = await restoreTrashEntry(rootHandle, item);
+          restoredEntries.push(restored);
         }
         await refreshTrashItems(rootHandle);
+        if (restoredEntries.length > 0) {
+          setRedoStack((prev) => [
+            ...prev.slice(-24),
+            {
+              id: `redo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              type: 'trash',
+              label: targetUndo.label,
+              entries: restoredEntries,
+            },
+          ]);
+        }
       } else if (targetUndo.type === 'rename') {
         updateTask(taskId, { progress: 50, currentItemName: targetUndo.oldName });
         const parentDir = await resolveDirectoryByPath(
           rootHandle,
           targetUndo.entry.parentPath
         );
-        await renameEntryInDirectory(parentDir, targetUndo.entry, targetUndo.oldName);
+        const revertedEntry = await renameEntryInDirectory(
+          parentDir,
+          targetUndo.entry,
+          targetUndo.oldName
+        );
+        setRedoStack((prev) => [
+          ...prev.slice(-24),
+          {
+            id: `redo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            type: 'rename',
+            label: targetUndo.label,
+            entry: revertedEntry,
+            newName: targetUndo.entry.name,
+          },
+        ]);
       } else if (targetUndo.type === 'move') {
+        const redoItems: Array<{ entry: LocalEntry; targetParentPath: string }> = [];
         for (let i = 0; i < targetUndo.movedEntries.length; i++) {
           const moved = targetUndo.movedEntries[i];
           updateTaskThrottled(taskId, {
@@ -5292,13 +5361,28 @@ function AppContent({
             totalItems: targetUndo.movedEntries.length,
             currentItemName: moved.entry.name,
           }, i === 0);
-          await moveOrCopyEntryToDirectory(
+          const movedBack = await moveOrCopyEntryToDirectory(
             rootHandle,
             moved.entry,
             moved.originalParentPath,
             'move',
             { conflictResolution: 'keep-both' }
           );
+          redoItems.push({
+            entry: movedBack,
+            targetParentPath: moved.entry.parentPath,
+          });
+        }
+        if (redoItems.length > 0) {
+          setRedoStack((prev) => [
+            ...prev.slice(-24),
+            {
+              id: `redo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              type: 'move',
+              label: targetUndo.label,
+              items: redoItems,
+            },
+          ]);
         }
       }
       const completedUndo = targetUndo;
@@ -5390,6 +5474,217 @@ function AppContent({
     updateTask,
     updateTaskThrottled,
   ]);
+
+  const handleExecuteRedo = useCallback(async () => {
+    const targetRedo = redoStack[redoStack.length - 1] ?? null;
+    if (!rootHandle || !targetRedo || undoBusy) return;
+    setUndoBusy(true);
+    const { taskId } = createTask(`Refazendo: ${targetRedo.label}`, false);
+    try {
+      if (targetRedo.type === 'rename') {
+        updateTask(taskId, { progress: 50, currentItemName: targetRedo.newName });
+        const parentDir = await resolveDirectoryByPath(
+          rootHandle,
+          targetRedo.entry.parentPath
+        );
+        const renamed = await renameEntryInDirectory(
+          parentDir,
+          targetRedo.entry,
+          targetRedo.newName
+        );
+        setUndoStack((prev) => [
+          ...prev.slice(-24),
+          {
+            id: `undo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            type: 'rename',
+            label: targetRedo.label,
+            entry: renamed,
+            oldName: targetRedo.entry.name,
+          },
+        ]);
+      } else if (targetRedo.type === 'move') {
+        const movedEntries: { entry: LocalEntry; originalParentPath: string }[] = [];
+        for (let i = 0; i < targetRedo.items.length; i++) {
+          const item = targetRedo.items[i];
+          updateTaskThrottled(taskId, {
+            progress: Math.round((i / targetRedo.items.length) * 100),
+            completedItems: i,
+            totalItems: targetRedo.items.length,
+            currentItemName: item.entry.name,
+          }, i === 0);
+          const moved = await moveOrCopyEntryToDirectory(
+            rootHandle,
+            item.entry,
+            item.targetParentPath,
+            'move',
+            { conflictResolution: 'keep-both' }
+          );
+          movedEntries.push({
+            entry: moved,
+            originalParentPath: item.entry.parentPath,
+          });
+        }
+        if (movedEntries.length > 0) {
+          setUndoStack((prev) => [
+            ...prev.slice(-24),
+            {
+              id: `undo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              type: 'move',
+              label: targetRedo.label,
+              movedEntries,
+            },
+          ]);
+        }
+      } else if (targetRedo.type === 'trash') {
+        const trashedMetas: TrashItemMeta[] = [];
+        for (let i = 0; i < targetRedo.entries.length; i++) {
+          const entry = targetRedo.entries[i];
+          updateTaskThrottled(taskId, {
+            progress: Math.round((i / targetRedo.entries.length) * 100),
+            completedItems: i,
+            totalItems: targetRedo.entries.length,
+            currentItemName: entry.name,
+          }, i === 0);
+          const meta = await moveEntryToTrash(rootHandle, entry);
+          trashedMetas.push(meta);
+        }
+        await refreshTrashItems(rootHandle);
+        if (trashedMetas.length > 0) {
+          setUndoStack((prev) => [
+            ...prev.slice(-24),
+            {
+              id: `undo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              type: 'trash',
+              label: targetRedo.label,
+              items: trashedMetas,
+            },
+          ]);
+        }
+      }
+      setRedoStack((prev) => prev.filter((item) => item.id !== targetRedo.id));
+      await loadDirectoryContents(currentPathRef.current);
+      void refreshRecursiveIndex(rootHandle);
+      updateTask(taskId, {
+        status: 'done',
+        progress: 100,
+        currentItemName: undefined,
+        detail: targetRedo.label,
+      });
+      addToast({
+        type: 'success',
+        title: 'Ação refeita (Ctrl+Y)',
+        description: targetRedo.label,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Operação não pôde ser refeita.';
+      updateTask(taskId, { status: 'error', detail: msg });
+      addToast({
+        type: 'error',
+        title: 'Não foi possível refazer',
+        description: msg,
+      });
+    } finally {
+      setUndoBusy(false);
+    }
+  }, [
+    addToast,
+    createTask,
+    loadDirectoryContents,
+    redoStack,
+    refreshRecursiveIndex,
+    refreshTrashItems,
+    rootHandle,
+    undoBusy,
+    updateTask,
+    updateTaskThrottled,
+  ]);
+
+  const handleExtractVirtualZipFiles = useCallback(
+    async (
+      extracted: Array<{ relativeName: string; blob: Blob }>,
+      sourceZipName: string
+    ) => {
+      if (extracted.length === 0) return;
+      if (rootHandle && permissionMode === 'granted') {
+        const { taskId } = createTask(`Extraindo de ${sourceZipName}`, false);
+        try {
+          const baseDir = await resolveDirectoryByPath(
+            rootHandle,
+            currentPathRef.current
+          );
+          for (let i = 0; i < extracted.length; i += 1) {
+            const item = extracted[i];
+            const cleanRel = item.relativeName.replace(/^\/+|\/+$/g, '');
+            const parts = cleanRel.split('/').filter(Boolean);
+            const fileName = parts.pop();
+            if (!fileName) continue;
+            let targetDir = baseDir;
+            let targetPath = currentPathRef.current;
+            for (const dirSeg of parts) {
+              targetDir = (await targetDir.getDirectoryHandle(dirSeg, {
+                create: true,
+              })) as ExtendedFileSystemDirectoryHandle;
+              targetPath = targetPath ? `${targetPath}/${dirSeg}` : dirSeg;
+            }
+            updateTaskThrottled(
+              taskId,
+              {
+                progress: Math.round(((i + 1) / extracted.length) * 100),
+                completedItems: i + 1,
+                totalItems: extracted.length,
+                currentItemName: fileName,
+              },
+              i === 0
+            );
+            await writeNewBinaryFileInDirectory(
+              targetDir,
+              targetPath,
+              fileName,
+              item.blob
+            );
+          }
+          await loadDirectoryContents(currentPathRef.current);
+          void refreshRecursiveIndex(rootHandle);
+          updateTask(taskId, { status: 'done', progress: 100 });
+          addToast({
+            type: 'success',
+            title: 'Arquivos extraídos do ZIP',
+            description: `${extracted.length} ${extracted.length === 1 ? 'arquivo extraído' : 'arquivos extraídos'} na pasta atual.`,
+          });
+        } catch (err) {
+          const msg =
+            err instanceof Error ? err.message : 'Falha ao extrair arquivos do ZIP.';
+          updateTask(taskId, { status: 'error', detail: msg });
+          addToast({
+            type: 'error',
+            title: 'Erro ao extrair ZIP',
+            description: msg,
+          });
+        }
+        return;
+      }
+      for (const item of extracted) {
+        const leaf = item.relativeName.split('/').pop() || item.relativeName;
+        downloadBlobAsFile(item.blob, leaf);
+      }
+      addToast({
+        type: 'success',
+        title: 'Download dos arquivos do ZIP iniciado',
+        description: `${extracted.length} ${extracted.length === 1 ? 'arquivo baixado' : 'arquivos baixados'}.`,
+      });
+    },
+    [
+      addToast,
+      createTask,
+      loadDirectoryContents,
+      permissionMode,
+      refreshRecursiveIndex,
+      rootHandle,
+      updateTask,
+      updateTaskThrottled,
+    ]
+  );
 
   const rootName = rootHandle?.name ?? fallbackTree?.rootName ?? null;
 
@@ -6577,7 +6872,8 @@ function AppContent({
       if (totalFiles === 0) return;
 
       const modeLabel = (
-        MODE_LABELS[options.mode] ?? 'organização personalizada'
+        formatOrganizeModesLabel(options.mode, options.modes) ||
+        'organização personalizada'
       ).toLowerCase();
       const isCopy = options.operation === 'copy';
       const { taskId, signal } = createTask(
@@ -10394,42 +10690,225 @@ function AppContent({
       const resolved = await resolveExternalDropPayload(captured, {
         recoverTempFile: recoverExternalTempFile,
       });
-      const dirHandle = await resolveDirectoryByPath(destHandle, targetDirPath);
 
-      if (resolved.files.length > 0) {
-        await importExternalFilesToDirectory(
-          dirHandle,
-          targetDirPath,
-          resolved.files
-        );
-      }
-      if (resolved.folderFiles.length > 0) {
-        await importExternalFolderToDirectory(
-          dirHandle,
-          targetDirPath,
-          resolved.folderFiles
-        );
-      }
-      const importedTotal = resolved.files.length + resolved.folderFiles.length;
-      if (importedTotal > 0) {
-        publishFsSyncEvent({
-          type: 'mutated',
-          action: 'created',
-          workspaceId: targetWorkspaceId ?? activeWorkspaceId ?? null,
-          workspaceName: destHandle.name ?? rootName ?? null,
-          affectedParentPaths: [targetDirPath],
-        });
-        setSplitRefreshSignal((n) => n + 1);
+      if (resolved.emptyArchiveDrops.length > 0) {
+        const preview = resolved.emptyArchiveDrops.slice(0, 3).join(', ');
+        const extra =
+          resolved.emptyArchiveDrops.length > 3
+            ? ` (+${resolved.emptyArchiveDrops.length - 3})`
+            : '';
         addToast({
-          type: 'success',
+          type: 'warning',
           title:
-            importedTotal === 1
-              ? 'Arquivo importado para o HD Local'
-              : `${importedTotal} arquivos importados para o HD Local`,
+            resolved.emptyArchiveDrops.length === 1
+              ? 'Arquivo sem conteúdo bloqueado (WinRAR / compactador)'
+              : `${resolved.emptyArchiveDrops.length} arquivos sem conteúdo bloqueados`,
+          description: `O navegador recebeu "${preview}${extra}" com 0 bytes (limitação ao arrastar direto do WinRAR/7-Zip). Extraia o arquivo para uma pasta antes de arrastar ou use "Carregar arquivos".`,
+        });
+      }
+
+      const totalFilesToImport =
+        resolved.files.length + resolved.folderFiles.length;
+      if (totalFilesToImport === 0) return;
+
+      const filesBytes = resolved.files.reduce((sum, f) => sum + f.size, 0);
+      const folderBytes = resolved.folderFiles.reduce(
+        (sum, f) => sum + f.size,
+        0
+      );
+      const totalBytes = filesBytes + folderBytes;
+      const firstName =
+        resolved.files[0]?.name ?? resolved.folderFiles[0]?.name ?? 'arquivo';
+
+      const { taskId, signal } = createTask(
+        totalFilesToImport === 1
+          ? `Importando ${firstName}`
+          : `Importando ${totalFilesToImport} arquivos`,
+        true
+      );
+      updateTask(taskId, {
+        progress: 0,
+        bytesTransferred: 0,
+        totalBytes,
+        completedItems: 0,
+        totalItems: totalFilesToImport,
+        currentItemName: firstName,
+      });
+
+      try {
+        const dirHandle = await resolveDirectoryByPath(
+          destHandle,
+          targetDirPath
+        );
+        let importedCount = 0;
+        let actualImportedBytes = 0;
+        let wasAborted = false;
+        const allFailed: { name: string; error: string }[] = [];
+
+        if (resolved.files.length > 0) {
+          const res = await importExternalFilesToDirectory(
+            dirHandle,
+            targetDirPath,
+            resolved.files,
+            {
+              signal,
+              onProgress: (info: FileTransferProgress) => {
+                const combinedBytes = info.bytesTransferred;
+                const pct =
+                  totalBytes > 0
+                    ? Math.round((combinedBytes / totalBytes) * 100)
+                    : Math.round(
+                        (info.completedItems /
+                          Math.max(1, totalFilesToImport)) *
+                          100
+                      );
+                updateTaskThrottled(
+                  taskId,
+                  {
+                    progress: Math.min(99, pct),
+                    bytesTransferred: combinedBytes,
+                    totalBytes,
+                    speedBps: info.speedBps,
+                    etaSeconds: info.etaSeconds,
+                    completedItems: info.completedItems,
+                    totalItems: totalFilesToImport,
+                    currentItemName: info.currentItemName,
+                  },
+                  info.completedItems === totalFilesToImport
+                );
+              },
+            }
+          );
+          importedCount += res.imported.length;
+          actualImportedBytes += res.imported.reduce((s, e) => s + e.size, 0);
+          allFailed.push(...res.failed);
+          if (res.aborted) wasAborted = true;
+        }
+
+        if (!wasAborted && resolved.folderFiles.length > 0) {
+          const baseItems = resolved.files.length;
+          const res = await importExternalFolderToDirectory(
+            dirHandle,
+            targetDirPath,
+            resolved.folderFiles,
+            {
+              signal,
+              onProgress: (info: FileTransferProgress) => {
+                const combinedBytes = filesBytes + info.bytesTransferred;
+                const combinedItems = baseItems + info.completedItems;
+                const pct =
+                  totalBytes > 0
+                    ? Math.round((combinedBytes / totalBytes) * 100)
+                    : Math.round(
+                        (combinedItems / Math.max(1, totalFilesToImport)) * 100
+                      );
+                updateTaskThrottled(
+                  taskId,
+                  {
+                    progress: Math.min(99, pct),
+                    bytesTransferred: combinedBytes,
+                    totalBytes,
+                    speedBps: info.speedBps,
+                    etaSeconds: info.etaSeconds,
+                    completedItems: combinedItems,
+                    totalItems: totalFilesToImport,
+                    currentItemName: info.currentItemName,
+                  },
+                  combinedItems === totalFilesToImport
+                );
+              },
+            }
+          );
+          importedCount += res.importedCount;
+          actualImportedBytes += folderBytes;
+          allFailed.push(...res.failed);
+          if (res.aborted) wasAborted = true;
+        }
+
+        if (importedCount > 0) {
+          publishFsSyncEvent({
+            type: 'mutated',
+            action: 'created',
+            workspaceId: targetWorkspaceId ?? activeWorkspaceId ?? null,
+            workspaceName: destHandle.name ?? rootName ?? null,
+            affectedParentPaths: [targetDirPath],
+          });
+          setSplitRefreshSignal((n) => n + 1);
+        }
+
+        if (wasAborted) {
+          updateTask(taskId, {
+            status: 'cancelled',
+            detail: `${importedCount}/${totalFilesToImport} transferido(s) antes do cancelamento`,
+          });
+          addToast({
+            type: 'info',
+            title: 'Importação cancelada',
+            description:
+              importedCount > 0
+                ? `${importedCount} arquivo(s) já gravado(s) foram mantidos.`
+                : 'Nenhum arquivo foi gravado.',
+          });
+          return;
+        }
+
+        if (importedCount > 0) {
+          updateTask(taskId, {
+            status: 'done',
+            progress: 100,
+            bytesTransferred: actualImportedBytes,
+            totalBytes: actualImportedBytes,
+            completedItems: importedCount,
+            totalItems: totalFilesToImport,
+            currentItemName: undefined,
+            detail:
+              allFailed.length > 0
+                ? `${importedCount} gravado(s), ${allFailed.length} falha(s)`
+                : `${importedCount} ${importedCount === 1 ? 'arquivo gravado' : 'arquivos gravados'} (${formatBytes(actualImportedBytes)})`,
+          });
+          addToast({
+            type: allFailed.length > 0 ? 'warning' : 'success',
+            title:
+              importedCount === 1
+                ? 'Arquivo importado para o HD Local'
+                : `${importedCount} arquivos importados para o HD Local`,
+            description:
+              allFailed.length > 0
+                ? `${allFailed.length} falha(s): ${allFailed[0].error}`
+                : undefined,
+          });
+        } else if (allFailed.length > 0) {
+          updateTask(taskId, {
+            status: 'error',
+            detail: allFailed[0].error,
+          });
+          addToast({
+            type: 'error',
+            title: 'Falha ao importar arquivos',
+            description: allFailed[0].error,
+          });
+        }
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Permissão negada ou erro de disco.';
+        updateTask(taskId, { status: 'error', detail: msg });
+        addToast({
+          type: 'error',
+          title: 'Erro ao importar arquivos externos',
+          description: msg,
         });
       }
     },
-    [activeWorkspaceId, addToast]
+    [
+      activeWorkspaceId,
+      addToast,
+      createTask,
+      rootName,
+      updateTask,
+      updateTaskThrottled,
+    ]
   );
 
   const handleSwapSplitSides = useCallback(() => {
@@ -10754,9 +11233,22 @@ function AppContent({
         }
       }
 
+      // Redo (Ctrl+Y or Ctrl+Shift+Z / Cmd+Shift+Z)
+      if (
+        permissionMode === 'granted' &&
+        redoStack.length > 0 &&
+        (((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'y') ||
+          ((e.ctrlKey || e.metaKey) && !e.altKey && e.shiftKey && e.key.toLowerCase() === 'z'))
+      ) {
+        e.preventDefault();
+        void handleExecuteRedo();
+        return;
+      }
+
       // Undo (default Ctrl+Z / Cmd+Z)
       if (
         matchesShortcutCombo(e, appShortcuts.undoOperation) &&
+        !e.shiftKey &&
         permissionMode === 'granted' &&
         (undoOp || undoStack.length > 0)
       ) {
@@ -10941,6 +11433,29 @@ function AppContent({
         return;
       }
 
+      // Miller Columns horizontal navigation: ArrowLeft goes up, ArrowRight enters focused folder
+      if (
+        viewMode === 'columns' &&
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+        !e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey
+      ) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          handleGoUp();
+          return;
+        }
+        const focused = focusedEntryPath
+          ? displayedEntries.find((item) => item.path === focusedEntryPath)
+          : null;
+        if (focused && focused.kind === 'directory') {
+          e.preventDefault();
+          void handleOpenEntry(focused);
+          return;
+        }
+      }
+
       // Delete (Trash or Permanent) & Shift+Delete (Force Permanent Delete) for selected or focused items
       if (
         e.key === 'Delete' &&
@@ -10965,6 +11480,57 @@ function AppContent({
           e.preventDefault();
           setForcePermanentDelete(isPermanent);
           setDeletingEntry(target);
+        }
+        return;
+      }
+
+      // Instant Type-to-Select keyboard navigation (RustyFiles / Finder style)
+      if (
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.key.length === 1 &&
+        /[\p{L}\p{N}_\- ]/u.test(e.key) &&
+        (activeSection === 'drive' ||
+          activeSection === 'recent' ||
+          activeSection === 'favorites')
+      ) {
+        // Never hijack Space when buffer is empty (Space opens Quick Look)
+        if (e.key === ' ' && !typeAheadStateRef.current.buffer) {
+          return;
+        }
+        const now = Date.now();
+        const nextBuffer = advanceTypeAheadBuffer(
+          typeAheadStateRef.current.buffer,
+          typeAheadStateRef.current.lastKeyAt,
+          e.key,
+          now
+        );
+        typeAheadStateRef.current = {
+          buffer: nextBuffer.buffer,
+          lastKeyAt: now,
+        };
+        const match = findTypeAheadMatch(
+          displayedEntries.map((item) => ({ id: item.path, name: item.name })),
+          nextBuffer.buffer,
+          focusedEntryPath,
+          nextBuffer.cycleSingleChar
+        );
+        setTypeAheadQuery(nextBuffer.buffer);
+        if (typeAheadClearTimerRef.current) {
+          clearTimeout(typeAheadClearTimerRef.current);
+        }
+        typeAheadClearTimerRef.current = setTimeout(() => {
+          typeAheadStateRef.current = { buffer: '', lastKeyAt: 0 };
+          setTypeAheadQuery('');
+        }, 1150);
+        if (match) {
+          e.preventDefault();
+          setFocusedEntryPath(match.id);
+          const el = Array.from(
+            document.querySelectorAll<HTMLElement>('[data-entry-path]')
+          ).find((node) => node.dataset.entryPath === match.id);
+          el?.scrollIntoView({ block: 'nearest' });
         }
       }
     };
@@ -11009,6 +11575,7 @@ function AppContent({
     focusedEntryPath,
     folderOrganizerOpen,
     folderSyncOpen,
+    handleExecuteRedo,
     handleExecuteUndo,
     handleGoBack,
     handleGoForward,
@@ -11023,6 +11590,7 @@ function AppContent({
     permissionMode,
     pinnedFolders,
     quickLookEntry,
+    redoStack.length,
     refreshRecursiveIndex,
     refreshTrashItems,
     renamingEntry,
@@ -14701,6 +15269,15 @@ function AppContent({
                 rootName={rootName}
                 currentPath={currentPath}
                 entries={displayedEntries}
+                indexedEntries={indexedEntries}
+                canUndo={Boolean(undoOp || undoStack.length > 0)}
+                undoLabel={(undoOp ?? undoStack[undoStack.length - 1])?.label}
+                onUndo={permissionMode === 'granted' ? () => void handleExecuteUndo() : undefined}
+                canRedo={redoStack.length > 0}
+                redoLabel={redoStack[redoStack.length - 1]?.label}
+                onRedo={permissionMode === 'granted' ? () => void handleExecuteRedo() : undefined}
+                typeAheadQuery={typeAheadQuery}
+                onExtractVirtualZipFiles={handleExtractVirtualZipFiles}
                 loading={loadingDir}
                 indexing={indexingTree}
                 activeSection={activeSection}

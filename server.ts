@@ -1,7 +1,5 @@
 import compression from 'compression';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import mammoth from 'mammoth';
-import { marked } from 'marked';
 import multer from 'multer';
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -12,9 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { PDFDocument } from 'pdf-lib';
 import type SharpModule from 'sharp';
-import * as XLSX from 'xlsx';
 import { registerGoogleDriveOAuth } from './server/googleDriveOAuth.ts';
 import { registerLanTransfer } from './server/lanTransfer.ts';
 import { registerNetworkHdClient } from './server/networkHdClient.ts';
@@ -46,6 +42,34 @@ async function requireSharp(): Promise<typeof SharpModule> {
   const sharp = await loadSharp();
   if (!sharp) throw new Error('Conversão de imagens indisponível neste computador.');
   return sharp;
+}
+
+// Lazy-load heavy document conversion libraries on first use to keep cold boot fast and lean.
+let markedLoader: Promise<typeof import('marked')['marked']> | null = null;
+function loadMarked() {
+  markedLoader ??= import('marked').then((m) => m.marked);
+  return markedLoader;
+}
+
+type MammothModule = typeof import('mammoth');
+let mammothLoader: Promise<MammothModule> | null = null;
+function loadMammoth(): Promise<MammothModule> {
+  mammothLoader ??= import('mammoth').then(
+    (m) => ((m as unknown as { default?: MammothModule }).default ?? m) as MammothModule
+  );
+  return mammothLoader;
+}
+
+let xlsxLoader: Promise<typeof import('xlsx')> | null = null;
+function loadXlsx() {
+  xlsxLoader ??= import('xlsx');
+  return xlsxLoader;
+}
+
+let pdfLibLoader: Promise<typeof import('pdf-lib')> | null = null;
+function loadPdfLib() {
+  pdfLibLoader ??= import('pdf-lib');
+  return pdfLibLoader;
 }
 const MAX_BINARY_BYTES = 50 * 1024 * 1024; // 50 MB hard cap
 const UPLOAD_TMP_ROOT = path.join(os.tmpdir(), 'localdrive-uploads');
@@ -636,6 +660,7 @@ async function performConversion(opts: ConvertOptions): Promise<ConvertOutput> {
 
   // 1. Markdown -> HTML / TXT
   if (sourceExt === 'md' || sourceExt === 'markdown') {
+    const marked = await loadMarked();
     const rendered = await marked.parse(inputBuffer.toString('utf8'));
     if (normalizedTarget === 'html') {
       return {
@@ -683,6 +708,7 @@ async function performConversion(opts: ConvertOptions): Promise<ConvertOutput> {
       };
     }
     if (normalizedTarget === 'xlsx') {
+      const XLSX = await loadXlsx();
       const rows = csvToJsonObjects(csvStr);
       const wb = XLSX.utils.book_new();
       const ws = XLSX.utils.json_to_sheet(rows);
@@ -703,6 +729,7 @@ async function performConversion(opts: ConvertOptions): Promise<ConvertOutput> {
       };
     }
     if (normalizedTarget === 'xlsx') {
+      const XLSX = await loadXlsx();
       const parsed: unknown = JSON.parse(jsonStr);
       if (!Array.isArray(parsed) || parsed.length === 0) {
         throw new Error('O JSON precisa ser uma lista (array) não vazia de objetos.');
@@ -718,6 +745,7 @@ async function performConversion(opts: ConvertOptions): Promise<ConvertOutput> {
   // 5. XLSX / XLS / ODS -> CSV / JSON / HTML
   if (sourceExt === 'xlsx' || sourceExt === 'xls' || sourceExt === 'ods') {
     if (['csv', 'json', 'html'].includes(normalizedTarget)) {
+      const XLSX = await loadXlsx();
       const wb = XLSX.read(inputBuffer, { type: 'buffer' });
       const firstSheetName = wb.SheetNames[0];
       if (!firstSheetName) {
@@ -753,6 +781,7 @@ async function performConversion(opts: ConvertOptions): Promise<ConvertOutput> {
 
   // 6. DOCX -> HTML / MD / TXT (via Mammoth)
   if (sourceExt === 'docx' && ['html', 'md', 'txt'].includes(normalizedTarget)) {
+    const mammoth = await loadMammoth();
     const res = await mammoth.convertToHtml({ buffer: inputBuffer });
     if (normalizedTarget === 'html') {
       return {
@@ -1593,6 +1622,7 @@ async function createApp() {
             : '';
 
         if (sourceExt === 'pdf') {
+          const { PDFDocument } = await loadPdfLib();
           const pdfDoc = await PDFDocument.load(inputBuffer, {
             ignoreEncryption: true,
           });
@@ -2209,7 +2239,7 @@ async function createApp() {
   // Local-only recovery for WinRAR / 7-Zip / Windows ZIP drag-and-drop temp files
   // when Chromium receives a 0-byte shell stub before/instead of hydrating the extracted file.
   const ARCHIVE_TEMP_DIR_PATTERNS = [
-    /^Rar\$D[RI]/i,
+    /^Rar\$[DE][IRXa-z0-9]/i,
     /^7z[EO]/i,
     /^Temp\d+_/i,
     /^wz[0-9a-f]{4}/i,
@@ -2274,7 +2304,7 @@ async function createApp() {
       dirFreshMs: number,
       depth: number
     ): Promise<void> => {
-      if (depth > 2) return;
+      if (depth > 3) return;
       let children;
       try {
         children = await fs.readdir(dirPath, { withFileTypes: true });
@@ -2461,16 +2491,41 @@ async function createApp() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
-        watch: process.env.DISABLE_HMR === 'true' ? null : {},
-      },
-      appType: 'spa',
+    let viteMiddleware: express.RequestHandler | null = null;
+    let viteInitError: Error | null = null;
+    const viteReady = import('vite')
+      .then(({ createServer: createViteServer }) =>
+        createViteServer({
+          server: {
+            middlewareMode: true,
+            hmr: process.env.DISABLE_HMR !== 'true',
+            watch: process.env.DISABLE_HMR === 'true' ? null : {},
+          },
+          appType: 'spa',
+        })
+      )
+      .then((vite) => {
+        viteMiddleware = vite.middlewares;
+      })
+      .catch((err: unknown) => {
+        viteInitError = err instanceof Error ? err : new Error(String(err));
+        console.error('Failed to initialize Vite dev middleware:', viteInitError);
+      });
+
+    app.use(async (req, res, next) => {
+      if (!viteMiddleware && !viteInitError) {
+        await viteReady;
+      }
+      if (viteInitError) {
+        res.status(503).send('Vite dev server failed to initialize.');
+        return;
+      }
+      if (viteMiddleware) {
+        viteMiddleware(req, res, next);
+        return;
+      }
+      next();
     });
-    app.use(vite.middlewares);
   }
 
   const HOST = process.env.LOCALDRIVE_HOST || '0.0.0.0';

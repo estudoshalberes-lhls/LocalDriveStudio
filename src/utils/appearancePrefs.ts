@@ -1,5 +1,5 @@
-export type AccentPreset = 'cobalt' | 'graphite' | 'emerald' | 'violet' | 'amber';
-export type SurfaceStyle = 'glass' | 'solid';
+export type AccentPreset = 'cobalt' | 'ember' | 'graphite' | 'emerald' | 'violet' | 'amber';
+export type SurfaceStyle = 'glass' | 'solid' | 'oled';
 
 export interface AppearancePrefs {
   accent: AccentPreset;
@@ -19,6 +19,12 @@ export const ACCENT_PRESET_OPTIONS: AccentPresetOption[] = [
     label: 'Cobalto',
     swatchLight: '#2f5bd3',
     swatchDark: '#6f8fe6',
+  },
+  {
+    id: 'ember',
+    label: 'Rusty Ember',
+    swatchLight: '#d9532f',
+    swatchDark: '#f97316',
   },
   {
     id: 'graphite',
@@ -50,13 +56,14 @@ const STORAGE_KEY = 'localdrive_appearance_prefs_v1';
 
 const VALID_ACCENTS = new Set<AccentPreset>([
   'cobalt',
+  'ember',
   'graphite',
   'emerald',
   'violet',
   'amber',
 ]);
 
-const VALID_SURFACES = new Set<SurfaceStyle>(['glass', 'solid']);
+const VALID_SURFACES = new Set<SurfaceStyle>(['glass', 'solid', 'oled']);
 
 export const DEFAULT_APPEARANCE_PREFS: AppearancePrefs = {
   accent: 'cobalt',

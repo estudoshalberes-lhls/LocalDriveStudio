@@ -2,7 +2,10 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   analyzeFolderClutter,
+  buildOrganizeExamplePath,
   buildOrganizeGroups,
+  formatOrganizeModesLabel,
+  getEffectiveOrganizeModes,
   getSmartTypeFolderName,
   groupEntriesVisually,
   parseExifDateMs,
@@ -320,6 +323,116 @@ describe('folderOrganizer', () => {
     assert.deepEqual(
       byTag.map((g) => g.label),
       ['Urgente', 'Sem etiqueta']
+    );
+  });
+
+  it('combines multiple criteria simultaneously into nested folders (type + date, date + type + extension, type + size, type + photo-exif)', () => {
+    const march2025 = new Date(2025, 2, 15, 10, 0, 0).getTime();
+    const exifJuly2021 = parseExifDateMs('2021:07:22 16:40:00')!;
+
+    const entries: LocalEntry[] = [
+      makeFileEntry('contrato.pdf', {
+        category: 'pdf',
+        lastModified: march2025,
+        size: 500_000,
+      }),
+      makeFileEntry('backup.rar', {
+        lastModified: march2025,
+        size: 80 * 1024 * 1024,
+      }),
+      makeFileEntry('foto.png', {
+        category: 'media',
+        lastModified: march2025,
+        size: 3 * 1024 * 1024,
+      }),
+    ];
+
+    const typeThenDate = buildOrganizeGroups({
+      entries,
+      mode: 'type',
+      modes: ['type', 'date'],
+      dateTemplate: 'year-month',
+    });
+    assert.deepEqual(
+      Object.fromEntries(
+        typeThenDate.map((g) => [g.folderName, g.files.map((f) => f.name)])
+      ),
+      {
+        'PDFs/2025/2025-03': ['contrato.pdf'],
+        'Compactados/2025/2025-03': ['backup.rar'],
+        'Imagens/2025/2025-03': ['foto.png'],
+      }
+    );
+
+    const dateTypeExt = buildOrganizeGroups({
+      entries,
+      mode: 'date',
+      modes: ['date', 'type', 'extension'],
+      dateTemplate: 'year-month-name',
+      extensionFormat: 'upper',
+    });
+    assert.deepEqual(
+      Object.fromEntries(
+        dateTypeExt.map((g) => [g.folderName, g.files.map((f) => f.name)])
+      ),
+      {
+        '2025/03 - Março/PDFs/PDF': ['contrato.pdf'],
+        '2025/03 - Março/Compactados/RAR': ['backup.rar'],
+        '2025/03 - Março/Imagens/PNG': ['foto.png'],
+      }
+    );
+
+    const alreadyPlaced = makeFileEntry('ja_no_lugar.pdf', {
+      parentPath: 'Downloads/PDFs/Pequenos (até 1 MB)',
+      category: 'pdf',
+      size: 200_000,
+      lastModified: march2025,
+    });
+    const typeAndSize = buildOrganizeGroups({
+      entries: [entries[0], alreadyPlaced],
+      mode: 'type',
+      modes: ['type', 'size'],
+      activeFolderPath: 'Downloads',
+      ignoreAlreadyInTargetFolder: true,
+    });
+    assert.equal(typeAndSize.length, 1);
+    assert.equal(typeAndSize[0].folderName, 'PDFs/Pequenos (até 1 MB)');
+    assert.deepEqual(
+      typeAndSize[0].files.map((f) => f.name),
+      ['contrato.pdf']
+    );
+
+    const typeAndPhotoExif = buildOrganizeGroups({
+      entries: [entries[0], entries[2]],
+      mode: 'type',
+      modes: ['type', 'photo-exif'],
+      dateTemplate: 'year-month',
+      exifDatesMap: { 'foto.png': exifJuly2021 },
+    });
+    assert.deepEqual(
+      Object.fromEntries(
+        typeAndPhotoExif.map((g) => [g.folderName, g.files.map((f) => f.name)])
+      ),
+      {
+        'PDFs/2025/2025-03': ['contrato.pdf'],
+        'Imagens/2021/2021-07': ['foto.png'],
+      }
+    );
+
+    assert.deepEqual(
+      getEffectiveOrganizeModes('type', ['type', 'date', 'type', 'flatten', 'extension', 'size', 'category']),
+      ['type', 'date', 'extension', 'size']
+    );
+    assert.equal(
+      formatOrganizeModesLabel('type', ['type', 'date']),
+      'Tipo de Arquivo → Ano / Mês'
+    );
+    assert.equal(
+      buildOrganizeExamplePath(['type', 'date'], {
+        dateTemplate: 'year-month',
+        baseSubfolder: 'Organizados',
+      }),
+      'Organizados / PDFs / 2026/2026-12'
     );
   });
 });

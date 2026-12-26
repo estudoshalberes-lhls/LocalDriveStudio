@@ -1,5 +1,6 @@
 import type {
   CustomOrganizeRule,
+  DateFolderTemplate,
   ExtensionFolderFormat,
   LocalEntry,
   OrganizeConflictMode,
@@ -17,7 +18,10 @@ export interface WatchedFolderRule {
   folderPath: string; // '' for root, or relative path e.g. 'Downloads'
   enabled: boolean;
   mode: OrganizeRuleMode;
+  /** Optional ordered chain of criteria combined into nested folders (e.g. ['type', 'date']). */
+  modes?: OrganizeRuleMode[];
   extensionFormat: ExtensionFolderFormat;
+  dateTemplate?: DateFolderTemplate;
   baseSubfolder: string;
   operation: OrganizeOperationMode;
   conflictMode: OrganizeConflictMode;
@@ -88,7 +92,9 @@ export function buildWatchedRuleGroups(
   return buildOrganizeGroups({
     entries: filesOnly,
     mode: rule.mode,
+    modes: rule.modes,
     extensionFormat: rule.extensionFormat,
+    dateTemplate: rule.dateTemplate,
     customRules: rule.customRules,
     baseSubfolder: rule.baseSubfolder,
     activeFolderPath: normalizePath(rule.folderPath),

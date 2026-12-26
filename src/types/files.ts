@@ -26,7 +26,7 @@ export type SidebarSection =
   | 'favorites'
   | 'trash';
 
-export type ViewMode = 'list' | 'grid';
+export type ViewMode = 'list' | 'grid' | 'columns';
 
 export type ListDensity = 'comfortable' | 'compact';
 
@@ -380,6 +380,7 @@ export interface BackgroundTask {
   bytesTransferred?: number;
   totalBytes?: number;
   speedBps?: number;
+  etaSeconds?: number | null;
   completedItems?: number;
   totalItems?: number;
   currentItemName?: string;
@@ -519,6 +520,8 @@ export interface FolderOrganizeRoutine {
   id: string;
   name: string;
   mode: OrganizeRuleMode;
+  /** Optional ordered chain of criteria combined into nested folders (e.g. ['type', 'date']). */
+  modes?: OrganizeRuleMode[];
   minAgeDays: number;
   customRules?: CustomOrganizeRule[];
   baseSubfolder?: string;

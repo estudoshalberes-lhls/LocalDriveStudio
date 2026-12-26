@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, LayoutGrid, List, Minus, Plus } from 'lucide-react';
+import { Check, ChevronDown, Columns3, LayoutGrid, List, Minus, Plus } from 'lucide-react';
 import type { GroupByMode, ListDensity, ViewMode } from '../types/files';
 import {
   EXPLORER_ZOOM_LABELS,
@@ -15,6 +15,7 @@ interface ViewOptionsMenuProps {
   density: ListDensity;
   detailsOpen: boolean;
   groupBy?: GroupByMode;
+  allowColumnsView?: boolean;
   zoomLevel?: ExplorerZoomLevel;
   onChangeZoomLevel?: (level: ExplorerZoomLevel) => void;
   onChangeViewMode: (mode: ViewMode) => void;
@@ -41,6 +42,7 @@ export function ViewOptionsMenu({
   density,
   detailsOpen,
   groupBy = 'none',
+  allowColumnsView = false,
   zoomLevel,
   onChangeZoomLevel,
   onChangeViewMode,
@@ -146,20 +148,22 @@ export function ViewOptionsMenu({
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="menu"
         aria-expanded={open}
-        className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+        className={`h-7 px-2 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
           groupBy !== 'none'
-            ? 'border-blue-300 dark:border-blue-700 bg-blue-50/70 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
-            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+            ? 'border-[var(--ld-accent-solid)] bg-[var(--ld-accent-soft)] text-[var(--ld-accent-solid)]'
+            : 'border-slate-300/80 dark:border-white/[0.1] bg-white/85 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08]'
         }`}
         title="Escolher como os arquivos são exibidos e agrupados"
       >
         {viewMode === 'grid' ? (
-          <LayoutGrid className="w-4 h-4" />
+          <LayoutGrid className="w-3.5 h-3.5" />
+        ) : viewMode === 'columns' ? (
+          <Columns3 className="w-3.5 h-3.5" />
         ) : (
-          <List className="w-4 h-4" />
+          <List className="w-3.5 h-3.5" />
         )}
         <span className="hidden sm:inline">Exibir</span>
-        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+        <ChevronDown className="w-3 h-3 text-slate-400" />
       </button>
       {open &&
         typeof document !== 'undefined' &&
@@ -180,6 +184,10 @@ export function ViewOptionsMenu({
             </p>
             {item('Lista', viewMode === 'list', () => onChangeViewMode('list'))}
             {item('Grade', viewMode === 'grid', () => onChangeViewMode('grid'))}
+            {allowColumnsView &&
+              item('Colunas', viewMode === 'columns', () =>
+                onChangeViewMode('columns')
+              )}
             {zoomLevel !== undefined && onChangeZoomLevel && (
               <>
                 <div className="my-1.5 border-t border-slate-100 dark:border-slate-800" />

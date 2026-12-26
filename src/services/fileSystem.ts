@@ -24,6 +24,7 @@ import { detectFileSignature } from '../utils/magicBytes';
 import {
   createTransferProgressTracker,
   DirectoryNameReservation,
+  IncompleteTransferError,
   runAdaptiveTransferPool,
   runConcurrentPool,
   writeBlobFast,
@@ -56,6 +57,7 @@ export interface FileTransferProgress {
   bytesTransferred: number;
   totalBytes: number;
   speedBps: number;
+  etaSeconds?: number | null;
   completedItems: number;
   totalItems: number;
   currentItemName: string;
@@ -1210,6 +1212,175 @@ async function removeEntryWithRetry(
   }
 }
 
+function isUserAbortError(err: unknown, signal?: AbortSignal): boolean {
+  return (
+    Boolean(signal?.aborted) ||
+    (err instanceof DOMException &&
+      err.name === 'AbortError' &&
+      Boolean(signal?.aborted))
+  );
+}
+
+function isBrowserWriteSecurityBlock(
+  err: unknown,
+  signal?: AbortSignal
+): boolean {
+  if (signal?.aborted) return false;
+  return (
+    err instanceof DOMException &&
+    (err.name === 'AbortError' || err.name === 'SecurityError')
+  );
+}
+
+function makeBrowserWriteSecurityError(itemName: string): FileSystemWriteError {
+  return new FileSystemWriteError(
+    `O navegador bloqueou a gravação de "${itemName}" na verificação de segurança (comum em arquivos compactados .rar/.zip ou executáveis). Tente mover dentro da mesma unidade ou usar o Explorador de Arquivos.`,
+    'locked-or-io'
+  );
+}
+
+function makeStagingTempName(): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `.ld-xfer-${Date.now().toString(36)}-${rand}.tmp`;
+}
+
+/**
+ * Safely writes `source` into `dirHandle/targetName` with:
+ * 1. Exact byte-count verification inside `writeBlobFast` AND post-`close()` disk size check.
+ * 2. Guaranteed cleanup of newly created 0-byte/partial files on ANY error (never leaving 0-byte `.rar` ghosts).
+ * 3. Automatic neutral `.tmp` staging + atomic `move()` retry when Chromium Safe Browsing blocks
+ *    `.rar`/`.zip`/`.exe` `.crswap` commit or commits 0 bytes on direct write.
+ */
+async function writeBlobVerifiedToDirectory(
+  dirHandle: ExtendedFileSystemDirectoryHandle,
+  targetName: string,
+  source: Blob,
+  options?: {
+    signal?: AbortSignal;
+    onBytesDelta?: (delta: number) => void;
+    forceSlicedChunks?: boolean;
+    allowStagingFallback?: boolean;
+  }
+): Promise<ExtendedFileSystemFileHandle> {
+  if (options?.signal?.aborted) {
+    throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+  }
+
+  const writeOnce = async (
+    destName: string
+  ): Promise<{ handle: ExtendedFileSystemFileHandle; postCloseError?: never }> => {
+    let createdFile = false;
+    let writable: FileSystemWritableFileStream | null = null;
+    let reportedBytes = 0;
+
+    try {
+      const handle = await dirHandle.getFileHandle(destName, { create: true });
+      createdFile = true;
+      writable = await handle.createWritable();
+      await writeBlobFast(
+        source,
+        writable,
+        (delta) => {
+          reportedBytes += delta;
+          options?.onBytesDelta?.(delta);
+        },
+        options?.signal,
+        options?.forceSlicedChunks ?? false
+      );
+      await writable.close();
+      writable = null;
+
+      if (source.size > 0) {
+        const committed = await handle.getFile();
+        if (committed.size !== source.size) {
+          const err = new IncompleteTransferError(
+            source.size,
+            committed.size,
+            committed.size === 0
+              ? `O arquivo "${targetName}" ficou com 0 bytes após a gravação no disco.`
+              : `O arquivo "${targetName}" foi gravado incompleto (${committed.size} de ${source.size} bytes).`
+          );
+          (err as Error & { __postCloseMismatch?: boolean }).__postCloseMismatch = true;
+          throw err;
+        }
+      }
+
+      return { handle };
+    } catch (err) {
+      if (writable) {
+        try {
+          await writable.abort();
+        } catch {
+          // ignore abort error
+        }
+      }
+      if (createdFile) {
+        await dirHandle.removeEntry(destName).catch(() => {});
+      }
+      if (reportedBytes > 0) {
+        options?.onBytesDelta?.(-reportedBytes);
+      }
+      throw err;
+    }
+  };
+
+  try {
+    const { handle } = await writeOnce(targetName);
+    return handle;
+  } catch (firstErr) {
+    if (isUserAbortError(firstErr, options?.signal)) {
+      throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+    }
+
+    const isPostCloseMismatch = Boolean(
+      (firstErr as { __postCloseMismatch?: boolean } | null)?.__postCloseMismatch
+    );
+    const isSecurityOrCommitBlock =
+      isBrowserWriteSecurityBlock(firstErr, options?.signal) ||
+      isPostCloseMismatch ||
+      (firstErr instanceof DOMException &&
+        (firstErr.name === 'NotAllowedError' || firstErr.name === 'UnknownError'));
+
+    const canStage =
+      options?.allowStagingFallback !== false &&
+      source.size > 0 &&
+      isSecurityOrCommitBlock &&
+      !targetName.startsWith('.ld-xfer-');
+
+    if (canStage) {
+      const stagingName = makeStagingTempName();
+      let stagingCreated = false;
+      try {
+        const { handle: stagingHandle } = await writeOnce(stagingName);
+        stagingCreated = true;
+
+        if (typeof stagingHandle.move === 'function') {
+          await stagingHandle.move(dirHandle, targetName);
+          stagingCreated = false;
+          const finalHandle = await dirHandle.getFileHandle(targetName);
+          const finalFile = await finalHandle.getFile();
+          if (finalFile.size === source.size) {
+            return finalHandle;
+          }
+          // Move succeeded but final size still mismatched — remove broken target
+          await dirHandle.removeEntry(targetName).catch(() => {});
+        }
+      } catch {
+        // Staging fallback failed — fall through and surface clear error below
+      } finally {
+        if (stagingCreated) {
+          await dirHandle.removeEntry(stagingName).catch(() => {});
+        }
+      }
+    }
+
+    if (isBrowserWriteSecurityBlock(firstErr, options?.signal)) {
+      throw makeBrowserWriteSecurityError(targetName);
+    }
+    throw firstErr;
+  }
+}
+
 async function copyFileHandleToDirectory(
   sourceFileHandle: ExtendedFileSystemFileHandle,
   targetDir: ExtendedFileSystemDirectoryHandle,
@@ -1254,45 +1425,25 @@ async function copyFileHandleToDirectory(
       }
     }
 
-    let reportedBytes = 0;
-    let writable: FileSystemWritableFileStream | null = null;
-
     try {
       const file = await activeSourceHandle.getFile();
-      const destHandle = await activeTargetDir.getFileHandle(targetName, {
-        create: true,
-      });
-      writable = await destHandle.createWritable();
-      await writeBlobFast(
+      return await writeBlobVerifiedToDirectory(
+        activeTargetDir,
+        targetName,
         file,
-        writable,
-        (delta) => {
-          reportedBytes += delta;
-          options?.onBytesDelta?.(delta, targetName);
-        },
-        options?.signal,
-        attempt > 0 // On retry after InvalidStateError, use 4 MB sliced ArrayBuffer writes
-      );
-      await writable.close();
-      writable = null;
-      return destHandle;
-    } catch (err) {
-      if (writable) {
-        try {
-          await writable.abort();
-        } catch {
-          // ignore abort error
+        {
+          signal: options?.signal,
+          onBytesDelta: options?.onBytesDelta
+            ? (delta) => options.onBytesDelta?.(delta, targetName)
+            : undefined,
+          forceSlicedChunks: attempt > 0, // On retry after InvalidStateError, use 4 MB sliced ArrayBuffer writes
         }
-      }
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        await activeTargetDir.removeEntry(targetName).catch(() => {});
-        throw err;
+      );
+    } catch (err) {
+      if (isUserAbortError(err, options?.signal)) {
+        throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
       }
       if (isStaleHandleStateError(err) && attempt < MAX_RETRIES) {
-        if (reportedBytes > 0) {
-          options?.onBytesDelta?.(-reportedBytes, targetName);
-        }
-        await activeTargetDir.removeEntry(targetName).catch(() => {});
         continue;
       }
       throw wrapTransferStepError('copiar arquivo', targetName, err);
@@ -1685,21 +1836,32 @@ async function moveDirectoryHandleFast(
 async function sumDirectoryHandleBytes(
   dirHandle: ExtendedFileSystemDirectoryHandle
 ): Promise<number> {
-  let total = 0;
+  const fileHandles: ExtendedFileSystemFileHandle[] = [];
+  const subDirs: ExtendedFileSystemDirectoryHandle[] = [];
   for await (const child of dirHandle.values()) {
     if (child.name === TRASH_DIR_NAME) continue;
     if (child.kind === 'file') {
+      fileHandles.push(child as ExtendedFileSystemFileHandle);
+    } else {
+      subDirs.push(child as ExtendedFileSystemDirectoryHandle);
+    }
+  }
+
+  let total = 0;
+  if (fileHandles.length > 0) {
+    await forEachLimit(fileHandles, 8, async (fh) => {
       try {
-        const f = await (child as ExtendedFileSystemFileHandle).getFile();
+        const f = await fh.getFile();
         total += f.size;
       } catch {
         // ignore unreadable entries
       }
-    } else {
-      total += await sumDirectoryHandleBytes(
-        child as ExtendedFileSystemDirectoryHandle
-      );
-    }
+    });
+  }
+  if (subDirs.length > 0) {
+    await forEachLimit(subDirs, 4, async (sub) => {
+      total += await sumDirectoryHandleBytes(sub);
+    });
   }
   return total;
 }
@@ -1873,28 +2035,70 @@ export async function moveOrCopyEntryToDirectory(
     }
   }
 
-  // Try native FileSystemHandle.move(destinationDir, newName) first
+  // Try native FileSystemHandle.move(destinationDir, newName) first (with retry on transient WinRAR/Defender locks)
   if (typeof sourceHandle.move === 'function') {
-    try {
-      await sourceHandle.move(targetDir, targetName);
-      if (entry.kind === 'file') {
-        options?.onBytesDelta?.(entry.size, targetName);
-      }
-      const freshMovedHandle =
-        entry.kind === 'directory'
-          ? await targetDir.getDirectoryHandle(targetName)
-          : await targetDir.getFileHandle(targetName);
-      return await buildEntryFromHandle(freshMovedHandle, normalizedTarget);
-    } catch (nativeErr) {
-      // Fall back to fast recursive file-move or copy-then-delete if dir move isn't supported
-      if (
-        nativeErr instanceof DOMException &&
-        nativeErr.name === 'NoModificationAllowedError'
-      ) {
-        throw new FileSystemWriteError(
-          'O arquivo está bloqueado por outro programa no sistema operacional e não pôde ser movido.',
-          'locked-or-io'
-        );
+    const moveRetryDelays = [160, 360];
+    let currentMoveHandle = sourceHandle;
+    let currentMoveTargetDir = targetDir;
+    for (let attempt = 0; attempt <= moveRetryDelays.length; attempt += 1) {
+      if (typeof currentMoveHandle.move !== 'function') break;
+      try {
+        await currentMoveHandle.move(currentMoveTargetDir, targetName);
+        if (entry.kind === 'file') {
+          options?.onBytesDelta?.(entry.size, targetName);
+        }
+        const freshMovedHandle =
+          entry.kind === 'directory'
+            ? await currentMoveTargetDir.getDirectoryHandle(targetName)
+            : await currentMoveTargetDir.getFileHandle(targetName);
+        if (entry.kind === 'file' && entry.size > 0) {
+          const movedSize = (
+            await (freshMovedHandle as ExtendedFileSystemFileHandle).getFile()
+          ).size;
+          if (movedSize === 0) {
+            throw new IncompleteTransferError(
+              entry.size,
+              0,
+              `O arquivo "${entry.name}" ficou com 0 bytes após ser movido.`
+            );
+          }
+        }
+        return await buildEntryFromHandle(freshMovedHandle, normalizedTarget);
+      } catch (nativeErr) {
+        const isTransientLock =
+          nativeErr instanceof DOMException &&
+          (nativeErr.name === 'NoModificationAllowedError' ||
+            nativeErr.name === 'InvalidStateError');
+        if (isTransientLock && attempt < moveRetryDelays.length) {
+          await new Promise((r) => setTimeout(r, moveRetryDelays[attempt]));
+          try {
+            const refreshedParent = await resolveDirectoryByPath(
+              rootHandle,
+              entry.parentPath
+            );
+            currentMoveTargetDir = await resolveDirectoryByPath(
+              rootHandle,
+              normalizedTarget
+            );
+            currentMoveHandle = await resolveLiveEntryHandle(
+              refreshedParent,
+              entry
+            );
+            continue;
+          } catch {
+            // Fall through to standard error handling / fallback
+          }
+        }
+        if (
+          nativeErr instanceof DOMException &&
+          nativeErr.name === 'NoModificationAllowedError'
+        ) {
+          throw new FileSystemWriteError(
+            `O arquivo "${entry.name}" está em uso ou bloqueado por outro programa (como WinRAR ou antivírus) e não pôde ser movido.`,
+            'locked-or-io'
+          );
+        }
+        break;
       }
     }
   }
@@ -2123,6 +2327,18 @@ export async function moveOrCopyEntryBetweenRoots(
         entry.kind === 'directory'
           ? await targetDir.getDirectoryHandle(targetName)
           : await targetDir.getFileHandle(targetName);
+      if (entry.kind === 'file' && entry.size > 0) {
+        const movedSize = (
+          await (freshMovedHandle as ExtendedFileSystemFileHandle).getFile()
+        ).size;
+        if (movedSize === 0) {
+          throw new IncompleteTransferError(
+            entry.size,
+            0,
+            `O arquivo "${entry.name}" ficou com 0 bytes após ser movido.`
+          );
+        }
+      }
       return await buildEntryFromHandle(freshMovedHandle, normalizedTarget);
     } catch (nativeErr) {
       if (
@@ -2262,47 +2478,27 @@ export async function importExternalFilesToDirectory(
       if (options?.signal?.aborted) {
         throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
       }
-      let createdUniqueName: string | null = null;
       try {
         const sanitized = file.name.replace(/[<>:"/\\|?*]/g, '_').trim();
         if (!sanitized || sanitized === '.' || sanitized === '..') {
           throw new Error('Nome de arquivo inválido.');
         }
         const uniqueName = nameReservation.reserveUnique(sanitized, 'file');
-        createdUniqueName = uniqueName;
-        const fileHandle = await dirHandle.getFileHandle(uniqueName, {
-          create: true,
-        });
-        const writable = await fileHandle.createWritable();
-        try {
-          await writeBlobFast(
-            file,
-            writable,
-            (delta) => tracker.addBytes(delta, file.name),
-            options?.signal
-          );
-          await writable.close();
-        } catch (innerErr) {
-          try {
-            await writable.abort();
-          } catch {
-            // ignore
+        const fileHandle = await writeBlobVerifiedToDirectory(
+          dirHandle,
+          uniqueName,
+          file,
+          {
+            signal: options?.signal,
+            onBytesDelta: (delta) => tracker.addBytes(delta, file.name),
           }
-          if (
-            innerErr instanceof DOMException &&
-            innerErr.name === 'AbortError' &&
-            createdUniqueName
-          ) {
-            await dirHandle.removeEntry(createdUniqueName).catch(() => {});
-          }
-          throw innerErr;
-        }
+        );
         const entry = await buildEntryFromHandle(fileHandle, parentPath);
         imported.push(entry);
         tracker.completeItem(file.name);
       } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          throw err;
+        if (isUserAbortError(err, options?.signal)) {
+          throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
         }
         failed.push({
           name: file.name,
@@ -2436,37 +2632,15 @@ export async function importExternalFolderToDirectory(
         const { handle: targetDir, key: dirKey } = await ensureSubDir(parts);
         const reservation = await getReservationForDir(dirKey, targetDir);
         const uniqueName = reservation.reserveUnique(sanitizedName, 'file');
-        const fileHandle = await targetDir.getFileHandle(uniqueName, {
-          create: true,
+        await writeBlobVerifiedToDirectory(targetDir, uniqueName, file, {
+          signal: options?.signal,
+          onBytesDelta: (delta) => tracker.addBytes(delta, rel),
         });
-        const writable = await fileHandle.createWritable();
-        try {
-          await writeBlobFast(
-            file,
-            writable,
-            (delta) => tracker.addBytes(delta, rel),
-            options?.signal
-          );
-          await writable.close();
-        } catch (innerErr) {
-          try {
-            await writable.abort();
-          } catch {
-            // ignore
-          }
-          if (
-            innerErr instanceof DOMException &&
-            innerErr.name === 'AbortError'
-          ) {
-            await targetDir.removeEntry(uniqueName).catch(() => {});
-          }
-          throw innerErr;
-        }
         importedCount += 1;
         tracker.completeItem(rel);
       } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') {
-          throw err;
+        if (isUserAbortError(err, options?.signal)) {
+          throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
         }
         failed.push({
           name: file.name,
@@ -2695,34 +2869,21 @@ export async function writeNewBinaryFileInDirectory(
     throw new Error(validationError);
   }
   const uniqueName = await resolveUniqueCopyName(dirHandle, sanitized, 'file');
-  const fileHandle = await dirHandle.getFileHandle(uniqueName, { create: true });
-  const writable = await fileHandle.createWritable();
-  try {
-    const blob =
-      data instanceof Blob ? data : new Blob([data as BlobPart]);
-    const total = blob.size;
-    let written = 0;
-    await streamBlobToWritable(
-      blob,
-      writable,
-      (delta) => {
-        written += delta;
+  const blob = data instanceof Blob ? data : new Blob([data as BlobPart]);
+  const total = blob.size;
+  let written = 0;
+  const fileHandle = await writeBlobVerifiedToDirectory(
+    dirHandle,
+    uniqueName,
+    blob,
+    {
+      signal: options?.signal,
+      onBytesDelta: (delta) => {
+        written = Math.max(0, written + delta);
         options?.onProgress?.(written, total);
       },
-      options?.signal
-    );
-    await writable.close();
-  } catch (err) {
-    try {
-      await writable.abort();
-    } catch {
-      // ignore
     }
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      await dirHandle.removeEntry(uniqueName).catch(() => {});
-    }
-    throw err;
-  }
+  );
   return await buildEntryFromHandle(fileHandle, parentPath);
 }
 

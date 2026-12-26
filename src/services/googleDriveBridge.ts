@@ -11,6 +11,7 @@ import {
   resolveDirectoryByPath,
   writeNewBinaryFileInDirectory,
 } from './fileSystem';
+import { runConcurrentPool } from './transferEngine';
 import {
   downloadDriveFileBlob,
   isDriveFolder,
@@ -137,12 +138,17 @@ export async function collectUploadItemsFromLocalEntries(
  * into DrivePendingUploadItem[] ready for explicit confirmation.
  */
 export async function collectUploadItemsFromExternalDrop(
-  captured: CapturedExternalDrop
+  captured: CapturedExternalDrop,
+  options?: {
+    recoverTempFile?: (fileName: string) => Promise<File | null>;
+  }
 ): Promise<{
   items: DrivePendingUploadItem[];
   emptyArchiveDrops: string[];
 }> {
-  const resolved = await resolveExternalDropPayload(captured);
+  const resolved = await resolveExternalDropPayload(captured, {
+    recoverTempFile: options?.recoverTempFile,
+  });
   const items: DrivePendingUploadItem[] = [];
 
   for (const file of resolved.files) {
@@ -347,18 +353,28 @@ export async function downloadDriveFilesToLocalDirectory(opts: {
     }
   }
 
-  for (const task of fileTasks) {
-    onProgress?.(savedCount, total, task.file.name);
-    const { blob, filename } = await downloadDriveFileBlob(token, task.file);
-    const dirHandle = await ensureLocalDir(task.targetDirPath);
-    await writeNewBinaryFileInDirectory(
-      dirHandle,
-      task.targetDirPath,
-      filename,
-      blob
-    );
-    savedCount += 1;
-    onProgress?.(savedCount, total, filename);
+  const downloadResults = await runConcurrentPool(
+    fileTasks,
+    3,
+    async (task) => {
+      onProgress?.(savedCount, total, task.file.name);
+      const { blob, filename } = await downloadDriveFileBlob(token, task.file);
+      const dirHandle = await ensureLocalDir(task.targetDirPath);
+      await writeNewBinaryFileInDirectory(
+        dirHandle,
+        task.targetDirPath,
+        filename,
+        blob
+      );
+      savedCount += 1;
+      onProgress?.(savedCount, total, filename);
+    }
+  );
+
+  for (const res of downloadResults) {
+    if (res.status === 'rejected') {
+      throw res.reason;
+    }
   }
 
   return { savedCount, folderCount };

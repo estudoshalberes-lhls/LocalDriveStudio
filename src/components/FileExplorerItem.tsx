@@ -48,6 +48,10 @@ import {
   type ExplorerZoomLevel,
   type FolderColorId,
 } from '../utils/folderVisuals';
+import {
+  formatFolderItemCount,
+  type FolderSizeInfo,
+} from '../utils/folderSizeCalc';
 
 const THUMB_MAX_DIM = 240;
 
@@ -1126,6 +1130,10 @@ export interface FileExplorerItemProps {
   folderColor?: FolderColorId | null;
   /** Alternating zebra stripe hint for list rows. */
   isEvenRow?: boolean;
+  /** Optional calculated recursive folder size & item count. */
+  folderSizeInfo?: FolderSizeInfo;
+  /** Largest sibling folder size in bytes for subtle proportional bar in list view. */
+  maxSiblingFolderBytes?: number;
 }
 
 export const FileExplorerItem = memo(function FileExplorerItem({
@@ -1137,6 +1145,8 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   zoomLevel = 3,
   folderColor = null,
   isEvenRow = false,
+  folderSizeInfo,
+  maxSiblingFolderBytes = 0,
   isFavorite,
   isSelected,
   isFocused,
@@ -1237,10 +1247,18 @@ export const FileExplorerItem = memo(function FileExplorerItem({
     () => (entry.kind === 'directory' ? '—' : formatDate(entry.lastModified)),
     [entry.kind, entry.lastModified]
   );
-  const formattedSize = useMemo(
-    () => (entry.kind === 'directory' ? '—' : formatBytes(entry.size)),
-    [entry.kind, entry.size]
-  );
+  const formattedSize = useMemo(() => {
+    if (entry.kind === 'directory') {
+      return folderSizeInfo ? formatBytes(folderSizeInfo.bytes) : '—';
+    }
+    return formatBytes(entry.size);
+  }, [entry.kind, entry.size, folderSizeInfo]);
+  const folderSizeRatio = useMemo(() => {
+    if (entry.kind !== 'directory' || !folderSizeInfo || maxSiblingFolderBytes <= 0) {
+      return 0;
+    }
+    return Math.min(100, Math.round((folderSizeInfo.bytes / maxSiblingFolderBytes) * 100));
+  }, [entry.kind, folderSizeInfo, maxSiblingFolderBytes]);
 
   const hasNote = Boolean(entryMeta?.note?.trim());
 
@@ -1375,7 +1393,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         </div>
 
         {/* Name + Icon + Tags + Snippet */}
-        <div data-marquee-zone="" className="flex-1 min-w-0 pl-1.5 pr-4 flex items-center gap-2.5">
+        <div className="flex-1 min-w-0 pl-1.5 pr-4 flex items-center gap-2.5">
           {isTransferring ? (
             <div className={`${listIconTileClass} flex items-center justify-center shrink-0`}>
               <Loader2
@@ -1507,6 +1525,13 @@ export const FileExplorerItem = memo(function FileExplorerItem({
               )
             )}
           </div>
+          {!isSelected && (
+            <div
+              data-marquee-blank=""
+              className="flex-1 self-stretch min-w-[24px]"
+              aria-hidden="true"
+            />
+          )}
         </div>
 
         {/* Category */}
@@ -1520,8 +1545,23 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         </div>
 
         {/* Size */}
-        <div className="w-24 px-3 text-xs text-slate-500 dark:text-slate-400 text-right whitespace-nowrap tabular-nums hidden sm:block shrink-0">
-          {formattedSize}
+        <div
+          className="w-24 px-3 text-xs text-slate-500 dark:text-slate-400 text-right whitespace-nowrap tabular-nums hidden sm:flex flex-col items-end justify-center shrink-0"
+          title={
+            isDirectory && folderSizeInfo
+              ? `${formatBytes(folderSizeInfo.bytes)} · ${formatFolderItemCount(folderSizeInfo)}`
+              : undefined
+          }
+        >
+          <span>{formattedSize}</span>
+          {isDirectory && folderSizeInfo && folderSizeRatio > 0 && (
+            <span className="mt-0.5 w-14 h-[2px] rounded-full bg-slate-200/80 dark:bg-white/[0.08] overflow-hidden">
+              <span
+                className="block h-full bg-blue-500/75 dark:bg-blue-400/75 rounded-full"
+                style={{ width: `${Math.max(8, folderSizeRatio)}%` }}
+              />
+            </span>
+          )}
         </div>
 
         {/* Actions */}
@@ -1668,8 +1708,16 @@ export const FileExplorerItem = memo(function FileExplorerItem({
             >
               {entry.name}
             </span>
-            <div className="mt-1 flex items-center justify-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-              <span>{isDropTarget ? (isCopyDrag ? 'Solte para copiar' : 'Solte para mover') : 'Pasta'}</span>
+            <div className="mt-1 flex items-center justify-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              <span className="truncate">
+                {isDropTarget
+                  ? isCopyDrag
+                    ? 'Solte para copiar'
+                    : 'Solte para mover'
+                  : folderSizeInfo
+                    ? `${formatBytes(folderSizeInfo.bytes)} · ${formatFolderItemCount(folderSizeInfo)}`
+                    : 'Pasta'}
+              </span>
               {hasNote && (
                 <StickyNote className="w-3 h-3 text-amber-500 shrink-0" />
               )}
@@ -1788,8 +1836,12 @@ export const FileExplorerItem = memo(function FileExplorerItem({
               </span>
             ) : (
               zoomLevel >= 3 && (
-                <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  <span>Pasta</span>
+                <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  <span className="truncate">
+                    {folderSizeInfo
+                      ? `${formatBytes(folderSizeInfo.bytes)} · ${formatFolderItemCount(folderSizeInfo)}`
+                      : 'Pasta'}
+                  </span>
                   {hasNote && (
                     <StickyNote className="w-3 h-3 text-amber-500 shrink-0" />
                   )}

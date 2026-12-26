@@ -28,6 +28,8 @@ export interface OrganizeFolderPlanGroup {
 
 export interface OrganizeExecutionOptions {
   mode: OrganizeRuleMode;
+  /** Optional ordered chain of criteria combined into nested folders (e.g. ['type', 'date']). */
+  modes?: OrganizeRuleMode[];
   operation: OrganizeOperationMode;
   conflictMode: OrganizeConflictMode;
   baseSubfolder?: string;
@@ -45,6 +47,8 @@ export interface OrganizeMusicTagHint {
 export interface BuildOrganizePlanOptions {
   entries: LocalEntry[];
   mode: OrganizeRuleMode;
+  /** Optional ordered chain of criteria combined into nested folders (e.g. ['type', 'date']). */
+  modes?: OrganizeRuleMode[];
   minAgeDays?: number;
   customRules?: CustomOrganizeRule[];
   extensionFormat?: ExtensionFolderFormat;
@@ -67,6 +71,7 @@ export interface OrganizePreset {
   label: string;
   description: string;
   mode: OrganizeRuleMode;
+  modes?: OrganizeRuleMode[];
   scope?: OrganizeScope;
   minAgeDays?: number;
   baseSubfolder?: string;
@@ -192,6 +197,32 @@ export const STUDY_CUSTOM_RULES: CustomOrganizeRule[] = [
 ];
 
 export const ORGANIZE_PRESETS: OrganizePreset[] = [
+  {
+    id: 'preset-type-date',
+    label: 'Tipo + Data',
+    description:
+      'Cria pastas por tipo de arquivo (PDFs, Imagens, Compactados...) e organiza por Ano/Mês dentro de cada tipo.',
+    mode: 'type',
+    modes: ['type', 'date'],
+    scope: 'current',
+    minAgeDays: 0,
+    dateTemplate: 'year-month',
+    keepCompanionsTogether: true,
+    conflictMode: 'skip-identical',
+  },
+  {
+    id: 'preset-date-type',
+    label: 'Data + Tipo',
+    description:
+      'Agrupa primeiro por Ano/Mês e separa os arquivos por tipo dentro de cada mês.',
+    mode: 'date',
+    modes: ['date', 'type'],
+    scope: 'current',
+    minAgeDays: 0,
+    dateTemplate: 'year-month-name',
+    keepCompanionsTogether: true,
+    conflictMode: 'skip-identical',
+  },
   {
     id: 'preset-downloads',
     label: 'Limpar Downloads',
@@ -402,6 +433,91 @@ export const MODE_LABELS: Record<OrganizeRuleMode, string> = {
   flatten: 'Achatar Subpastas',
   custom: 'Regras Inteligentes',
 };
+
+export const MAX_COMBINED_ORGANIZE_MODES = 4;
+
+export function isCombinableOrganizeMode(mode: OrganizeRuleMode): boolean {
+  return mode !== 'flatten';
+}
+
+/**
+ * Normalizes an ordered list of organize criteria.
+ * `'flatten'` is always standalone; other modes can be chained (up to 4 levels)
+ * to create nested folders such as `PDFs/2026/2026-12` or `2026/2026-12/Imagens/JPG`.
+ */
+export function getEffectiveOrganizeModes(
+  mode: OrganizeRuleMode,
+  modes?: OrganizeRuleMode[]
+): OrganizeRuleMode[] {
+  if (!modes || modes.length === 0) {
+    return [mode];
+  }
+  const unique: OrganizeRuleMode[] = [];
+  for (const m of modes) {
+    if (!unique.includes(m)) unique.push(m);
+  }
+  if (unique.length === 0) return [mode];
+  if (unique.length === 1) return unique;
+  const combinable = unique.filter(isCombinableOrganizeMode);
+  if (combinable.length === 0) return ['flatten'];
+  return combinable.slice(0, MAX_COMBINED_ORGANIZE_MODES);
+}
+
+export function formatOrganizeModesLabel(
+  mode: OrganizeRuleMode,
+  modes?: OrganizeRuleMode[]
+): string {
+  const effective = getEffectiveOrganizeModes(mode, modes);
+  return effective.map((m) => MODE_LABELS[m] ?? m).join(' → ');
+}
+
+/** Builds a human-readable example folder path for the currently combined criteria. */
+export function buildOrganizeExamplePath(
+  modes: OrganizeRuleMode[],
+  opts?: {
+    extensionFormat?: ExtensionFolderFormat;
+    dateTemplate?: DateFolderTemplate;
+    baseSubfolder?: string;
+  }
+): string {
+  const effective = getEffectiveOrganizeModes(modes[0] ?? 'type', modes);
+  if (effective.length === 1 && effective[0] === 'flatten') {
+    return sanitizeFolderSubpath(opts?.baseSubfolder ?? '') || '(pasta atual)';
+  }
+  const sampleDate = new Date(2026, 11, 15).getTime();
+  const sampleEntry: LocalEntry = {
+    path: 'relatorio.pdf',
+    parentPath: '',
+    name: 'relatorio.pdf',
+    kind: 'file',
+    extension: 'pdf',
+    category: 'pdf',
+    editorKind: 'unsupported',
+    size: 4 * 1024 * 1024,
+    lastModified: sampleDate,
+    mimeType: 'application/pdf',
+  };
+  const dateTemplate = opts?.dateTemplate ?? 'year-month';
+  const extensionFormat = opts?.extensionFormat ?? 'upper';
+  const parts: string[] = [];
+  const cleanBase = sanitizeFolderSubpath(opts?.baseSubfolder ?? '');
+  if (cleanBase) parts.push(cleanBase);
+  for (const m of effective) {
+    if (m === 'type') parts.push('PDFs');
+    else if (m === 'category') parts.push('PDFs');
+    else if (m === 'extension')
+      parts.push(getExtensionFolderName(sampleEntry, extensionFormat));
+    else if (m === 'date')
+      parts.push(getDateFolderName(sampleEntry, dateTemplate));
+    else if (m === 'size') parts.push(getSizeFolderName(sampleEntry));
+    else if (m === 'photo-exif')
+      parts.push(getDateFolderName(sampleEntry, dateTemplate));
+    else if (m === 'media-video') parts.push('Séries/Exemplo/Temporada 1');
+    else if (m === 'media-music') parts.push('Artista/Álbum');
+    else if (m === 'custom') parts.push('Regra');
+  }
+  return parts.join(' / ');
+}
 
 export const SCOPE_LABELS: Record<OrganizeScope, string> = {
   current: 'Pasta atual (arquivos soltos)',
@@ -810,6 +926,7 @@ function findCompanionParentPath(
 export function buildOrganizeGroups({
   entries,
   mode,
+  modes,
   minAgeDays = 0,
   customRules = [],
   extensionFormat = 'upper',
@@ -823,6 +940,7 @@ export function buildOrganizeGroups({
   exifDatesMap,
   musicTagsMap,
 }: BuildOrganizePlanOptions): OrganizeFolderPlanGroup[] {
+  const effectiveModes = getEffectiveOrganizeModes(mode, modes);
   const cutoffMs =
     minAgeDays > 0 ? Date.now() - minAgeDays * 24 * 60 * 60 * 1000 : null;
   const query = searchFilter.trim().toLowerCase();
@@ -852,7 +970,7 @@ export function buildOrganizeGroups({
   }
 
   // Special mode: Flatten subfolders directly into activeFolderPath (or baseSubfolder)
-  if (mode === 'flatten') {
+  if (effectiveModes.length === 1 && effectiveModes[0] === 'flatten') {
     const cleanBase = sanitizeFolderSubpath(baseSubfolder);
     const targetParent = cleanBase
       ? cleanActive
@@ -885,21 +1003,51 @@ export function buildOrganizeGroups({
   >();
   const deferredCompanions: LocalEntry[] = [];
 
-  const classifyPrimary = (file: LocalEntry): string | null => {
+  const classifySingleMode = (
+    file: LocalEntry,
+    ruleMode: OrganizeRuleMode,
+    isSecondary: boolean
+  ): string | null => {
     const exifMs = exifDatesMap?.[file.path];
-    if (mode === 'type') return getSmartTypeFolderName(file);
-    if (mode === 'category') return getCategoryFolderName(file);
-    if (mode === 'extension') return getExtensionFolderName(file, extensionFormat);
-    if (mode === 'date') return getDateFolderName(file, dateTemplate);
-    if (mode === 'size') return getSizeFolderName(file);
-    if (mode === 'media-video') return getMediaVideoFolderName(file);
-    if (mode === 'media-music') {
+    if (ruleMode === 'type') return getSmartTypeFolderName(file);
+    if (ruleMode === 'category') return getCategoryFolderName(file);
+    if (ruleMode === 'extension') return getExtensionFolderName(file, extensionFormat);
+    if (ruleMode === 'date') return getDateFolderName(file, dateTemplate);
+    if (ruleMode === 'size') return getSizeFolderName(file);
+    if (ruleMode === 'media-video') return getMediaVideoFolderName(file);
+    if (ruleMode === 'media-music') {
       return getMediaMusicFolderName(file, musicTagsMap?.[file.path]);
     }
-    if (mode === 'photo-exif') {
-      return getPhotoExifFolderName(file, dateTemplate, exifMs);
+    if (ruleMode === 'photo-exif') {
+      const photoDate = getPhotoExifFolderName(file, dateTemplate, exifMs);
+      // When combined as a secondary level (e.g. Tipo + Fotos EXIF), fall back to normal file date for non-photos
+      if (!photoDate && isSecondary) {
+        return getDateFolderName(file, dateTemplate);
+      }
+      return photoDate;
     }
     return getCustomRuleFolderName(file, customRules);
+  };
+
+  const classifyPrimary = (file: LocalEntry): string | null => {
+    if (effectiveModes.length === 1) {
+      return classifySingleMode(file, effectiveModes[0], false);
+    }
+    const segments: string[] = [];
+    for (let i = 0; i < effectiveModes.length; i += 1) {
+      const m = effectiveModes[i];
+      const seg = classifySingleMode(file, m, i > 0);
+      if (!seg) {
+        // If the primary criterion filters out the file (e.g. only videos), respect it
+        if (i === 0) return null;
+        // For secondary specialized criteria, simply omit that optional level
+        continue;
+      }
+      const cleanSeg = sanitizeFolderSubpath(seg);
+      if (cleanSeg) segments.push(cleanSeg);
+    }
+    if (segments.length === 0) return null;
+    return sanitizeFolderSubpath(segments.join('/'));
   };
 
   const addFileToGroup = (

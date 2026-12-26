@@ -875,6 +875,28 @@ html.dark {
   --ld-accent-border-strong: rgba(143, 168, 255, 0.34);
 }
 
+/* Accent Preset: Rusty Ember (RustyFiles signature warm rust highlight) */
+html[data-accent='ember'] {
+  --ld-accent-rgb: 217, 83, 47;
+  --ld-accent-soft-rgb: 234, 108, 69;
+  --ld-accent-solid: #d9532f;
+  --ld-accent-grad-from: #e25f3b;
+  --ld-accent-grad-to: #c44624;
+  --ld-accent-border-strong: rgba(180, 56, 24, 0.36);
+  --ld-accent-text: #a83718;
+  --ld-accent-bar: #d9532f;
+}
+html.dark[data-accent='ember'] {
+  --ld-accent-rgb: 249, 115, 22;
+  --ld-accent-soft-rgb: 251, 146, 60;
+  --ld-accent-solid: #f97316;
+  --ld-accent-grad-from: #f97316;
+  --ld-accent-grad-to: #ea580c;
+  --ld-accent-border-strong: rgba(251, 146, 60, 0.36);
+  --ld-accent-text-dark: #ffedd5;
+  --ld-accent-bar-dark: #fb923c;
+}
+
 /* Accent Preset: Graphite (Neutral Monochrome Pro) */
 html[data-accent='graphite'] {
   --ld-accent-rgb: 51, 65, 85;
@@ -963,315 +985,267 @@ html.dark[data-accent='amber'] {
   --ld-accent-bar-dark: #fbbf24;
 }
 
-/* Calm architectural ambient backdrop so translucent glass panels have depth
-   without hurting readability or text contrast. */
+/* Architectural RustyFiles-inspired GPUI desktop chrome:
+   Clear 2-tone visual separation between recessed Sidebar/Tab Strip and crisp Main Canvas */
 .ld-app-backdrop {
-  background-color: #f3f5fa;
-  background-image:
-    radial-gradient(64% 52% at 10% -6%, rgba(var(--ld-accent-rgb), 0.085) 0%, transparent 65%),
-    radial-gradient(50% 48% at 92% 4%, rgba(var(--ld-accent-soft-rgb), 0.06) 0%, transparent 64%),
-    radial-gradient(56% 52% at 74% 102%, rgba(var(--ld-accent-rgb), 0.055) 0%, transparent 68%);
+  background-color: #e8eaef;
+  background-image: none;
 }
 
 html.dark .ld-app-backdrop {
-  background-color: #0b0e14;
-  background-image:
-    radial-gradient(60% 48% at 14% -8%, rgba(var(--ld-accent-rgb), 0.145) 0%, transparent 64%),
-    radial-gradient(48% 44% at 90% 0%, rgba(var(--ld-accent-soft-rgb), 0.09) 0%, transparent 62%),
-    radial-gradient(54% 48% at 72% 104%, rgba(var(--ld-accent-rgb), 0.075) 0%, transparent 68%);
+  background-color: #0e1014;
+  background-image: none;
 }
 
-/* Frosted glass sidebar (left) */
+/* Recessed native sidebar (left) — distinct architectural tone from main viewport */
 .ld-glass-sidebar {
-  background-color: rgba(255, 255, 255, 0.72);
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
-  backdrop-filter: blur(22px) saturate(165%);
-  border-color: rgba(15, 23, 42, 0.08);
-  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.55);
+  background-color: #eceef2;
+  border-color: #d6dae2;
 }
 
 html.dark .ld-glass-sidebar {
-  background-color: rgba(14, 18, 27, 0.76);
-  border-color: rgba(255, 255, 255, 0.07);
-  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.04);
+  background-color: #111317;
+  border-color: rgba(255, 255, 255, 0.08);
 }
 
-/* Frosted glass inspector panel (right) */
+/* Native inspector panel (right) */
 .ld-glass-panel-right {
-  background-color: rgba(255, 255, 255, 0.74);
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
-  backdrop-filter: blur(22px) saturate(165%);
-  border-color: rgba(15, 23, 42, 0.08);
-  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.6);
+  background-color: #f2f4f7;
+  border-color: #d6dae2;
 }
 
 html.dark .ld-glass-panel-right {
-  background-color: rgba(15, 19, 29, 0.78);
-  border-color: rgba(255, 255, 255, 0.07);
-  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.04);
+  background-color: #13151a;
+  border-color: rgba(255, 255, 255, 0.08);
 }
 
-/* Frosted glass header / top bar */
+/* Crisp compact window command bar / top bar */
 .ld-glass-topbar {
-  background-color: rgba(255, 255, 255, 0.74);
-  -webkit-backdrop-filter: blur(22px) saturate(170%);
-  backdrop-filter: blur(22px) saturate(170%);
-  border-color: rgba(15, 23, 42, 0.08);
-  box-shadow:
-    inset 0 -1px 0 rgba(255, 255, 255, 0.45),
-    0 1px 2px rgba(15, 23, 42, 0.03);
+  background-color: #f3f4f7;
+  border-color: #d6dae2;
 }
 
 html.dark .ld-glass-topbar {
-  background-color: rgba(15, 19, 28, 0.78);
-  border-color: rgba(255, 255, 255, 0.07);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.045),
-    0 1px 3px rgba(0, 0, 0, 0.25);
+  background-color: #14161b;
+  border-color: rgba(255, 255, 255, 0.08);
 }
 
-/* Frosted secondary strip (open tabs bar, folder tabs bar, explorer sub-bar) */
+/* Secondary strip (address bar, bottom status bar) */
 .ld-glass-strip {
-  background-color: rgba(246, 248, 252, 0.68);
-  -webkit-backdrop-filter: blur(16px) saturate(155%);
-  backdrop-filter: blur(16px) saturate(155%);
-  border-color: rgba(15, 23, 42, 0.08);
+  background-color: #f7f8fa;
+  border-color: #dce0e7;
 }
 
 html.dark .ld-glass-strip {
-  background-color: rgba(12, 16, 24, 0.72);
-  border-color: rgba(255, 255, 255, 0.07);
+  background-color: #171920;
+  border-color: rgba(255, 255, 255, 0.075);
 }
 
-/* Translucent main explorer & dashboard canvas */
+/* Recessed RustyFiles/Zed window tab bar strip */
+.ld-tab-strip {
+  background-color: #e6e8ee;
+  border-color: #d6dae2;
+}
+
+html.dark .ld-tab-strip {
+  background-color: #0e1014;
+  border-color: rgba(255, 255, 255, 0.075);
+}
+
+/* Sunken RustyFiles breadcrumb / path capsule */
+.ld-address-bar {
+  background-color: #ffffff;
+  border-color: #d4d8e1;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.ld-address-bar:hover {
+  border-color: #bcc3d1;
+}
+
+html.dark .ld-address-bar {
+  background-color: #101216;
+  border-color: rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+html.dark .ld-address-bar:hover {
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+/* High-clarity lifted main explorer viewport */
 .ld-glass-main {
-  background-color: rgba(255, 255, 255, 0.64);
+  background-color: #ffffff;
 }
 
 html.dark .ld-glass-main {
-  background-color: rgba(14, 17, 25, 0.62);
+  background-color: #1b1d23;
 }
 
 /* Elevated popovers, dropdowns, context menus, modals, command palette */
 .ld-glass-popover {
   background-color: #ffffff;
-  border-color: rgba(15, 23, 42, 0.14);
+  border-color: #d0d5df;
   box-shadow:
-    0 18px 42px -12px rgba(15, 23, 42, 0.22),
-    0 4px 14px -2px rgba(15, 23, 42, 0.1),
-    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    0 16px 36px -12px rgba(15, 23, 42, 0.18),
+    0 4px 12px -2px rgba(15, 23, 42, 0.08);
 }
 
 html.dark .ld-glass-popover {
-  background-color: #161b26;
-  border-color: rgba(255, 255, 255, 0.14);
+  background-color: #181b22;
+  border-color: rgba(255, 255, 255, 0.13);
   box-shadow:
-    0 22px 48px -12px rgba(0, 0, 0, 0.68),
-    0 6px 16px -4px rgba(0, 0, 0, 0.42),
-    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    0 20px 44px -12px rgba(0, 0, 0, 0.72),
+    0 6px 14px -4px rgba(0, 0, 0, 0.45);
 }
 
-/* Solid surface mode override (zero blur, crisp matte opaque panels) */
-html[data-surface='solid'] .ld-app-backdrop {
-  background-image: none;
-  background-color: #f6f8fb;
+/* Solid matte surface mode */
+html[data-surface='solid'] .ld-glass-sidebar {
+  background-color: #ebedf1;
 }
-html.dark[data-surface='solid'] .ld-app-backdrop {
-  background-image: none;
-  background-color: #0d1017;
+html.dark[data-surface='solid'] .ld-glass-sidebar {
+  background-color: #101216;
 }
-html[data-surface='solid'] .ld-glass-sidebar,
-html[data-surface='solid'] .ld-glass-panel-right,
-html[data-surface='solid'] .ld-glass-topbar,
-html[data-surface='solid'] .ld-glass-strip,
-html[data-surface='solid'] .ld-glass-popover,
-html[data-surface='solid'] .ld-card-surface,
-html[data-surface='solid'] .ld-card-selected,
-html[data-surface='solid'] .ld-search-glass,
-html[data-surface='solid'] .ld-glass-selection-bar {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+html[data-surface='solid'] .ld-glass-topbar {
+  background-color: #f4f5f8;
 }
-html[data-surface='solid'] .ld-glass-sidebar,
-html[data-surface='solid'] .ld-glass-panel-right {
-  background-color: #f8fafc;
+html.dark[data-surface='solid'] .ld-glass-topbar {
+  background-color: #14161b;
 }
-html.dark[data-surface='solid'] .ld-glass-sidebar,
-html.dark[data-surface='solid'] .ld-glass-panel-right {
-  background-color: #11141c;
-}
-html[data-surface='solid'] .ld-glass-topbar,
-html[data-surface='solid'] .ld-glass-main,
-html[data-surface='solid'] .ld-glass-popover {
+html[data-surface='solid'] .ld-glass-main {
   background-color: #ffffff;
 }
-html.dark[data-surface='solid'] .ld-glass-topbar,
 html.dark[data-surface='solid'] .ld-glass-main {
-  background-color: #141821;
-}
-html.dark[data-surface='solid'] .ld-glass-popover {
-  background-color: #171c27;
-}
-html[data-surface='solid'] .ld-glass-strip {
-  background-color: #f4f6fa;
-}
-html.dark[data-surface='solid'] .ld-glass-strip {
-  background-color: #0f131b;
+  background-color: #1a1c22;
 }
 
-/* Frosted translucent search bar */
+/* RustyFiles Signature OLED Black Mode (pure #000000 canvas + crisp 1px borders) */
+html[data-surface='oled'] .ld-app-backdrop,
+html.dark[data-surface='oled'] .ld-app-backdrop {
+  background-color: #000000;
+}
+html.dark[data-surface='oled'] .ld-glass-sidebar,
+html.dark[data-surface='oled'] .ld-glass-panel-right {
+  background-color: #07080a;
+  border-color: rgba(255, 255, 255, 0.11);
+}
+html.dark[data-surface='oled'] .ld-tab-strip {
+  background-color: #030304;
+  border-color: rgba(255, 255, 255, 0.11);
+}
+html.dark[data-surface='oled'] .ld-glass-topbar,
+html.dark[data-surface='oled'] .ld-glass-strip {
+  background-color: #0a0b0e;
+  border-color: rgba(255, 255, 255, 0.11);
+}
+html.dark[data-surface='oled'] .ld-glass-main {
+  background-color: #000000;
+}
+html.dark[data-surface='oled'] .ld-address-bar {
+  background-color: #050507;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+html.dark[data-surface='oled'] .ld-card-surface {
+  background-color: #0a0b0e;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+html.dark[data-surface='oled'] .ld-glass-popover {
+  background-color: #0c0d11;
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+/* Crisp sunken search input */
 .ld-search-glass {
-  background-color: rgba(248, 250, 254, 0.72);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-  border-color: rgba(15, 23, 42, 0.1);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
-  transition: background-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    border-color 150ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    box-shadow 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  background-color: #ffffff;
+  border-color: #d4d8e1;
+  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .ld-search-glass:hover {
-  background-color: rgba(255, 255, 255, 0.88);
-  border-color: rgba(var(--ld-accent-rgb), 0.28);
+  border-color: #b8c0cf;
 }
 
 .ld-search-glass:focus-within {
-  background-color: rgba(255, 255, 255, 0.96);
-  border-color: rgba(var(--ld-accent-rgb), 0.56);
-  box-shadow:
-    0 0 0 3px rgba(var(--ld-accent-rgb), 0.14),
-    0 4px 14px -6px rgba(var(--ld-accent-rgb), 0.22);
+  background-color: #ffffff;
+  border-color: rgba(var(--ld-accent-rgb), 0.72);
+  box-shadow: 0 0 0 2px rgba(var(--ld-accent-rgb), 0.16);
 }
 
 html.dark .ld-search-glass {
-  background-color: rgba(255, 255, 255, 0.045);
-  border-color: rgba(255, 255, 255, 0.09);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  background-color: #0e1014;
+  border-color: rgba(255, 255, 255, 0.1);
 }
 
 html.dark .ld-search-glass:hover {
-  background-color: rgba(255, 255, 255, 0.07);
-  border-color: rgba(var(--ld-accent-soft-rgb), 0.3);
+  border-color: rgba(255, 255, 255, 0.18);
 }
 
 html.dark .ld-search-glass:focus-within {
-  background-color: rgba(24, 30, 44, 0.94);
-  border-color: rgba(var(--ld-accent-rgb), 0.62);
-  box-shadow:
-    0 0 0 3px rgba(var(--ld-accent-rgb), 0.18),
-    0 6px 18px -6px rgba(0, 0, 0, 0.45);
+  background-color: #0b0d11;
+  border-color: rgba(var(--ld-accent-rgb), 0.75);
+  box-shadow: 0 0 0 2px rgba(var(--ld-accent-rgb), 0.22);
 }
 
-/* Frosted selection action bar (batch operations header) */
+/* Batch selection action bar */
 .ld-glass-selection-bar {
-  background: linear-gradient(
-    90deg,
-    rgba(var(--ld-accent-rgb), 0.11) 0%,
-    rgba(var(--ld-accent-soft-rgb), 0.06) 100%
-  ), rgba(255, 255, 255, 0.86);
-  -webkit-backdrop-filter: blur(20px) saturate(170%);
-  backdrop-filter: blur(20px) saturate(170%);
-  border-color: rgba(var(--ld-accent-rgb), 0.24);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  background-color: rgba(var(--ld-accent-rgb), 0.08);
+  background-image: linear-gradient(0deg, rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85));
+  border-color: rgba(var(--ld-accent-rgb), 0.3);
 }
 
 html.dark .ld-glass-selection-bar {
-  background: linear-gradient(
-    90deg,
-    rgba(var(--ld-accent-rgb), 0.18) 0%,
-    rgba(var(--ld-accent-rgb), 0.09) 100%
-  ), rgba(16, 21, 33, 0.88);
-  border-color: rgba(var(--ld-accent-soft-rgb), 0.28);
-  box-shadow: inset 0 1px 0 rgba(var(--ld-accent-soft-rgb), 0.12);
+  background-color: #161b26;
+  background-image: linear-gradient(0deg, rgba(var(--ld-accent-rgb), 0.16), rgba(var(--ld-accent-rgb), 0.16));
+  border-color: rgba(var(--ld-accent-soft-rgb), 0.32);
 }
 
-/* Primary CTA button with refined specular sheen & tactile micro-press */
+/* Crisp flat native primary CTA button */
 .ld-btn-primary {
-  background: linear-gradient(
-    180deg,
-    var(--ld-accent-grad-from) 0%,
-    var(--ld-accent-grad-to) 100%
-  );
+  background-color: var(--ld-accent-solid);
   color: #ffffff;
   border: 1px solid var(--ld-accent-border-strong);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    0 2px 8px -2px rgba(var(--ld-accent-rgb), 0.42);
-  transition: filter 140ms ease, transform 130ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 140ms ease;
+  transition: filter 120ms ease, transform 100ms ease, background-color 120ms ease;
 }
 
 .ld-btn-primary:hover:not(:disabled) {
-  filter: brightness(1.06);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.3),
-    0 4px 12px -2px rgba(var(--ld-accent-rgb), 0.5);
+  filter: brightness(1.08);
 }
 
 .ld-btn-primary:active:not(:disabled) {
-  transform: scale(0.975);
+  transform: scale(0.98);
 }
 
-/* Sidebar / Tree / Command Palette active selection highlight */
+/* Flat, sharp native Sidebar / Tree / Command Palette selection */
 .ld-nav-item {
-  transition: background-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    box-shadow 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: background-color 110ms ease, color 110ms ease;
 }
 
 .ld-nav-item:hover {
-  background-color: rgba(15, 23, 42, 0.048);
-}
-
-.ld-nav-item:active {
-  transform: scale(0.985);
+  background-color: rgba(15, 23, 42, 0.06);
 }
 
 html.dark .ld-nav-item:hover {
-  background-color: rgba(255, 255, 255, 0.06);
+  background-color: rgba(255, 255, 255, 0.065);
 }
 
 .ld-nav-item-active {
-  background: linear-gradient(
-    135deg,
-    rgba(var(--ld-accent-rgb), 0.13) 0%,
-    rgba(var(--ld-accent-soft-rgb), 0.065) 100%
-  );
+  background-color: rgba(var(--ld-accent-rgb), 0.13);
   color: var(--ld-accent-text);
-  box-shadow:
-    inset 0 0 0 1px rgba(var(--ld-accent-rgb), 0.22),
-    inset 0 1px 0 rgba(255, 255, 255, 0.65),
-    0 2px 10px -5px rgba(var(--ld-accent-rgb), 0.28);
+  box-shadow: inset 0 0 0 1px rgba(var(--ld-accent-rgb), 0.22);
 }
 
 .ld-nav-item-active:hover {
-  background: linear-gradient(
-    135deg,
-    rgba(var(--ld-accent-rgb), 0.16) 0%,
-    rgba(var(--ld-accent-soft-rgb), 0.085) 100%
-  );
+  background-color: rgba(var(--ld-accent-rgb), 0.17);
 }
 
 html.dark .ld-nav-item-active {
-  background: linear-gradient(
-    135deg,
-    rgba(var(--ld-accent-rgb), 0.22) 0%,
-    rgba(var(--ld-accent-rgb), 0.095) 100%
-  );
+  background-color: rgba(var(--ld-accent-rgb), 0.22);
   color: var(--ld-accent-text-dark);
-  box-shadow:
-    inset 0 0 0 1px rgba(var(--ld-accent-soft-rgb), 0.3),
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    0 3px 12px -4px rgba(0, 0, 0, 0.36);
+  box-shadow: inset 0 0 0 1px rgba(var(--ld-accent-soft-rgb), 0.28);
 }
 
 html.dark .ld-nav-item-active:hover {
-  background: linear-gradient(
-    135deg,
-    rgba(var(--ld-accent-rgb), 0.26) 0%,
-    rgba(var(--ld-accent-rgb), 0.12) 100%
-  );
+  background-color: rgba(var(--ld-accent-rgb), 0.27);
 }
 
 /* Explorer List Row selection, focus & hover highlights */
@@ -1295,47 +1269,21 @@ html.dark .ld-row-hover:hover {
 }
 
 .ld-row-selected {
-  background: linear-gradient(
-    90deg,
-    rgba(var(--ld-accent-rgb), 0.12) 0%,
-    rgba(var(--ld-accent-soft-rgb), 0.06) 55%,
-    rgba(var(--ld-accent-rgb), 0.04) 100%
-  );
-  box-shadow:
-    inset 3px 0 0 var(--ld-accent-bar),
-    inset 0 1px 0 rgba(255, 255, 255, 0.55),
-    inset 0 -1px 0 rgba(var(--ld-accent-rgb), 0.14);
+  background-color: rgba(var(--ld-accent-rgb), 0.1);
+  box-shadow: inset 0 0 0 1px rgba(var(--ld-accent-rgb), 0.22);
 }
 
 .ld-row-selected:hover {
-  background: linear-gradient(
-    90deg,
-    rgba(var(--ld-accent-rgb), 0.15) 0%,
-    rgba(var(--ld-accent-soft-rgb), 0.08) 55%,
-    rgba(var(--ld-accent-rgb), 0.055) 100%
-  );
+  background-color: rgba(var(--ld-accent-rgb), 0.14);
 }
 
 html.dark .ld-row-selected {
-  background: linear-gradient(
-    90deg,
-    rgba(var(--ld-accent-rgb), 0.21) 0%,
-    rgba(var(--ld-accent-rgb), 0.105) 55%,
-    rgba(var(--ld-accent-rgb), 0.06) 100%
-  );
-  box-shadow:
-    inset 3px 0 0 var(--ld-accent-bar-dark),
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    inset 0 -1px 0 rgba(var(--ld-accent-soft-rgb), 0.18);
+  background-color: rgba(var(--ld-accent-rgb), 0.18);
+  box-shadow: inset 0 0 0 1px rgba(var(--ld-accent-soft-rgb), 0.26);
 }
 
 html.dark .ld-row-selected:hover {
-  background: linear-gradient(
-    90deg,
-    rgba(var(--ld-accent-rgb), 0.25) 0%,
-    rgba(var(--ld-accent-rgb), 0.13) 55%,
-    rgba(var(--ld-accent-rgb), 0.08) 100%
-  );
+  background-color: rgba(var(--ld-accent-rgb), 0.23);
 }
 
 .ld-row-focused {
@@ -1348,108 +1296,51 @@ html.dark .ld-row-focused {
   box-shadow: inset 0 0 0 1.5px rgba(var(--ld-accent-soft-rgb), 0.48);
 }
 
-/* Explorer Grid Card & Dashboard Card frosted surface + luminous selection highlight */
+/* Explorer Grid Card & Dashboard Card crisp native surface */
 .ld-card-surface {
-  background-color: rgba(255, 255, 255, 0.74);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  border-color: rgba(15, 23, 42, 0.085);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.85),
-    0 1px 2px rgba(15, 23, 42, 0.03);
-  transition: background-color 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    border-color 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    box-shadow 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  background-color: #fafbfc;
+  border-color: #dde1e9;
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
 }
 
 .ld-card-surface:hover {
-  background-color: rgba(255, 255, 255, 0.94);
-  border-color: rgba(var(--ld-accent-rgb), 0.28);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 8px 22px -12px rgba(15, 23, 42, 0.16),
-    0 2px 6px -2px rgba(var(--ld-accent-rgb), 0.08);
-  transform: translateY(-1px);
-}
-
-.ld-card-surface:active {
-  transform: translateY(0) scale(0.988);
+  background-color: #ffffff;
+  border-color: rgba(var(--ld-accent-rgb), 0.42);
+  box-shadow: 0 4px 12px -6px rgba(15, 23, 42, 0.12);
 }
 
 html.dark .ld-card-surface {
-  background-color: rgba(22, 27, 39, 0.66);
-  border-color: rgba(255, 255, 255, 0.075);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.05),
-    0 2px 6px -2px rgba(0, 0, 0, 0.28);
+  background-color: #21242c;
+  border-color: rgba(255, 255, 255, 0.08);
 }
 
 html.dark .ld-card-surface:hover {
-  background-color: rgba(28, 35, 50, 0.82);
-  border-color: rgba(var(--ld-accent-soft-rgb), 0.34);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    0 10px 26px -12px rgba(0, 0, 0, 0.55),
-    0 2px 8px -2px rgba(var(--ld-accent-rgb), 0.16);
-  transform: translateY(-1px);
+  background-color: #272b34;
+  border-color: rgba(var(--ld-accent-soft-rgb), 0.42);
+  box-shadow: 0 6px 16px -8px rgba(0, 0, 0, 0.5);
 }
 
 .ld-card-selected {
-  background: linear-gradient(
-    160deg,
-    rgba(var(--ld-accent-rgb), 0.11) 0%,
-    rgba(255, 255, 255, 0.86) 100%
-  ), rgba(255, 255, 255, 0.88);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-  border-color: rgba(var(--ld-accent-rgb), 0.54);
-  box-shadow:
-    inset 0 0 0 1px rgba(var(--ld-accent-rgb), 0.22),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 10px 26px -12px rgba(var(--ld-accent-rgb), 0.34),
-    0 2px 8px -2px rgba(var(--ld-accent-rgb), 0.14);
-  transition: background-color 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    border-color 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    box-shadow 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  background-color: rgba(var(--ld-accent-rgb), 0.08);
+  border-color: rgba(var(--ld-accent-rgb), 0.62);
+  box-shadow: inset 0 0 0 1px rgba(var(--ld-accent-rgb), 0.24);
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
 }
 
 .ld-card-selected:hover {
-  border-color: rgba(var(--ld-accent-rgb), 0.7);
-  box-shadow:
-    inset 0 0 0 1px rgba(var(--ld-accent-rgb), 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 12px 28px -10px rgba(var(--ld-accent-rgb), 0.4),
-    0 3px 10px -2px rgba(var(--ld-accent-rgb), 0.18);
-  transform: translateY(-1px);
-}
-
-.ld-card-selected:active {
-  transform: translateY(0) scale(0.988);
+  background-color: rgba(var(--ld-accent-rgb), 0.11);
+  border-color: rgba(var(--ld-accent-rgb), 0.78);
 }
 
 html.dark .ld-card-selected {
-  background: linear-gradient(
-    160deg,
-    rgba(var(--ld-accent-rgb), 0.25) 0%,
-    rgba(22, 30, 50, 0.82) 100%
-  ), rgba(20, 26, 40, 0.84);
-  border-color: rgba(var(--ld-accent-soft-rgb), 0.58);
-  box-shadow:
-    inset 0 0 0 1px rgba(var(--ld-accent-soft-rgb), 0.26),
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 12px 30px -12px rgba(var(--ld-accent-rgb), 0.42),
-    0 3px 10px -2px rgba(0, 0, 0, 0.4);
+  background-color: rgba(var(--ld-accent-rgb), 0.2);
+  border-color: rgba(var(--ld-accent-soft-rgb), 0.65);
+  box-shadow: inset 0 0 0 1px rgba(var(--ld-accent-soft-rgb), 0.25);
 }
 
 html.dark .ld-card-selected:hover {
-  border-color: rgba(var(--ld-accent-soft-rgb), 0.72);
-  box-shadow:
-    inset 0 0 0 1px rgba(var(--ld-accent-soft-rgb), 0.34),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 14px 32px -10px rgba(var(--ld-accent-rgb), 0.5);
-  transform: translateY(-1px);
+  background-color: rgba(var(--ld-accent-rgb), 0.25);
+  border-color: rgba(var(--ld-accent-soft-rgb), 0.8);
 }
 
 /* Polished active tab highlight (Open Docs Strip, Editor Tabs, Folder Tabs) */

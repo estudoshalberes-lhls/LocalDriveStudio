@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createFolderInDirectory,
   entryExistsInDirectory,
+  importExternalFilesToDirectory,
   listDirectoryEntries,
   moveOrCopyEntryToDirectory,
   renameEntryInDirectory,
@@ -381,5 +382,119 @@ describe('fileSystem operations on handles', () => {
     await moveOrCopyEntryToDirectory(rootHandle, entry2, 'Destino', 'move', { conflictResolution: 'replace' });
     assert.equal(await read(dest, 'doc.txt'), 'MOVIDO');
     assert.equal(await entryExistsInDirectory(rootHandle, 'doc.txt'), false);
+  });
+
+  it('recovers .rar imports via .tmp staging when Chromium Safe Browsing blocks direct .rar close()', async () => {
+    const { rootHandle } = createMemoryFsRoot('HD');
+    const origGetFile = rootHandle.getFileHandle.bind(rootHandle);
+
+    // Simulate Chromium Safe Browsing blocking direct writable.close() on .rar files
+    (rootHandle as unknown as { getFileHandle: typeof origGetFile }).getFileHandle =
+      async (name, opts) => {
+        const fh = await origGetFile(name, opts);
+        if (name.toLowerCase().endsWith('.rar') && opts?.create) {
+          const origCreateWritable = fh.createWritable.bind(fh);
+          (fh as unknown as { createWritable: typeof origCreateWritable }).createWritable =
+            async () => {
+              const w = await origCreateWritable();
+              return {
+                ...w,
+                async write(chunk: FileSystemWriteChunkType) {
+                  await w.write(chunk);
+                },
+                async close() {
+                  throw new DOMException(
+                    'Safe Browsing blocked .rar commit',
+                    'AbortError'
+                  );
+                },
+                async abort() {
+                  await w.abort();
+                },
+              } as unknown as FileSystemWritableFileStream;
+            };
+        }
+        return fh;
+      };
+
+    const rarPayload = new Uint8Array([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00, 9, 10]);
+    const rarFile = new File([rarPayload], 'backup.rar', {
+      type: 'application/vnd.rar',
+    });
+
+    const result = await importExternalFilesToDirectory(rootHandle, '', [rarFile]);
+
+    assert.equal(result.failed.length, 0);
+    assert.equal(result.imported.length, 1);
+    assert.equal(result.imported[0].name, 'backup.rar');
+    assert.equal(result.imported[0].size, rarPayload.byteLength);
+
+    // Ensure no leftover staging .tmp files remain
+    const names: string[] = [];
+    for await (const h of rootHandle.values()) names.push(h.name);
+    assert.deepEqual(names, ['backup.rar']);
+  });
+
+  it('detects silent 0-byte .rar commit on disk and recovers full bytes via staging', async () => {
+    const { rootHandle } = createMemoryFsRoot('HD');
+    const origGetFile = rootHandle.getFileHandle.bind(rootHandle);
+
+    // Simulate a broken direct close() that silently leaves backup.rar at 0 bytes
+    (rootHandle as unknown as { getFileHandle: typeof origGetFile }).getFileHandle =
+      async (name, opts) => {
+        const fh = await origGetFile(name, opts);
+        if (name === 'pacote.rar' && opts?.create) {
+          (fh as unknown as { createWritable: () => Promise<FileSystemWritableFileStream> }).createWritable =
+            async () =>
+              ({
+                async write() {},
+                async close() {}, // leaves node.data at 0 bytes!
+                async abort() {},
+              }) as unknown as FileSystemWritableFileStream;
+        }
+        return fh;
+      };
+
+    const rarPayload = new Uint8Array(4096);
+    rarPayload.fill(0x52);
+    const rarFile = new File([rarPayload], 'pacote.rar', {
+      type: 'application/vnd.rar',
+    });
+
+    const result = await importExternalFilesToDirectory(rootHandle, '', [rarFile]);
+    assert.equal(result.failed.length, 0);
+    assert.equal(result.imported.length, 1);
+    assert.equal(result.imported[0].size, 4096);
+  });
+
+  it('never leaves a 0-byte .rar ghost file on disk when writing fails with any error', async () => {
+    const { rootHandle } = createMemoryFsRoot('HD');
+    const origGetFile = rootHandle.getFileHandle.bind(rootHandle);
+
+    // Fail createWritable on all files with NotAllowedError (previously leaked a 0-byte file!)
+    (rootHandle as unknown as { getFileHandle: typeof origGetFile }).getFileHandle =
+      async (name, opts) => {
+        const fh = await origGetFile(name, opts);
+        if (opts?.create) {
+          (fh as unknown as { createWritable: () => Promise<FileSystemWritableFileStream> }).createWritable =
+            async () => {
+              throw new DOMException('Write blocked', 'NotAllowedError');
+            };
+        }
+        return fh;
+      };
+
+    const rarFile = new File([new Uint8Array([1, 2, 3, 4])], 'quebrado.rar', {
+      type: 'application/vnd.rar',
+    });
+
+    const result = await importExternalFilesToDirectory(rootHandle, '', [rarFile]);
+    assert.equal(result.imported.length, 0);
+    assert.equal(result.failed.length, 1);
+    assert.equal(await entryExistsInDirectory(rootHandle, 'quebrado.rar'), false);
+
+    const remaining: string[] = [];
+    for await (const h of rootHandle.values()) remaining.push(h.name);
+    assert.deepEqual(remaining, []);
   });
 });

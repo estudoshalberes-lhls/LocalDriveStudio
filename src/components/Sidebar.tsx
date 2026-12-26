@@ -516,11 +516,11 @@ export const Sidebar = memo(function Sidebar({
 
   // Compact desktop icon rail when sidebar is collapsed
   const collapsedRail = (
-    <div className="flex flex-col items-center h-full w-[68px] ld-glass-sidebar border-r py-3 gap-2">
+    <div className="flex flex-col items-center h-full w-[56px] ld-glass-sidebar border-r py-2 gap-1.5">
       <button
         type="button"
         onClick={onToggleCollapse}
-        className="w-10 h-10 rounded-xl ld-btn-primary flex items-center justify-center"
+        className="w-8 h-8 rounded-md ld-btn-primary flex items-center justify-center"
         title="Expandir barra lateral"
         aria-label="Expandir barra lateral"
       >
@@ -530,14 +530,14 @@ export const Sidebar = memo(function Sidebar({
       <button
         type="button"
         onClick={onConnectFolder}
-        className="w-10 h-10 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/70 dark:bg-white/[0.04] text-blue-600 dark:text-blue-400 hover:bg-blue-50/80 dark:hover:bg-blue-950/50 hover:border-blue-300/70 dark:hover:border-blue-500/40 flex items-center justify-center transition-all"
+        className="w-8 h-8 rounded-md border border-slate-300/80 dark:border-white/[0.1] bg-white/80 dark:bg-white/[0.04] text-[var(--ld-accent-solid)] hover:bg-white dark:hover:bg-white/[0.08] flex items-center justify-center transition-colors"
         title="Conectar pasta local"
         aria-label="Conectar pasta local"
       >
         <FolderPlus className="w-4 h-4" />
       </button>
 
-      <div className="w-8 border-t border-slate-200 dark:border-slate-800 my-1" />
+      <div className="w-7 border-t border-slate-300/60 dark:border-white/[0.08] my-0.5" />
 
       {quickAccessFolders.length > 0 && (
         <div className="flex flex-col items-center gap-1 w-full px-2">
@@ -746,28 +746,28 @@ export const Sidebar = memo(function Sidebar({
   );
 
   const sidebarContent = (
-    <div className="flex flex-col h-full w-64 ld-glass-sidebar border-r">
-      {/* Brand header */}
-      <div className="flex items-center justify-between px-4 h-16 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <BrandMark className="w-8 h-8" />
-          <span className="font-display text-[15px] font-semibold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
+    <div className="flex flex-col h-full w-[232px] ld-glass-sidebar border-r">
+      {/* Brand header aligned to 40px native topbar */}
+      <div className="flex items-center justify-between px-3 h-10 shrink-0 border-b border-slate-300/60 dark:border-white/[0.08]">
+        <div className="flex items-center gap-2 min-w-0">
+          <BrandMark className="w-6 h-6" />
+          <span className="font-display text-[13px] font-semibold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
             LocalDrive Studio
           </span>
         </div>
         <button
           type="button"
           onClick={onToggleCollapse}
-          className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors shrink-0"
+          className="hidden lg:inline-flex p-1 rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors shrink-0"
           title="Recolher barra lateral"
           aria-label="Recolher barra lateral"
         >
-          <PanelLeftClose className="w-4 h-4" />
+          <PanelLeftClose className="w-3.5 h-3.5" />
         </button>
         <button
           type="button"
           onClick={onCloseMobile}
-          className="lg:hidden p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+          className="lg:hidden p-1 rounded-md text-slate-500 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
           aria-label="Fechar menu"
         >
           <X className="w-4 h-4" />
@@ -775,7 +775,7 @@ export const Sidebar = memo(function Sidebar({
       </div>
 
       {/* Current folder + every way to change it */}
-      <div className="px-3.5 pb-3 shrink-0">
+      <div className="px-2.5 py-2 shrink-0 border-b border-slate-300/45 dark:border-white/[0.06]">
         <FolderSwitcher
           rootName={rootName}
           permissionMode={permissionMode}
@@ -791,7 +791,7 @@ export const Sidebar = memo(function Sidebar({
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 overflow-y-auto px-3 space-y-4 pb-3">
+      <nav className="flex-1 overflow-y-auto px-2 pt-2 space-y-2.5 pb-3">
         {/* Quick Access Pinned HD Folders Selector */}
         <div>
           <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
@@ -971,6 +971,9 @@ export const Sidebar = memo(function Sidebar({
         </div>
 
         <div className="space-y-0.5">
+          <p className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500/90 dark:text-slate-400/80">
+            Locais
+          </p>
           {navItems.filter((item) => item.id !== 'trash').map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id && !activeTagId;
@@ -1012,19 +1015,19 @@ export const Sidebar = memo(function Sidebar({
                         ? 'Google Drive (opcional · arraste arquivos ou pastas aqui para enviar)'
                         : undefined
                     }
-                    className={`flex-1 flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium ld-nav-item min-w-0 ${
+                    className={`flex-1 flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-[12.5px] font-medium ld-nav-item min-w-0 ${
                       (isDriveItem && dropTargetPath === '') ||
                       (isGoogleDriveItem && dropTargetGoogleDrive)
                         ? 'bg-blue-100/90 dark:bg-blue-900/70 text-blue-800 dark:text-blue-200 ring-1 ring-blue-500'
                         : active && (!isDriveItem || !currentPath)
                           ? 'ld-nav-item-active'
                           : active
-                            ? 'bg-blue-500/8 dark:bg-blue-400/10 text-blue-700 dark:text-blue-300'
+                            ? 'bg-black/[0.04] dark:bg-white/[0.06] text-slate-900 dark:text-slate-100'
                             : 'text-slate-700 dark:text-slate-300'
                     }`}
                   >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Icon className="w-4 h-4 shrink-0" />
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
                       <span className="truncate">
                         {isGoogleDriveItem && dropTargetGoogleDrive
                           ? 'Soltar p/ enviar ao Drive'
@@ -1033,18 +1036,18 @@ export const Sidebar = memo(function Sidebar({
                     </span>
                     {isGoogleDriveItem && googleDriveConnected && !dropTargetGoogleDrive && (
                       <span
-                        className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+                        className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
                         title="Google Drive conectado"
                       />
                     )}
                     {item.id === 'network-hd' && webHdHostSnap.enabled && (
                       <span
-                        className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                        className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
                         title="Compartilhando HD na rede"
                       />
                     )}
                     {typeof item.count === 'number' && item.count > 0 && (
-                      <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                         {item.count}
                       </span>
                     )}
@@ -1108,8 +1111,10 @@ export const Sidebar = memo(function Sidebar({
         </div>
 
         {(onOpenMusicLibrary || onOpenVideoLibrary || onOpenPhotoLibrary) && (
-          <div className="space-y-0.5">
-            <p className="px-3 pt-2 pb-1 text-xs font-medium text-slate-500 dark:text-slate-400">Mídia</p>
+          <div className="space-y-0.5 pt-1.5 border-t border-slate-300/45 dark:border-white/[0.06]">
+            <p className="px-2 pt-0.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500/90 dark:text-slate-400/80">
+              Mídia
+            </p>
             {onOpenMusicLibrary && (
               <button
                 type="button"
@@ -1117,9 +1122,9 @@ export const Sidebar = memo(function Sidebar({
                   onOpenMusicLibrary();
                   onCloseMobile();
                 }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors"
+                className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-[12.5px] font-medium text-slate-700 dark:text-slate-300 ld-nav-item"
               >
-                <Music2 className="w-4 h-4 shrink-0" />
+                <Music2 className="w-3.5 h-3.5 shrink-0" />
                 <span>Músicas</span>
               </button>
             )}
@@ -1130,9 +1135,9 @@ export const Sidebar = memo(function Sidebar({
                   onOpenVideoLibrary();
                   onCloseMobile();
                 }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors"
+                className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-[12.5px] font-medium text-slate-700 dark:text-slate-300 ld-nav-item"
               >
-                <Clapperboard className="w-4 h-4 shrink-0" />
+                <Clapperboard className="w-3.5 h-3.5 shrink-0" />
                 <span>Vídeos</span>
               </button>
             )}
@@ -1143,16 +1148,16 @@ export const Sidebar = memo(function Sidebar({
                   onOpenPhotoLibrary();
                   onCloseMobile();
                 }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors"
+                className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-[12.5px] font-medium text-slate-700 dark:text-slate-300 ld-nav-item"
               >
-                <ImageIcon className="w-4 h-4 shrink-0" />
+                <ImageIcon className="w-3.5 h-3.5 shrink-0" />
                 <span>Fotos</span>
               </button>
             )}
           </div>
         )}
 
-        <div className="space-y-0.5 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+        <div className="space-y-0.5 pt-1.5 border-t border-slate-300/45 dark:border-white/[0.06]">
           {onOpenToolsHub && (
             <button
               type="button"
@@ -1160,9 +1165,9 @@ export const Sidebar = memo(function Sidebar({
                 onOpenToolsHub();
                 onCloseMobile();
               }}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/70 transition-colors"
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-[12.5px] font-medium text-slate-700 dark:text-slate-300 ld-nav-item"
             >
-              <Wrench className="w-4 h-4 shrink-0" />
+              <Wrench className="w-3.5 h-3.5 shrink-0" />
               <span>Ferramentas</span>
             </button>
           )}
@@ -1181,18 +1186,18 @@ export const Sidebar = memo(function Sidebar({
                     onCloseMobile();
                   }}
                   aria-current={active ? 'page' : undefined}
-                  className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-sm font-medium ld-nav-item ${
+                  className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-[12.5px] font-medium ld-nav-item ${
                     active
                       ? 'ld-nav-item-active'
                       : 'text-slate-700 dark:text-slate-300'
                   }`}
                 >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon className="w-4 h-4 shrink-0" />
+                  <span className="flex items-center gap-2 min-w-0">
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">{item.label}</span>
                   </span>
                   {typeof item.count === 'number' && item.count > 0 && (
-                    <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">{item.count}</span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">{item.count}</span>
                   )}
                 </button>
               );
@@ -1200,17 +1205,17 @@ export const Sidebar = memo(function Sidebar({
         </div>
 
         {/* Category filters (collapsible) */}
-        <div>
+        <div className="pt-1.5 border-t border-slate-300/45 dark:border-white/[0.06]">
           <button
             type="button"
             onClick={() => setOpenFilters((o) => !o)}
-            className="w-full flex items-center justify-between px-2.5 pb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+            className="w-full flex items-center justify-between px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500/90 dark:text-slate-400/80 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
           >
             <span>Filtrar por tipo</span>
             {openFilters ? (
-              <ChevronDown className="w-3.5 h-3.5" />
+              <ChevronDown className="w-3 h-3" />
             ) : (
-              <ChevronRight className="w-3.5 h-3.5" />
+              <ChevronRight className="w-3 h-3" />
             )}
           </button>
           {openFilters && (
@@ -1228,18 +1233,18 @@ export const Sidebar = memo(function Sidebar({
                       onSelectFilter(item.id);
                       onCloseMobile();
                     }}
-                    className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-sm ld-nav-item ${
+                    className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-[12.5px] ld-nav-item ${
                       active
                         ? 'ld-nav-item-active font-medium'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                     }`}
                   >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Icon className="w-4 h-4 shrink-0" />
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
                       <span className="truncate">{item.label}</span>
                     </span>
                     {rootName && count > 0 && (
-                      <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                         {count}
                       </span>
                     )}

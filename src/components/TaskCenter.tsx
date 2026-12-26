@@ -22,6 +22,18 @@ interface TaskCenterProps {
   bottomOffsetClass?: string;
 }
 
+function formatEta(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return '';
+  if (seconds < 1) return '<1s';
+  if (seconds < 60) return `~${Math.ceil(seconds)}s`;
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.floor(seconds % 60);
+  if (mins < 60) return `~${mins}m ${String(secs).padStart(2, '0')}s`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return `~${hours}h ${String(remMins).padStart(2, '0')}m`;
+}
+
 export function TaskCenter({
   tasks,
   onCancelTask,
@@ -150,6 +162,19 @@ export function TaskCenter({
               task.totalBytes ?? 0,
               task.bytesTransferred ?? 0
             );
+            const resolvedEtaSeconds =
+              typeof task.etaSeconds === 'number'
+                ? task.etaSeconds
+                : hasByteTelemetry &&
+                    typeof task.speedBps === 'number' &&
+                    task.speedBps > 0 &&
+                    task.totalBytes! > transferred
+                  ? (task.totalBytes! - transferred) / task.speedBps
+                  : null;
+            const etaLabel =
+              resolvedEtaSeconds !== null && resolvedEtaSeconds > 0
+                ? formatEta(resolvedEtaSeconds)
+                : '';
 
             return (
               <div key={task.id} className="px-3.5 py-2.5 space-y-1.5">
@@ -234,7 +259,7 @@ export function TaskCenter({
                   </div>
                 )}
 
-                {/* Real-time transfer bytes / speed / items row */}
+                {/* Real-time transfer bytes / speed / ETA / items row */}
                 {isRunning && (hasByteTelemetry || hasItemTelemetry) && (
                   <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                     <span className="truncate">
@@ -248,6 +273,7 @@ export function TaskCenter({
                     {typeof task.speedBps === 'number' && task.speedBps > 0 && (
                       <span className="shrink-0 text-blue-600 dark:text-blue-400">
                         {formatBytes(task.speedBps)}/s
+                        {etaLabel ? ` · ${etaLabel}` : ''}
                       </span>
                     )}
                   </div>

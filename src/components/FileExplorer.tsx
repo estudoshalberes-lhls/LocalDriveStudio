@@ -25,6 +25,7 @@ import {
   ClipboardPaste,
   Cloud,
   Columns2,
+  Columns3,
   AppWindow,
   Copy,
   CopyPlus,
@@ -71,6 +72,7 @@ import {
   PinOff,
   Play,
   Plus,
+  Redo2,
   RefreshCw,
   Replace,
   RotateCcw,
@@ -85,6 +87,7 @@ import {
   Tag,
   TextCursorInput,
   Trash2,
+  Undo2,
   Unlock,
   Upload,
   X,
@@ -125,7 +128,11 @@ import type {
   ViewMode,
   WorkspaceRecord,
 } from '../types/files';
-import type { FileTemplateKind } from '../services/fileSystem';
+import {
+  downloadBlobAsFile,
+  readEntryFile,
+  type FileTemplateKind,
+} from '../services/fileSystem';
 import type { DriveFile } from '../services/googleDriveApi';
 import type {
   OsExternalChangeItem,
@@ -150,6 +157,8 @@ import {
 import { FileExplorerItem, type VideoProgressBadge } from './FileExplorerItem';
 import { FileTypeIcon } from './FileTypeIcon';
 import { ViewOptionsMenu } from './ViewOptionsMenu';
+import { ExplorerStatusBar } from './ExplorerStatusBar';
+import { MillerColumnsView } from './MillerColumnsView';
 import { CopyModeBadge } from './CopyModeBadge';
 import { ExplorerZoomHud, FolderColorMenuSection } from './FolderVisualControls';
 import {
@@ -160,6 +169,19 @@ import {
   type ExplorerZoomLevel,
   type FolderColorId,
 } from '../utils/folderVisuals';
+import {
+  calculateFoldersStatsBatch,
+  calculateFolderStatsFromIndex,
+  type FolderSizeInfo,
+} from '../utils/folderSizeCalc';
+import {
+  collectVirtualZipFilesToExtract,
+  isZipFileName,
+  listVirtualZipEntries,
+  openVirtualZipFromFile,
+  parseZipVirtualEntryPath,
+  type LoadedVirtualZip,
+} from '../utils/zipVirtualFs';
 import { isDossierCompatibleEntry } from '../utils/dossier';
 import {
   analyzeFolderClutter,
@@ -380,6 +402,18 @@ export interface FileExplorerProps {
   onOpenPhotoGallery?: (initialPath?: string) => void;
   onOpenPrivacySanitizer?: (targetEntries?: LocalEntry[]) => void;
   uiProfile?: UiProfileMode;
+  indexedEntries?: LocalEntry[];
+  canUndo?: boolean;
+  undoLabel?: string;
+  onUndo?: () => void;
+  canRedo?: boolean;
+  redoLabel?: string;
+  onRedo?: () => void;
+  typeAheadQuery?: string;
+  onExtractVirtualZipFiles?: (
+    files: Array<{ relativeName: string; blob: Blob }>,
+    sourceZipName: string
+  ) => Promise<void>;
 }
 
 const FILTER_TITLES: Record<FilterCategory, string> = {
@@ -442,6 +476,8 @@ interface SharedVirtualRowData {
   density: ListDensity;
   zoomLevel: ExplorerZoomLevel;
   folderColors: Record<string, FolderColorId>;
+  folderSizeMap: Map<string, FolderSizeInfo>;
+  maxSiblingFolderBytes: number;
   favorites: Set<string>;
   selectedPaths: Set<string>;
   focusedEntryPath: string | null;
@@ -540,6 +576,8 @@ function VirtualizedListRow({
   density,
   zoomLevel,
   folderColors,
+  folderSizeMap,
+  maxSiblingFolderBytes,
   favorites,
   selectedPaths,
   focusedEntryPath,
@@ -624,6 +662,10 @@ function VirtualizedListRow({
           density={density}
           zoomLevel={zoomLevel}
           folderColor={folderColor}
+          folderSizeInfo={
+            entry.kind === 'directory' ? folderSizeMap.get(entry.path) : undefined
+          }
+          maxSiblingFolderBytes={maxSiblingFolderBytes}
           isEvenRow={row.rowIndexInSection % 2 === 1}
           isFavorite={favorites.has(entry.path)}
           isSelected={selectedPaths.has(entry.path)}
@@ -675,6 +717,8 @@ function VirtualizedGridRow({
   density,
   zoomLevel,
   folderColors,
+  folderSizeMap,
+  maxSiblingFolderBytes,
   favorites,
   selectedPaths,
   focusedEntryPath,
@@ -764,6 +808,8 @@ function VirtualizedGridRow({
                   folderColors[makeLocalFolderColorKey(workspaceKey, folder.path)] ??
                   null
                 }
+                folderSizeInfo={folderSizeMap.get(folder.path)}
+                maxSiblingFolderBytes={maxSiblingFolderBytes}
                 isFavorite={false}
                 isSelected={selectedPaths.has(folder.path)}
                 isFocused={detailsOpen && focusedEntryPath === folder.path}
@@ -1063,6 +1109,15 @@ export const FileExplorer = memo(function FileExplorer({
   onOpenPhotoGallery,
   onOpenPrivacySanitizer,
   uiProfile = 'studio',
+  indexedEntries = [],
+  canUndo = false,
+  undoLabel,
+  onUndo,
+  canRedo = false,
+  redoLabel,
+  onRedo,
+  typeAheadQuery = '',
+  onExtractVirtualZipFiles,
 }: FileExplorerProps) {
   const [floatingMenu, setFloatingMenu] = useState<ContextMenuState | null>(
     null
@@ -1072,13 +1127,6 @@ export const FileExplorer = memo(function FileExplorer({
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const toolsDropdownRef = useRef<HTMLDivElement>(null);
   const [sessionsMenuOpen, setSessionsMenuOpen] = useState(false);
-  const [showShortcutHints, setShowShortcutHints] = useState(() => {
-    try {
-      return localStorage.getItem('localdrive_shortcut_hints_hidden') !== '1';
-    } catch {
-      return true;
-    }
-  });
   const [sessionProfileName, setSessionProfileName] = useState('');
   const sessionsDropdownRef = useRef<HTMLDivElement>(null);
   const [osSyncMenuOpen, setOsSyncMenuOpen] = useState(false);
@@ -1693,14 +1741,167 @@ export const FileExplorer = memo(function FileExplorer({
     [currentPath]
   );
 
-  const { folders, files, totalFileBytes, selectedBytes } = useMemo(() => {
+  // Inline .zip virtual archive browsing (browse ZIPs as native folders)
+  const [activeZip, setActiveZip] = useState<{
+    loaded: LoadedVirtualZip;
+    innerPath: string;
+  } | null>(null);
+  const [zipLoadingPath, setZipLoadingPath] = useState<string | null>(null);
+  const [zipExtracting, setZipExtracting] = useState(false);
+
+  useEffect(() => {
+    setActiveZip(null);
+  }, [currentPath, activeSection, workspaceKey]);
+
+  const handleBrowseZipEntry = useCallback(async (entry: LocalEntry) => {
+    if (entry.kind !== 'file' || !isZipFileName(entry.name)) return;
+    setZipLoadingPath(entry.path);
+    try {
+      const file = await readEntryFile(entry);
+      const loaded = await openVirtualZipFromFile(file, entry.path, entry.name);
+      setActiveZip({ loaded, innerPath: '' });
+    } catch {
+      // Fallback to default open handler if ZIP cannot be parsed
+      onOpenEntry(entry);
+    } finally {
+      setZipLoadingPath(null);
+    }
+  }, [onOpenEntry]);
+
+  const handleExtractActiveZip = useCallback(async () => {
+    if (!activeZip || zipExtracting) return;
+    setZipExtracting(true);
+    try {
+      const visibleZipEntries = listVirtualZipEntries(
+        activeZip.loaded,
+        activeZip.innerPath
+      );
+      const chosenEntries = visibleZipEntries.filter((e) =>
+        selectedPaths.has(e.path)
+      );
+      const collectedItems: Array<{ relativeName: string; blob: Blob }> = [];
+      if (chosenEntries.length > 0) {
+        for (const chosen of chosenEntries) {
+          const parsed = parseZipVirtualEntryPath(chosen.path);
+          if (!parsed) continue;
+          const items = collectVirtualZipFilesToExtract(
+            activeZip.loaded,
+            parsed.innerPath
+          );
+          for (const item of items) {
+            const blob = await item.zipObject.async('blob');
+            collectedItems.push({ relativeName: item.relativeName, blob });
+          }
+        }
+      } else {
+        const items = collectVirtualZipFilesToExtract(
+          activeZip.loaded,
+          activeZip.innerPath
+        );
+        for (const item of items) {
+          const blob = await item.zipObject.async('blob');
+          collectedItems.push({ relativeName: item.relativeName, blob });
+        }
+      }
+      if (collectedItems.length === 0) return;
+      if (onExtractVirtualZipFiles) {
+        await onExtractVirtualZipFiles(collectedItems, activeZip.loaded.archiveName);
+      } else {
+        for (const item of collectedItems) {
+          const leafName = item.relativeName.split('/').pop() || item.relativeName;
+          downloadBlobAsFile(item.blob, leafName);
+        }
+      }
+    } finally {
+      setZipExtracting(false);
+    }
+  }, [activeZip, onExtractVirtualZipFiles, selectedPaths, zipExtracting]);
+
+  const effectiveEntries = useMemo(
+    () =>
+      activeZip
+        ? listVirtualZipEntries(activeZip.loaded, activeZip.innerPath)
+        : entries,
+    [activeZip, entries]
+  );
+
+  // On-demand asynchronous folder sizes (instant from index + live disk traversal)
+  const indexedFolderSizeMap = useMemo(
+    () =>
+      indexedEntries.length > 0
+        ? calculateFolderStatsFromIndex(indexedEntries)
+        : new Map<string, FolderSizeInfo>(),
+    [indexedEntries]
+  );
+  const [liveFolderSizeMap, setLiveFolderSizeMap] = useState<
+    Map<string, FolderSizeInfo>
+  >(() => new Map());
+  const [folderSizesCalculating, setFolderSizesCalculating] = useState(false);
+  const folderSizeAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    folderSizeAbortRef.current?.abort();
+    folderSizeAbortRef.current = null;
+    setFolderSizesCalculating(false);
+    setLiveFolderSizeMap(new Map());
+  }, [workspaceKey]);
+
+  useEffect(() => {
+    return () => {
+      folderSizeAbortRef.current?.abort();
+    };
+  }, []);
+
+  const mergedFolderSizeMap = useMemo(() => {
+    if (liveFolderSizeMap.size === 0) return indexedFolderSizeMap;
+    const merged = new Map<string, FolderSizeInfo>(indexedFolderSizeMap);
+    liveFolderSizeMap.forEach((info, key) => merged.set(key, info));
+    return merged;
+  }, [indexedFolderSizeMap, liveFolderSizeMap]);
+
+  const handleCalculateFolderSizes = useCallback(async () => {
+    if (activeZip) return;
+    const targetFolders = entries.filter(
+      (e) => e.kind === 'directory' && e.handle && e.handle.kind === 'directory'
+    );
+    if (targetFolders.length === 0) return;
+
+    folderSizeAbortRef.current?.abort();
+    const controller = new AbortController();
+    folderSizeAbortRef.current = controller;
+    setFolderSizesCalculating(true);
+    try {
+      await calculateFoldersStatsBatch(targetFolders, {
+        signal: controller.signal,
+        onFolderComputed: (path, info) => {
+          setLiveFolderSizeMap((prev) => {
+            const next = new Map(prev);
+            next.set(path, info);
+            return next;
+          });
+        },
+      });
+    } finally {
+      if (folderSizeAbortRef.current === controller) {
+        folderSizeAbortRef.current = null;
+        setFolderSizesCalculating(false);
+      }
+    }
+  }, [activeZip, entries]);
+
+  const { folders, files, totalFileBytes, selectedBytes, maxSiblingFolderBytes } = useMemo(() => {
     const fDirs: LocalEntry[] = [];
     const fFiles: LocalEntry[] = [];
     let bytes = 0;
     let selBytes = 0;
-    for (const item of entries) {
+    let maxFolderBytes = 0;
+    for (const item of effectiveEntries) {
       if (item.kind === 'directory') {
         fDirs.push(item);
+        const fInfo = mergedFolderSizeMap.get(item.path);
+        if (fInfo && fInfo.bytes > maxFolderBytes) {
+          maxFolderBytes = fInfo.bytes;
+        }
       } else {
         fFiles.push(item);
         bytes += item.size;
@@ -1709,13 +1910,23 @@ export const FileExplorer = memo(function FileExplorer({
         }
       }
     }
+    if (sortField === 'size' && mergedFolderSizeMap.size > 0 && fDirs.length > 1) {
+      const dirMult = sortDirection === 'asc' ? 1 : -1;
+      fDirs.sort((a, b) => {
+        const sa = mergedFolderSizeMap.get(a.path)?.bytes ?? -1;
+        const sb = mergedFolderSizeMap.get(b.path)?.bytes ?? -1;
+        if (sa !== sb) return (sa - sb) * dirMult;
+        return a.name.localeCompare(b.name, 'pt-BR', { numeric: true, sensitivity: 'base' });
+      });
+    }
     return {
       folders: fDirs,
       files: fFiles,
       totalFileBytes: bytes,
       selectedBytes: selBytes,
+      maxSiblingFolderBytes: maxFolderBytes,
     };
-  }, [entries, selectedPaths]);
+  }, [effectiveEntries, mergedFolderSizeMap, selectedPaths, sortDirection, sortField]);
 
   const isGlobalQuery = useMemo(
     () =>
@@ -2094,11 +2305,31 @@ export const FileExplorer = memo(function FileExplorer({
       // storage unavailable
     }
   }, []);
+  const handleOpenEntryInternal = useCallback(
+    (entry: LocalEntry) => {
+      if (activeZip) {
+        if (entry.kind === 'directory') {
+          const parsed = parseZipVirtualEntryPath(entry.path);
+          if (parsed) {
+            setActiveZip((curr) =>
+              curr ? { ...curr, innerPath: parsed.innerPath } : null
+            );
+            return;
+          }
+        }
+        onOpenEntry(entry);
+        return;
+      }
+      onOpenEntry(entry);
+    },
+    [activeZip, onOpenEntry]
+  );
+
   const handleItemDoubleOpen = useCallback(
     (entry: LocalEntry) => {
-      if (openModeRef.current === 'double') onOpenEntry(entry);
+      if (openModeRef.current === 'double') handleOpenEntryInternal(entry);
     },
-    [onOpenEntry]
+    [handleOpenEntryInternal]
   );
 
   const handleItemClick = useCallback(
@@ -2120,9 +2351,9 @@ export const FileExplorer = memo(function FileExplorer({
       // Two-click mode: a single mouse click only highlights the item.
       const finePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches;
       if (openModeRef.current === 'double' && finePointer && pointerType !== 'touch' && pointerType !== 'pen') return;
-      onOpenEntry(entry);
+      handleOpenEntryInternal(entry);
     },
-    [onFocusEntry, onOpenEntry, onToggleSelectEntry]
+    [handleOpenEntryInternal, onFocusEntry, onToggleSelectEntry]
   );
 
   const handleOpenMenu = useCallback(
@@ -2195,16 +2426,11 @@ export const FileExplorer = memo(function FileExplorer({
       if (e.button !== 0 || activeSection === 'trash') return;
       if (permissionMode !== 'granted' && permissionMode !== 'fallback') return;
       const target = e.target as HTMLElement | null;
-      // The empty part of a list row's name column also starts a box
-      // selection (as in Windows Explorer's details view); the icon, the name
-      // and the other columns keep dragging the file itself.
+      // Only the explicit trailing blank spacer on unselected list rows starts
+      // a box selection; clicking icons, filenames, metadata or selected items
+      // always preserves native drag-and-drop into folders.
       const onBlankRowArea = Boolean(
-        target &&
-          target.tagName === 'DIV' &&
-          target.closest('[data-marquee-zone]') &&
-          !Array.from(target.childNodes).some(
-            (n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? '').trim() !== ''
-          )
+        target && target.hasAttribute('data-marquee-blank')
       );
       if (
         !onBlankRowArea &&
@@ -2359,6 +2585,8 @@ export const FileExplorer = memo(function FileExplorer({
       density,
       zoomLevel,
       folderColors,
+      folderSizeMap: mergedFolderSizeMap,
+      maxSiblingFolderBytes,
       favorites,
       selectedPaths,
       focusedEntryPath,
@@ -2369,7 +2597,7 @@ export const FileExplorer = memo(function FileExplorer({
       transferringPath,
       dropTargetPath: dropTarget?.path ?? null,
       isCopyDrag,
-      canMutate,
+      canMutate: activeZip ? false : canMutate,
       isGlobalQuery,
       searchQuery,
       searchMode,
@@ -2380,7 +2608,7 @@ export const FileExplorer = memo(function FileExplorer({
       unlockedFolderPaths,
       onItemClick: handleItemClick,
       onContextMenu: handleItemContextMenu,
-      onOpenEntry,
+      onOpenEntry: handleItemDoubleOpen,
       onToggleSelect: onToggleSelectEntry,
       onFocusEntry,
       onToggleFavorite,
@@ -2392,6 +2620,7 @@ export const FileExplorer = memo(function FileExplorer({
       onTargetDrop: handleTargetDrop,
     }),
     [
+      activeZip,
       annotationsMap,
       canMutate,
       contentHitMap,
@@ -2407,14 +2636,16 @@ export const FileExplorer = memo(function FileExplorer({
       handleDragStart,
       handleItemClick,
       handleItemContextMenu,
+      handleItemDoubleOpen,
       handleOpenMenu,
       handleTargetDragLeave,
       handleTargetDragOver,
       handleTargetDrop,
       isCopyDrag,
       isGlobalQuery,
+      maxSiblingFolderBytes,
+      mergedFolderSizeMap,
       onFocusEntry,
-      onOpenEntry,
       onToggleFavorite,
       onToggleSelectEntry,
       searchMode,
@@ -2505,175 +2736,276 @@ export const FileExplorer = memo(function FileExplorer({
     []
   );
 
-  // Disconnected welcome screen (no mock files!)
+  // Disconnected RustyFiles-style Desktop Start / Drives Hub (no mock files!)
   if (permissionMode === 'disconnected') {
     const pickPrimaryFolder = fsApiSupported ? onConnectFolder : onFallbackFolder;
+    const isElectron =
+      typeof navigator !== 'undefined' && /Electron\//.test(navigator.userAgent);
     return (
-      <div className="flex-1 overflow-y-auto ld-glass-main ld-animate-view">
-        <div className="max-w-3xl px-6 sm:px-10 lg:px-14 py-14 sm:py-20">
-          <h1 className="font-display text-[2.25rem] sm:text-5xl leading-[1.05] font-semibold text-slate-900 dark:text-slate-50 [text-wrap:balance]">
-            Seus arquivos ficam onde estão.
-          </h1>
-          <p className="mt-5 max-w-[34rem] text-base sm:text-[1.0625rem] leading-relaxed text-slate-600 dark:text-slate-300">
-            Escolha uma pasta do computador. O LocalDrive abre, edita e salva
-            documentos, planilhas, PDFs e mídia direto nela, sem enviar nada
-            para a internet.
-          </p>
-
-          {/* The path bar: the chosen folder becomes the last segment of the path */}
-          <div className="ld-pathbar mt-10 flex flex-wrap items-center gap-x-1 gap-y-2 rounded-2xl border ld-card-surface p-2 pl-4 font-mono text-sm sm:text-[0.95rem] text-slate-500 dark:text-slate-400">
-            <HardDrive className="ld-pathbar-seg w-4 h-4 mr-1.5 shrink-0 text-slate-400 dark:text-slate-500" aria-hidden="true" />
-            <span className="ld-pathbar-seg">Este computador</span>
-            <span className="ld-pathbar-seg text-slate-300 dark:text-slate-600" aria-hidden="true">/</span>
-            <span className="ld-pathbar-seg">Documentos</span>
-            <span className="ld-pathbar-seg text-slate-300 dark:text-slate-600" aria-hidden="true">/</span>
-            <button
-              type="button"
-              onClick={pickPrimaryFolder}
-              className="ld-pathbar-seg ld-pathbar-slot ml-1 inline-flex items-center gap-2 rounded-xl ld-btn-primary px-4 py-2.5 font-sans text-sm font-semibold"
-            >
-              <FolderPlus className="w-4 h-4" aria-hidden="true" />
-              Escolher pasta…
-            </button>
+      <div className="flex-1 flex flex-col min-h-0 ld-glass-main ld-animate-view">
+        {/* Native desktop path & action strip */}
+        <div className="h-9 px-3 sm:px-4 border-b ld-glass-strip flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0 font-mono text-xs text-slate-600 dark:text-slate-300">
+            <HardDrive
+              className="w-3.5 h-3.5 shrink-0 text-[var(--ld-accent-solid)]"
+              aria-hidden="true"
+            />
+            <span className="font-medium text-slate-800 dark:text-slate-100 truncate">
+              Este computador
+            </span>
+            <ChevronRight
+              className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0"
+              aria-hidden="true"
+            />
+            <span className="text-slate-500 dark:text-slate-400 truncate">
+              Início
+            </span>
           </div>
-          {onOpenSplitWithGoogleDrive && (
-            <div className="mt-4 flex flex-wrap items-center gap-2">
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onOpenSplitWithGoogleDrive && (
               <button
                 type="button"
                 onClick={onOpenSplitWithGoogleDrive}
-                className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors ${
+                className={`h-7 px-2.5 rounded-md border inline-flex items-center gap-1.5 text-xs font-medium transition-colors ${
                   splitViewOpen && splitPaneSource === 'google-drive'
-                    ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                    ? 'border-[var(--ld-accent-solid)] bg-[var(--ld-accent-soft)] text-[var(--ld-accent-solid)]'
+                    : 'border-slate-300/80 dark:border-white/[0.1] bg-white/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08]'
                 }`}
               >
-                <Columns2 className="w-3.5 h-3.5" />
-                <span>
+                <Columns2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">
                   {splitViewOpen && splitPaneSource === 'google-drive'
-                    ? 'Fechar painel Google Drive'
-                    : 'Dividir tela com Google Drive'}
+                    ? 'Fechar Google Drive'
+                    : 'Painel duplo · Drive'}
                 </span>
               </button>
-            </div>
-          )}
-          <p className="mt-3 pl-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-            {fsApiSupported && typeof navigator !== 'undefined' && /Electron\//.test(navigator.userAgent) ? (
-              <>
-                Pode ser qualquer pasta, inclusive um HD inteiro (como{' '}
-                <span className="font-mono text-slate-600 dark:text-slate-300">D:\</span>). Pastas do
-                sistema, como a do Windows, pedem confirmação antes.
-              </>
-            ) : fsApiSupported ? (
-              <>
-                Chrome e Edge não liberam a raiz do disco nem as pastas Documentos,
-                Downloads e Área de Trabalho inteiras. Escolha uma subpasta, como{' '}
-                <span className="font-mono text-slate-600 dark:text-slate-300">Documentos/Estudos</span>.
-              </>
-            ) : (
-              <>
-                Este navegador não permite gravar direto no disco, então a pasta
-                abre em modo cópia: ao salvar, você baixa um arquivo novo com as
-                alterações.
-              </>
             )}
-          </p>
+            <button
+              type="button"
+              onClick={pickPrimaryFolder}
+              className="h-7 px-2.5 rounded-md ld-btn-primary inline-flex items-center gap-1.5 text-xs font-medium"
+            >
+              <FolderPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Escolher pasta…</span>
+            </button>
+          </div>
+        </div>
 
-          {/* Recently connected folders */}
-          {workspaces.length > 0 && (
-            <section className="mt-12" aria-labelledby="ld-recent-folders">
-              <h2 id="ld-recent-folders" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Abrir de novo
+        {/* Main desktop start viewport */}
+        <div className="flex-1 overflow-y-auto px-5 sm:px-8 py-6">
+          <div className="max-w-4xl space-y-6">
+            {/* Compact desktop header */}
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pb-4 border-b border-slate-200/80 dark:border-white/[0.07]">
+              <div>
+                <h1 className="font-display text-lg sm:text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+                  Este computador
+                </h1>
+                <p className="mt-0.5 text-xs sm:text-[13px] text-slate-500 dark:text-slate-400">
+                  Conecte uma pasta local para navegar, editar e organizar arquivos direto no seu HD, sem enviar nada para a nuvem.
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                100% local · offline
+              </span>
+            </div>
+
+            {/* Units & quick actions grid */}
+            <section aria-labelledby="ld-start-drives">
+              <div className="flex items-center justify-between mb-2.5">
+                <h2
+                  id="ld-start-drives"
+                  className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+                >
+                  Unidades e acesso rápido
+                </h2>
+                <span className="text-[11px] text-slate-400 dark:text-slate-500 font-mono">
+                  {fsApiSupported ? 'Gravação direta suportada' : 'Modo cópia'}
+                </span>
+              </div>
+
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                <button
+                  type="button"
+                  onClick={pickPrimaryFolder}
+                  className="group flex items-start gap-3 text-left rounded-lg border p-3.5 ld-card-surface"
+                >
+                  <span className="w-9 h-9 rounded-md bg-[var(--ld-accent-soft)] text-[var(--ld-accent-solid)] flex items-center justify-center shrink-0">
+                    <FolderPlus className="w-4 h-4" aria-hidden="true" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[13px] font-semibold text-slate-900 dark:text-slate-100 group-hover:text-[var(--ld-accent-solid)] transition-colors">
+                      Conectar pasta do HD
+                    </span>
+                    <span className="mt-0.5 block text-[11.5px] leading-snug text-slate-500 dark:text-slate-400">
+                      {fsApiSupported
+                        ? 'Abre e salva alterações diretamente na pasta escolhida.'
+                        : 'Abre a pasta em modo cópia neste navegador.'}
+                    </span>
+                  </span>
+                </button>
+
+                {fsApiSupported && (
+                  <button
+                    type="button"
+                    onClick={onFallbackFolder}
+                    className="group flex items-start gap-3 text-left rounded-lg border p-3.5 ld-card-surface"
+                  >
+                    <span className="w-9 h-9 rounded-md bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
+                      <FolderOpen className="w-4 h-4" aria-hidden="true" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[13px] font-semibold text-slate-900 dark:text-slate-100">
+                        Abrir em modo cópia
+                      </span>
+                      <span className="mt-0.5 block text-[11.5px] leading-snug text-slate-500 dark:text-slate-400">
+                        Sem permissão de escrita: ao salvar, baixa uma cópia.
+                      </span>
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={onFallbackFiles}
+                  className="group flex items-start gap-3 text-left rounded-lg border p-3.5 ld-card-surface"
+                >
+                  <span className="w-9 h-9 rounded-md bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
+                    <FileUp className="w-4 h-4" aria-hidden="true" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[13px] font-semibold text-slate-900 dark:text-slate-100">
+                      Abrir arquivos avulsos
+                    </span>
+                    <span className="mt-0.5 block text-[11.5px] leading-snug text-slate-500 dark:text-slate-400">
+                      Escolha um ou mais arquivos sem montar uma pasta inteira.
+                    </span>
+                  </span>
+                </button>
+              </div>
+
+              <p className="mt-2.5 text-[11.5px] leading-relaxed text-slate-500 dark:text-slate-400">
+                {fsApiSupported && isElectron ? (
+                  <>
+                    Pode ser qualquer pasta ou unidade inteira (como{' '}
+                    <span className="font-mono text-slate-700 dark:text-slate-300">D:\</span>). Pastas do sistema pedem confirmação antes.
+                  </>
+                ) : fsApiSupported ? (
+                  <>
+                    No navegador, escolha uma subpasta específica (ex.:{' '}
+                    <span className="font-mono text-slate-700 dark:text-slate-300">Documentos/Estudos</span>), pois Chrome e Edge bloqueiam a raiz do disco.
+                  </>
+                ) : (
+                  <>
+                    Este navegador abre pastas em modo cópia: suas edições são baixadas como arquivo novo ao salvar.
+                  </>
+                )}
+              </p>
+            </section>
+
+            {/* Recently connected folders in crisp native table list */}
+            {workspaces.length > 0 && (
+              <section aria-labelledby="ld-recent-folders">
+                <div className="flex items-center justify-between mb-2">
+                  <h2
+                    id="ld-recent-folders"
+                    className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+                  >
+                    Pastas recentes
+                  </h2>
+                  <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                    {workspaces.length} {workspaces.length === 1 ? 'pasta' : 'pastas'}
+                  </span>
+                </div>
+                <div className="rounded-lg border border-slate-200/90 dark:border-white/[0.08] overflow-hidden">
+                  <div className="h-7 px-3 bg-[#f4f5f8] dark:bg-[#15171d] border-b border-slate-200/90 dark:border-white/[0.08] flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    <span>Pasta local</span>
+                    <span>Ação</span>
+                  </div>
+                  <ul className="divide-y divide-slate-200/70 dark:divide-white/[0.06]">
+                    {workspaces.slice(0, 6).map((ws) => (
+                      <li key={ws.id}>
+                        <button
+                          type="button"
+                          onClick={() => onSelectWorkspace(ws)}
+                          className="group w-full flex items-center gap-2.5 px-3 py-2 text-left ld-nav-item"
+                        >
+                          <HardDrive
+                            className="w-3.5 h-3.5 shrink-0 text-slate-400 group-hover:text-[var(--ld-accent-solid)]"
+                            aria-hidden="true"
+                          />
+                          <span className="font-mono text-xs text-slate-800 dark:text-slate-100 truncate">
+                            {ws.name}
+                          </span>
+                          <span className="ml-auto text-[11px] font-medium text-slate-500 dark:text-slate-400 group-hover:text-[var(--ld-accent-solid)] shrink-0">
+                            Reconectar
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </section>
+            )}
+
+            {/* Supported formats compact strip */}
+            <section
+              className="pt-4 border-t border-slate-200/80 dark:border-white/[0.07]"
+              aria-labelledby="ld-formats"
+            >
+              <h2
+                id="ld-formats"
+                className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-2.5"
+              >
+                Formatos suportados nativamente
               </h2>
-              <ul className="mt-3 divide-y divide-slate-200/60 dark:divide-white/[0.06] border-y border-slate-200/60 dark:border-white/[0.06]">
-                {workspaces.slice(0, 6).map((ws) => (
-                  <li key={ws.id}>
-                    <button
-                      type="button"
-                      onClick={() => onSelectWorkspace(ws)}
-                      className="group w-full flex items-center gap-3 px-2.5 py-3 text-left rounded-lg ld-nav-item transition-all"
-                    >
-                      <HardDrive className="w-4 h-4 shrink-0 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" aria-hidden="true" />
-                      <span className="font-mono text-sm text-slate-800 dark:text-slate-100 truncate">
-                        {ws.name}
-                      </span>
-                      <span className="ml-auto text-xs text-slate-500 dark:text-slate-400 shrink-0">
-                        Reconectar
-                      </span>
-                    </button>
+              <ul className="flex flex-wrap gap-x-4 gap-y-2">
+                {(
+                  [
+                    ['document', 'docx', 'Word'],
+                    ['spreadsheet', 'xlsx', 'Excel e CSV'],
+                    ['pdf', 'pdf', 'PDF'],
+                    ['text', 'md', 'Markdown e código'],
+                    ['document', 'epub', 'EPUB'],
+                    ['media', 'jpg', 'Fotos'],
+                    ['media', 'mp3', 'Músicas'],
+                    ['media', 'mp4', 'Vídeos'],
+                  ] as const
+                ).map(([category, extension, label]) => (
+                  <li
+                    key={label}
+                    className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300"
+                  >
+                    <FileTypeIcon
+                      category={category}
+                      extension={extension}
+                      className="w-3.5 h-3.5"
+                    />
+                    {label}
                   </li>
                 ))}
               </ul>
             </section>
-          )}
-
-          {/* Other ways in, each with what makes it different */}
-          <section className="mt-12" aria-labelledby="ld-other-ways">
-            <h2 id="ld-other-ways" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Outras formas de abrir
-            </h2>
-            <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              {fsApiSupported && (
-                <button
-                  type="button"
-                  onClick={onFallbackFolder}
-                  className="group flex gap-3 text-left rounded-xl border p-3.5 ld-card-surface"
-                >
-                  <FolderOpen className="w-5 h-5 mt-0.5 shrink-0 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" aria-hidden="true" />
-                  <span>
-                    <span className="block text-sm font-medium text-slate-900 dark:text-slate-100">
-                      Abrir pasta em modo cópia
-                    </span>
-                    <span className="mt-0.5 block text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                      Não pede permissão de escrita. Ao salvar, o navegador baixa
-                      uma cópia com as alterações.
-                    </span>
-                  </span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onFallbackFiles}
-                className="group flex gap-3 text-left rounded-xl border p-3.5 ld-card-surface"
-              >
-                <FileUp className="w-5 h-5 mt-0.5 shrink-0 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" aria-hidden="true" />
-                <span>
-                  <span className="block text-sm font-medium text-slate-900 dark:text-slate-100">
-                    Abrir arquivos avulsos
-                  </span>
-                  <span className="mt-0.5 block text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                    Escolha um ou mais arquivos sem conectar uma pasta inteira.
-                  </span>
-                </span>
-              </button>
-            </div>
-          </section>
-
-          {/* What it opens: the real icons the explorer uses */}
-          <section className="mt-12 pt-8 border-t border-slate-100 dark:border-slate-800" aria-labelledby="ld-formats">
-            <h2 id="ld-formats" className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Abre e edita
-            </h2>
-            <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-3">
-              {(
-                [
-                  ['document', 'docx', 'Word'],
-                  ['spreadsheet', 'xlsx', 'Excel e CSV'],
-                  ['pdf', 'pdf', 'PDF'],
-                  ['text', 'md', 'Markdown e código'],
-                  ['document', 'epub', 'EPUB'],
-                  ['media', 'jpg', 'Fotos'],
-                  ['media', 'mp3', 'Músicas'],
-                  ['media', 'mp4', 'Vídeos'],
-                ] as const
-              ).map(([category, extension, label]) => (
-                <li key={label} className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300">
-                  <FileTypeIcon category={category} extension={extension} className="w-4 h-4" />
-                  {label}
-                </li>
-              ))}
-            </ul>
-          </section>
+          </div>
         </div>
+
+        <ExplorerStatusBar
+          folderCount={0}
+          fileCount={0}
+          totalBytes={0}
+          selectedCount={0}
+          selectedBytes={0}
+          viewMode={viewMode}
+          onChangeViewMode={onChangeViewMode}
+          allowColumnsView={false}
+          zoomLevel={zoomLevel}
+          onChangeZoomLevel={(lvl) => setZoomLevel(lvl, true)}
+          detailsOpen={detailsOpen}
+          onToggleDetails={onToggleDetails}
+          emptyLabel="Nenhuma pasta conectada"
+          extraStatusLabel="Ctrl+K comandos"
+        />
       </div>
     );
   }
@@ -2736,21 +3068,25 @@ export const FileExplorer = memo(function FileExplorer({
       onDragLeave={handleContainerDragLeave}
       onDrop={handleContainerDrop}
     >
-      {/* OS External File Dropzone Overlay */}
-      {externalDragOver && (
-        <div className="pointer-events-none absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-blue-500 bg-blue-50/90 dark:bg-blue-950/85 backdrop-blur-[2px] flex flex-col items-center justify-center text-center p-6">
-          <div className="w-12 h-12 rounded-xl bg-blue-600 text-white flex items-center justify-center mb-3 shadow-sm">
-            <Upload className="w-6 h-6" />
+      {/* OS External File Dropzone Overlay — subtle frame keeps folders visible for direct dropping */}
+      {externalDragOver && !dropTarget && (
+        <div className="pointer-events-none absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-blue-500/80 bg-blue-500/[0.06] dark:bg-blue-400/[0.08] flex items-end justify-center p-5">
+          <div className="flex items-center gap-3 px-4 py-2.5 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-blue-200 dark:border-blue-800 shadow-lg backdrop-blur-sm">
+            <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+              <Upload className="w-4 h-4" />
+            </div>
+            <div className="text-left">
+              <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-tight">
+                Solte para importar em &ldquo;{currentPath || rootName}&rdquo;
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Ou arraste diretamente sobre uma pasta visível
+                {permissionMode === 'fallback'
+                  ? ' · sessão atual'
+                  : ' · gravação direta no HD local'}
+              </p>
+            </div>
           </div>
-          <p className="text-base font-semibold text-blue-900 dark:text-blue-100">
-            Solte arquivos do computador para importar
-          </p>
-          <p className="text-xs text-blue-700 dark:text-blue-300 mt-1">
-            Destino: &ldquo;{currentPath || rootName}&rdquo;
-            {permissionMode === 'fallback'
-              ? ' (adicionado à sessão atual)'
-              : ' (gravação direta no HD local)'}
-          </p>
         </div>
       )}
 
@@ -2762,9 +3098,9 @@ export const FileExplorer = memo(function FileExplorer({
         const hasMultipleRootFolders = distinctRoots.size > 1;
 
         return (
-          <div className="flex items-center justify-between gap-2 px-3 sm:px-5 pt-1.5 border-b ld-glass-strip shrink-0 relative z-30">
+          <div className="flex items-center justify-between gap-2 px-2 sm:px-3 pt-1.5 border-b ld-tab-strip shrink-0 relative z-30">
             <div
-              className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
+              className="flex items-center gap-0.5 min-w-0 overflow-x-auto no-scrollbar"
               role="group"
               aria-label="Abas de pastas"
               onDragOver={(e) => {
@@ -2991,18 +3327,18 @@ export const FileExplorer = memo(function FileExplorer({
                         );
                       }
                     }}
-                    className={`group relative select-none flex items-center gap-1.5 pl-2.5 pr-2 py-1.5 text-xs font-medium rounded-t-lg border-t border-x cursor-pointer max-w-[240px] shrink-0 transition-all ${
+                    className={`group relative select-none flex items-center gap-1.5 pl-2.5 pr-2 py-1 text-xs font-medium rounded-t-md border-t border-x cursor-pointer max-w-[232px] shrink-0 transition-colors ${
                       isDraggingThisTab ? 'opacity-45 scale-[0.98]' : ''
                     } ${
                       isTabDropHovered
-                        ? 'bg-blue-100/90 dark:bg-blue-950/90 border-blue-500 text-blue-800 dark:text-blue-200 ring-2 ring-blue-500/40'
+                        ? 'bg-[var(--ld-accent-soft)] border-[var(--ld-accent-solid)] text-[var(--ld-accent-solid)] ring-1 ring-[var(--ld-accent-solid)]'
                         : isActive
                           ? isPinned
-                            ? 'bg-amber-50/85 dark:bg-slate-900/90 border-amber-300/90 dark:border-amber-700/70 text-slate-900 dark:text-slate-100 -mb-px pb-[7px] shadow-[inset_0_1px_0_rgba(255,255,255,0.8)]'
-                            : 'bg-white/92 dark:bg-slate-900/90 border-slate-200/90 dark:border-white/[0.09] text-blue-700 dark:text-blue-200 -mb-px pb-[7px] shadow-[inset_0_2px_0_rgba(47,91,211,0.75)] dark:shadow-[inset_0_2px_0_rgba(128,158,245,0.8)]'
+                            ? 'bg-[#f7f8fa] dark:bg-[#171920] border-t-2 border-t-amber-500 border-x-slate-300/80 dark:border-x-white/[0.1] text-slate-900 dark:text-slate-100 -mb-px pb-[6px]'
+                            : 'bg-[#f7f8fa] dark:bg-[#171920] border-t-2 border-t-[var(--ld-accent-solid)] border-x-slate-300/80 dark:border-x-white/[0.1] text-slate-900 dark:text-slate-100 -mb-px pb-[6px]'
                           : isPinned
-                            ? 'bg-amber-50/45 dark:bg-amber-950/20 border-amber-200/70 dark:border-amber-800/40 text-slate-700 dark:text-slate-200 hover:bg-amber-100/60 dark:hover:bg-amber-950/40'
-                            : 'bg-transparent border-transparent text-slate-500 dark:text-slate-400 hover:bg-white/55 dark:hover:bg-white/[0.05] hover:text-slate-800 dark:hover:text-slate-200'
+                            ? 'bg-transparent border-transparent text-slate-600 dark:text-slate-300 hover:bg-black/[0.04] dark:hover:bg-white/[0.05]'
+                            : 'bg-transparent border-transparent text-slate-500 dark:text-slate-400 hover:bg-black/[0.04] dark:hover:bg-white/[0.05] hover:text-slate-800 dark:hover:text-slate-200'
                     }`}
                     title={
                       canAcceptDropOnTab
@@ -3012,24 +3348,24 @@ export const FileExplorer = memo(function FileExplorer({
                   >
                     {reorderIndicator === 'before' && (
                       <span
-                        className="pointer-events-none absolute -left-0.5 top-1 bottom-1 w-0.5 rounded-full bg-blue-600 dark:bg-blue-400 z-20"
+                        className="pointer-events-none absolute -left-0.5 top-1 bottom-1 w-0.5 rounded-full bg-[var(--ld-accent-solid)] z-20"
                         aria-hidden="true"
                       />
                     )}
                     {reorderIndicator === 'after' && (
                       <span
-                        className="pointer-events-none absolute -right-0.5 top-1 bottom-1 w-0.5 rounded-full bg-blue-600 dark:bg-blue-400 z-20"
+                        className="pointer-events-none absolute -right-0.5 top-1 bottom-1 w-0.5 rounded-full bg-[var(--ld-accent-solid)] z-20"
                         aria-hidden="true"
                       />
                     )}
                     {isPinned ? (
-                      <Pin className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" />
+                      <Pin className="w-3 h-3 shrink-0 text-amber-600 dark:text-amber-400" />
                     ) : (
                       <FolderOpen
                         className={`w-3.5 h-3.5 shrink-0 ${
                           isTabDropHovered || isActive
-                            ? 'text-blue-600 dark:text-blue-400'
-                            : 'text-slate-400'
+                            ? 'text-[var(--ld-accent-solid)]'
+                            : 'text-slate-400 dark:text-slate-500'
                         }`}
                       />
                     )}
@@ -3549,16 +3885,16 @@ export const FileExplorer = memo(function FileExplorer({
       })()}
 
       <div className="relative z-20 shrink-0">
-        {/* Contextual sub-header: Strictly single-line Back/Forward/Up + Active Folder + Tools Dropdown + Sort + View switcher */}
+        {/* Contextual sub-header: Strictly single-line native Back/Forward/Up + Sunken Chevron Address Bar + Tools + Sort + Visible View Switcher */}
         <div
           inert={selectedPaths.size > 0 || undefined}
-          className="flex items-center justify-between gap-2 px-4 sm:px-6 py-2 border-b ld-glass-strip shrink-0"
+          className="flex items-center justify-between gap-2 px-3 sm:px-4 py-1.5 border-b ld-glass-strip shrink-0"
         >
-          {/* Left: Navigation buttons + History Dropdown + Compact Active Folder or Editable Path */}
-          <div className="flex items-center gap-2 min-w-0 flex-1">
+          {/* Left: Flat desktop navigation icons + History Dropdown + Sunken Address Bar */}
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
             <div
               ref={historyDropdownRef}
-              className="relative flex items-center gap-1 shrink-0"
+              className="relative flex items-center gap-0.5 shrink-0"
               role="group"
               aria-label="Navegação entre pastas"
             >
@@ -3573,16 +3909,15 @@ export const FileExplorer = memo(function FileExplorer({
                   }
                 }}
                 disabled={!canGoBack}
-                className={`h-8 px-2.5 rounded-lg border inline-flex items-center gap-1.5 text-xs font-medium transition-all ${
+                className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors ${
                   canGoBack
-                    ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
-                    : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-300 dark:text-slate-600 cursor-not-allowed'
+                    ? 'text-slate-700 dark:text-slate-200 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
+                    : 'text-slate-300 dark:text-slate-600 cursor-not-allowed'
                 }`}
                 title="Voltar (Alt+← ou Backspace · Botão direito: histórico)"
                 aria-label="Voltar"
               >
                 <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden 2xl:inline">Voltar</span>
               </button>
               <button
                 type="button"
@@ -3595,10 +3930,10 @@ export const FileExplorer = memo(function FileExplorer({
                   }
                 }}
                 disabled={!canGoForward}
-                className={`h-8 w-8 rounded-lg border inline-flex items-center justify-center transition-all ${
+                className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors ${
                   canGoForward
-                    ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
-                    : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-300 dark:text-slate-600 cursor-not-allowed'
+                    ? 'text-slate-700 dark:text-slate-200 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
+                    : 'text-slate-300 dark:text-slate-600 cursor-not-allowed'
                 }`}
                 title="Avançar (Alt+→ · Botão direito: histórico)"
                 aria-label="Avançar"
@@ -3609,10 +3944,10 @@ export const FileExplorer = memo(function FileExplorer({
                 <button
                   type="button"
                   onClick={() => setHistoryMenuOpen((v) => !v)}
-                  className={`h-8 w-7 rounded-lg border inline-flex items-center justify-center transition-colors ${
+                  className={`h-7 w-6 rounded-md inline-flex items-center justify-center transition-colors ${
                     historyMenuOpen
-                      ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                      : 'border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      ? 'bg-[var(--ld-accent-soft)] text-[var(--ld-accent-solid)]'
+                      : 'text-slate-500 dark:text-slate-400 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
                   }`}
                   title="Histórico de pastas visitadas"
                   aria-label="Abrir histórico de navegação"
@@ -3622,19 +3957,75 @@ export const FileExplorer = memo(function FileExplorer({
               )}
               <button
                 type="button"
-                onClick={() => onGoUp?.()}
-                disabled={!canGoUp}
-                className={`h-8 px-2 rounded-lg border inline-flex items-center gap-1 text-xs font-medium transition-all ${
-                  canGoUp
-                    ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 hover:border-slate-300 dark:hover:border-slate-600 shadow-2xs active:scale-[0.98]'
-                    : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-300 dark:text-slate-600 cursor-not-allowed'
+                onClick={() => {
+                  if (activeZip) {
+                    if (activeZip.innerPath) {
+                      const parts = activeZip.innerPath.split('/').filter(Boolean);
+                      parts.pop();
+                      setActiveZip({ ...activeZip, innerPath: parts.join('/') });
+                    } else {
+                      setActiveZip(null);
+                    }
+                    return;
+                  }
+                  onGoUp?.();
+                }}
+                disabled={!activeZip && !canGoUp}
+                className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors ${
+                  activeZip || canGoUp
+                    ? 'text-slate-700 dark:text-slate-200 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
+                    : 'text-slate-300 dark:text-slate-600 cursor-not-allowed'
                 }`}
                 title="Subir para a pasta pai (Alt+↑)"
                 aria-label="Subir um nível"
               >
                 <CornerLeftUp className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden 2xl:inline">Acima</span>
               </button>
+
+              {(onUndo || onRedo) && (
+                <div className="hidden sm:flex items-center gap-0.5 ml-0.5 pl-1 border-l border-slate-300/70 dark:border-white/[0.08]">
+                  {onUndo && (
+                    <button
+                      type="button"
+                      onClick={onUndo}
+                      disabled={!canUndo}
+                      className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors ${
+                        canUndo
+                          ? 'text-slate-600 dark:text-slate-200 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
+                          : 'text-slate-300 dark:text-slate-600 cursor-not-allowed'
+                      }`}
+                      title={
+                        canUndo && undoLabel
+                          ? `Desfazer: ${undoLabel} (Ctrl+Z)`
+                          : 'Desfazer (Ctrl+Z)'
+                      }
+                      aria-label="Desfazer"
+                    >
+                      <Undo2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  {onRedo && (
+                    <button
+                      type="button"
+                      onClick={onRedo}
+                      disabled={!canRedo}
+                      className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors ${
+                        canRedo
+                          ? 'text-slate-600 dark:text-slate-200 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
+                          : 'text-slate-300 dark:text-slate-600 cursor-not-allowed'
+                      }`}
+                      title={
+                        canRedo && redoLabel
+                          ? `Refazer: ${redoLabel} (Ctrl+Y)`
+                          : 'Refazer (Ctrl+Y)'
+                      }
+                      aria-label="Refazer"
+                    >
+                      <Redo2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
 
               {historyMenuOpen && navHistory.length > 0 && onJumpToHistory && (
                 <div className="absolute left-0 top-full mt-1.5 w-64 max-h-72 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
@@ -3671,7 +4062,7 @@ export const FileExplorer = memo(function FileExplorer({
               )}
             </div>
 
-            <div className="h-5 w-px bg-slate-200 dark:bg-slate-700 shrink-0" />
+            <div className="h-5 w-px bg-slate-200/80 dark:bg-white/[0.08] shrink-0" />
 
             {editingPath ? (
               <form
@@ -3717,11 +4108,27 @@ export const FileExplorer = memo(function FileExplorer({
               activeFilter === 'all' &&
               !activeTag &&
               !hasAdvancedFilters ? (
-              <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
                 <nav
                   aria-label="Caminho da pasta"
-                  className="flex items-center min-w-0 overflow-hidden font-mono text-[13px]"
-                  title={currentPath ? `${rootName}/${currentPath}` : rootName || 'Raiz'}
+                  onClick={(e) => {
+                    if (e.target === e.currentTarget && !activeZip) {
+                      setPathDraft(currentPath);
+                      setEditingPath(true);
+                      window.setTimeout(() => {
+                        pathInputRef.current?.focus();
+                        pathInputRef.current?.select();
+                      }, 10);
+                    }
+                  }}
+                  className="flex items-center min-w-0 flex-1 max-w-2xl h-7 px-2 rounded-md border ld-address-bar overflow-hidden font-mono text-[12px] transition-colors cursor-text"
+                  title={
+                    activeZip
+                      ? `${activeZip.loaded.archiveName}/${activeZip.innerPath}`
+                      : currentPath
+                        ? `${rootName}/${currentPath} (Ctrl+L para editar)`
+                        : `${rootName || 'Raiz'} (Ctrl+L para editar)`
+                  }
                 >
                   {(() => {
                     const segs = [
@@ -3739,13 +4146,11 @@ export const FileExplorer = memo(function FileExplorer({
                     return shown.map((seg, i) => {
                       const sep =
                         i > 0 ? (
-                          <span
+                          <ChevronRight
                             key={`sep-${i}`}
                             aria-hidden="true"
-                            className="px-1 text-slate-300 dark:text-slate-600 shrink-0"
-                          >
-                            /
-                          </span>
+                            className="w-3 h-3 mx-0.5 text-slate-400/80 dark:text-slate-500 shrink-0"
+                          />
                         ) : null;
                       if (!seg) {
                         return [
@@ -3755,7 +4160,7 @@ export const FileExplorer = memo(function FileExplorer({
                           </span>,
                         ];
                       }
-                      const isCurrent = seg.path === currentPath;
+                      const isCurrent = !activeZip && seg.path === currentPath;
                       const isDrop = dropTarget?.path === seg.path;
                       return [
                         sep,
@@ -3763,26 +4168,83 @@ export const FileExplorer = memo(function FileExplorer({
                           key={seg.path || '__root'}
                           type="button"
                           aria-current={isCurrent ? 'location' : undefined}
-                          onClick={() => !isCurrent && onNavigatePath(seg.path)}
+                          onClick={() => {
+                            if (activeZip) {
+                              setActiveZip(null);
+                            }
+                            if (seg.path !== currentPath) {
+                              onNavigatePath(seg.path);
+                            }
+                          }}
                           onDragOver={(e) => handleTargetDragOver(e, seg.path, seg.label)}
                           onDragLeave={(e) => handleTargetDragLeave(e, seg.path)}
                           onDrop={(e) => handleTargetDrop(e, seg.path)}
-                          className={`h-8 px-1.5 rounded-md inline-flex items-center gap-1.5 min-w-0 transition-colors ${
+                          className={`h-5 px-1.5 rounded inline-flex items-center gap-1.5 min-w-0 transition-colors ${
                             isDrop
-                              ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 ring-2 ring-blue-500'
+                              ? 'bg-[var(--ld-accent-soft)] text-[var(--ld-accent-solid)] ring-1 ring-[var(--ld-accent-solid)]'
                               : isCurrent
                                 ? 'text-slate-900 dark:text-slate-50 font-semibold cursor-default'
-                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
-                          } ${isCurrent ? 'shrink-0 max-w-[16rem]' : 'shrink min-w-[2.5rem] max-w-[9rem]'}`}
+                                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.07]'
+                          } ${isCurrent ? 'shrink-0 max-w-[15rem]' : 'shrink min-w-[2.25rem] max-w-[8.5rem]'}`}
                         >
                           {seg.path === '' && (
-                            <HardDrive className="w-3.5 h-3.5 shrink-0 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+                            <HardDrive className="w-3.5 h-3.5 shrink-0 text-[var(--ld-accent-solid)]" aria-hidden="true" />
                           )}
                           <span className="truncate">{seg.label}</span>
                         </button>,
                       ];
                     });
                   })()}
+                  {activeZip && (
+                    <>
+                      <ChevronRight aria-hidden="true" className="w-3 h-3 mx-0.5 text-slate-400/80 dark:text-slate-500 shrink-0" />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setActiveZip((curr) => (curr ? { ...curr, innerPath: '' } : null))
+                        }
+                        className={`h-5 px-1.5 rounded inline-flex items-center gap-1 min-w-0 shrink-0 max-w-[11rem] transition-colors ${
+                          activeZip.innerPath === ''
+                            ? 'text-amber-700 dark:text-amber-300 font-semibold'
+                            : 'text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                        }`}
+                      >
+                        <Archive className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{activeZip.loaded.archiveName}</span>
+                      </button>
+                      {activeZip.innerPath
+                        .split('/')
+                        .filter(Boolean)
+                        .map((seg, idx, arr) => {
+                          const targetInner = arr.slice(0, idx + 1).join('/');
+                          const isLast = idx === arr.length - 1;
+                          return (
+                            <span key={targetInner} className="inline-flex items-center min-w-0">
+                              <ChevronRight aria-hidden="true" className="w-3 h-3 mx-0.5 text-slate-400/80 dark:text-slate-500 shrink-0" />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  !isLast &&
+                                  setActiveZip((curr) =>
+                                    curr ? { ...curr, innerPath: targetInner } : null
+                                  )
+                                }
+                                className={`h-6 px-1.5 rounded truncate max-w-[8rem] transition-colors ${
+                                  isLast
+                                    ? 'text-slate-900 dark:text-slate-50 font-semibold cursor-default'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/[0.06]'
+                                }`}
+                              >
+                                {seg}
+                              </button>
+                            </span>
+                          );
+                        })}
+                    </>
+                  )}
+                  {zipLoadingPath && (
+                    <Loader2 className="w-3.5 h-3.5 ml-auto text-blue-500 animate-spin shrink-0" />
+                  )}
                 </nav>
                 {permissionMode === 'fallback' && (
                   <CopyModeBadge
@@ -4057,7 +4519,7 @@ export const FileExplorer = memo(function FileExplorer({
                     <button
                       type="button"
                       onClick={onOpenFolderOrganizer}
-                      className="inline-flex h-8 px-2.5 rounded-lg border border-blue-200 dark:border-blue-800/80 bg-blue-50/70 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-900/60 text-xs font-medium items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                      className="inline-flex h-7 px-2 rounded-md border border-slate-300/80 dark:border-white/[0.1] bg-[var(--ld-accent-soft)] text-[var(--ld-accent-solid)] hover:brightness-95 text-xs font-medium items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
                       title="Organizar arquivos automaticamente criando pastas por tipo, extensão ou regra"
                     >
                       <FolderTree className="w-3.5 h-3.5 shrink-0" />
@@ -4069,7 +4531,7 @@ export const FileExplorer = memo(function FileExplorer({
                       key={tool.id}
                       type="button"
                       onClick={tool.onClick}
-                      className="hidden xl:inline-flex h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-medium items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                      className="hidden xl:inline-flex h-7 px-2 rounded-md border border-slate-300/80 dark:border-white/[0.1] bg-white/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.08] text-xs font-medium items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
                       title={tool.desc}
                     >
                       {tool.icon}
@@ -4082,16 +4544,16 @@ export const FileExplorer = memo(function FileExplorer({
                     <button
                       type="button"
                       onClick={() => setToolsMenuOpen((v) => !v)}
-                      className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                      className={`h-7 px-2 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                         toolsMenuOpen
-                          ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                          ? 'border-[var(--ld-accent-solid)] bg-[var(--ld-accent-soft)] text-[var(--ld-accent-solid)]'
+                          : 'border-slate-300/80 dark:border-white/[0.1] bg-white/80 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08]'
                       }`}
                       title="Abrir menu de ferramentas e estúdios da pasta"
                     >
                       <Layers className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                       <span className="hidden sm:inline">Ferramentas</span>
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                      <ChevronDown className="w-3 h-3 text-slate-400" />
                     </button>
 
                     {toolsMenuOpen && (
@@ -4188,10 +4650,10 @@ export const FileExplorer = memo(function FileExplorer({
               <button
                 type="button"
                 onClick={() => setFiltersOpen((v) => !v)}
-                className={`h-8 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                className={`h-7 px-2 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                   filtersOpen || hasAdvancedFilters
-                    ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                    ? 'border-[var(--ld-accent-solid)] bg-[var(--ld-accent-soft)] text-[var(--ld-accent-solid)]'
+                    : 'border-slate-300/80 dark:border-white/[0.1] bg-white/80 dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.08]'
                 }`}
                 title="Filtros avançados combináveis e pastas inteligentes"
               >
@@ -4210,7 +4672,7 @@ export const FileExplorer = memo(function FileExplorer({
                 value={sortField}
                 onChange={(e) => onChangeSortField(e.target.value as SortField)}
                 aria-label="Ordenar por"
-                className="h-8 px-2.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                className="h-7 px-2 text-xs font-medium rounded-md border border-slate-300/80 dark:border-white/[0.1] bg-white/85 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-[var(--ld-accent-solid)]"
               >
                 <option value="name">Nome</option>
                 <option value="lastModified">Modificação</option>
@@ -4220,7 +4682,7 @@ export const FileExplorer = memo(function FileExplorer({
               <button
                 type="button"
                 onClick={onToggleSortDirection}
-                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                className="h-7 w-7 rounded-md border border-slate-300/80 dark:border-white/[0.1] bg-white/85 dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.08] inline-flex items-center justify-center transition-colors"
                 title={
                   sortDirection === 'asc'
                     ? 'Ordem crescente (clique para inverter)'
@@ -4229,11 +4691,60 @@ export const FileExplorer = memo(function FileExplorer({
                 aria-label="Inverter direção da ordenação"
               >
                 {sortDirection === 'asc' ? (
-                  <ArrowUpAZ className="w-4 h-4" />
+                  <ArrowUpAZ className="w-3.5 h-3.5" />
                 ) : (
-                  <ArrowDownAZ className="w-4 h-4" />
+                  <ArrowDownAZ className="w-3.5 h-3.5" />
                 )}
               </button>
+            </div>
+
+            {/* Directly visible RustyFiles Segmented View Mode Switcher */}
+            <div
+              className="hidden sm:inline-flex items-center h-7 p-0.5 rounded-md border border-slate-300/80 dark:border-white/[0.1] bg-black/[0.03] dark:bg-white/[0.03]"
+              role="group"
+              aria-label="Alternar modo de visualização"
+            >
+              <button
+                type="button"
+                onClick={() => onChangeViewMode('list')}
+                aria-pressed={viewMode === 'list'}
+                title="Lista detalhada"
+                className={`h-6 w-6 rounded flex items-center justify-center transition-colors ${
+                  viewMode === 'list'
+                    ? 'bg-white dark:bg-[#242731] text-slate-900 dark:text-slate-50 shadow-2xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeViewMode('grid')}
+                aria-pressed={viewMode === 'grid'}
+                title="Grade com miniaturas"
+                className={`h-6 w-6 rounded flex items-center justify-center transition-colors ${
+                  viewMode === 'grid'
+                    ? 'bg-white dark:bg-[#242731] text-slate-900 dark:text-slate-50 shadow-2xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+              </button>
+              {activeSection === 'drive' && !isGlobalQuery && !activeZip && (
+                <button
+                  type="button"
+                  onClick={() => onChangeViewMode('columns')}
+                  aria-pressed={viewMode === 'columns'}
+                  title="Colunas em cascata (Miller Columns)"
+                  className={`h-6 w-6 rounded flex items-center justify-center transition-colors ${
+                    viewMode === 'columns'
+                      ? 'bg-white dark:bg-[#242731] text-slate-900 dark:text-slate-50 shadow-2xs'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Columns3 className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             <ViewOptionsMenu
@@ -4242,6 +4753,7 @@ export const FileExplorer = memo(function FileExplorer({
               detailsOpen={detailsOpen}
               groupBy={groupBy}
               zoomLevel={zoomLevel}
+              allowColumnsView={activeSection === 'drive' && !isGlobalQuery && !activeZip}
               onChangeZoomLevel={(lvl) => setZoomLevel(lvl, true)}
               onChangeViewMode={onChangeViewMode}
               onChangeDensity={onChangeDensity}
@@ -4255,12 +4767,12 @@ export const FileExplorer = memo(function FileExplorer({
               <button
                 type="button"
                 onClick={onRefresh}
-                className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors"
+                className="h-7 w-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] inline-flex items-center justify-center transition-colors"
                 title="Atualizar listagem do HD local"
                 aria-label="Atualizar pasta"
               >
                 <RefreshCw
-                  className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`}
+                  className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
                 />
               </button>
             )}
@@ -5140,19 +5652,23 @@ export const FileExplorer = memo(function FileExplorer({
               </div>
             )}
           </div>
-        ) : entries.length === 0 ? (
+        ) : effectiveEntries.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center py-16 text-center px-4">
             <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/60 flex items-center justify-center mb-3.5">
-              {isGlobalQuery ? (
+              {activeZip ? (
+                <Archive className="w-6 h-6 text-amber-500" />
+              ) : isGlobalQuery ? (
                 <Search className="w-5 h-5 text-slate-400 dark:text-slate-500" />
               ) : (
                 <FolderOpen className="w-6 h-6 text-slate-400 dark:text-slate-500" />
               )}
             </div>
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {isGlobalQuery
-                ? 'Nenhum arquivo encontrado'
-                : 'Esta pasta está vazia'}
+              {activeZip
+                ? 'Esta pasta do ZIP está vazia'
+                : isGlobalQuery
+                  ? 'Nenhum arquivo encontrado'
+                  : 'Esta pasta está vazia'}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm leading-relaxed">
               {isGlobalQuery
@@ -5228,11 +5744,71 @@ export const FileExplorer = memo(function FileExplorer({
               </div>
             )}
           </div>
+        ) : viewMode === 'columns' && activeSection === 'drive' && !isGlobalQuery && !activeZip ? (
+          <MillerColumnsView
+            rootName={rootName}
+            currentPath={currentPath}
+            currentEntries={entries}
+            indexedEntries={indexedEntries}
+            workspaceKey={workspaceKey}
+            folderColors={folderColors}
+            folderSizeMap={mergedFolderSizeMap}
+            focusedEntryPath={focusedEntryPath}
+            selectedPaths={selectedPaths}
+            canMutate={canMutate}
+            onNavigatePath={onNavigatePath}
+            onFocusEntry={(entry) => onFocusEntry(entry)}
+            onOpenEntry={handleOpenEntryInternal}
+            onQuickLookEntry={onQuickLookEntry}
+            onDownloadEntry={onDownloadEntry}
+            onRenameEntry={onRenameEntry}
+            onDeleteEntry={onDeleteEntry}
+            onContextMenuEntry={handleItemContextMenu}
+            onBrowseZipEntry={(entry) => void handleBrowseZipEntry(entry)}
+          />
         ) : viewMode === 'list' ? (
           /* VIRTUALIZED LIST VIEW */
           <div className="flex-1 min-h-0 flex flex-col">
+            {activeZip && (
+              <div className="mb-1.5 px-3 py-1.5 rounded-lg border border-amber-200/80 dark:border-amber-500/25 bg-amber-50/75 dark:bg-amber-500/[0.07] flex items-center justify-between gap-2 text-xs shrink-0">
+                <div className="flex items-center gap-2 min-w-0 text-amber-900 dark:text-amber-200">
+                  <Archive className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span className="font-medium truncate">
+                    Explorando arquivo ZIP: {activeZip.loaded.archiveName}
+                  </span>
+                  <span className="hidden sm:inline text-[11px] text-amber-700/80 dark:text-amber-300/75 tabular-nums">
+                    · {activeZip.loaded.totalFiles} arquivos ({formatBytes(activeZip.loaded.totalBytes)})
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={zipExtracting}
+                    onClick={() => void handleExtractActiveZip()}
+                    className="h-7 px-2.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-medium inline-flex items-center gap-1.5 disabled:opacity-60 transition-colors"
+                  >
+                    {zipExtracting ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <FolderOutput className="w-3 h-3" />
+                    )}
+                    <span>
+                      {selectedPaths.size > 0 ? `Extrair (${selectedPaths.size})` : 'Extrair pasta atual'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveZip(null)}
+                    className="h-7 px-2 rounded-md border border-amber-300/80 dark:border-amber-500/30 text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 dark:hover:bg-amber-500/15 text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                  >
+                    <X className="w-3 h-3" />
+                    <span>Sair do ZIP</span>
+                  </button>
+                </div>
+              </div>
+            )}
             {/* Sticky clickable sortable column header aligned with virtualized rows */}
-            <div className="flex items-center border-b border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-500 dark:text-slate-400 py-2 shrink-0 select-none">
+            <div className="flex items-center h-7 bg-[#f4f5f8] dark:bg-[#15171d] border-b border-slate-200/90 dark:border-white/[0.08] text-[11.5px] font-medium text-slate-500 dark:text-slate-400 shrink-0 select-none">
               <div className="pl-2 pr-1 w-9 shrink-0">
                 <button
                   type="button"
@@ -5426,6 +6002,12 @@ export const FileExplorer = memo(function FileExplorer({
                                             ] ?? null
                                           : null
                                       }
+                                      folderSizeInfo={
+                                        entry.kind === 'directory'
+                                          ? mergedFolderSizeMap.get(entry.path)
+                                          : undefined
+                                      }
+                                      maxSiblingFolderBytes={maxSiblingFolderBytes}
                                       isEvenRow={idx % 2 === 1}
                                       isFavorite={favorites.has(entry.path)}
                                       isSelected={selectedPaths.has(entry.path)}
@@ -5559,6 +6141,12 @@ export const FileExplorer = memo(function FileExplorer({
                                     ] ?? null
                                   : null
                               }
+                              folderSizeInfo={
+                                entry.kind === 'directory'
+                                  ? mergedFolderSizeMap.get(entry.path)
+                                  : undefined
+                              }
+                              maxSiblingFolderBytes={maxSiblingFolderBytes}
                               isEvenRow={row.rowIndexInSection % 2 === 1}
                               isFavorite={favorites.has(entry.path)}
                               isSelected={selectedPaths.has(entry.path)}
@@ -5634,6 +6222,44 @@ export const FileExplorer = memo(function FileExplorer({
         ) : (
           /* GRID VIEW (Animated AnimatePresence for <=160 items, Virtualized for massive folders) */
           <div className="flex-1 min-h-0 flex flex-col">
+            {activeZip && (
+              <div className="mb-1.5 px-3 py-1.5 rounded-lg border border-amber-200/80 dark:border-amber-500/25 bg-amber-50/75 dark:bg-amber-500/[0.07] flex items-center justify-between gap-2 text-xs shrink-0">
+                <div className="flex items-center gap-2 min-w-0 text-amber-900 dark:text-amber-200">
+                  <Archive className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span className="font-medium truncate">
+                    Explorando arquivo ZIP: {activeZip.loaded.archiveName}
+                  </span>
+                  <span className="hidden sm:inline text-[11px] text-amber-700/80 dark:text-amber-300/75 tabular-nums">
+                    · {activeZip.loaded.totalFiles} arquivos ({formatBytes(activeZip.loaded.totalBytes)})
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={zipExtracting}
+                    onClick={() => void handleExtractActiveZip()}
+                    className="h-7 px-2.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-medium inline-flex items-center gap-1.5 disabled:opacity-60 transition-colors"
+                  >
+                    {zipExtracting ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <FolderOutput className="w-3 h-3" />
+                    )}
+                    <span>
+                      {selectedPaths.size > 0 ? `Extrair (${selectedPaths.size})` : 'Extrair pasta atual'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveZip(null)}
+                    className="h-7 px-2 rounded-md border border-amber-300/80 dark:border-amber-500/30 text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 dark:hover:bg-amber-500/15 text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                  >
+                    <X className="w-3 h-3" />
+                    <span>Sair do ZIP</span>
+                  </button>
+                </div>
+              </div>
+            )}
             {/* Master Select-All Bar for Grid View */}
             <div className="flex flex-wrap items-center justify-between gap-2 py-2 border-b border-slate-200/80 dark:border-slate-800 text-xs shrink-0 select-none mb-2">
               <div className="flex items-center gap-2.5">
@@ -5757,6 +6383,8 @@ export const FileExplorer = memo(function FileExplorer({
                                           )
                                         ] ?? null
                                       }
+                                      folderSizeInfo={mergedFolderSizeMap.get(folder.path)}
+                                      maxSiblingFolderBytes={maxSiblingFolderBytes}
                                       isFavorite={false}
                                       isSelected={selectedPaths.has(folder.path)}
                                       isFocused={
@@ -5920,6 +6548,8 @@ export const FileExplorer = memo(function FileExplorer({
                                     )
                                   ] ?? null
                                 }
+                                folderSizeInfo={mergedFolderSizeMap.get(folder.path)}
+                                maxSiblingFolderBytes={maxSiblingFolderBytes}
                                 isFavorite={false}
                                 isSelected={selectedPaths.has(folder.path)}
                                 isFocused={detailsOpen && focusedEntryPath === folder.path}
@@ -6074,59 +6704,33 @@ export const FileExplorer = memo(function FileExplorer({
         </MotionConfig>
       </div>
 
-      {/* Discreet Folder Summary Footer */}
-      <footer className="shrink-0 border-t border-slate-200/90 dark:border-slate-800 px-4 sm:px-6 py-2 bg-slate-50/70 dark:bg-slate-950/60 text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between gap-3 select-none">
-        <div className="flex items-center gap-1.5 tabular-nums truncate">
-          <span>
-            {folders.length} {folders.length === 1 ? 'pasta' : 'pastas'}
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>
-            {files.length} {files.length === 1 ? 'arquivo' : 'arquivos'}
-          </span>
-          {files.length > 0 && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>{formatBytes(totalFileBytes)}</span>
-            </>
-          )}
-          {selectedPaths.size > 0 && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="font-medium text-blue-600 dark:text-blue-400">
-                {selectedPaths.size}{' '}
-                {selectedPaths.size === 1 ? 'selecionado' : 'selecionados'}
-                {selectedBytes > 0 ? ` (${formatBytes(selectedBytes)})` : ''}
-              </span>
-            </>
-          )}
-        </div>
-        {showShortcutHints && (
-          <div className="hidden lg:flex items-center gap-1.5 text-slate-500 dark:text-slate-400 whitespace-nowrap">
-            <span>Botão direito: ações</span>
-            <span aria-hidden="true">·</span>
-            <span>Espaço: prévia</span>
-            <span aria-hidden="true">·</span>
-            <span>/ : buscar</span>
-            <button
-              type="button"
-              onClick={() => {
-                setShowShortcutHints(false);
-                try {
-                  localStorage.setItem('localdrive_shortcut_hints_hidden', '1');
-                } catch {
-                  // ignore
-                }
-              }}
-              className="ml-1 px-1.5 h-6 rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200"
-              aria-label="Ocultar dicas de atalhos"
-              title="Ocultar dicas"
-            >
-              Entendi
-            </button>
-          </div>
-        )}
-      </footer>
+      {/* RustyFiles-style native bottom status bar */}
+      <ExplorerStatusBar
+        folderCount={folders.length}
+        fileCount={files.length}
+        totalBytes={totalFileBytes}
+        selectedCount={selectedPaths.size}
+        selectedBytes={selectedBytes}
+        viewMode={viewMode}
+        onChangeViewMode={onChangeViewMode}
+        allowColumnsView={activeSection === 'drive' && !isGlobalQuery && !activeZip}
+        zoomLevel={zoomLevel}
+        onChangeZoomLevel={(lvl) => setZoomLevel(lvl, true)}
+        detailsOpen={detailsOpen}
+        onToggleDetails={onToggleDetails}
+        typeAheadQuery={typeAheadQuery}
+        folderSizesCalculating={folderSizesCalculating}
+        folderSizesCalculated={liveFolderSizeMap.size > 0}
+        onCalculateFolderSizes={
+          !activeZip &&
+          folders.some((f) => f.handle && f.handle.kind === 'directory')
+            ? () => void handleCalculateFolderSizes()
+            : undefined
+        }
+        extraStatusLabel={
+          activeZip ? `Dentro de ${activeZip.loaded.archiveName}` : undefined
+        }
+      />
 
       {/* Floating Item Context Menu */}
       {floatingMenu?.kind === 'item' && (() => {
@@ -6162,7 +6766,7 @@ export const FileExplorer = memo(function FileExplorer({
               type="button"
               onClick={() => {
                 setFloatingMenu(null);
-                onOpenEntry(entry);
+                handleOpenEntryInternal(entry);
               }}
               className="w-full flex items-center justify-between gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
             >
@@ -6498,7 +7102,21 @@ export const FileExplorer = memo(function FileExplorer({
 
             <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
 
-            {canMutate && ext === 'zip' && onExtractZipEntry && (
+            {entry.kind === 'file' && ext === 'zip' && !activeZip && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatingMenu(null);
+                  void handleBrowseZipEntry(entry);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/50 text-left"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                <span>Explorar ZIP como pasta</span>
+              </button>
+            )}
+
+            {canMutate && ext === 'zip' && onExtractZipEntry && !activeZip && (
               <button
                 type="button"
                 onClick={() => {

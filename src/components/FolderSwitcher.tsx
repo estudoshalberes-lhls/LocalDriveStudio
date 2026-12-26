@@ -66,10 +66,10 @@ export function FolderSwitcher({
       <button
         type="button"
         onClick={() => run(onConnectFolder)}
-        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-xl ld-btn-primary"
+        className="w-full h-8 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-semibold rounded-md ld-btn-primary"
       >
-        <FolderPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
-        Escolher pasta…
+        <FolderPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        Conectar pasta local…
       </button>
     );
   }
@@ -82,18 +82,13 @@ export function FolderSwitcher({
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="menu"
         aria-expanded={open}
-        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl border border-slate-200/85 dark:border-white/[0.09] bg-white/75 dark:bg-white/[0.045] hover:bg-white/95 dark:hover:bg-white/[0.08] hover:border-blue-300/70 dark:hover:border-blue-400/35 text-left transition-all shadow-[inset_0_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
+        className="w-full h-8 flex items-center gap-2 px-2.5 rounded-md border ld-address-bar text-left transition-colors"
       >
-        <HardDrive className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" aria-hidden="true" />
-        <span className="min-w-0 flex-1">
-          <span className="block text-[11px] text-slate-500 dark:text-slate-400">
-            {hasFolder ? 'Pasta aberta' : 'Nenhuma pasta aberta'}
-          </span>
-          <span className="block font-mono text-[13px] font-medium text-slate-900 dark:text-slate-100 truncate">
-            {hasFolder ? rootName : 'Escolher pasta…'}
-          </span>
+        <HardDrive className="w-3.5 h-3.5 shrink-0 text-[var(--ld-accent-solid)]" aria-hidden="true" />
+        <span className="min-w-0 flex-1 font-mono text-[12px] font-medium text-slate-900 dark:text-slate-100 truncate">
+          {hasFolder ? rootName : 'Escolher pasta…'}
         </span>
-        <ChevronsUpDown className="w-4 h-4 shrink-0 text-slate-400" aria-hidden="true" />
+        <ChevronsUpDown className="w-3.5 h-3.5 shrink-0 text-slate-400" aria-hidden="true" />
       </button>
 
       {open && (

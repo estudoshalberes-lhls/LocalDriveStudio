@@ -1,11 +1,14 @@
 import { getExtension, guessMimeType } from './fileHelpers';
 import { runConcurrentPool } from '../services/transferEngine';
 
-/** Maximum file size (4 MB) to eagerly snapshot in memory during drop so OS temp cleanup cannot break tiny writes without double-copying large Explorer files. */
-const EAGER_BUFFER_MAX_BYTES = 4 * 1024 * 1024;
+/** Maximum single-file size (16 MB) to eagerly snapshot in memory during drop so OS temp cleanup cannot break writes without double-copying huge Explorer files. */
+const EAGER_BUFFER_MAX_BYTES = 16 * 1024 * 1024;
+
+/** Maximum combined bytes eagerly snapshotted across all items in a single drop event to bound memory usage. */
+const EAGER_DROP_TOTAL_BUDGET_BYTES = 64 * 1024 * 1024;
 
 /** Retry delays (ms) when a dropped file/folder starts at 0 bytes (e.g. WinRAR / 7-Zip delayed extraction). */
-const DEFAULT_HYDRATION_DELAYS_MS = [120, 220, 350, 500, 700];
+const DEFAULT_HYDRATION_DELAYS_MS = [150, 300, 500, 800, 1200];
 
 /** Stabilization pause (ms) after size becomes > 0 to avoid reading a half-extracted archive file. */
 const DEFAULT_STABILIZE_DELAY_MS = 140;
@@ -213,6 +216,21 @@ async function safeReadArrayBuffer(blob: Blob): Promise<ArrayBuffer | null> {
   return null;
 }
 
+/**
+ * Fast 1-byte readability probe for large (>16 MB) dropped files.
+ * Detects stale Chromium DataTransfer Files or virtual archive stubs that report size > 0
+ * yet return 0 bytes or throw NotReadableError/InvalidStateError when read.
+ */
+async function isBlobReadable(blob: Blob): Promise<boolean> {
+  if (blob.size <= 0) return false;
+  try {
+    const head = await blob.slice(0, 1).arrayBuffer();
+    return head.byteLength === 1;
+  } catch {
+    return false;
+  }
+}
+
 function readWebkitFileEntry(entry: WebkitFileSystemEntryLike): Promise<File | null> {
   if (!entry.file) return Promise.resolve(null);
   return new Promise((resolve) => {
@@ -283,6 +301,7 @@ export function captureExternalDropPayload(
 ): CapturedExternalDrop {
   const capturedItems: CapturedExternalDropItem[] = [];
   const rawItems = dataTransfer.items ? Array.from(dataTransfer.items) : [];
+  let eagerBudgetRemaining = EAGER_DROP_TOTAL_BUDGET_BYTES;
 
   for (const item of rawItems) {
     if (item.kind !== 'file') continue;
@@ -317,8 +336,10 @@ export function captureExternalDropPayload(
       fallbackFile &&
       !webkitEntry?.isDirectory &&
       fallbackFile.size > 0 &&
-      fallbackFile.size <= EAGER_BUFFER_MAX_BYTES
+      fallbackFile.size <= EAGER_BUFFER_MAX_BYTES &&
+      fallbackFile.size <= eagerBudgetRemaining
     ) {
+      eagerBudgetRemaining -= fallbackFile.size;
       // Snapshot bytes immediately while the OS temp file (e.g. %TEMP%\Rar$DR*) still exists
       eagerBufferPromise = safeReadArrayBuffer(fallbackFile);
     }
@@ -336,10 +357,15 @@ export function captureExternalDropPayload(
   // Fallback for environments where `dataTransfer.items` is empty but `dataTransfer.files` is populated
   if (capturedItems.length === 0 && dataTransfer.files) {
     for (const file of Array.from(dataTransfer.files)) {
-      const eagerBufferPromise =
-        file.size > 0 && file.size <= EAGER_BUFFER_MAX_BYTES
-          ? safeReadArrayBuffer(file)
-          : null;
+      let eagerBufferPromise: Promise<ArrayBuffer | null> | null = null;
+      if (
+        file.size > 0 &&
+        file.size <= EAGER_BUFFER_MAX_BYTES &&
+        file.size <= eagerBudgetRemaining
+      ) {
+        eagerBudgetRemaining -= file.size;
+        eagerBufferPromise = safeReadArrayBuffer(file);
+      }
       capturedItems.push({
         handlePromise: null,
         webkitEntry: null,
@@ -360,18 +386,52 @@ async function readFreshFileFromSources(sources: {
   webkitEntry?: WebkitFileSystemEntryLike | null;
   fallbackFile?: File | null;
 }): Promise<File | null> {
+  let emptyFallback: File | null = null;
   if (sources.fileHandle) {
     try {
-      return await sources.fileHandle.getFile();
+      const f = await sources.fileHandle.getFile();
+      if (f.size > 0) return f;
+      emptyFallback = emptyFallback ?? f;
     } catch {
       // fall through
     }
   }
   if (sources.webkitEntry?.isFile) {
     const f = await readWebkitFileEntry(sources.webkitEntry);
-    if (f) return f;
+    if (f) {
+      if (f.size > 0) return f;
+      emptyFallback = emptyFallback ?? f;
+    }
   }
-  return sources.fallbackFile ?? null;
+  if (sources.fallbackFile) {
+    if (sources.fallbackFile.size > 0) return sources.fallbackFile;
+    emptyFallback = emptyFallback ?? sources.fallbackFile;
+  }
+  return emptyFallback;
+}
+
+async function readAllNonEmptyCandidates(sources: {
+  fileHandle?: FileSystemFileHandle | null;
+  webkitEntry?: WebkitFileSystemEntryLike | null;
+  fallbackFile?: File | null;
+}): Promise<File[]> {
+  const candidates: File[] = [];
+  if (sources.fileHandle) {
+    try {
+      const f = await sources.fileHandle.getFile();
+      if (f.size > 0) candidates.push(f);
+    } catch {
+      // ignore
+    }
+  }
+  if (sources.webkitEntry?.isFile) {
+    const f = await readWebkitFileEntry(sources.webkitEntry);
+    if (f && f.size > 0) candidates.push(f);
+  }
+  if (sources.fallbackFile && sources.fallbackFile.size > 0) {
+    candidates.push(sources.fallbackFile);
+  }
+  return candidates;
 }
 
 async function resolveSingleFileSource(
@@ -394,7 +454,12 @@ async function resolveSingleFileSource(
   // 1. Check eager buffer captured synchronously during drop (protects against rapid temp cleanup)
   if (sources.eagerBufferPromise && sources.fallbackFile) {
     const eagerBuf = await sources.eagerBufferPromise;
-    if (eagerBuf && eagerBuf.byteLength > 0) {
+    if (
+      eagerBuf &&
+      eagerBuf.byteLength > 0 &&
+      (sources.fallbackFile.size === 0 ||
+        eagerBuf.byteLength === sources.fallbackFile.size)
+    ) {
       return {
         file: makeInMemoryFile(
           eagerBuf,
@@ -416,11 +481,11 @@ async function resolveSingleFileSource(
 
   const fileName = currentFile.name || sources.fallbackFile?.name || 'arquivo';
 
-  // 2. If already non-empty, read/snapshot small-to-medium files or keep live stream for large files
+  // 2. If already non-empty, read/snapshot <=16 MB files or verify readability for >16 MB files
   if (currentFile.size > 0) {
     if (currentFile.size <= EAGER_BUFFER_MAX_BYTES) {
       const buf = await safeReadArrayBuffer(currentFile);
-      if (buf && buf.byteLength > 0) {
+      if (buf && buf.byteLength === currentFile.size) {
         return {
           file: makeInMemoryFile(
             buf,
@@ -433,13 +498,31 @@ async function resolveSingleFileSource(
           recovered: false,
         };
       }
-      // File may have been modified mid-read (e.g. WinRAR still flushing): re-fetch fresh handle
+      // File may have been modified mid-read or stale: try alternate drop sources & fresh handle retry
+      const candidates = await readAllNonEmptyCandidates(sources);
+      for (const cand of candidates) {
+        if (cand === currentFile) continue;
+        const altBuf = await safeReadArrayBuffer(cand);
+        if (altBuf && altBuf.byteLength === cand.size) {
+          return {
+            file: makeInMemoryFile(
+              altBuf,
+              fileName,
+              cand.type,
+              cand.lastModified,
+              sources.relativePath
+            ),
+            emptyName: null,
+            recovered: true,
+          };
+        }
+      }
       if (sources.fileHandle || sources.webkitEntry) {
         await sleep(stabilizeDelay);
         const refreshed = await readFreshFileFromSources(sources);
         if (refreshed && refreshed.size > 0) {
           const retryBuf = await safeReadArrayBuffer(refreshed);
-          if (retryBuf && retryBuf.byteLength > 0) {
+          if (retryBuf && retryBuf.byteLength === refreshed.size) {
             return {
               file: makeInMemoryFile(
                 retryBuf,
@@ -454,12 +537,92 @@ async function resolveSingleFileSource(
           }
         }
       }
+      if (options.recoverTempFile) {
+        try {
+          const recovered = await options.recoverTempFile(fileName);
+          if (recovered && recovered.size > 0 && (await isBlobReadable(recovered))) {
+            return {
+              file: sources.relativePath
+                ? attachRelativePath(recovered, sources.relativePath)
+                : recovered,
+              emptyName: null,
+              recovered: true,
+            };
+          }
+        } catch {
+          // fall through
+        }
+      }
+      // Could not read the declared bytes at all — refuse to hand a broken/0-byte file to disk writer
+      return {
+        file: null,
+        emptyName: fileName,
+        recovered: false,
+      };
     }
+
+    // Large file (> 16 MB): run a fast 1-byte readability probe before streaming to disk
+    if (await isBlobReadable(currentFile)) {
+      return {
+        file: sources.relativePath
+          ? attachRelativePath(currentFile, sources.relativePath)
+          : currentFile,
+        emptyName: null,
+        recovered: false,
+      };
+    }
+
+    // Primary large-file source failed readability probe: try alternate drop sources
+    const altCandidates = await readAllNonEmptyCandidates(sources);
+    for (const cand of altCandidates) {
+      if (cand === currentFile) continue;
+      if (await isBlobReadable(cand)) {
+        return {
+          file: sources.relativePath
+            ? attachRelativePath(cand, sources.relativePath)
+            : cand,
+          emptyName: null,
+          recovered: true,
+        };
+      }
+    }
+
+    // Retry reading fresh handle after a brief stabilization pause (e.g. WinRAR flushing large .rar)
+    if (sources.fileHandle || sources.webkitEntry) {
+      await sleep(stabilizeDelay);
+      const refreshed = await readFreshFileFromSources(sources);
+      if (refreshed && refreshed.size > 0 && (await isBlobReadable(refreshed))) {
+        return {
+          file: sources.relativePath
+            ? attachRelativePath(refreshed, sources.relativePath)
+            : refreshed,
+          emptyName: null,
+          recovered: true,
+        };
+      }
+    }
+
+    if (options.recoverTempFile) {
+      try {
+        const recovered = await options.recoverTempFile(fileName);
+        if (recovered && recovered.size > 0 && (await isBlobReadable(recovered))) {
+          return {
+            file: sources.relativePath
+              ? attachRelativePath(recovered, sources.relativePath)
+              : recovered,
+            emptyName: null,
+            recovered: true,
+          };
+        }
+      } catch {
+        // fall through
+      }
+    }
+
+    // Large file declared size > 0 yet could not be read at all: block rather than write a 0-byte ghost
     return {
-      file: sources.relativePath
-        ? attachRelativePath(currentFile, sources.relativePath)
-        : currentFile,
-      emptyName: null,
+      file: null,
+      emptyName: fileName,
       recovered: false,
     };
   }
@@ -542,16 +705,36 @@ async function resolveSingleFileSource(
     }
   }
 
-  // 6. Remaining live handle / webkitEntry retries (for environments without local server)
-  if (sources.fileHandle || sources.webkitEntry) {
+  // 6. Remaining live handle / webkitEntry / local temp recovery retries
+  if (sources.fileHandle || sources.webkitEntry || options.recoverTempFile) {
     for (const delayMs of retryDelays.slice(1)) {
       await sleep(delayMs);
-      const fresh = await readFreshFileFromSources(sources);
-      if (!fresh) continue;
-      currentFile = fresh;
-      const hydrated = await tryReadStabilizedFromHandle(fresh);
-      if (hydrated) {
-        return { file: hydrated.file, emptyName: null, recovered: true };
+      if (sources.fileHandle || sources.webkitEntry) {
+        const fresh = await readFreshFileFromSources(sources);
+        if (fresh) {
+          currentFile = fresh;
+          const hydrated = await tryReadStabilizedFromHandle(fresh);
+          if (hydrated) {
+            return { file: hydrated.file, emptyName: null, recovered: true };
+          }
+        }
+      }
+      if (options.recoverTempFile) {
+        try {
+          const recovered = await options.recoverTempFile(fileName);
+          if (recovered && recovered.size > 0) {
+            const finalFile = sources.relativePath
+              ? attachRelativePath(recovered, sources.relativePath)
+              : recovered;
+            return {
+              file: finalFile,
+              emptyName: null,
+              recovered: true,
+            };
+          }
+        } catch {
+          // Ignore and continue next attempt
+        }
       }
     }
   }

@@ -150,6 +150,7 @@ import type {
 import {
   getAvailableConversionsForExt,
   isOptimizableExtension,
+  recoverExternalTempFile,
 } from '../services/serverApi';
 import type {
   GroupByMode,
@@ -167,6 +168,7 @@ import { FolderOrganizerModal } from './FolderOrganizerModal';
 import { GoogleDriveAuditModal } from './GoogleDriveAuditModal';
 import { GoogleDriveRevisionsModal } from './GoogleDriveRevisionsModal';
 import { ViewOptionsMenu } from './ViewOptionsMenu';
+import { ExplorerStatusBar } from './ExplorerStatusBar';
 import { ExplorerZoomHud, FolderColorMenuSection } from './FolderVisualControls';
 import {
   getFolderColorPreset,
@@ -1004,6 +1006,28 @@ export function GoogleDriveView({
     () => visibleFiles.filter((f) => selectedIds.has(f.id)),
     [visibleFiles, selectedIds]
   );
+
+  const driveStatusStats = useMemo(() => {
+    let folderCount = 0;
+    let fileCount = 0;
+    let totalBytes = 0;
+    let selectedBytes = 0;
+    for (const f of visibleFiles) {
+      if (isDriveFolder(f)) {
+        folderCount += 1;
+      } else {
+        fileCount += 1;
+        const sizeNum = f.size ? Number(f.size) : 0;
+        if (Number.isFinite(sizeNum) && sizeNum > 0) {
+          totalBytes += sizeNum;
+          if (selectedIds.has(f.id)) {
+            selectedBytes += sizeNum;
+          }
+        }
+      }
+    }
+    return { folderCount, fileCount, totalBytes, selectedBytes };
+  }, [selectedIds, visibleFiles]);
 
   const focusedFile = useMemo(() => {
     if (focusedFileId) {
@@ -2518,13 +2542,30 @@ export function GoogleDriveView({
     }
 
     const captured = captureExternalDropPayload(e.dataTransfer);
-    const { items } = await collectUploadItemsFromExternalDrop(captured);
-    if (items.length === 0) {
+    const { items, emptyArchiveDrops } =
+      await collectUploadItemsFromExternalDrop(captured, {
+        recoverTempFile: recoverExternalTempFile,
+      });
+    if (emptyArchiveDrops.length > 0) {
+      const sample = emptyArchiveDrops.slice(0, 3).join(', ');
       onNotify({
         type: 'warning',
-        title: 'Nenhum arquivo encontrado ao soltar',
-        description: 'Tente arrastar arquivos ou pastas diretamente do Explorador de Arquivos.',
+        title:
+          emptyArchiveDrops.length === 1
+            ? 'Arquivo do WinRAR/ZIP chegou vazio'
+            : `${emptyArchiveDrops.length} arquivos do WinRAR/ZIP chegaram vazios`,
+        description: `O navegador não recebeu o conteúdo de ${sample}. Extraia primeiro para uma pasta do computador ou use o botão Enviar.`,
       });
+    }
+    if (items.length === 0) {
+      if (emptyArchiveDrops.length === 0) {
+        onNotify({
+          type: 'warning',
+          title: 'Nenhum arquivo encontrado ao soltar',
+          description:
+            'Tente arrastar arquivos ou pastas diretamente do Explorador de Arquivos.',
+        });
+      }
       return;
     }
 
@@ -3938,16 +3979,22 @@ export function GoogleDriveView({
         }}
       />
 
-      {/* Drag-and-drop upload overlay */}
+      {/* Drag-and-drop upload overlay — translucent frame keeps folders visible for direct dropping */}
       {dragActive && !dropTargetFolderId && (
-        <div className="pointer-events-none absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-blue-500 bg-blue-50/90 dark:bg-blue-950/85 backdrop-blur-[2px] flex flex-col items-center justify-center text-center p-6">
-          <Upload className="w-10 h-10 text-blue-600 dark:text-blue-400 mb-3" />
-          <p className="text-base font-semibold text-blue-900 dark:text-blue-100">
-            Solte arquivos ou pastas para enviar ao Google Drive
-          </p>
-          <p className="text-xs text-blue-700 dark:text-blue-300 mt-1">
-            Destino: {writableFolderName} · Subpastas são preservadas automaticamente
-          </p>
+        <div className="pointer-events-none absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-blue-500/80 bg-blue-500/[0.06] dark:bg-blue-400/[0.08] flex items-end justify-center p-5">
+          <div className="flex items-center gap-3 px-4 py-2.5 rounded-xl bg-white/95 dark:bg-slate-900/95 border border-blue-200 dark:border-blue-800 shadow-lg backdrop-blur-sm">
+            <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+              <Upload className="w-4 h-4" />
+            </div>
+            <div className="text-left">
+              <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-tight">
+                Solte para enviar para &ldquo;{writableFolderName}&rdquo;
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                Ou arraste diretamente sobre uma pasta visível · Subpastas são preservadas
+              </p>
+            </div>
+          </div>
         </div>
       )}
 
@@ -4552,7 +4599,7 @@ export function GoogleDriveView({
       </div>
 
       {/* Navigation Back/Forward/Up + Breadcrumbs OR Contextual Multi-Select Batch Bar */}
-      <div className="px-4 sm:px-6 py-2 border-b border-slate-200/70 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 shrink-0 min-h-[42px]">
+      <div className="px-4 sm:px-6 py-1.5 border-b border-slate-200/70 dark:border-white/[0.07] ld-glass-strip flex flex-wrap items-center justify-between gap-2 shrink-0 min-h-[40px]">
         {selectedFiles.length > 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-2 w-full">
             <div className="flex items-center gap-2.5 text-xs font-medium text-blue-700 dark:text-blue-300">
@@ -5302,6 +5349,25 @@ export function GoogleDriveView({
           </aside>
         )}
       </div>
+
+      {/* RustyFiles-style native bottom status bar for Google Drive */}
+      <ExplorerStatusBar
+        folderCount={driveStatusStats.folderCount}
+        fileCount={driveStatusStats.fileCount}
+        totalBytes={driveStatusStats.totalBytes}
+        selectedCount={selectedFiles.length}
+        selectedBytes={driveStatusStats.selectedBytes}
+        viewMode={viewMode === 'columns' ? 'list' : viewMode}
+        onChangeViewMode={(mode) => setViewMode(mode === 'columns' ? 'list' : mode)}
+        allowColumnsView={false}
+        zoomLevel={zoomLevel}
+        onChangeZoomLevel={(lvl) => setZoomLevel(lvl, true)}
+        detailsOpen={detailsOpen}
+        onToggleDetails={() => setDetailsOpen((v) => !v)}
+        extraStatusLabel={
+          nextPageToken ? 'Mais itens disponíveis' : undefined
+        }
+      />
 
       {/* Right-Click Context Menu (Item & Empty Workspace) */}
       {contextMenu?.kind === 'item' && (() => {

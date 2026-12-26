@@ -3,26 +3,48 @@ import type { ExtendedFileSystemDirectoryHandle } from '../types/files';
 /**
  * High-throughput file transfer & concurrency engine.
  *
- * Key optimizations over naive sequential 512 KB chunk loops:
+ * Key optimizations over naive sequential 512 KB chunk loops & Chromium 64 KB Blob.stream() IPC storms:
  *  1. Direct single-IPC write for files <= 16 MB (eliminates ReadableStream & slicing overhead).
- *  2. Native Chromium WritableStream `pipeTo` with TransformStream backpressure for > 16 MB
- *     (overlaps reading chunk N+1 from source while disk flushes chunk N), with 4 MB chunk fallback.
- *  3. Adaptive weighted concurrency pool: runs up to 6 small/medium files concurrently to saturate
+ *  2. Double-buffered 8 MB pipelined slice().arrayBuffer() -> writable.write() for > 16 MB:
+ *     prefetches chunk N+1 in parallel while disk flushes chunk N, cutting JS<->Mojo IPC round-trips
+ *     by 128x compared to 64 KB streams while capping peak memory at ~16 MB per stream.
+ *  3. Strict post-read byte integrity verification (throws IncompleteTransferError instead of
+ *     silently committing 0-byte or truncated files such as stale .rar drops).
+ *  4. Adaptive weighted concurrency pool: runs up to 6 small/medium files concurrently to saturate
  *     SSD/NVMe queue depth during `.crswap` open/close, throttling to 2 for 8–64 MB files and
  *     1 dedicated stream for > 64 MB files to avoid write-cache thrashing or RAM spikes.
- *  4. In-memory case-insensitive DirectoryNameReservation to eliminate per-file `NotFoundError` IPC storms.
- *  5. Sliding-window (3s) rolling speed estimator with 80ms UI progress throttling.
+ *  5. In-memory case-insensitive DirectoryNameReservation to eliminate per-file `NotFoundError` IPC storms.
+ *  6. Sliding-window (3s) rolling speed + ETA estimator with 80ms UI progress throttling.
  */
 
 export const DIRECT_WRITE_THRESHOLD_BYTES = 16 * 1024 * 1024; // 16 MB single-shot IPC write
-export const FALLBACK_STREAM_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB fallback chunks (8x fewer IPCs than 512 KB)
+export const STREAM_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB double-buffered pipelined chunks (128x fewer IPCs than 64 KB)
+export const FALLBACK_STREAM_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB fallback chunks on retry
 export const SMALL_FILE_THRESHOLD_BYTES = 8 * 1024 * 1024; // 8 MB
 export const HUGE_FILE_THRESHOLD_BYTES = 64 * 1024 * 1024; // 64 MB
+
+export class IncompleteTransferError extends Error {
+  readonly expectedBytes: number;
+  readonly actualBytes: number;
+
+  constructor(expectedBytes: number, actualBytes: number, detail?: string) {
+    super(
+      detail ??
+        (actualBytes === 0
+          ? `Leitura vazia (0 bytes de ${expectedBytes} esperados). O arquivo pode estar bloqueado ou inacessível no sistema.`
+          : `Transferência incompleta (${actualBytes} de ${expectedBytes} bytes gravados).`)
+    );
+    this.name = 'IncompleteTransferError';
+    this.expectedBytes = expectedBytes;
+    this.actualBytes = actualBytes;
+  }
+}
 
 export interface TransferProgressSnapshot {
   bytesTransferred: number;
   totalBytes: number;
   speedBps: number;
+  etaSeconds: number | null;
   completedItems: number;
   totalItems: number;
   currentItemName: string;
@@ -30,9 +52,10 @@ export interface TransferProgressSnapshot {
 
 /**
  * High-speed Blob/File writer into a FileSystemWritableFileStream.
- * Chooses single-shot direct write for <= 16 MB, native backpressure `pipeTo` for > 16 MB,
- * and 4 MB sliced chunks as fallback when streams aren't native WritableStreams or when
- * Chromium raises InvalidStateError on cached File snapshots.
+ * - `<= 16 MB`: single-shot ArrayBuffer read + single IPC write.
+ * - `> 16 MB`: double-buffered 8 MB pipelined read-ahead overlapped with disk writes
+ *   (4 MB chunks when `forceSlicedChunks` is set on retry).
+ * Verifies exact byte count written against `source.size` to prevent silent 0-byte or truncated files.
  */
 export async function writeBlobFast(
   source: Blob,
@@ -40,108 +63,91 @@ export async function writeBlobFast(
   onBytesDelta?: (delta: number) => void,
   signal?: AbortSignal,
   forceSlicedChunks = false
-): Promise<void> {
+): Promise<number> {
   if (signal?.aborted) {
     throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
   }
 
+  const expectedSize = source.size;
+
   // Fast-path 1: Empty file
-  if (source.size === 0) {
-    return;
+  if (expectedSize === 0) {
+    return 0;
   }
 
   // Fast-path 2: Small & medium files (<= 16 MB) — read into ArrayBuffer and write in a single IPC call.
   // Writing an ArrayBuffer (instead of passing a live File reference into writable.write) avoids
   // Chromium InvalidStateError checks when file mtime/cache drifts during .crswap commit on Windows.
-  if (!forceSlicedChunks && source.size <= DIRECT_WRITE_THRESHOLD_BYTES) {
+  if (!forceSlicedChunks && expectedSize <= DIRECT_WRITE_THRESHOLD_BYTES) {
     const buffer = await source.arrayBuffer();
     if (signal?.aborted) {
       throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
     }
+    if (buffer.byteLength !== expectedSize) {
+      throw new IncompleteTransferError(expectedSize, buffer.byteLength);
+    }
     await writable.write(buffer);
     onBytesDelta?.(buffer.byteLength);
-    return;
+    return buffer.byteLength;
   }
 
-  // Fast-path 3: Large files (> 16 MB) using native Chromium WritableStream backpressure pipeline
-  const canUseNativePipe =
-    !forceSlicedChunks &&
-    typeof source.stream === 'function' &&
-    typeof TransformStream !== 'undefined' &&
-    typeof WritableStream !== 'undefined' &&
-    writable instanceof WritableStream;
+  // Fast-path 3: Large files (> 16 MB) — double-buffered pipelined chunks (read N+1 while writing N).
+  // Uses 8 MB chunks (or 4 MB on retry), avoiding Chromium's 64 KB ReadableStream Mojo IPC bottleneck
+  // while keeping peak memory bounded (~16 MB per active stream) and enforcing strict byte integrity.
+  const chunkSize = forceSlicedChunks
+    ? FALLBACK_STREAM_CHUNK_BYTES
+    : STREAM_CHUNK_BYTES;
 
-  if (canUseNativePipe) {
-    const progressTap = new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        if (signal?.aborted) {
-          controller.error(
-            new DOMException('Operação cancelada pelo usuário.', 'AbortError')
-          );
-          return;
-        }
-        controller.enqueue(chunk);
-        if (chunk.byteLength > 0) {
-          onBytesDelta?.(chunk.byteLength);
-        }
-      },
-    });
+  let offset = 0;
+  let totalWritten = 0;
 
-    try {
-      await source
-        .stream()
-        .pipeThrough(progressTap, { signal })
-        .pipeTo(writable as unknown as WritableStream<Uint8Array>, {
-          preventClose: true,
-          preventAbort: true,
-          signal,
-        });
-      return;
-    } catch (err) {
-      if (
-        signal?.aborted ||
-        (err instanceof DOMException && err.name === 'AbortError')
-      ) {
+  const readChunkAt = (start: number): Promise<ArrayBuffer> => {
+    const end = Math.min(start + chunkSize, expectedSize);
+    return source.slice(start, end).arrayBuffer();
+  };
+
+  let pendingRead: Promise<ArrayBuffer> | null = readChunkAt(0);
+
+  try {
+    while (pendingRead !== null) {
+      if (signal?.aborted) {
+        pendingRead.catch(() => {});
         throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
       }
-      throw err;
-    }
-  }
 
-  // Fallback path: 4 MB chunks (much faster than 512 KB, avoids stale File stream state)
-  if (!forceSlicedChunks && typeof source.stream === 'function') {
-    const reader = source.stream().getReader();
-    try {
-      while (true) {
-        if (signal?.aborted) {
-          await reader.cancel().catch(() => {});
-          throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
-        }
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value && value.byteLength > 0) {
-          await writable.write(value as unknown as FileSystemWriteChunkType);
-          onBytesDelta?.(value.byteLength);
-        }
+      const chunkExpected = Math.min(chunkSize, expectedSize - offset);
+      const currentRead = pendingRead;
+      const nextOffset = offset + chunkExpected;
+      // Kick off prefetch for chunk N+1 immediately while awaiting chunk N
+      pendingRead = nextOffset < expectedSize ? readChunkAt(nextOffset) : null;
+
+      const buffer = await currentRead;
+
+      if (signal?.aborted) {
+        if (pendingRead) pendingRead.catch(() => {});
+        throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
       }
-    } finally {
-      reader.releaseLock();
+
+      if (buffer.byteLength === 0) {
+        if (pendingRead) pendingRead.catch(() => {});
+        throw new IncompleteTransferError(expectedSize, totalWritten);
+      }
+
+      await writable.write(buffer);
+      totalWritten += buffer.byteLength;
+      offset = nextOffset;
+      onBytesDelta?.(buffer.byteLength);
     }
-    return;
+  } catch (err) {
+    if (pendingRead) pendingRead.catch(() => {});
+    throw err;
   }
 
-  for (let offset = 0; offset < source.size; offset += FALLBACK_STREAM_CHUNK_BYTES) {
-    if (signal?.aborted) {
-      throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
-    }
-    const chunk = source.slice(
-      offset,
-      Math.min(offset + FALLBACK_STREAM_CHUNK_BYTES, source.size)
-    );
-    const buffer = await chunk.arrayBuffer();
-    await writable.write(buffer);
-    onBytesDelta?.(buffer.byteLength);
+  if (totalWritten !== expectedSize) {
+    throw new IncompleteTransferError(expectedSize, totalWritten);
   }
+
+  return totalWritten;
 }
 
 /**
@@ -387,10 +393,21 @@ export function createTransferProgressTracker(
     if (!force && now - lastEmitAt < throttleMs) return;
     lastEmitAt = now;
     samples.push({ t: now, bytes: bytesTransferred });
+    const speedBps = computeSpeedBps(now);
+    const remainingBytes = Math.max(0, totalBytes - bytesTransferred);
+    const etaSeconds =
+      totalBytes > 0
+        ? remainingBytes === 0
+          ? 0
+          : speedBps > 0
+            ? remainingBytes / speedBps
+            : null
+        : null;
     onProgress({
       bytesTransferred,
       totalBytes,
-      speedBps: computeSpeedBps(now),
+      speedBps,
+      etaSeconds,
       completedItems,
       totalItems,
       currentItemName: lastItemName,
@@ -416,6 +433,10 @@ export function createTransferProgressTracker(
     },
     get completedItems() {
       return completedItems;
+    },
+    get averageSpeedBps() {
+      const totalSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+      return bytesTransferred / totalSec;
     },
   };
 }
