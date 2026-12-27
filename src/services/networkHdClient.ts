@@ -180,7 +180,12 @@ export function buildNetworkHdThumbUrl(
   return `/api/network-hd/peers/${encodeURIComponent(peerId)}/thumb?${qs.toString()}`;
 }
 
-export function uploadFileToNetworkHd(opts: {
+/**
+ * Uploads to the other PC in sequential 4 MB blocks through the local
+ * proxy. A dropped connection retries the current block and resumes from
+ * the offset the other computer reports, instead of restarting the file.
+ */
+export async function uploadFileToNetworkHd(opts: {
   peerId: string;
   shareId: string;
   relPath: string;
@@ -189,66 +194,89 @@ export function uploadFileToNetworkHd(opts: {
   onProgress?: (loaded: number, total: number) => void;
   signal?: AbortSignal;
 }): Promise<{ ok: boolean; name: string; size: number; lastModified: number }> {
-  return new Promise((resolve, reject) => {
-    const qs = new URLSearchParams({
-      share: opts.shareId,
-      path: opts.relPath,
-      mode: opts.mode,
+  const CHUNK = 4 * 1024 * 1024;
+  const uploadId =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+  const qs = new URLSearchParams({ share: opts.shareId, path: opts.relPath, mode: opts.mode });
+  const url = `/api/network-hd/peers/${encodeURIComponent(opts.peerId)}/file?${qs.toString()}`;
+
+  const sendChunk = (start: number, end: number) =>
+    new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', url, true);
+      xhr.setRequestHeader('X-LocalDrive-Client', '1');
+      xhr.setRequestHeader('Content-Type', opts.data.type || 'application/octet-stream');
+      xhr.setRequestHeader('X-LocalDrive-Upload-Id', uploadId);
+      xhr.setRequestHeader(
+        'Content-Range',
+        opts.data.size === 0 ? 'bytes */0' : `bytes ${start}-${end}/${opts.data.size}`
+      );
+      const onAbort = () => xhr.abort();
+      opts.signal?.addEventListener('abort', onAbort, { once: true });
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) opts.onProgress?.(start + ev.loaded, opts.data.size);
+      };
+      xhr.onerror = () => {
+        opts.signal?.removeEventListener('abort', onAbort);
+        reject(new Error('Falha de rede ao enviar arquivo para o outro PC.'));
+      };
+      xhr.onabort = () => {
+        opts.signal?.removeEventListener('abort', onAbort);
+        reject(new Error('Envio cancelado.'));
+      };
+      xhr.onload = () => {
+        opts.signal?.removeEventListener('abort', onAbort);
+        let parsed: Record<string, unknown> = {};
+        try {
+          parsed = xhr.responseText ? JSON.parse(xhr.responseText) : {};
+        } catch {
+          parsed = {};
+        }
+        resolve({ status: xhr.status, body: parsed });
+      };
+      xhr.send(opts.data.size === 0 ? opts.data : opts.data.slice(start, end + 1));
     });
-    const url = `/api/network-hd/peers/${encodeURIComponent(opts.peerId)}/file?${qs.toString()}`;
-    const xhr = new XMLHttpRequest();
-    xhr.open('PUT', url, true);
-    xhr.setRequestHeader('X-LocalDrive-Client', '1');
-    xhr.setRequestHeader(
-      'Content-Type',
-      opts.data.type || 'application/octet-stream'
-    );
 
-    const onAbort = () => xhr.abort();
-    opts.signal?.addEventListener('abort', onAbort, { once: true });
-
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable) {
-        opts.onProgress?.(ev.loaded, ev.total);
+  let offset = 0;
+  let failures = 0;
+  for (;;) {
+    if (opts.signal?.aborted) throw new Error('Envio cancelado.');
+    const end = opts.data.size === 0 ? -1 : Math.min(opts.data.size - 1, offset + CHUNK - 1);
+    try {
+      const { status, body } = await sendChunk(offset, end);
+      if (status >= 200 && status < 300) {
+        failures = 0;
+        if (body.complete === true || opts.data.size === 0) {
+          opts.onProgress?.(opts.data.size, opts.data.size);
+          return {
+            ok: true,
+            name: String(body.name || opts.relPath.split('/').pop() || ''),
+            size: Number(body.size ?? opts.data.size),
+            lastModified: Number(body.lastModified ?? Date.now()),
+          };
+        }
+        offset = typeof body.received === 'number' ? body.received : end + 1;
+        continue;
       }
-    };
-
-    xhr.onerror = () => {
-      opts.signal?.removeEventListener('abort', onAbort);
-      reject(new Error('Falha de rede ao enviar arquivo para o outro PC.'));
-    };
-    xhr.onabort = () => {
-      opts.signal?.removeEventListener('abort', onAbort);
-      reject(new Error('Envio cancelado.'));
-    };
-    xhr.onload = () => {
-      opts.signal?.removeEventListener('abort', onAbort);
-      let parsed: Record<string, unknown> = {};
-      try {
-        parsed = xhr.responseText ? JSON.parse(xhr.responseText) : {};
-      } catch {
-        parsed = {};
+      if (status === 409 && typeof body.received === 'number' && body.received >= 0 && failures < 10) {
+        offset = Math.min(body.received, opts.data.size);
+        failures += 1;
+        continue;
       }
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve({
-          ok: true,
-          name: String(parsed.name || opts.relPath.split('/').pop() || ''),
-          size: Number(parsed.size ?? opts.data.size),
-          lastModified: Number(parsed.lastModified ?? Date.now()),
-        });
-      } else {
-        reject(
-          new Error(
-            typeof parsed.error === 'string'
-              ? parsed.error
-              : `Erro ao gravar arquivo (HTTP ${xhr.status}).`
-          )
-        );
-      }
-    };
-
-    xhr.send(opts.data);
-  });
+      throw new Error(
+        typeof body.error === 'string' ? body.error : `Erro ao gravar arquivo (HTTP ${status}).`
+      );
+    } catch (err) {
+      if (opts.signal?.aborted) throw err;
+      const msg = err instanceof Error ? err.message : '';
+      if (!msg.startsWith('Falha de rede')) throw err;
+      failures += 1;
+      if (failures > 5) throw err;
+      await new Promise((r) => setTimeout(r, 500 * failures));
+    }
+  }
 }
 
 export async function createNetworkHdFolder(

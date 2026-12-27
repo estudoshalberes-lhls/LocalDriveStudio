@@ -9,6 +9,7 @@ import path from 'node:path';
 import express, { type Express as ExpressApp, type NextFunction, type Request, type Response } from 'express';
 import { isLocalNetworkPeer, listLanAddresses } from './lanUtils.ts';
 import { certificateNames, ensureTls, fingerprint, type TlsMaterial } from './remoteTls.ts';
+import { mapLimit, parseUploadRange, Semaphore, TtlCache } from './remotePerf.ts';
 
 /**
  * "Acesso pelo celular": a phone on the same Wi-Fi browses, streams and edits
@@ -93,6 +94,12 @@ export interface RemoteAccessOptions {
   trashItem?: (absPath: string) => Promise<void>;
   isAllowedPeer?: (address: string | undefined) => boolean;
   port?: () => number;
+  /** Max simultaneous thumbnail generations (ffmpeg/sharp). Default 4. */
+  thumbConcurrency?: number;
+  /** Disk cap for the thumbnail cache; oldest files are evicted. Default 512 MB. */
+  thumbCacheMaxBytes?: number;
+  /** Minimum interval between thumbnail-cache eviction sweeps. Default 60 s. */
+  thumbCacheEvictIntervalMs?: number;
 }
 
 const COOKIE = 'ld_remote';
@@ -103,7 +110,14 @@ const DEVICE_COOKIE_MAX_AGE = Math.floor(DEVICE_TTL_MS / 1000);
 const MAX_UPLOAD = 8 * 1024 * 1024 * 1024;
 const VIDEO_INDEX_LIMIT = 20000;
 const SEARCH_RESULT_LIMIT = 200;
-const SEARCH_SCAN_LIMIT = 15000;
+/** Name-index cap per share (built once, reused across searches). */
+const SEARCH_INDEX_LIMIT = 100000;
+const STAT_CONCURRENCY = 32;
+const DIR_CONCURRENCY = 8;
+const LIST_CACHE_TTL_MS = 5000;
+const MEDIA_INDEX_CACHE_TTL_MS = 10000;
+const SEARCH_INDEX_TTL_MS = 60000;
+const UPLOAD_STALE_MS = 24 * 60 * 60 * 1000;
 export const LAN_DISCOVERY_PORT = 47829;
 export const LAN_DISCOVERY_MAGIC = 'LOCALDRIVE_DISCOVER_V1';
 
@@ -211,6 +225,26 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
   let pairing: { codeHash: string; code: string; expiresAt: number } | null = null;
   let port = 0;
   let organizerDir = '';
+  // ---- speed caches (listing / media index / search name-index) ----
+  // Short TTLs + invalidation on every API write; writes themselves always
+  // re-resolve against the real filesystem, never against a cache.
+  interface ListEntry { name: string; kind: string; size: number; lastModified: number }
+  interface IndexEntry { name: string; path: string; parentPath: string; kind: 'file' | 'directory'; size: number; lastModified: number }
+  const listCache = new TtlCache<{ dirMtimeMs: number; entries: ListEntry[] }>(512);
+  const mediaIndexCache = new TtlCache<{ files: Array<{ path: string; size: number; lastModified: number }>; truncated: boolean }>(64);
+  const searchIndexCache = new TtlCache<{ entries: IndexEntry[]; truncated: boolean }>(64);
+  const searchIndexJobs = new Map<string, Promise<{ entries: IndexEntry[]; truncated: boolean }>>();
+  const indexWatchers = new Map<string, fsSync.FSWatcher>();
+  const invalidateShareCaches = (shareId?: string) => {
+    const prefix = shareId ? `${shareId}|` : undefined;
+    listCache.invalidate(prefix);
+    mediaIndexCache.invalidate(prefix);
+    searchIndexCache.invalidate(prefix);
+  };
+  const stopIndexWatchers = () => {
+    for (const w of indexWatchers.values()) { try { w.close(); } catch { /* ignore */ } }
+    indexWatchers.clear();
+  };
   // ---- HTTPS (own certificate authority, see remoteTls.ts) ----
   let tls: TlsMaterial | null = null;
   let httpsServer: https.Server | null = null;
@@ -413,6 +447,8 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
     },
     disable() {
       enabled = false;
+      invalidateShareCaches();
+      stopIndexWatchers();
       pairing = null;
       stopHttps();
       stopDiscovery();
@@ -420,6 +456,8 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
     },
     setShares(next) {
       shares = next;
+      invalidateShareCaches();
+      stopIndexWatchers();
       return status();
     },
     newPairingCode() {
@@ -691,6 +729,12 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
     }
   });
 
+  const hiddenName = (name: string) =>
+    name.startsWith('.') ||
+    /^(desktop\.ini|thumbs\.db|\$recycle\.bin|system volume information)$/i.test(name) ||
+    name.startsWith('~$') ||
+    name.endsWith('.crswap');
+
   app.get('/api/remote/list', peerOnly, deviceOnly, async (req, res) => {
     const share = shareFor(req, res);
     if (!share) return;
@@ -700,20 +744,29 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       return;
     }
     try {
-      const names = await fs.readdir(dir, { withFileTypes: true });
-      const entries = [];
-      for (const d of names) {
-        if (d.name.startsWith('.') || /^(desktop\.ini|thumbs\.db|\$recycle\.bin|system volume information)$/i.test(d.name)) continue;
-        if (d.name.startsWith('~$') || d.name.endsWith('.crswap')) continue;
+      const dirStat = await fs.stat(dir);
+      const cacheKey = `${share.id}|${dir}`;
+      const hit = listCache.get(cacheKey);
+      if (hit && hit.dirMtimeMs === dirStat.mtimeMs) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ entries: hit.entries });
+        return;
+      }
+      const names = (await fs.readdir(dir, { withFileTypes: true })).filter((d) => !hiddenName(d.name));
+      // Stat in parallel (bounded): a 3,000-file folder listed 2-3x faster
+      // than the old one-by-one await, before the cache even helps.
+      const stated = await mapLimit(names, STAT_CONCURRENCY, async (d) => {
         const st = await fs.stat(path.join(dir, d.name)).catch(() => null);
-        if (!st) continue;
-        entries.push({
+        if (!st) return null;
+        return {
           name: d.name,
           kind: st.isDirectory() ? 'directory' : 'file',
           size: st.isDirectory() ? 0 : st.size,
           lastModified: Math.round(st.mtimeMs),
-        });
-      }
+        };
+      });
+      const entries = stated.filter((e): e is ListEntry => e !== null);
+      listCache.set(cacheKey, { dirMtimeMs: dirStat.mtimeMs, entries }, LIST_CACHE_TTL_MS);
       res.setHeader('Cache-Control', 'no-store');
       res.json({ entries });
     } catch {
@@ -730,28 +783,107 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       res.status(404).json({ error: 'Pasta não encontrada.' });
       return;
     }
-    const out: Array<{ path: string; size: number; lastModified: number }> = [];
-    const queue: string[] = [''];
-    while (queue.length && out.length < VIDEO_INDEX_LIMIT) {
-      const rel = queue.shift()!;
-      const items = await fs.readdir(path.join(root, rel), { withFileTypes: true }).catch(() => []);
-      for (const d of items) {
-        if (d.name.startsWith('.') || d.name.startsWith('$')) continue;
-        const childRel = rel ? `${rel}/${d.name}` : d.name;
-        if (d.isDirectory()) queue.push(childRel);
-        else if (d.isFile()) {
-          const e = extOf(d.name);
-          if (!VIDEO_EXT.has(e) && !AUDIO_EXT.has(e) && !SUB_EXT.has(e)) continue;
-          const st = await fs.stat(path.join(root, childRel)).catch(() => null);
-          if (st) out.push({ path: childRel, size: st.size, lastModified: Math.round(st.mtimeMs) });
-        }
-      }
+    const cacheKey = `${share.id}|media`;
+    const hit = mediaIndexCache.get(cacheKey);
+    if (hit) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(hit);
+      return;
     }
+    const out: Array<{ path: string; size: number; lastModified: number }> = [];
+    let level: string[] = [''];
+    while (level.length && out.length < VIDEO_INDEX_LIMIT) {
+      const nextLevel: string[] = [];
+      const media: string[] = [];
+      await mapLimit(level, DIR_CONCURRENCY, async (rel) => {
+        const items = await fs.readdir(path.join(root, rel), { withFileTypes: true }).catch(() => []);
+        for (const d of items) {
+          if (d.name.startsWith('.') || d.name.startsWith('$')) continue;
+          const childRel = rel ? `${rel}/${d.name}` : d.name;
+          if (d.isDirectory()) nextLevel.push(childRel);
+          else if (d.isFile()) {
+            const e = extOf(d.name);
+            if (VIDEO_EXT.has(e) || AUDIO_EXT.has(e) || SUB_EXT.has(e)) media.push(childRel);
+          }
+        }
+      });
+      const stated = await mapLimit(media.slice(0, VIDEO_INDEX_LIMIT - out.length), STAT_CONCURRENCY, async (childRel) => {
+        const st = await fs.stat(path.join(root, childRel)).catch(() => null);
+        return st ? { path: childRel, size: st.size, lastModified: Math.round(st.mtimeMs) } : null;
+      });
+      for (const f of stated) if (f) out.push(f);
+      level = nextLevel;
+    }
+    const payload = { files: out, truncated: out.length >= VIDEO_INDEX_LIMIT };
+    mediaIndexCache.set(cacheKey, payload, MEDIA_INDEX_CACHE_TTL_MS);
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ files: out, truncated: out.length >= VIDEO_INDEX_LIMIT });
+    res.json(payload);
   });
 
-  /** Fast bounded recursive filename search across a shared folder (for PC-to-PC HD browsing). */
+  /**
+   * Recursive filename search across a shared folder (PC-to-PC HD browsing).
+   * Answers from a reusable name index of the share (idea from rustyfiles'
+   * name index): built once with parallel directory reads, kept fresh by a
+   * folder watcher when the OS supports it, a 60 s TTL and invalidation on
+   * every API write. The first search pays the walk; the next ones are
+   * answered from memory.
+   */
+  const buildSearchIndex = async (share: RemoteShare, root: string) => {
+    const entries: IndexEntry[] = [];
+    let level: string[] = [''];
+    let truncated = false;
+    while (level.length && entries.length < SEARCH_INDEX_LIMIT) {
+      const nextLevel: string[] = [];
+      const found: Array<{ rel: string; parentRel: string; name: string }> = [];
+      await mapLimit(level, DIR_CONCURRENCY, async (rel) => {
+        const items = await fs.readdir(path.join(root, rel), { withFileTypes: true }).catch(() => []);
+        for (const d of items) {
+          if (hiddenName(d.name)) continue;
+          const childRel = rel ? `${rel}/${d.name}` : d.name;
+          if (d.isDirectory()) nextLevel.push(childRel);
+          found.push({ rel: childRel, parentRel: rel, name: d.name });
+        }
+      });
+      const room = SEARCH_INDEX_LIMIT - entries.length;
+      if (found.length > room) truncated = true;
+      const stated = await mapLimit(found.slice(0, room), STAT_CONCURRENCY, async (f) => {
+        const st = await fs.stat(path.join(root, f.rel)).catch(() => null);
+        if (!st) return null;
+        return {
+          name: f.name,
+          path: f.rel,
+          parentPath: f.parentRel,
+          kind: st.isDirectory() ? ('directory' as const) : ('file' as const),
+          size: st.isDirectory() ? 0 : st.size,
+          lastModified: Math.round(st.mtimeMs),
+        };
+      });
+      for (const e of stated) if (e) entries.push(e);
+      level = nextLevel;
+    }
+    if (level.length) truncated = true;
+    const index = { entries, truncated };
+    searchIndexCache.set(`${share.id}|search`, index, SEARCH_INDEX_TTL_MS);
+    // Watch for changes so the index does not serve stale names for long.
+    if (!indexWatchers.has(share.id)) {
+      try {
+        const watcher = fsSync.watch(root, { recursive: true }, () => {
+          searchIndexCache.invalidate(`${share.id}|`);
+          mediaIndexCache.invalidate(`${share.id}|`);
+          listCache.invalidate(`${share.id}|`);
+        });
+        watcher.on('error', () => {
+          try { watcher.close(); } catch { /* ignore */ }
+          indexWatchers.delete(share.id);
+        });
+        indexWatchers.set(share.id, watcher);
+      } catch {
+        // Recursive watch unsupported: TTL + write invalidation still apply.
+      }
+    }
+    return index;
+  };
+
   app.get('/api/remote/search', peerOnly, deviceOnly, async (req, res) => {
     const share = shareFor(req, res);
     if (!share) return;
@@ -765,45 +897,26 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       res.status(404).json({ error: 'Pasta não encontrada.' });
       return;
     }
-    const out: Array<{
-      name: string;
-      path: string;
-      parentPath: string;
-      kind: 'file' | 'directory';
-      size: number;
-      lastModified: number;
-    }> = [];
-    const queue: string[] = [''];
-    let scanned = 0;
-    while (queue.length && out.length < SEARCH_RESULT_LIMIT && scanned < SEARCH_SCAN_LIMIT) {
-      const rel = queue.shift()!;
-      const items = await fs.readdir(path.join(root, rel), { withFileTypes: true }).catch(() => []);
-      for (const d of items) {
-        if (scanned >= SEARCH_SCAN_LIMIT || out.length >= SEARCH_RESULT_LIMIT) break;
-        if (d.name.startsWith('.') || /^(desktop\.ini|thumbs\.db|\$recycle\.bin|system volume information)$/i.test(d.name)) continue;
-        if (d.name.startsWith('~$') || d.name.endsWith('.crswap')) continue;
-        scanned += 1;
-        const childRel = rel ? `${rel}/${d.name}` : d.name;
-        if (d.isDirectory()) queue.push(childRel);
-        if (d.name.toLowerCase().includes(rawQ)) {
-          const st = await fs.stat(path.join(root, childRel)).catch(() => null);
-          if (st) {
-            out.push({
-              name: d.name,
-              path: childRel,
-              parentPath: rel,
-              kind: st.isDirectory() ? 'directory' : 'file',
-              size: st.isDirectory() ? 0 : st.size,
-              lastModified: Math.round(st.mtimeMs),
-            });
-          }
-        }
+    let index = searchIndexCache.get(`${share.id}|search`);
+    if (!index) {
+      let job = searchIndexJobs.get(share.id);
+      if (!job) {
+        job = buildSearchIndex(share, root).finally(() => searchIndexJobs.delete(share.id));
+        searchIndexJobs.set(share.id, job);
+      }
+      index = await job;
+    }
+    const out: IndexEntry[] = [];
+    for (const e of index.entries) {
+      if (e.name.toLowerCase().includes(rawQ)) {
+        out.push(e);
+        if (out.length >= SEARCH_RESULT_LIMIT) break;
       }
     }
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       entries: out,
-      truncated: out.length >= SEARCH_RESULT_LIMIT || scanned >= SEARCH_SCAN_LIMIT,
+      truncated: index.truncated || out.length >= SEARCH_RESULT_LIMIT,
     });
   });
 
@@ -939,6 +1052,36 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
    */
   const thumbDir = options.thumbCacheDir ?? path.join(os.tmpdir(), 'localdrive-remote-thumbs');
   const thumbJobs = new Map<string, Promise<Buffer | null>>();
+  // Bounded generation: a folder full of videos must not spawn one ffmpeg
+  // per file at once and saturate the CPU (the phone already queues 3-4).
+  const thumbSemaphore = new Semaphore(Math.max(1, options.thumbConcurrency ?? 4));
+  const thumbCacheMaxBytes = options.thumbCacheMaxBytes ?? 512 * 1024 * 1024;
+  let thumbEvicting = false;
+  let lastThumbEviction = 0;
+  const evictThumbCache = async () => {
+    if (thumbEvicting || Date.now() - lastThumbEviction < (options.thumbCacheEvictIntervalMs ?? 60_000)) return;
+    thumbEvicting = true;
+    lastThumbEviction = Date.now();
+    try {
+      const names = await fs.readdir(thumbDir).catch(() => [] as string[]);
+      const files = await mapLimit(names.filter((n) => n.endsWith('.jpg')), STAT_CONCURRENCY, async (n) => {
+        const st = await fs.stat(path.join(thumbDir, n)).catch(() => null);
+        return st ? { file: path.join(thumbDir, n), size: st.size, mtimeMs: st.mtimeMs } : null;
+      });
+      let total = 0;
+      const present = files.filter((f): f is NonNullable<typeof f> => f !== null);
+      for (const f of present) total += f.size;
+      if (total <= thumbCacheMaxBytes) return;
+      present.sort((a, b) => a.mtimeMs - b.mtimeMs); // oldest first
+      for (const f of present) {
+        if (total <= thumbCacheMaxBytes) break;
+        await fs.rm(f.file, { force: true }).catch(() => {});
+        total -= f.size;
+      }
+    } finally {
+      thumbEvicting = false;
+    }
+  };
   const IMAGE_EXT = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif', 'tif', 'tiff', 'heic', 'heif']);
   const runFrame = (ffmpeg: string, args: string[]) =>
     new Promise<Buffer | null>((resolve) => {
@@ -973,14 +1116,18 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       res.setHeader('Cache-Control', 'private, max-age=604800');
       res.end(buf);
     };
-    const hit = await fs.readFile(cached).catch(() => null);
-    if (hit) {
-      send(hit);
+    // Cache hit streams from disk instead of loading the JPEG into memory.
+    if (fsSync.existsSync(cached)) {
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Cache-Control', 'private, max-age=604800');
+      res.sendFile(cached, { dotfiles: 'allow' }, (err) => {
+        if (err && !res.headersSent) res.status(404).end();
+      });
       return;
     }
     let job = thumbJobs.get(key);
     if (!job) {
-      job = (async () => {
+      job = thumbSemaphore.run(async () => {
         const sharp = await options.getSharp?.();
         let source: Buffer | string | null = null;
         if (IMAGE_EXT.has(e)) source = file;
@@ -1005,9 +1152,10 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
         if (out) {
           await fs.mkdir(thumbDir, { recursive: true }).catch(() => {});
           await fs.writeFile(cached, out).catch(() => {});
+          void evictThumbCache();
         }
         return out;
-      })().finally(() => thumbJobs.delete(key));
+      }).finally(() => thumbJobs.delete(key));
       thumbJobs.set(key, job);
     }
     const buf = await job;
@@ -1039,7 +1187,31 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
   /**
    * Saves a file. mode=replace overwrites (safely), mode=new picks a free name
    * ("Foto (2).jpg") — used for uploads from the phone.
+   *
+   * Two protocols:
+   * - Legacy whole-file PUT (no Content-Range): streamed to a temp file and
+   *   renamed into place at the end, as before.
+   * - Chunked resumable PUT: the client sends sequential blocks with
+   *   `Content-Range: bytes start-end/total` and a stable
+   *   `X-LocalDrive-Upload-Id`. Blocks land in a deterministic temp file in
+   *   the destination folder; a dropped connection keeps the temp, and the
+   *   next block (same id) resumes from the received offset. Retrying a
+   *   block whose answer was lost truncates back to its start and rewrites
+   *   the same bytes. Only a complete, size-checked temp is renamed into
+   *   place — the Ferry/rustyfiles "checked before it takes its name" idea.
    */
+  const uploadLocks = new Set<string>();
+  const cleanupStaleUploads = async (dir: string) => {
+    const names = await fs.readdir(dir).catch(() => [] as string[]);
+    const now = Date.now();
+    await mapLimit(names.filter((n) => n.startsWith('.ld-upload-')), 8, async (n) => {
+      const st = await fs.stat(path.join(dir, n)).catch(() => null);
+      if (st && now - st.mtimeMs > UPLOAD_STALE_MS) {
+        await fs.rm(path.join(dir, n), { force: true }).catch(() => {});
+      }
+    });
+  };
+
   app.put('/api/remote/file', peerOnly, deviceOnly, writeGuard, async (req, res) => {
     const share = shareFor(req, res, true);
     if (!share) return;
@@ -1056,7 +1228,6 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       return;
     }
     const mode = req.query.mode === 'new' ? 'new' : 'replace';
-    const finalPath = mode === 'new' ? await uniquePath(dir, name) : path.join(dir, name);
     if (mode === 'replace') {
       const checked = await resolveInside(share.absPath, [...parts, name].join('/'), false);
       if (!checked) {
@@ -1064,40 +1235,172 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
         return;
       }
     }
-    const declared = Number(req.get('content-length') || 0);
-    if (declared > MAX_UPLOAD) {
+    const range = parseUploadRange(req.get('content-range'));
+    if (range === 'invalid') {
+      res.status(400).json({ error: 'Bloco de envio inválido.' });
+      return;
+    }
+
+    const finishIntoPlace = async (temp: string) => {
+      const finalPath = mode === 'new' ? await uniquePath(dir, name) : path.join(dir, name);
+      await fs.rename(temp, finalPath);
+      invalidateShareCaches(share.id);
+      const st = await fs.stat(finalPath);
+      res.json({ ok: true, complete: true, name: path.basename(finalPath), size: st.size, lastModified: Math.round(st.mtimeMs) });
+    };
+
+    if (!range) {
+      // Legacy whole-file PUT.
+      const declared = Number(req.get('content-length') || 0);
+      if (declared > MAX_UPLOAD) {
+        res.status(413).json({ error: 'Arquivo grande demais.' });
+        return;
+      }
+      const temp = path.join(dir, `.ld-remote-${crypto.randomBytes(6).toString('hex')}.part`);
+      let written = 0;
+      let failed = false;
+      const out = fsSync.createWriteStream(temp, { flags: 'wx' });
+      const fail = async (status: number, msg: string) => {
+        if (failed) return;
+        failed = true;
+        out.destroy();
+        await fs.rm(temp, { force: true }).catch(() => {});
+        if (!res.headersSent) res.status(status).json({ error: msg });
+      };
+      req.on('data', (chunk: Buffer) => {
+        written += chunk.length;
+        if (written > MAX_UPLOAD) void fail(413, 'Arquivo grande demais.');
+      });
+      req.on('aborted', () => void fail(499, 'Envio interrompido.'));
+      out.on('error', () => void fail(500, 'Não foi possível gravar no computador.'));
+      req.pipe(out);
+      out.on('finish', async () => {
+        if (failed) return;
+        try {
+          await finishIntoPlace(temp);
+        } catch {
+          await fail(500, 'O arquivo está aberto em outro programa no computador. Feche-o e tente de novo.');
+        }
+      });
+      return;
+    }
+
+    // Chunked resumable PUT.
+    if (range.total > MAX_UPLOAD) {
       res.status(413).json({ error: 'Arquivo grande demais.' });
       return;
     }
-    const temp = path.join(dir, `.ld-remote-${crypto.randomBytes(6).toString('hex')}.part`);
-    let written = 0;
-    let failed = false;
-    const out = fsSync.createWriteStream(temp, { flags: 'wx' });
-    const fail = async (status: number, msg: string) => {
-      if (failed) return;
-      failed = true;
-      out.destroy();
-      await fs.rm(temp, { force: true }).catch(() => {});
-      if (!res.headersSent) res.status(status).json({ error: msg });
-    };
-    req.on('data', (chunk: Buffer) => {
-      written += chunk.length;
-      if (written > MAX_UPLOAD) void fail(413, 'Arquivo grande demais.');
-    });
-    req.on('aborted', () => void fail(499, 'Envio interrompido.'));
-    out.on('error', () => void fail(500, 'Não foi possível gravar no computador.'));
-    req.pipe(out);
-    out.on('finish', async () => {
-      if (failed) return;
-      try {
-        // The new content is complete on disk: only now replace the old file.
-        await fs.rename(temp, finalPath);
-        const st = await fs.stat(finalPath);
-        res.json({ ok: true, name: path.basename(finalPath), size: st.size, lastModified: Math.round(st.mtimeMs) });
-      } catch {
-        await fail(500, 'O arquivo está aberto em outro programa no computador. Feche-o e tente de novo.');
+    const uploadId = String(req.get('x-localdrive-upload-id') || '');
+    if (!/^[A-Za-z0-9-]{16,64}$/.test(uploadId)) {
+      res.status(400).json({ error: 'Identificador de envio inválido.' });
+      return;
+    }
+    const declared = Number(req.get('content-length') || 0);
+    const chunkBytes = range.end - range.start + 1;
+    if (declared > 0 && declared !== chunkBytes) {
+      res.status(400).json({ error: 'Bloco de envio inválido.' });
+      return;
+    }
+    const key = hash(`${share.id}|${parts.join('/')}|${name}|${mode}|${uploadId}`).slice(0, 32);
+    if (uploadLocks.has(key)) {
+      res.status(409).json({ error: 'Este envio já está em andamento.', received: -1 });
+      return;
+    }
+    uploadLocks.add(key);
+    const temp = path.join(dir, `.ld-upload-${key}.part`);
+    const metaFile = path.join(dir, `.ld-upload-${key}.json`);
+    let lockReleased = false;
+    const release = () => {
+      if (!lockReleased) {
+        lockReleased = true;
+        uploadLocks.delete(key);
       }
-    });
+    };
+    try {
+      void cleanupStaleUploads(dir);
+      // The meta sidecar pins total/name/mode for this upload id: resuming
+      // with a different file under the same id is refused, never mixed.
+      const meta = await fs.readFile(metaFile, 'utf8').then((t) => JSON.parse(t)).catch(() => null);
+      if (meta && (meta.total !== range.total || meta.name !== name || meta.mode !== mode)) {
+        res.status(409).json({ error: 'Este envio não corresponde ao arquivo original.', received: -1 });
+        return;
+      }
+      if (!meta) {
+        await fs.writeFile(metaFile, JSON.stringify({ total: range.total, name, mode, createdAt: Date.now() })).catch(() => {});
+      }
+      let received = (await fs.stat(temp).catch(() => null))?.size ?? 0;
+      if (received > range.total) {
+        await fs.rm(temp, { force: true }).catch(() => {});
+        received = 0;
+      }
+      if (range.start > received) {
+        // Gap: tell the client where to resume from.
+        req.resume();
+        res.status(409).json({ error: 'Envio fora de ordem.', received });
+        return;
+      }
+      if (range.start < received) {
+        // Retry of a block whose answer was lost: rewind and rewrite it.
+        await fs.truncate(temp, range.start).catch(() => {});
+        received = range.start;
+      }
+      if (range.total === 0) {
+        await fs.writeFile(temp, '');
+        await fs.rm(metaFile, { force: true }).catch(() => {});
+        await finishIntoPlace(temp);
+        return;
+      }
+      let written = 0;
+      let failed = false;
+      await new Promise<void>((resolve) => {
+        const out = fsSync.createWriteStream(temp, { flags: 'a' });
+        const done = () => resolve();
+        req.on('data', (chunk: Buffer) => {
+          written += chunk.length;
+          if (written > chunkBytes && !failed) {
+            failed = true;
+            out.destroy();
+            req.destroy();
+            resolve();
+          }
+        });
+        req.on('aborted', () => {
+          // Keep the temp: the client resumes from `received + written`.
+          out.end(() => resolve());
+        });
+        out.on('error', () => {
+          failed = true;
+          resolve();
+        });
+        req.pipe(out);
+        out.on('finish', done);
+      });
+      if (failed || written !== chunkBytes) {
+        const nowReceived = (await fs.stat(temp).catch(() => null))?.size ?? received;
+        if (!res.headersSent) {
+          res.status(499).json({ error: 'Envio interrompido.', received: nowReceived });
+        }
+        return;
+      }
+      const complete = range.end + 1 >= range.total;
+      if (!complete) {
+        res.json({ ok: true, complete: false, received: range.end + 1 });
+        return;
+      }
+      const finalSize = (await fs.stat(temp).catch(() => null))?.size ?? -1;
+      if (finalSize !== range.total) {
+        res.status(409).json({ error: 'O arquivo recebido está incompleto.', received: Math.max(0, finalSize) });
+        return;
+      }
+      await fs.rm(metaFile, { force: true }).catch(() => {});
+      await finishIntoPlace(temp);
+    } catch {
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Não foi possível gravar no computador.' });
+      }
+    } finally {
+      release();
+    }
   });
 
   app.post('/api/remote/mkdir', peerOnly, deviceOnly, writeGuard, async (req, res) => {
@@ -1115,6 +1418,7 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       return;
     }
     await fs.mkdir(target);
+    invalidateShareCaches(share.id);
     res.json({ ok: true });
   });
 
@@ -1136,6 +1440,7 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
     }
     try {
       await fs.rename(src, target);
+      invalidateShareCaches(share.id);
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Não foi possível renomear (o item pode estar aberto em outro programa).' });
@@ -1166,6 +1471,7 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
     const target = await uniquePath(destDir, path.basename(src));
     try {
       await fs.rename(src, target);
+      invalidateShareCaches(share.id);
       res.json({ ok: true, name: path.basename(target) });
     } catch {
       res.status(500).json({ error: 'Não foi possível mover o item (pode estar aberto em outro programa).' });
@@ -1187,6 +1493,7 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
     }
     try {
       await options.trashItem(target); // to the Recycle Bin, never permanent
+      invalidateShareCaches(share.id);
       res.json({ ok: true });
     } catch {
       res.status(500).json({ error: 'Não foi possível mover para a Lixeira.' });

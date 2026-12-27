@@ -749,6 +749,11 @@ export function registerNetworkHdClient(
     };
     const contentLength = req.get('content-length');
     if (contentLength) headers['Content-Length'] = contentLength;
+    // Chunked resumable upload: forward the block headers untouched.
+    const contentRange = req.get('content-range');
+    if (contentRange) headers['Content-Range'] = contentRange;
+    const uploadId = req.get('x-localdrive-upload-id');
+    if (uploadId) headers['X-LocalDrive-Upload-Id'] = uploadId;
 
     const upstreamReq = http.request(
       {
