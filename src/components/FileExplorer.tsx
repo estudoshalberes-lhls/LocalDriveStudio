@@ -1422,8 +1422,6 @@ export const FileExplorer = memo(function FileExplorer({
   selectedPathsRef.current = selectedPaths;
   const draggedEntriesRef = useRef(draggedEntries);
   draggedEntriesRef.current = draggedEntries;
-  const detailsOpenRef = useRef(detailsOpen);
-  detailsOpenRef.current = detailsOpen;
   const canMutate = permissionMode === 'granted';
   const canMutateRef = useRef(canMutate);
   canMutateRef.current = canMutate;
@@ -2288,10 +2286,10 @@ export const FileExplorer = memo(function FileExplorer({
         });
         return;
       }
-      if (detailsOpenRef.current) {
-        onFocusEntry(entry);
-        return;
-      }
+      // Focus first so the details panel follows the item, but an open
+      // details panel must not swallow the click/tap: touch always opens
+      // with a tap, and the open-mode check below already keeps a single
+      // mouse click as highlight-only in two-click mode.
       onFocusEntry(entry);
       const pointerType = (e.nativeEvent as PointerEvent).pointerType;
       // Two-click mode: a single mouse click only highlights the item.
