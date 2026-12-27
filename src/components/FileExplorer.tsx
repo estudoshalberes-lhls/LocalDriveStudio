@@ -161,6 +161,7 @@ import {
 import { FileExplorerItem, type VideoProgressBadge } from './FileExplorerItem';
 import { FileTypeIcon } from './FileTypeIcon';
 import { ViewOptionsMenu } from './ViewOptionsMenu';
+import { PopoverDetails } from './PopoverDetails';
 import { ExplorerStatusBar } from './ExplorerStatusBar';
 import { MillerColumnsView } from './MillerColumnsView';
 import { ExplorerZoomHud, FolderColorMenuSection } from './FolderVisualControls';
@@ -3815,7 +3816,7 @@ export const FileExplorer = memo(function FileExplorer({
             </div>
 
             {/* Tab-strip overflow: everything that is not a tab or "+" */}
-            <details className="relative shrink-0 mb-1">
+            <PopoverDetails className="relative shrink-0 mb-1">
               <summary
                 className="list-none cursor-pointer [&::-webkit-details-marker]:hidden p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-100 transition-colors"
                 title="Mais opções de abas e painéis"
@@ -3864,6 +3865,8 @@ export const FileExplorer = memo(function FileExplorer({
                   <button
                     type="button"
                     onClick={() => setSessionsMenuOpen((v) => !v)}
+                    aria-haspopup="menu"
+                    aria-expanded={sessionsMenuOpen}
                     className={`px-2 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 whitespace-nowrap ${
                       sessionsMenuOpen
                         ? 'border-blue-300 dark:border-blue-700 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
@@ -3969,6 +3972,8 @@ export const FileExplorer = memo(function FileExplorer({
                   <button
                     type="button"
                     onClick={() => setOsSyncMenuOpen((v) => !v)}
+                    aria-haspopup="menu"
+                    aria-expanded={osSyncMenuOpen}
                     className={`px-2 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 border transition-colors shrink-0 whitespace-nowrap ${
                       osSyncMenuOpen
                         ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
@@ -4152,7 +4157,7 @@ export const FileExplorer = memo(function FileExplorer({
                 </button>
               )}
               </div>
-            </details>
+            </PopoverDetails>
           </div>
         );
         })(),
@@ -4612,7 +4617,7 @@ export const FileExplorer = memo(function FileExplorer({
             >
               <PanelRight className="w-3.5 h-3.5" />
             </button>
-            <details className="relative shrink-0">
+            <PopoverDetails className="relative shrink-0">
               <summary
                 className="list-none cursor-pointer [&::-webkit-details-marker]:hidden h-7 w-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] inline-flex items-center justify-center transition-colors"
                 title="Mais ações desta pasta"
@@ -5024,7 +5029,7 @@ export const FileExplorer = memo(function FileExplorer({
                   </button>
                 )}
               </div>
-            </details>
+            </PopoverDetails>
           </div>
         </div>
         </div>,
@@ -5081,7 +5086,7 @@ export const FileExplorer = memo(function FileExplorer({
                   <Trash2 className="w-4 h-4" /><span>Excluir</span>
                 </button>
                 <span aria-hidden="true" className="w-px h-5 mx-1 bg-slate-200 dark:bg-white/10 shrink-0" />
-                <details className="relative shrink-0">
+                <PopoverDetails className="relative shrink-0">
                   <summary className={`${btn} list-none cursor-pointer [&::-webkit-details-marker]:hidden`} title="Ordenar itens">
                     <ArrowUpDown className="w-4 h-4" /><span>Ordenar</span>
                   </summary>
@@ -5097,7 +5102,7 @@ export const FileExplorer = memo(function FileExplorer({
                       {sortDirection === 'asc' ? 'Crescente ↑' : 'Decrescente ↓'}
                     </button>
                   </div>
-                </details>
+                </PopoverDetails>
                 <ViewOptionsMenu
                   triggerVariant="command"
                   viewMode={viewMode}
@@ -5114,7 +5119,7 @@ export const FileExplorer = memo(function FileExplorer({
                   openMode={openMode}
                   onChangeOpenMode={handleChangeOpenMode}
                 />
-                <details className="relative shrink-0">
+                <PopoverDetails className="relative shrink-0">
                   <summary className={`${btn} list-none cursor-pointer [&::-webkit-details-marker]:hidden`} title="Mais ações e ferramentas">
                     <MoreHorizontal className="w-4 h-4" /><span className="sr-only">Mais</span>
                   </summary>
@@ -5148,7 +5153,7 @@ export const FileExplorer = memo(function FileExplorer({
                     {onOpenFolderOrganizer && <button type="button" onClick={onOpenFolderOrganizer} className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Organizador de pastas</button>}
                     {onOpenStorageAnalyzer && <button type="button" onClick={onOpenStorageAnalyzer} className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Analisar armazenamento</button>}
                   </div>
-                </details>
+                </PopoverDetails>
               </>
             );
           })()}

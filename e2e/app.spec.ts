@@ -148,3 +148,59 @@ test('estrutura do mockup: logo e aba na mesma barra, grade mista, lateral enxut
   ).toBeVisible();
   await expectNoHorizontalScroll(page);
 });
+
+test('popovers fecham ao clicar fora, no Esc e ao escolher; lateral marca um item só', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'menus da barra de comandos no computador');
+  await openFixture(page);
+
+  // Sidebar: exactly one highlighted entry (the open workspace under
+  // Este PC); "Acesso rápido" must not stay lit for every folder.
+  const nav = page.getByRole('navigation', { name: 'Navegação principal' });
+  await expect(nav.locator('[aria-current="page"]')).toHaveCount(1);
+  await expect(nav.locator('[aria-current="page"]')).toContainText('Estudos');
+  await expect(
+    nav.getByRole('button', { name: 'Acesso rápido', exact: true }),
+  ).not.toHaveClass(/ld-nav-item-active/);
+
+  const openPopovers = page.locator('details[data-ld-popover][open]');
+  const sortMenu = page.locator('details[data-ld-popover]', {
+    has: page.locator('summary[title="Ordenar itens"]'),
+  });
+
+  // Ordenar: opens, outside click closes.
+  await sortMenu.locator('summary').click();
+  await expect(sortMenu.getByRole('button', { name: 'Tamanho' })).toBeVisible();
+  await page.getByRole('heading', { name: 'Estudos' }).first().click();
+  await expect(openPopovers).toHaveCount(0);
+
+  // Ordenar: choosing an option applies and closes.
+  await sortMenu.locator('summary').click();
+  await sortMenu.getByRole('button', { name: 'Tamanho' }).click();
+  await expect(openPopovers).toHaveCount(0);
+
+  // Ordenar: Escape closes.
+  await sortMenu.locator('summary').click();
+  await expect(openPopovers).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(openPopovers).toHaveCount(0);
+
+  // Only one popover at a time: opening "..." closes Ordenar.
+  await sortMenu.locator('summary').click();
+  await page.locator('summary[title="Mais ações e ferramentas"]').click();
+  await expect(openPopovers).toHaveCount(1);
+  await expect(sortMenu).not.toHaveAttribute('open', '');
+  await page.keyboard.press('Escape');
+  await expect(openPopovers).toHaveCount(0);
+
+  // Search suggestions popover: outside click closes it too.
+  await page.getByLabel('Buscar arquivos').click();
+  await expect(page.getByText('Operadores:')).toBeVisible();
+  await page.getByRole('heading', { name: 'Estudos' }).first().click();
+  await expect(page.getByText('Operadores:')).toBeHidden();
+
+  // TopBar "..." overflow: outside click closes it.
+  await page.getByRole('button', { name: /Mais opções: comandos/ }).click();
+  await expect(page.getByRole('button', { name: /Abrir paleta de comandos/ })).toBeVisible();
+  await page.getByRole('heading', { name: 'Estudos' }).first().click();
+  await expect(page.getByRole('button', { name: /Abrir paleta de comandos/ })).toBeHidden();
+});
