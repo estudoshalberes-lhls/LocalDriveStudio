@@ -404,3 +404,101 @@ describe('googleDriveOAuth: fluxo Authorization Code + refresh_token', () => {
     }
   });
 });
+
+describe('googleDriveOAuth: login no navegador do sistema (app instalado)', () => {
+  it('popup=0 mostra página standalone e o app lê a sessão do arquivo via loopback sem cookie', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ld-gdrive-desktop-'));
+    const tokenFile = path.join(tmpDir, 'gdrive-oauth.enc');
+    const env: NodeJS.ProcessEnv = {
+      GOOGLE_OAUTH_CLIENT_ID: 'client-id-desktop',
+      GOOGLE_OAUTH_CLIENT_SECRET: 'client-secret-desktop',
+      GOOGLE_OAUTH_SESSION_SECRET: 'segredo-de-sessao-por-instalacao-123',
+      LOCALDRIVE_GDRIVE_TOKEN_FILE: tokenFile,
+    };
+    const mockFetch: typeof fetch = async (input) => {
+      const target = String(input);
+      if (target === 'https://oauth2.googleapis.com/token') {
+        return new Response(
+          JSON.stringify({
+            access_token: 'access-token-desktop',
+            expires_in: 3600,
+            refresh_token: 'refresh-token-desktop',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (target === 'https://www.googleapis.com/oauth2/v3/userinfo') {
+        return new Response(
+          JSON.stringify({ sub: 'uid-1', email: 'dono@gmail.com', name: 'Dono' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected fetch: ${target}`);
+    };
+
+    try {
+      // Start no navegador do sistema: origem loopback, sem popup.
+      const startRes = createMockRes();
+      await handleGoogleDriveAuthRequest(
+        createMockReq({
+          url: '/api/gdrive/auth/start?popup=0',
+          headers: { host: 'localhost:47821', 'x-forwarded-proto': 'http' },
+          remoteAddress: '127.0.0.1',
+        }),
+        startRes as unknown as ServerResponse,
+        'start',
+        { env }
+      );
+      assert.equal(startRes.statusCode, 302);
+      const authUrl = new URL(String(startRes.getHeader('location')));
+      assert.equal(
+        authUrl.searchParams.get('redirect_uri'),
+        'http://localhost:47821/api/gdrive/auth/callback'
+      );
+      const state = authUrl.searchParams.get('state')!;
+      const txCookieHeader = extractCookieHeader(startRes);
+
+      // Callback no navegador: página de sucesso standalone, sem redirect
+      // para a raiz do app (quem percebe a sessão é o app instalado).
+      const cbRes = createMockRes();
+      await handleGoogleDriveAuthRequest(
+        createMockReq({
+          url: `/api/gdrive/auth/callback?code=code-1&state=${encodeURIComponent(state)}`,
+          headers: {
+            host: 'localhost:47821',
+            'x-forwarded-proto': 'http',
+            cookie: txCookieHeader,
+          },
+          remoteAddress: '127.0.0.1',
+        }),
+        cbRes as unknown as ServerResponse,
+        'callback',
+        { env, fetchImpl: mockFetch }
+      );
+      assert.equal(cbRes.statusCode, 200);
+      assert.match(cbRes.body, /Google Drive conectado/);
+      assert.match(cbRes.body, /if \(false && payload\.ok\)/); // sem redirect: página standalone
+
+      // O app instalado (loopback, sem cookie do navegador) renova a sessão
+      // a partir do arquivo local — respeitando a correção C1.
+      const refreshRes = createMockRes();
+      await handleGoogleDriveAuthRequest(
+        createMockReq({
+          method: 'POST',
+          url: '/api/gdrive/auth/refresh',
+          headers: { host: 'localhost:47821', 'x-forwarded-proto': 'http' },
+          remoteAddress: '127.0.0.1',
+        }),
+        refreshRes as unknown as ServerResponse,
+        'refresh',
+        { env, fetchImpl: mockFetch }
+      );
+      assert.equal(refreshRes.statusCode, 200);
+      const refreshJson = JSON.parse(refreshRes.body);
+      assert.equal(refreshJson.ok, true);
+      assert.equal(refreshJson.user.email, 'dono@gmail.com');
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

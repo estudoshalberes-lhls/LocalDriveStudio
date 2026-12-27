@@ -725,6 +725,33 @@ export function RemoteAccessModal({ onClose, connectedRoot, onOpenNetworkHd }: P
                       )}
                     </div>
                   </div>
+
+                  {/* O endereço abre neste PC mas não no celular/outro PC:
+                      quase sempre é o firewall do Windows ou a rede marcada
+                      como pública barrando a entrada — o app não consegue
+                      liberar isso sozinho. */}
+                  <div className="rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3">
+                    <p className="text-xs font-semibold text-amber-900 dark:text-amber-100">
+                      Não abriu no celular ou no outro PC?
+                    </p>
+                    <ul className="mt-1 space-y-1 list-disc pl-5 text-xs text-amber-800 dark:text-amber-200">
+                      <li>
+                        No Windows, a rede precisa estar como <strong>privada</strong>:
+                        Configurações → Rede e internet → Wi-Fi → sua rede → Tipo de perfil de rede → Rede privada.
+                        Em rede pública o Windows bloqueia a entrada.
+                      </li>
+                      <li>
+                        Se o Firewall do Windows perguntar, permita o <strong>LocalDrive Studio</strong> em
+                        redes privadas. Se você já recusou uma vez: Configurações → Privacidade e segurança →
+                        Segurança do Windows → Firewall → Permitir um aplicativo pelo firewall → marque
+                        LocalDrive Studio em <strong>Privada</strong>.
+                      </li>
+                      <li>
+                        O celular precisa estar no mesmo Wi-Fi (sem VPN ligada e sem usar a rede de
+                        convidados do roteador, que isola os aparelhos).
+                      </li>
+                    </ul>
+                  </div>
                 </div>
               ) : (
                 <button

@@ -9,6 +9,7 @@ import {
   type User as FirebaseUser,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { isDesktopApp } from './desktopBridge';
 
 export const GOOGLE_DRIVE_SCOPES = [
   'https://www.googleapis.com/auth/drive',
@@ -407,6 +408,45 @@ async function signInWithOAuthRefreshPopup(opts?: {
   });
 }
 
+/**
+ * App instalado (Electron): o login do Google abre no navegador padrão do
+ * sistema — o processo principal intercepta a URL de início e chama
+ * shell.openExternal — e o callback volta para o servidor local, que
+ * persiste a sessão em arquivo. Como não há postMessage de volta para cá,
+ * aguardamos a sessão aparecer via polling de refresh (loopback, sem
+ * cookie, lê a sessão do arquivo). O fluxo web/PWA continua no popup.
+ */
+async function signInWithOAuthRefreshSystemBrowser(opts?: {
+  loginHint?: string | null;
+}): Promise<GoogleDriveSession> {
+  const params = new URLSearchParams({ popup: '0' });
+  if (opts?.loginHint?.trim()) {
+    params.set('login_hint', opts.loginHint.trim());
+  }
+  // No Electron o handler de janela nega a filha e abre no navegador do
+  // sistema, então window.open retorna null sem ser bloqueio de pop-up.
+  window.open(`/api/gdrive/auth/start?${params.toString()}`, '_blank');
+
+  const deadline = Date.now() + 3 * 60 * 1000;
+  for (;;) {
+    await new Promise((resolve) => window.setTimeout(resolve, 2000));
+    const refreshed = await refreshGoogleDriveSession();
+    if (refreshed.ok) return refreshed.session;
+    if (refreshed.reason === 'unsupported') {
+      throw new GoogleDriveAuthError(
+        'O login persistente do Google Drive não está configurado neste aplicativo.',
+        { code: 'error' }
+      );
+    }
+    if (Date.now() >= deadline) {
+      throw new GoogleDriveAuthError(
+        'O login do Google não foi concluído a tempo. Termine o login na janela do navegador e tente conectar novamente.',
+        { code: 'error' }
+      );
+    }
+  }
+}
+
 export async function googleDriveSignIn(opts?: {
   loginHint?: string | null;
 }): Promise<GoogleDriveSession> {
@@ -417,7 +457,9 @@ export async function googleDriveSignIn(opts?: {
   if (detectedAuthMode === 'oauth-refresh') {
     isSigningIn = true;
     try {
-      return await signInWithOAuthRefreshPopup(opts);
+      return isDesktopApp()
+        ? await signInWithOAuthRefreshSystemBrowser(opts)
+        : await signInWithOAuthRefreshPopup(opts);
     } finally {
       isSigningIn = false;
     }

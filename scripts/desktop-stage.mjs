@@ -48,8 +48,32 @@ await build({
 fs.cpSync(path.join(root, 'dist'), path.join(out, 'dist'), { recursive: true });
 fs.copyFileSync(path.join(root, 'desktop', 'main.cjs'), path.join(out, 'main.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'nativeFsGuard.cjs'), path.join(out, 'nativeFsGuard.cjs'));
+fs.copyFileSync(path.join(root, 'desktop', 'googleOAuthConfig.cjs'), path.join(out, 'googleOAuthConfig.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'preload.cjs'), path.join(out, 'preload.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'icon.png'), path.join(out, 'icon.png'));
+
+// 2b. Google Drive OAuth credentials for the installed app, when the build
+// environment provides them (CI secrets GOOGLE_OAUTH_CLIENT_ID/SECRET).
+// This is a Desktop-type OAuth client: its "secret" ships inside the
+// installer by Google's installed-app model and is not confidential; the
+// per-install session secret is generated on the user's machine instead
+// (desktop/googleOAuthConfig.cjs). Without the variables the build proceeds
+// normally and the Drive login stays unconfigured in the packaged app.
+const googleClientId = (process.env.GOOGLE_OAUTH_CLIENT_ID || '').trim();
+const googleClientSecret = (process.env.GOOGLE_OAUTH_CLIENT_SECRET || '').trim();
+if (googleClientId && googleClientSecret) {
+  fs.writeFileSync(
+    path.join(out, 'google-oauth.json'),
+    JSON.stringify({ clientId: googleClientId, clientSecret: googleClientSecret }, null, 2)
+  );
+  console.log('Credenciais do Google Drive embutidas no app (google-oauth.json).');
+} else if (googleClientId || googleClientSecret) {
+  console.warn(
+    'Aviso: só uma de GOOGLE_OAUTH_CLIENT_ID/GOOGLE_OAUTH_CLIENT_SECRET foi definida; o login do Drive não será embutido.'
+  );
+} else {
+  console.log('Sem GOOGLE_OAUTH_CLIENT_ID/SECRET: app gerado sem login persistente do Drive.');
+}
 
 // 3. Minimal package.json for the packaged app.
 // DESKTOP_VERSION (set by the release workflow) wins over package.json.

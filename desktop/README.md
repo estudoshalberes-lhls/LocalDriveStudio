@@ -51,3 +51,34 @@ publica as Releases. Passo restante para fechar esse item:
 2. Restringir o token `RELEASES_TOKEN` ao mínimo: só publicar releases no
    repositório `LocalDriveStudio-releases`, com validade curta e rotação.
 3. Proteger a conta do GitHub com 2FA (de preferência chave de hardware).
+
+## Google Drive no app instalado
+
+O login do Google Drive no programa instalado usa o navegador padrão do
+computador: ao clicar em conectar, o login abre no navegador, volta para o
+app pela porta local (`http://localhost:47821/api/gdrive/auth/callback`) e
+a sessão fica salva, renovando sozinha. Para isso funcionar numa versão
+publicada, o build precisa embutir as credenciais de um cliente OAuth do
+tipo **Desktop**:
+
+1. No [Google Cloud Console](https://console.cloud.google.com/apis/credentials),
+   no projeto do Firebase (`analytical-avatar-fvc14`), crie uma credencial
+   **ID do cliente OAuth → Tipo de aplicativo: App para computador**
+   (Desktop). Não precisa cadastrar URI de redirecionamento: cliente
+   Desktop aceita retorno em `localhost` em qualquer porta.
+2. No GitHub, em **Settings → Secrets and variables → Actions** do
+   repositório, cadastre os secrets `GOOGLE_OAUTH_CLIENT_ID` e
+   `GOOGLE_OAUTH_CLIENT_SECRET` com os valores dessa credencial.
+3. Publique uma nova versão (tag ou *Run workflow* com a versão). O
+   workflow passa os secrets para o build, que grava `google-oauth.json`
+   dentro do app. Sem os secrets, o build segue normal, só sem o login
+   persistente do Drive no app instalado.
+
+Sobre segurança: pelo modelo do Google para aplicativos instalados, o
+"secret" de um cliente OAuth Desktop vai embutido no instalador e **não é
+confidencial** — qualquer pessoa com o instalador consegue lê-lo, e ele
+sozinho não dá acesso a conta nenhuma (cada usuário autoriza a própria
+conta no navegador). O que protege a sessão salva é um segredo aleatório
+gerado na primeira abertura em cada computador
+(`%APPDATA%\LocalDrive Studio\google-oauth-session-secret.txt`), que sela
+o token guardado em disco e nunca sai da máquina.

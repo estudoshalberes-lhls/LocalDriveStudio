@@ -12,6 +12,7 @@ const http = require('node:http');
 const net = require('node:net');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { applyGoogleOAuthEnv, isGoogleDriveAuthStartUrl } = require('./googleOAuthConfig.cjs');
 
 // A fixed port keeps the same origin on every launch, so connected folders,
 // settings, notes and playlists stored by the browser engine are kept.
@@ -68,6 +69,9 @@ async function startServer() {
   process.env.PORT = String(port);
   process.env.LOCALDRIVE_DESKTOP = '1';
   process.env.LOCALDRIVE_USER_DATA = app.getPath('userData');
+  // Login persistente do Google Drive: credenciais embutidas no build (se
+  // houver) + segredo de sessão por instalação. Sem credenciais, nada muda.
+  applyGoogleOAuthEnv({ appDir: __dirname, userDataDir: app.getPath('userData') });
   // Lets the server move items to the Recycle Bin (phone access "Excluir").
   globalThis.__localDriveHooks = { trashItem: (p) => shell.trashItem(p) };
   await import(pathToFileURL(path.join(__dirname, 'server.mjs')).href);
@@ -989,6 +993,13 @@ function createWindow() {
   // Links to other sites open in the normal browser; the app's own pages
   // (print views, previews) open in a new app window.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    // O login do Google Drive abre no navegador padrão: o Google recusa
+    // login em janela embutida e o retorno (callback) volta para o servidor
+    // local, que persiste a sessão; o app percebe pelo polling de refresh.
+    if (isGoogleDriveAuthStartUrl(url, appUrl)) {
+      void shell.openExternal(url);
+      return { action: 'deny' };
+    }
     if (isAppUrl(url) || url.startsWith('blob:') || url === 'about:blank') {
       return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: path.join(__dirname, 'icon.png') } };
     }
