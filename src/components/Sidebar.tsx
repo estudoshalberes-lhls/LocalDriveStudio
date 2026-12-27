@@ -32,6 +32,8 @@ import {
   Star,
   StickyNote,
   CalendarDays,
+  CircleHelp,
+  Settings,
   Tag,
   Trash2,
   X,
@@ -421,9 +423,9 @@ export const Sidebar = memo(function Sidebar({
       count?: number;
     }[] = [
       { id: 'dashboard', label: 'Painel', icon: LayoutDashboard },
-      { id: 'drive', label: 'Meu HD conectado', icon: HardDrive },
+      { id: 'drive', label: 'Este PC', icon: HardDrive },
       { id: 'google-drive', label: 'Google Drive', icon: Cloud },
-      { id: 'network-hd', label: 'HD na Rede', icon: Network, count: networkHdPeersCount },
+      { id: 'network-hd', label: 'Compartilhar HD na rede', icon: Network, count: networkHdPeersCount },
       { id: 'organizer', label: 'Organizador', icon: CalendarDays },
       { id: 'notes', label: 'Notas de estudo', icon: StickyNote, count: studyNotesCount },
       { id: 'recent', label: 'Recentes', icon: Clock, count: recentCount },
@@ -746,7 +748,7 @@ export const Sidebar = memo(function Sidebar({
   );
 
   const sidebarContent = (
-    <div className="flex flex-col h-full w-[232px] ld-glass-sidebar border-r">
+    <div className="ld-sidebar-mockup flex flex-col h-full w-[272px] ld-glass-sidebar border-r">
       {/* Brand header aligned to 40px native topbar */}
       <div className="flex items-center justify-between px-3 h-10 shrink-0 border-b border-slate-300/60 dark:border-white/[0.08]">
         <div className="flex items-center gap-2 min-w-0">
@@ -1590,6 +1592,18 @@ export const Sidebar = memo(function Sidebar({
           )}
         </div>
       )}
+
+      {/* Ajuda e Configurações (mockup) */}
+      <div className="px-2 py-2 border-t border-slate-200 dark:border-white/[0.07] shrink-0 space-y-0.5">
+        <button type="button" onClick={() => { onOpenShortcutsModal?.(); onCloseMobile(); }}
+          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13.5px] text-slate-700 dark:text-slate-200 ld-nav-item">
+          <CircleHelp className="w-[18px] h-[18px] shrink-0" /><span>Ajuda e suporte</span>
+        </button>
+        <button type="button" onClick={() => { onOpenToolsHub?.(); onCloseMobile(); }}
+          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13.5px] text-slate-700 dark:text-slate-200 ld-nav-item">
+          <Settings className="w-[18px] h-[18px] shrink-0" /><span>Configurações</span>
+        </button>
+      </div>
 
       {/* Bottom local disk permission summary */}
       <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 shrink-0">

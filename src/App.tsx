@@ -1991,11 +1991,31 @@ function AppContent({
       if (cancelled) return;
       const hydratedUiProfile: UiProfileMode =
         prefs.uiProfile === 'essential' ? 'essential' : 'studio';
-      setTheme(normalizeThemeMode(prefs.theme));
+      // Mockup layout migration (one-time): the approved reference image is
+      // dark + large icons + details panel open. Saved preferences from the
+      // old interface must not hide it on first open of this version; after
+      // this runs once, the user's own choices win again.
+      const mockupLayoutMigrated =
+        window.localStorage.getItem('localdrive:layout-mockup:v1') === '1';
+      if (!mockupLayoutMigrated) {
+        window.localStorage.setItem('localdrive:layout-mockup:v1', '1');
+        window.localStorage.setItem('localdrive:explorer-zoom-level:v1', '4');
+        setTheme('dark');
+        setViewMode('grid');
+        setSidebarCollapsed(false);
+        setDetailsOpen(true);
+        void savePreferences({
+          ...prefs,
+          theme: 'dark',
+          viewMode: 'grid',
+          sidebarCollapsed: false,
+        });
+      } else {
+        setTheme(normalizeThemeMode(prefs.theme));
+        setViewMode(prefs.viewMode);
+        setSidebarCollapsed(Boolean(prefs.sidebarCollapsed));
+      }
       setUiProfile(hydratedUiProfile);
-      setViewMode(prefs.viewMode);
-      setDensity(prefs.density ?? 'comfortable');
-      setSidebarCollapsed(Boolean(prefs.sidebarCollapsed));
       setSortField(prefs.sortField);
       setSortDirection(prefs.sortDirection);
       setFavorites(savedFavs);
@@ -11827,6 +11847,9 @@ function AppContent({
     return selectedEntries[0] ?? null;
   }, [focusedEntryPath, indexedByPath, selectedEntries]);
 
+  // Details panel stays open like the mockup: fall back to first item.
+  const detailsEntry = focusedEntry ?? displayedEntries[0] ?? null;
+
   const focusedSiblingIndex = useMemo(() => {
     if (!focusedEntry) return -1;
     return displayedEntries.findIndex((e) => e.path === focusedEntry.path);
@@ -14774,8 +14797,115 @@ function AppContent({
     []
   );
 
+  const renderTopBar = (variant: 'bar' | 'command') => (
+    <TopBar
+          variant={variant}
+          currentFolderName={currentPath ? currentPath.split('/').pop() : rootName || undefined}
+      searchQuery={searchQuery}
+      onSearchChange={setSearchQuery}
+      searchMode={searchMode}
+      onSearchModeChange={setSearchMode}
+      contentIndexing={contentIndexing}
+      indexedContentCount={indexedContentCount}
+      searchInputRef={searchInputRef}
+      theme={theme}
+      onToggleTheme={() => {
+        const next: ThemeMode = theme === 'light' ? 'dark' : 'light';
+        setTheme(next);
+        persistPrefs({ theme: next });
+      }}
+      onSelectTheme={(next) => {
+        setTheme(next);
+        persistPrefs({ theme: next });
+      }}
+      appearancePrefs={appearancePrefs}
+      onChangeAppearancePrefs={(patch) =>
+        setAppearancePrefs((prev) => ({ ...prev, ...patch }))
+      }
+      canCreateInActiveDir={permissionMode === 'granted'}
+      onRequestNewFolder={() => {
+        setActiveSection('drive');
+        setCreatingFolderMode('single');
+        setCreatingFolder(true);
+      }}
+      onRequestBatchFolders={() => {
+        setActiveSection('drive');
+        setCreatingFolderMode('batch');
+        setCreatingFolder(true);
+      }}
+      onRequestNewFile={(type) => {
+        setActiveSection('drive');
+        setCreatingFileType(type);
+      }}
+      onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+      onOpenMobileMenu={() => setMobileMenuOpen(true)}
+      onQuickSearchChip={(chip) => {
+        setActiveSection('drive');
+        setActiveTagId(null);
+        setActiveSmartFolderId(null);
+        if (chip === 'today') {
+          setActiveFilter('all');
+          setAdvancedFilters({
+            sizeRange: 'any',
+            dateRange: 'today',
+            extension: '',
+            tagIds: [],
+            tagMatchMode: 'any',
+          });
+        } else if (chip === 'large_videos') {
+          setActiveFilter('media');
+          setAdvancedFilters({
+            sizeRange: 'large',
+            dateRange: 'any',
+            extension: 'mp4',
+            tagIds: [],
+            tagMatchMode: 'any',
+          });
+        } else if (chip === 'pdf') {
+          setActiveFilter('pdf');
+          setAdvancedFilters(DEFAULT_ADVANCED_FILTERS);
+        } else if (chip === 'docx') {
+          setActiveFilter('document');
+          setAdvancedFilters(DEFAULT_ADVANCED_FILTERS);
+        } else if (chip === 'sheets') {
+          setActiveFilter('spreadsheet');
+          setAdvancedFilters(DEFAULT_ADVANCED_FILTERS);
+        } else if (chip === 'images') {
+          setActiveFilter('media');
+          setAdvancedFilters({
+            sizeRange: 'any',
+            dateRange: 'any',
+            extension: 'png',
+            tagIds: [],
+            tagMatchMode: 'any',
+          });
+        } else if (chip === 'audio') {
+          setActiveFilter('media');
+          setAdvancedFilters({
+            sizeRange: 'any',
+            dateRange: 'any',
+            extension: 'mp3',
+            tagIds: [],
+            tagMatchMode: 'any',
+          });
+        }
+      }}
+      operationHistory={operationHistory}
+      onClearOperationHistory={handleClearOperationHistory}
+      focusMode={focusMode}
+      onToggleFocusMode={handleToggleFocusMode}
+      uiProfile={uiProfile}
+      onChangeUiProfile={handleChangeUiProfile}
+      shortcuts={appShortcuts}
+      onOpenShortcutsModal={() => setShortcutsModalOpen(true)}
+      tags={customTags}
+      onSaveSmartSearchAsFolder={handleSaveSmartSearchAsFolder}
+    />
+  );
+  const isExplorerSection = !['dashboard','google-drive','network-hd','organizer','notes'].includes(activeSection);
+
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col ld-app-backdrop text-slate-900 dark:text-slate-100">
+    <div data-explorer-section={isExplorerSection ? '1' : undefined} className="h-screen w-screen overflow-hidden flex flex-col ld-app-backdrop text-slate-900 dark:text-slate-100">
       <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
       {/* Hidden fallback file inputs */}
       <input
@@ -14939,107 +15069,7 @@ function AppContent({
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
-        <TopBar
-          searchQuery={searchQuery}
-          onSearchChange={setSearchQuery}
-          searchMode={searchMode}
-          onSearchModeChange={setSearchMode}
-          contentIndexing={contentIndexing}
-          indexedContentCount={indexedContentCount}
-          searchInputRef={searchInputRef}
-          theme={theme}
-          onToggleTheme={() => {
-            const next: ThemeMode = theme === 'light' ? 'dark' : 'light';
-            setTheme(next);
-            persistPrefs({ theme: next });
-          }}
-          onSelectTheme={(next) => {
-            setTheme(next);
-            persistPrefs({ theme: next });
-          }}
-          appearancePrefs={appearancePrefs}
-          onChangeAppearancePrefs={(patch) =>
-            setAppearancePrefs((prev) => ({ ...prev, ...patch }))
-          }
-          canCreateInActiveDir={permissionMode === 'granted'}
-          onRequestNewFolder={() => {
-            setActiveSection('drive');
-            setCreatingFolderMode('single');
-            setCreatingFolder(true);
-          }}
-          onRequestBatchFolders={() => {
-            setActiveSection('drive');
-            setCreatingFolderMode('batch');
-            setCreatingFolder(true);
-          }}
-          onRequestNewFile={(type) => {
-            setActiveSection('drive');
-            setCreatingFileType(type);
-          }}
-          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
-          onQuickSearchChip={(chip) => {
-            setActiveSection('drive');
-            setActiveTagId(null);
-            setActiveSmartFolderId(null);
-            if (chip === 'today') {
-              setActiveFilter('all');
-              setAdvancedFilters({
-                sizeRange: 'any',
-                dateRange: 'today',
-                extension: '',
-                tagIds: [],
-                tagMatchMode: 'any',
-              });
-            } else if (chip === 'large_videos') {
-              setActiveFilter('media');
-              setAdvancedFilters({
-                sizeRange: 'large',
-                dateRange: 'any',
-                extension: 'mp4',
-                tagIds: [],
-                tagMatchMode: 'any',
-              });
-            } else if (chip === 'pdf') {
-              setActiveFilter('pdf');
-              setAdvancedFilters(DEFAULT_ADVANCED_FILTERS);
-            } else if (chip === 'docx') {
-              setActiveFilter('document');
-              setAdvancedFilters(DEFAULT_ADVANCED_FILTERS);
-            } else if (chip === 'sheets') {
-              setActiveFilter('spreadsheet');
-              setAdvancedFilters(DEFAULT_ADVANCED_FILTERS);
-            } else if (chip === 'images') {
-              setActiveFilter('media');
-              setAdvancedFilters({
-                sizeRange: 'any',
-                dateRange: 'any',
-                extension: 'png',
-                tagIds: [],
-                tagMatchMode: 'any',
-              });
-            } else if (chip === 'audio') {
-              setActiveFilter('media');
-              setAdvancedFilters({
-                sizeRange: 'any',
-                dateRange: 'any',
-                extension: 'mp3',
-                tagIds: [],
-                tagMatchMode: 'any',
-              });
-            }
-          }}
-          operationHistory={operationHistory}
-          onClearOperationHistory={handleClearOperationHistory}
-          focusMode={focusMode}
-          onToggleFocusMode={handleToggleFocusMode}
-          uiProfile={uiProfile}
-          onChangeUiProfile={handleChangeUiProfile}
-          shortcuts={appShortcuts}
-          onOpenShortcutsModal={() => setShortcutsModalOpen(true)}
-          tags={customTags}
-          onSaveSmartSearchAsFolder={handleSaveSmartSearchAsFolder}
-        />
+        {!isExplorerSection && renderTopBar('bar')}
 
         {/* Persistent Open File Tabs Strip in Main Explorer (always visible when any file tab is open) */}
         {openEditorTabs.length > 0 && (
@@ -15509,6 +15539,7 @@ function AppContent({
                 selectedPaths={selectedPaths}
                 focusedEntryPath={focusedEntryPath}
                 detailsOpen={detailsOpen}
+                commandBarExtra={renderTopBar('command')}
                 exportingZip={exportingZip}
                 canCompareSelected={Boolean(comparablePair)}
                 onToggleSelectEntry={handleToggleSelectEntry}
@@ -15836,15 +15867,15 @@ function AppContent({
               )}
 
               {/* Right Quick Preview, Tags, Notes & Metadata Details Panel */}
-              {detailsOpen && focusedEntry && (
+              {detailsOpen && detailsEntry && (
                 <DetailsPanel
-                  entry={focusedEntry}
+                  entry={detailsEntry}
                   workspaceKey={workspaceKey}
-                  isFavorite={favoritesSet.has(focusedEntry.path)}
+                  isFavorite={favoritesSet.has(detailsEntry.path)}
                   canMutate={permissionMode === 'granted'}
                   availableTags={customTags}
-                  entryMeta={annotationsMap[focusedEntry.path]}
-                  activityEvents={activityMap[focusedEntry.path] ?? []}
+                  entryMeta={annotationsMap[detailsEntry.path]}
+                  activityEvents={activityMap[detailsEntry.path] ?? []}
                   onClearActivity={handleClearFileActivity}
                   onOpenVersionHistory={(entry) => {
                     setOpenHistoryOnMount(true);
@@ -15854,6 +15885,8 @@ function AppContent({
                   onOpenEditor={(entry) => void handleOpenEntry(entry)}
                   onToggleFavorite={handleToggleFavorite}
                   onDownload={(entry) => void handleDownloadEntry(entry)}
+                  onShare={(entry) => setLanTransfer({ mode: 'send', entries: [entry] })}
+                  overlayOnMobile={Boolean(focusedEntry)}
                   onRename={(entry) => setRenamingEntry(entry)}
                   onDelete={(entry) => setDeletingEntry(entry)}
                   onToggleTag={handleToggleTagOnEntry}

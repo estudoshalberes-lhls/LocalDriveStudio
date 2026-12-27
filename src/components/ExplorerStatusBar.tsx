@@ -69,14 +69,18 @@ export function ExplorerStatusBar({
   return (
     <footer
       aria-label="Barra de status do explorador"
-      className="h-7 px-3 border-t ld-tab-strip flex items-center justify-between gap-3 text-[11px] text-slate-600 dark:text-slate-400 shrink-0 select-none"
+      className="ld-bar-status h-7 px-3 border-t ld-tab-strip flex items-center justify-between gap-3 text-[11px] text-slate-600 dark:text-slate-400 shrink-0 select-none"
     >
       {/* Left: real item counts, selection summary, optional type-ahead jump cue */}
       <div className="flex items-center gap-2 min-w-0 overflow-hidden tabular-nums">
         {selectedCount > 0 ? (
-          <span className="font-medium text-[var(--ld-accent-solid)] truncate">
-            {selectedCount} {selectedCount === 1 ? 'item selecionado' : 'itens selecionados'}
-            {selectedBytes > 0 ? ` · ${formatBytes(selectedBytes)}` : ''}
+          <span className="truncate">
+            {totalItems} {totalItems === 1 ? 'item' : 'itens'}
+            <span className="mx-1.5 text-slate-400">|</span>
+            <span className="font-medium text-[var(--ld-accent-solid)]">
+              {selectedCount} {selectedCount === 1 ? 'item selecionado' : 'itens selecionados'}
+              {selectedBytes > 0 ? `, ${formatBytes(selectedBytes)}` : ''}
+            </span>
           </span>
         ) : (
           <span className="truncate">

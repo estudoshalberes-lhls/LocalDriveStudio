@@ -1819,7 +1819,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           onClick={(e) => onItemClick(e, entry)}
           onContextMenu={(e) => onContextMenu(e, entry)}
           onDoubleClick={() => onOpenEntry(entry)}
-          className={`group relative flex flex-col justify-between ${isExtraLarge ? 'p-4' : 'p-3.5'} rounded-xl border cursor-pointer h-full select-none transition-colors ${
+          className={`ld-grid-item group relative flex flex-col justify-between ${isExtraLarge ? 'p-4' : 'p-3.5'} rounded-xl border cursor-pointer h-full select-none transition-colors ${
             isDropTarget
               ? 'border-blue-500 bg-blue-50/90 dark:bg-blue-950/70 ring-2 ring-blue-500/40'
               : isSelected
@@ -1871,7 +1871,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
 
           <div className="flex-1 flex items-center justify-center py-1.5">
             <div
-              className={`${isExtraLarge ? 'w-20 h-20 rounded-2xl' : 'w-14 h-14 rounded-xl'} border ${folderPreset.tileClass} flex items-center justify-center transition-transform group-hover:scale-105`}
+              className={`${isExtraLarge ? 'w-24 h-20' : 'w-20 h-16'} border ${folderPreset.tileClass} flex items-center justify-center transition-transform group-hover:scale-105`}
             >
               {isTransferring ? (
                 <Loader2
@@ -1881,7 +1881,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
                 <FileTypeIcon
                   category="folder"
                   folderColor={folderColor}
-                  className={isExtraLarge ? 'w-11 h-11' : 'w-8 h-8'}
+                  className={isExtraLarge ? 'w-24 h-20' : 'w-20 h-16'}
                 />
               )}
             </div>
@@ -2082,7 +2082,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         onContextMenu(e, entry);
       }}
       onDoubleClick={() => onOpenEntry(entry)}
-      className={`group flex flex-col justify-between ${isCompact ? 'p-3' : 'p-3.5'} rounded-xl border cursor-pointer h-full select-none ${
+      className={`ld-grid-item group flex flex-col justify-between ${isCompact ? 'p-3' : 'p-3.5'} rounded-xl border cursor-pointer h-full select-none ${
         isSelected
           ? 'ld-card-selected'
           : isFocused

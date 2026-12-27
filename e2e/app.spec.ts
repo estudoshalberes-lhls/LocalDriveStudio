@@ -56,6 +56,7 @@ test('explorador lista a pasta e entra nas subpastas', async ({ page, isMobile }
 test('abre documento, planilha e texto nos editores', async ({ page, isMobile }) => {
   test.skip(isMobile, 'coberto no computador');
   await openFixture(page);
+  await page.locator('[data-entry-path="Resumo.md"]').first().scrollIntoViewIfNeeded();
   await page.locator('[data-entry-path="Resumo.md"]').first().dblclick();
   const editor = page.getByRole('dialog', { name: /Editor de Resumo\.md/ });
   await expect(editor).toBeVisible();
@@ -79,7 +80,8 @@ test('seleção arrastando o mouse marca vários itens', async ({ page, isMobile
   const x = first!.x - 6; // side padding, outside the rows
   await page.mouse.move(x, first!.y + 4);
   await page.mouse.down();
-  await page.mouse.move(x + 300, last!.y + last!.height - 4, { steps: 8 });
+  // Large-icon grid: drag inside the visible area (no auto-scroll jump).
+  await page.mouse.move(x + 300, Math.min(last!.y + last!.height - 4, first!.y + 320), { steps: 8 });
   await page.mouse.up();
   await expect(page.getByText(/\d+ selecionados/).first()).toBeVisible();
   // The selection bar must not push the list (no layout jump).

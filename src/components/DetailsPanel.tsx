@@ -12,7 +12,8 @@ import {
   Clock,
   Copy,
   Download,
-  ExternalLink,
+  Eye,
+  Share2,
   FileCheck2,
   FilePlus2,
   Fingerprint,
@@ -109,6 +110,8 @@ interface DetailsPanelProps {
   onOpenEditor: (entry: LocalEntry) => void;
   onToggleFavorite: (entry: LocalEntry) => void;
   onDownload: (entry: LocalEntry) => void;
+  onShare?: (entry: LocalEntry) => void;
+  overlayOnMobile?: boolean;
   onRename: (entry: LocalEntry) => void;
   onDelete: (entry: LocalEntry) => void;
   onToggleTag: (entryPath: string, tagId: string) => void;
@@ -203,6 +206,8 @@ export function DetailsPanel({
   onOpenEditor,
   onToggleFavorite,
   onDownload,
+  onShare,
+  overlayOnMobile,
   onRename,
   onDelete,
   onToggleTag,
@@ -516,8 +521,8 @@ export function DetailsPanel({
   return (
     <aside
       className={`${
-        wideMode ? 'w-96 xl:w-[460px]' : 'w-80'
-      } shrink-0 border-l ld-glass-panel-right flex flex-col min-h-0 transition-[width] duration-150`}
+        wideMode ? 'w-[460px]' : 'ld-details-mockup w-[420px]'
+      } ld-details-panel ${overlayOnMobile ? 'ld-details-overlay' : ''} shrink-0 border-l ld-glass-panel-right flex flex-col min-h-0 transition-[width] duration-150`}
       aria-label="Detalhes, pré-visualização e atividade"
     >
       {/* Header */}
@@ -528,8 +533,8 @@ export function DetailsPanel({
             extension={entry.extension}
             className="w-4 h-4"
           />
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-            {entry.name}
+          <h2 className="text-[15px] font-semibold text-slate-900 dark:text-slate-100 truncate" title={entry.name}>
+            Detalhes
           </h2>
         </div>
         <div className="flex items-center gap-0.5 shrink-0">
@@ -748,18 +753,18 @@ export function DetailsPanel({
       ) : (
         <div className="flex-1 overflow-y-auto p-4 space-y-5">
         {/* Universal Quick Preview Box */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+        <div className="-mx-4 -mt-4 border-b border-slate-200 dark:border-white/[0.07] bg-white dark:bg-slate-900 overflow-hidden">
           {loadingPreview ? (
             <div className="h-44 flex items-center justify-center gap-2 text-xs text-slate-400">
               <Loader2 className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
               <span>Carregando prévia...</span>
             </div>
           ) : isImage && mediaUrl ? (
-            <div className="ld-checkerboard flex items-center justify-center p-2 max-h-56 overflow-hidden">
+            <div className="flex items-center justify-center max-h-60 overflow-hidden">
               <img
                 src={mediaUrl}
                 alt={entry.name}
-                className="max-h-52 w-auto object-contain rounded"
+                className="w-full max-h-60 object-cover"
               />
             </div>
           ) : isVideo && mediaUrl ? (
@@ -947,26 +952,34 @@ export function DetailsPanel({
           )}
         </div>
 
-        {/* Primary actions */}
+        <div className="min-w-0">
+          <p className="text-[17px] font-semibold text-slate-900 dark:text-slate-50 truncate" title={entry.name}>{entry.name}</p>
+          <p className="text-[12.5px] text-slate-500 dark:text-slate-400 mt-0.5">
+            {entry.extension ? `${entry.extension.toUpperCase()} · ` : ''}{getCategoryLabel(entry.category, entry.extension)}{entry.kind === 'file' ? ` · ${formatBytes(entry.size)}` : ''}
+          </p>
+        </div>
+
+        {/* Primary actions (mockup): Compartilhar + Abrir */}
         <div className="space-y-2">
-          <button
-            type="button"
-            onClick={() => onOpenEditor(entry)}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors"
-          >
-            {isEncryptedVault ? (
-              <Unlock className="w-3.5 h-3.5" />
-            ) : (
-              <ExternalLink className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {entry.kind === 'directory'
-                ? 'Abrir pasta'
-                : isEncryptedVault
-                  ? 'Descriptografar (.ldenc)'
-                  : 'Abrir no Editor'}
-            </span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => (onShare ? onShare(entry) : onDownload(entry))}
+              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-[13px] font-medium rounded-lg bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+            >
+              <Share2 className="w-4 h-4" />
+              <span>Compartilhar</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenEditor(entry)}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-[13px] font-medium rounded-lg border border-slate-300 dark:border-white/15 text-slate-800 dark:text-slate-100 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
+            >
+              {isEncryptedVault ? <Unlock className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              <span>{entry.kind === 'directory' ? 'Abrir pasta' : isEncryptedVault ? 'Descriptografar' : 'Abrir'}</span>
+            </button>
+          </div>
+          <h3 className="pt-2 text-[13px] font-semibold text-slate-900 dark:text-slate-100">Ações rápidas</h3>
 
           <div className="grid grid-cols-2 gap-1.5">
             {entry.kind === 'file' && (

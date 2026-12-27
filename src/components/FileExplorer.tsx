@@ -219,6 +219,8 @@ export interface FileExplorerProps {
   selectedPaths: Set<string>;
   focusedEntryPath: string | null;
   detailsOpen: boolean;
+  /** Search + overflow controls rendered at the right end of the command bar (mockup). */
+  commandBarExtra?: React.ReactNode;
   exportingZip: boolean;
   canCompareSelected: boolean;
   onToggleSelectEntry: (
@@ -926,6 +928,7 @@ export const FileExplorer = memo(function FileExplorer({
   selectedPaths,
   focusedEntryPath,
   detailsOpen,
+  commandBarExtra,
   exportingZip,
   canCompareSelected,
   onToggleSelectEntry,
@@ -3008,7 +3011,7 @@ export const FileExplorer = memo(function FileExplorer({
 
   return (
     <div
-      className="relative flex-1 flex flex-col min-w-0 min-h-0 ld-glass-main"
+      className="ld-explorer-root relative flex-1 flex flex-col min-w-0 min-h-0 ld-glass-main"
       onContextMenu={handleWorkspaceContextMenu}
       onDragEnter={handleContainerDragEnter}
       onDragOver={handleContainerDragOver}
@@ -3045,7 +3048,7 @@ export const FileExplorer = memo(function FileExplorer({
         const hasMultipleRootFolders = distinctRoots.size > 1;
 
         return (
-          <div className="flex items-center justify-between gap-2 px-2 sm:px-3 pt-1.5 border-b ld-tab-strip shrink-0 relative z-30">
+          <div className="ld-bar-tabs flex items-center justify-between gap-2 px-2 sm:px-3 pt-1.5 border-b ld-tab-strip shrink-0 relative z-30">
             <div
               className="flex items-center gap-0.5 min-w-0 overflow-x-auto no-scrollbar"
               role="group"
@@ -3847,7 +3850,7 @@ export const FileExplorer = memo(function FileExplorer({
         {/* Contextual sub-header: Strictly single-line native Back/Forward/Up + Sunken Chevron Address Bar + Tools + Sort + Visible View Switcher */}
         <div
           inert={selectedPaths.size > 0 || undefined}
-          className="flex items-center justify-between gap-2 px-3 sm:px-4 py-1.5 border-b ld-glass-strip shrink-0"
+          className="ld-bar-address flex items-center justify-between gap-2 px-3 sm:px-4 py-1.5 border-b ld-glass-strip shrink-0"
         >
           {/* Left: Flat desktop navigation icons + History Dropdown + Sunken Address Bar */}
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -4330,7 +4333,7 @@ export const FileExplorer = memo(function FileExplorer({
           </div>
 
           {/* Right: Pinned Tools + Compact "Ferramentas & Estúdios" Dropdown + Filters + Sort + View & Details controls */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="ld-address-tools flex items-center gap-1.5 shrink-0">
             {(() => {
               type ToolCategory =
                 | 'Organizar'
@@ -5107,7 +5110,7 @@ export const FileExplorer = memo(function FileExplorer({
         <div
           role="toolbar"
           aria-label="Barra de comandos"
-          className="flex items-center gap-0.5 px-3 sm:px-4 py-1 border-b border-slate-200/70 dark:border-white/[0.06] bg-white/60 dark:bg-slate-900/40 shrink-0 overflow-x-auto [scrollbar-width:none]"
+          className="ld-bar-commands flex items-center gap-0.5 px-3 sm:px-4 py-1 border-b border-slate-200/70 dark:border-white/[0.06] bg-white/60 dark:bg-slate-900/40 shrink-0 overflow-x-auto [scrollbar-width:none]"
         >
           {(() => {
             const selected = entries.filter((e) => selectedPaths.has(e.path));
@@ -5118,7 +5121,7 @@ export const FileExplorer = memo(function FileExplorer({
               <>
                 <button type="button" className={`${btn} !flex-row bg-blue-600 hover:!bg-blue-500 text-white shadow-sm disabled:bg-blue-600/50 px-4`} disabled={!canMutate || !onRequestNewFolder}
                   onClick={() => onRequestNewFolder?.()} title="Nova pasta (Ctrl+Shift+N)">
-                  <FolderPlus className="w-4 h-4 text-amber-500" /><span>Novo</span>
+                  <Plus className="w-4 h-4" /><span>Novo</span><ChevronDown className="w-3.5 h-3.5 opacity-80" />
                 </button>
                 <span aria-hidden="true" className="w-px h-5 mx-1 bg-slate-200 dark:bg-white/10 shrink-0" />
                 <button type="button" className={btn} disabled={!canMutate || selected.length === 0}
@@ -5143,7 +5146,7 @@ export const FileExplorer = memo(function FileExplorer({
                   onClick={() => onSendToDevice?.()} title="Compartilhar com celular/PC na rede">
                   <Share2 className="w-4 h-4" /><span>Compartilhar</span>
                 </button>
-                <button type="button" className={`${btn} enabled:hover:bg-red-50 dark:enabled:hover:bg-red-950/40 enabled:hover:text-red-600 dark:enabled:hover:text-red-400`}
+                <button type="button" className={`${btn} !text-red-500 enabled:hover:bg-red-50 dark:enabled:hover:bg-red-950/40`}
                   disabled={!canMutate || selected.length === 0}
                   onClick={onBatchDelete} title="Excluir (Delete)">
                   <Trash2 className="w-4 h-4" /><span>Excluir</span>
@@ -5181,7 +5184,7 @@ export const FileExplorer = memo(function FileExplorer({
                 </details>
                 <details className="relative shrink-0">
                   <summary className={`${btn} list-none cursor-pointer [&::-webkit-details-marker]:hidden`} title="Mais ações e ferramentas">
-                    <MoreHorizontal className="w-4 h-4" /><span>Mais</span>
+                    <MoreHorizontal className="w-4 h-4" /><span className="sr-only">Mais</span>
                   </summary>
                   <div className="absolute right-0 top-full mt-1 z-40 min-w-52 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#1b1f2a] shadow-xl py-1 text-xs">
                     <button type="button" onClick={onRefresh} className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Atualizar pasta</button>
@@ -5199,6 +5202,9 @@ export const FileExplorer = memo(function FileExplorer({
               </>
             );
           })()}
+          {commandBarExtra && (
+            <div className="ml-auto flex items-center shrink-0 pl-3">{commandBarExtra}</div>
+          )}
         </div>
       )}
 
@@ -5541,6 +5547,41 @@ export const FileExplorer = memo(function FileExplorer({
               <span>Bloquear agora</span>
             </button>
           )}
+        </div>
+      )}
+
+      {/* Folder title row (mockup): name, item count, sort, view toggle */}
+      {activeSection !== 'trash' && (
+        <div className="flex items-center gap-3 px-4 sm:px-6 pt-4 pb-1 shrink-0">
+          <h2 className="text-[22px] font-semibold text-slate-900 dark:text-slate-50 truncate">
+            {currentPath ? currentPath.split('/').filter(Boolean).pop() : rootName || 'Arquivos'}
+          </h2>
+          <span className="ml-auto text-[13px] text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+            {entries.length} {entries.length === 1 ? 'item' : 'itens'}
+          </span>
+          <label className="hidden sm:flex items-center gap-1.5 text-[13px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+            Classificar:
+            <select
+              value={sortField}
+              onChange={(e) => onChangeSortField(e.target.value as SortField)}
+              className="bg-transparent font-medium text-slate-800 dark:text-slate-100 focus:outline-none cursor-pointer"
+              aria-label="Classificar itens"
+            >
+              <option value="name">Nome</option>
+              <option value="lastModified">Modificação</option>
+              <option value="size">Tamanho</option>
+              <option value="category">Tipo</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            onClick={() => onChangeViewMode(viewMode === 'grid' ? 'list' : 'grid')}
+            className="p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+            title={viewMode === 'grid' ? 'Exibir como lista detalhada' : 'Exibir como ícones grandes'}
+            aria-label="Alternar visualização"
+          >
+            <LayoutGrid className="w-4 h-4" />
+          </button>
         </div>
       )}
 

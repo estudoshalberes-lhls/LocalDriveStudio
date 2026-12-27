@@ -1569,3 +1569,81 @@ button:not(:disabled):active {
 }
 
 
+
+/* =====================================================================
+   Mockup aprovado (referência visual do Leandro): tema escuro
+   azul-marinho, barras limpas, lateral enxuta, ícones grandes,
+   detalhes à direita. Esta camada só muda estética/ordem visual;
+   nenhuma função é removida — ações extras vivem em menus.
+   ===================================================================== */
+:root { --ld-mockup-sidebar-w: 272px; --ld-mockup-details-w: 420px; }
+html.dark body, html.dark .ld-app-backdrop { background-color: #0a1120; }
+html.dark .ld-glass-sidebar { background-color: #0c1424; border-color: rgba(255,255,255,.07); }
+html.dark .ld-glass-main { background-color: #0d1526; }
+html.dark .ld-glass-topbar, html.dark .ld-glass-strip, html.dark .ld-tab-strip { background-color: #0e1729; border-color: rgba(255,255,255,.07); }
+html.dark .ld-glass-panel-right { background-color: #0c1424; border-color: rgba(255,255,255,.07); }
+html.dark .ld-address-bar { background-color: #0a1120; border-color: rgba(255,255,255,.1); border-radius: 8px; }
+body { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
+
+/* Ordem das barras como na imagem: abas, comandos, endereço, conteúdo, status */
+.ld-explorer-root > * { order: 4; }
+.ld-explorer-root > .ld-bar-tabs { order: 1; }
+.ld-explorer-root > .ld-bar-commands { order: 2; }
+.ld-explorer-root > .ld-bar-address { order: 3; }
+.ld-explorer-root > .ld-bar-status { order: 9; }
+
+/* Lateral no tamanho da imagem */
+.ld-sidebar-mockup { width: var(--ld-mockup-sidebar-w) !important; }
+.ld-sidebar-mockup nav { padding: 10px 12px !important; }
+.ld-sidebar-mockup .ld-nav-item { border-radius: 8px; font-size: 14px; }
+
+/* Detalhes à direita no tamanho da imagem */
+.ld-details-mockup { width: var(--ld-mockup-details-w) !important; }
+
+/* Grade de ícones grandes: sem cartão, seleção azul como na imagem */
+html.dark .ld-grid-item.ld-card-surface { background: transparent; border-color: transparent; box-shadow: none; }
+html.dark .ld-grid-item.ld-card-surface:hover { background: rgba(255,255,255,.045); border-color: transparent; box-shadow: none; }
+html.dark .ld-grid-item.ld-card-selected { background: linear-gradient(180deg, rgba(47,124,246,.32), rgba(47,124,246,.2)); border-color: rgba(96,165,250,.55); box-shadow: none; }
+.ld-grid-item { border-radius: 10px !important; }
+.ld-grid-item .ld-grid-checkbox { opacity: 1 !important; }
+/* Barra de endereço limpa: ferramentas viram ícones (rótulo no title) */
+.ld-address-tools > button > span.hidden, .ld-address-tools select { display: none !important; }
+.ld-address-tools button { border-color: transparent !important; background: transparent !important; }
+/* Barras superiores ocupando toda a largura, como na imagem (desktop) */
+@media (min-width: 1024px) {
+  [data-explorer-section] .ld-bar-tabs,
+  [data-explorer-section] .ld-bar-commands,
+  [data-explorer-section] .ld-bar-address {
+    margin-left: calc(-1 * var(--ld-mockup-sidebar-w));
+    width: calc(100% + var(--ld-mockup-sidebar-w));
+    padding-left: calc(var(--ld-mockup-sidebar-w) + 12px);
+    position: relative; z-index: 35;
+  }
+  [data-explorer-section] .ld-bar-tabs { height: 44px; align-items: flex-end; }
+  [data-explorer-section] .ld-bar-commands { height: 68px; }
+  [data-explorer-section] .ld-bar-address { height: 48px; }
+  [data-explorer-section] .ld-sidebar-mockup { padding-top: 160px; position: relative; }
+  [data-explorer-section] .ld-sidebar-mockup > div:first-child {
+    position: absolute; top: 0; left: 0; width: var(--ld-mockup-sidebar-w); height: 44px; z-index: 40; border-bottom: 0;
+  }
+}
+@media (min-width: 1024px) {
+  [data-explorer-section] .ld-details-mockup { margin-top: 112px; }
+}
+/* Abas limpas: extras viram ícones (função mantida, rótulo no title) */
+.ld-bar-tabs button > span.hidden { display: none !important; }
+.ld-bar-tabs select { max-width: 34px; }
+.ld-grid-item > div > div[class*="rounded-xl"][class*="border"] { background: transparent !important; border-color: transparent !important; }
+.ld-grid-item button[aria-label^="Selecionar"] { opacity: 1 !important; }
+.ld-address-tools span.hidden { display: none !important; }
+.ld-grid-item > div > div[class*="w-24"] { background: transparent !important; border-color: transparent !important; }
+/* Contraste AA do botão primário no tema escuro do mockup */
+html.dark .ld-btn-primary { background-color: #2f5bd3; }
+html.dark .ld-btn-primary:hover:not(:disabled) { background-color: #3565e0; }
+@media (max-width: 1599px) {
+  :root { --ld-mockup-sidebar-w: 240px; --ld-mockup-details-w: 340px; }
+}
+@media (max-width: 1023px) { .ld-details-panel { display: none !important; } }
+@media (max-width: 1023px) {
+  .ld-details-panel.ld-details-overlay { display: flex !important; position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 94vw) !important; z-index: 60; box-shadow: -16px 0 40px rgba(0,0,0,.5); }
+}
