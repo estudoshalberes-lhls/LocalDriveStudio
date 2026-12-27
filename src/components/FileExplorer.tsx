@@ -6,10 +6,10 @@ import {
   useRef,
   useState,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Archive,
   ArrowDown,
-  ArrowDownAZ,
   ArrowLeft,
   ArrowRight,
   ArrowRightLeft,
@@ -25,7 +25,6 @@ import {
   ClipboardPaste,
   Cloud,
   Columns2,
-  Columns3,
   AppWindow,
   Copy,
   CopyPlus,
@@ -73,7 +72,6 @@ import {
   PinOff,
   Play,
   Plus,
-  Redo2,
   RefreshCw,
   Replace,
   RotateCcw,
@@ -94,6 +92,7 @@ import {
   X,
   Smartphone,
   MoreHorizontal,
+  MoreVertical,
   ArrowUpDown,
   Share2,
   PanelRight,
@@ -159,13 +158,11 @@ import {
   isImageExtension,
   isVideoExtension,
 } from '../utils/fileHelpers';
-import { explorerStatusText } from '../utils/explorerStatus';
 import { FileExplorerItem, type VideoProgressBadge } from './FileExplorerItem';
 import { FileTypeIcon } from './FileTypeIcon';
 import { ViewOptionsMenu } from './ViewOptionsMenu';
 import { ExplorerStatusBar } from './ExplorerStatusBar';
 import { MillerColumnsView } from './MillerColumnsView';
-import { CopyModeBadge } from './CopyModeBadge';
 import { ExplorerZoomHud, FolderColorMenuSection } from './FolderVisualControls';
 import {
   computeZoomGridCols,
@@ -219,6 +216,20 @@ export interface FileExplorerProps {
   selectedPaths: Set<string>;
   focusedEntryPath: string | null;
   detailsOpen: boolean;
+  /** Search + overflow controls rendered at the right end of the command bar (mockup). */
+  commandBarExtra?: React.ReactNode;
+  /**
+   * Full-width header/footer rows owned by App (mockup structure): the tab,
+   * command, address and status bars portal into these slots so they span
+   * the whole window above/below the sidebar-grid-details columns. Without
+   * slots the bars render inline (standalone use).
+   */
+  barSlots?: {
+    tabs?: HTMLElement | null;
+    commands?: HTMLElement | null;
+    address?: HTMLElement | null;
+    status?: HTMLElement | null;
+  };
   exportingZip: boolean;
   canCompareSelected: boolean;
   onToggleSelectEntry: (
@@ -530,18 +541,24 @@ interface SharedVirtualRowData {
   onPrefetchFolder?: (entry: LocalEntry) => void;
 }
 
-type ListVirtualRow =
-  | { type: 'section-header'; id: string; title: string; count: number; isSecond?: boolean }
-  | { type: 'entry'; entry: LocalEntry; rowIndexInSection: number };
+type ListVirtualRow = {
+  type: 'entry';
+  entry: LocalEntry;
+  rowIndexInSection: number;
+};
 
 interface ListRowData extends SharedVirtualRowData {
   rows: ListVirtualRow[];
 }
 
-type GridVirtualRow =
-  | { type: 'section-header'; id: string; title: string; count: number; isSecond?: boolean }
-  | { type: 'folder-row'; id: string; items: LocalEntry[] }
-  | { type: 'file-row'; id: string; items: LocalEntry[]; hasImage: boolean; hasHit: boolean };
+type GridVirtualRow = {
+  type: 'mixed-row';
+  id: string;
+  items: LocalEntry[];
+  hasImage: boolean;
+  hasHit: boolean;
+  hasFolder: boolean;
+};
 
 interface GridRowData extends SharedVirtualRowData {
   rows: GridVirtualRow[];
@@ -605,20 +622,6 @@ function VirtualizedListRow({
         className="w-full h-full"
         aria-hidden="true"
       />
-    );
-  }
-
-  if (row.type === 'section-header') {
-    return (
-      <div
-        {...ariaAttributes}
-        style={style}
-        className={`flex items-end px-3 pb-1.5 ${row.isSecond ? 'pt-3 border-t border-slate-200/70 dark:border-slate-800/80' : 'pt-1'}`}
-      >
-        <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-          {row.title} <span className="font-normal opacity-75">· {row.count}</span>
-        </h2>
-      </div>
     );
   }
 
@@ -749,117 +752,64 @@ function VirtualizedGridRow({
   const colsClass = GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4';
   const compact = density === 'compact' || zoomLevel <= 2;
 
-  if (row.type === 'section-header') {
-    return (
-      <div
-        {...ariaAttributes}
-        style={style}
-        className={`flex items-end pb-1.5 ${row.isSecond ? 'pt-3.5' : 'pt-1'}`}
-      >
-        <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-          {row.title} <span className="font-normal opacity-75">· {row.count}</span>
-        </h2>
-      </div>
-    );
-  }
-
-  if (row.type === 'folder-row') {
-    return (
-      <div
-        {...ariaAttributes}
-        style={style}
-        className={compact ? 'pb-2.5' : 'pb-3'}
-      >
-        <div
-          className={`grid ${colsClass} ${compact ? 'gap-2.5' : 'gap-3'} h-full`}
-        >
-          {row.items.map((folder) => (
-            <div key={folder.path} className="h-full">
-              <FileExplorerItem
-                entry={folder}
-                workspaceKey={workspaceKey}
-                variant="grid-folder"
-                density={density}
-                zoomLevel={zoomLevel}
-                folderColor={
-                  folderColors[makeLocalFolderColorKey(workspaceKey, folder.path)] ??
-                  null
-                }
-                folderSizeInfo={folderSizeMap.get(folder.path)}
-                maxSiblingFolderBytes={maxSiblingFolderBytes}
-                isFavorite={false}
-                isSelected={selectedPaths.has(folder.path)}
-                isFocused={detailsOpen && focusedEntryPath === folder.path}
-                isDragging={draggedPathSet.has(folder.path)}
-                isTransferring={transferringPath === folder.path}
-                isDropTarget={dropTargetPath === folder.path}
-                isCopyDrag={isCopyDrag}
-                canMutate={canMutate}
-                isGlobalQuery={isGlobalQuery}
-                isMenuOpen={openMenuPath === folder.path}
-                folderLockState={
-                  lockedFolderPaths?.has(folder.path)
-                    ? unlockedFolderPaths?.has(folder.path)
-                      ? 'unlocked'
-                      : 'locked'
-                    : null
-                }
-                entryMeta={annotationsMap[folder.path]}
-                tagById={tagById}
-                onItemClick={onItemClick}
-                onContextMenu={onContextMenu}
-                onOpenEntry={onOpenEntry}
-                onToggleSelect={onToggleSelect}
-                onFocusEntry={onFocusEntry}
-                onToggleFavorite={onToggleFavorite}
-                onOpenMenu={onOpenMenu}
-                onDragStart={onDragStart}
-                onDragEnd={onDragEnd}
-                onTargetDragOver={onTargetDragOver}
-                onTargetDragLeave={onTargetDragLeave}
-                onTargetDrop={onTargetDrop}
-                onPrefetchFolder={onPrefetchFolder}
-              />
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  }
-
-  // row.type === 'file-row'
+  // Mixed row: folders and files side by side, like the mockup.
   return (
     <div
       {...ariaAttributes}
       style={style}
-      className={compact ? 'pb-2.5' : 'pb-3.5'}
+      className={compact ? 'pb-2.5' : 'pb-3'}
     >
-      <div
-        className={`grid ${colsClass} ${compact ? 'gap-2.5' : 'gap-3.5'} h-full`}
-      >
-        {row.items.map((file) => {
+      <div className={`grid ${colsClass} ${compact ? 'gap-2.5' : 'gap-3'} h-full`}>
+        {row.items.map((entry) => {
+          const isDir = entry.kind === 'directory';
           const contentHit =
-            searchMode === 'content' ? contentHitMap.get(file.path) : undefined;
+            !isDir && searchMode === 'content'
+              ? contentHitMap.get(entry.path)
+              : undefined;
           return (
-            <div key={file.path} className="h-full">
+            <div key={entry.path} className="h-full">
               <FileExplorerItem
-                videoProgress={videoProgressByPath?.get(file.path)}
-                entry={file}
+                videoProgress={
+                  isDir ? undefined : videoProgressByPath?.get(entry.path)
+                }
+                entry={entry}
                 workspaceKey={workspaceKey}
-                variant="grid-file"
+                variant={isDir ? 'grid-folder' : 'grid-file'}
                 density={density}
                 zoomLevel={zoomLevel}
-                isFavorite={favorites.has(file.path)}
-                isSelected={selectedPaths.has(file.path)}
-                isFocused={focusedEntryPath === file.path}
-                isDragging={draggedPathSet.has(file.path)}
-                isTransferring={transferringPath === file.path}
-                isDropTarget={false}
+                folderColor={
+                  isDir
+                    ? folderColors[
+                        makeLocalFolderColorKey(workspaceKey, entry.path)
+                      ] ?? null
+                    : null
+                }
+                folderSizeInfo={
+                  isDir ? folderSizeMap.get(entry.path) : undefined
+                }
+                maxSiblingFolderBytes={maxSiblingFolderBytes}
+                isFavorite={isDir ? false : favorites.has(entry.path)}
+                isSelected={selectedPaths.has(entry.path)}
+                isFocused={
+                  isDir
+                    ? detailsOpen && focusedEntryPath === entry.path
+                    : focusedEntryPath === entry.path
+                }
+                isDragging={draggedPathSet.has(entry.path)}
+                isTransferring={transferringPath === entry.path}
+                isDropTarget={isDir && dropTargetPath === entry.path}
                 isCopyDrag={isCopyDrag}
                 canMutate={canMutate}
                 isGlobalQuery={isGlobalQuery}
-                isMenuOpen={openMenuPath === file.path}
-                entryMeta={annotationsMap[file.path]}
+                isMenuOpen={openMenuPath === entry.path}
+                folderLockState={
+                  isDir && lockedFolderPaths?.has(entry.path)
+                    ? unlockedFolderPaths?.has(entry.path)
+                      ? 'unlocked'
+                      : 'locked'
+                    : null
+                }
+                entryMeta={annotationsMap[entry.path]}
                 tagById={tagById}
                 contentHit={contentHit}
                 searchQuery={searchQuery}
@@ -875,6 +825,7 @@ function VirtualizedGridRow({
                 onTargetDragOver={onTargetDragOver}
                 onTargetDragLeave={onTargetDragLeave}
                 onTargetDrop={onTargetDrop}
+                onPrefetchFolder={isDir ? onPrefetchFolder : undefined}
               />
             </div>
           );
@@ -926,6 +877,8 @@ export const FileExplorer = memo(function FileExplorer({
   selectedPaths,
   focusedEntryPath,
   detailsOpen,
+  commandBarExtra,
+  barSlots,
   exportingZip,
   canCompareSelected,
   onToggleSelectEntry,
@@ -1094,6 +1047,10 @@ export const FileExplorer = memo(function FileExplorer({
   typeAheadQuery = '',
   onExtractVirtualZipFiles,
 }: FileExplorerProps) {
+  const portalBar = (
+    node: React.ReactNode,
+    target?: HTMLElement | null
+  ): React.ReactNode => (target ? createPortal(node, target) : node);
   const [floatingMenu, setFloatingMenu] = useState<ContextMenuState | null>(
     null
   );
@@ -1148,6 +1105,7 @@ export const FileExplorer = memo(function FileExplorer({
   const [pathDraft, setPathDraft] = useState('');
   const pathInputRef = useRef<HTMLInputElement>(null);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [copiedPath, setCopiedPath] = useState(false);
   const [tagFilterQuery, setTagFilterQuery] = useState('');
   const [savingSmartFolder, setSavingSmartFolder] = useState(false);
   const [smartFolderName, setSmartFolderName] = useState('');
@@ -1901,96 +1859,50 @@ export const FileExplorer = memo(function FileExplorer({
     [draggedEntries]
   );
 
-  // Build structured rows for List view (with Pastas / Arquivos section headers when both exist)
-  const listRows = useMemo<ListVirtualRow[]>(() => {
-    const showHeaders = folders.length > 0 && files.length > 0;
-    const built: ListVirtualRow[] = [];
-    if (folders.length > 0) {
-      if (showHeaders) {
-        built.push({
-          type: 'section-header',
-          id: 'list-hdr-folders',
-          title: 'Pastas',
-          count: folders.length,
-        });
-      }
-      folders.forEach((entry, idx) => {
-        built.push({ type: 'entry', entry, rowIndexInSection: idx });
-      });
-    }
-    if (files.length > 0) {
-      if (showHeaders) {
-        built.push({
-          type: 'section-header',
-          id: 'list-hdr-files',
-          title: 'Arquivos',
-          count: files.length,
-          isSecond: true,
-        });
-      }
-      files.forEach((entry, idx) => {
-        built.push({ type: 'entry', entry, rowIndexInSection: idx });
-      });
-    }
-    return built;
-  }, [files, folders]);
+  // List rows are mixed (folders and files together, in sort order) like
+  // the mockup; visual grouping by type/date/... is opt-in via Exibir.
+  const listRows = useMemo<ListVirtualRow[]>(
+    () =>
+      entries.map((entry, idx) => ({
+        type: 'entry' as const,
+        entry,
+        rowIndexInSection: idx,
+      })),
+    [entries]
+  );
 
-  // Build virtualized rows for Grid view (headers + chunked folder rows + chunked file rows)
+  // Grid rows are mixed (folders and files in the same rows, in sort
+  // order) like the mockup — no "Pastas"/"Arquivos" section headers.
+  // Grouping stays available as an opt-in in the Exibir menu.
   const gridRows = useMemo<GridVirtualRow[]>(() => {
     const built: GridVirtualRow[] = [];
-
-    if (folders.length > 0) {
-      built.push({
-        type: 'section-header',
-        id: 'hdr-folders',
-        title: 'Pastas',
-        count: folders.length,
+    for (let i = 0; i < entries.length; i += gridCols) {
+      const chunk = entries.slice(i, i + gridCols);
+      const hasImage = chunk.some((f) => {
+        if (f.kind !== 'file') return false;
+        const ext = f.extension.toLowerCase();
+        return (
+          isImageExtension(ext) ||
+          isVideoExtension(ext) ||
+          isAudioExtension(ext) ||
+          ext === 'pdf' ||
+          ext === 'epub'
+        );
       });
-      for (let i = 0; i < folders.length; i += gridCols) {
-        const chunk = folders.slice(i, i + gridCols);
-        built.push({
-          type: 'folder-row',
-          id: `frow-${chunk[0].path}`,
-          items: chunk,
-        });
-      }
-    }
-
-    if (files.length > 0) {
+      const hasHit =
+        searchMode === 'content' &&
+        chunk.some((f) => contentHitMap.has(f.path));
       built.push({
-        type: 'section-header',
-        id: 'hdr-files',
-        title: 'Arquivos',
-        count: files.length,
-        isSecond: folders.length > 0,
+        type: 'mixed-row',
+        id: `mrow-${chunk[0].path}`,
+        items: chunk,
+        hasImage,
+        hasHit,
+        hasFolder: chunk.some((f) => f.kind === 'directory'),
       });
-      for (let i = 0; i < files.length; i += gridCols) {
-        const chunk = files.slice(i, i + gridCols);
-        const hasImage = chunk.some((f) => {
-          const ext = f.extension.toLowerCase();
-          return (
-            isImageExtension(ext) ||
-            isVideoExtension(ext) ||
-            isAudioExtension(ext) ||
-            ext === 'pdf' ||
-            ext === 'epub'
-          );
-        });
-        const hasHit =
-          searchMode === 'content' &&
-          chunk.some((f) => contentHitMap.has(f.path));
-        built.push({
-          type: 'file-row',
-          id: `filerow-${chunk[0].path}`,
-          items: chunk,
-          hasImage,
-          hasHit,
-        });
-      }
     }
-
     return built;
-  }, [contentHitMap, files, folders, gridCols, searchMode]);
+  }, [contentHitMap, entries, gridCols, searchMode]);
 
   // Smoothly scroll focused item into view on keyboard arrow navigation
   useEffect(() => {
@@ -2017,10 +1929,8 @@ export const FileExplorer = memo(function FileExplorer({
         listRef.current?.scrollToRow({ index: idx, align: 'smart' });
       }
     } else {
-      const rowIdx = gridRows.findIndex(
-        (r) =>
-          (r.type === 'folder-row' || r.type === 'file-row') &&
-          r.items.some((item) => item.path === focusedEntryPath)
+      const rowIdx = gridRows.findIndex((r) =>
+        r.items.some((item) => item.path === focusedEntryPath)
       );
       if (rowIdx >= 0) {
         gridRef.current?.scrollToRow({ index: rowIdx, align: 'smart' });
@@ -2293,8 +2203,14 @@ export const FileExplorer = memo(function FileExplorer({
       onFocusEntry(entry);
       const pointerType = (e.nativeEvent as PointerEvent).pointerType;
       // Two-click mode: a single mouse click only highlights the item.
+      // Mobile layout (<1024px, bottom-nav UI) always opens on one
+      // tap/click: pointer classification there is unreliable (touch
+      // laptops, emulated devices and some headless browsers report a
+      // fine pointer and a mouse click for a tap), and two-click
+      // highlight-only left the folder unopenable by tapping it.
       const finePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches;
-      if (openModeRef.current === 'double' && finePointer && pointerType !== 'touch' && pointerType !== 'pen') return;
+      const smallViewport = typeof window !== 'undefined' && window.innerWidth < 1024;
+      if (openModeRef.current === 'double' && finePointer && !smallViewport && pointerType !== 'touch' && pointerType !== 'pen') return;
       handleOpenEntryInternal(entry);
     },
     [handleOpenEntryInternal, onFocusEntry, onToggleSelectEntry]
@@ -2621,7 +2537,6 @@ export const FileExplorer = memo(function FileExplorer({
     (index: number, data: ListRowData) => {
       const row = data.rows[index];
       if (!row) return 148;
-      if (row.type === 'section-header') return row.isSecond ? 40 : 32;
       const entry = row.entry;
       const hasHit =
         data.searchMode === 'content' && data.contentHitMap.has(entry.path);
@@ -2635,7 +2550,7 @@ export const FileExplorer = memo(function FileExplorer({
     (index: number, data: ListRowData) => {
       const row = data.rows[index];
       if (!row) return '__workspace-trailing-spacer__';
-      return row.type === 'section-header' ? row.id : row.entry.path;
+      return row.entry.path;
     },
     []
   );
@@ -2646,14 +2561,6 @@ export const FileExplorer = memo(function FileExplorer({
       const zoom = data.zoomLevel;
       const row = data.rows[index];
       if (!row) return 148;
-      if (row.type === 'section-header') return row.isSecond ? 40 : 30;
-      if (row.type === 'folder-row') {
-        if (zoom === 1) return 56;
-        if (zoom === 2) return 72;
-        if (zoom === 3) return compact ? 78 : 90;
-        if (zoom === 4) return 162;
-        return 204;
-      }
       if (row.hasImage) {
         const baseByZoom: Record<ExplorerZoomLevel, number> = {
           1: 204,
@@ -2664,13 +2571,25 @@ export const FileExplorer = memo(function FileExplorer({
         };
         return baseByZoom[zoom] + (row.hasHit ? 22 : 0);
       }
+      // Vertical folder/file cards (zoom >= 3) measure ~174px tall at
+      // zoom 3; the old 148/152px rows let each card overflow and
+      // overlap the next virtual row by ~26px on narrow screens.
       const noThumbByZoom: Record<ExplorerZoomLevel, number> = {
         1: 118,
         2: 132,
-        3: compact ? 136 : 152,
-        4: 178,
-        5: 204,
+        3: compact ? 168 : 186,
+        4: 190,
+        5: 212,
       };
+      const folderOnly =
+        row.hasFolder && row.items.every((i) => i.kind === 'directory');
+      if (folderOnly) {
+        if (zoom === 1) return 56;
+        if (zoom === 2) return 72;
+        if (zoom === 3) return compact ? 168 : 186;
+        if (zoom === 4) return 190;
+        return 212;
+      }
       return noThumbByZoom[zoom] + (row.hasHit ? 22 : 0);
     },
     []
@@ -2937,7 +2856,8 @@ export const FileExplorer = memo(function FileExplorer({
           </div>
         </div>
 
-        <ExplorerStatusBar
+        {portalBar(
+          <ExplorerStatusBar
           folderCount={0}
           fileCount={0}
           totalBytes={0}
@@ -2948,11 +2868,11 @@ export const FileExplorer = memo(function FileExplorer({
           allowColumnsView={false}
           zoomLevel={zoomLevel}
           onChangeZoomLevel={(lvl) => setZoomLevel(lvl, true)}
-          detailsOpen={detailsOpen}
-          onToggleDetails={onToggleDetails}
           emptyLabel="Nenhuma pasta conectada"
           extraStatusLabel="Ctrl+K comandos"
-        />
+          />,
+          barSlots?.status
+        )}
       </div>
     );
   }
@@ -3001,6 +2921,386 @@ export const FileExplorer = memo(function FileExplorer({
     );
   }
 
+  // One mixed grid item (folder or file) for the grouped/animated grids.
+  const renderGridItem = (entry: LocalEntry) => {
+    const isDir = entry.kind === 'directory';
+    const contentHit =
+      !isDir && searchMode === 'content'
+        ? contentHitMap.get(entry.path)
+        : undefined;
+    return (
+      <FileExplorerItem
+        videoProgress={isDir ? undefined : videoProgressByPath?.get(entry.path)}
+        entry={entry}
+        workspaceKey={workspaceKey}
+        variant={isDir ? 'grid-folder' : 'grid-file'}
+        density={density}
+        zoomLevel={zoomLevel}
+        folderColor={
+          isDir
+            ? folderColors[makeLocalFolderColorKey(workspaceKey, entry.path)] ??
+              null
+            : null
+        }
+        folderSizeInfo={isDir ? mergedFolderSizeMap.get(entry.path) : undefined}
+        maxSiblingFolderBytes={maxSiblingFolderBytes}
+        isFavorite={isDir ? false : favorites.has(entry.path)}
+        isSelected={selectedPaths.has(entry.path)}
+        isFocused={
+          isDir
+            ? detailsOpen && focusedEntryPath === entry.path
+            : focusedEntryPath === entry.path
+        }
+        isDragging={draggedPathSet.has(entry.path)}
+        isTransferring={transferringPath === entry.path}
+        isDropTarget={isDir && dropTarget?.path === entry.path}
+        isCopyDrag={isCopyDrag}
+        canMutate={canMutate}
+        isGlobalQuery={isGlobalQuery}
+        isMenuOpen={
+          floatingMenu?.kind === 'item' && floatingMenu.entry.path === entry.path
+        }
+        folderLockState={
+          isDir && lockedFolderPaths?.has(entry.path)
+            ? unlockedFolderPaths?.has(entry.path)
+              ? 'unlocked'
+              : 'locked'
+            : null
+        }
+        entryMeta={annotationsMap[entry.path]}
+        tagById={tagById}
+        contentHit={contentHit}
+        searchQuery={searchQuery}
+        onItemClick={handleItemClick}
+        onContextMenu={handleItemContextMenu}
+        onOpenEntry={handleItemDoubleOpen}
+        onToggleSelect={onToggleSelectEntry}
+        onFocusEntry={onFocusEntry}
+        onToggleFavorite={onToggleFavorite}
+        onOpenMenu={handleOpenMenu}
+        onDragStart={handleDragStart}
+        onDragEnd={handleDragEnd}
+        onTargetDragOver={handleTargetDragOver}
+        onTargetDragLeave={handleTargetDragLeave}
+        onTargetDrop={handleTargetDrop}
+      />
+    );
+  };
+
+  // Batch actions for the current selection. They used to overlay the
+  // address bar; now they live in the command bar "..." menu so the three
+  // top bars stay clean (mockup) even with a selection.
+  const batchMenuItems = (
+    <>
+
+              <button
+                type="button"
+                disabled={exportingZip}
+                onClick={onBatchDownloadZip}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                {exportingZip ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Archive className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                )}
+                <span>{exportingZip ? 'Compactando...' : 'Baixar .ZIP'}</span>
+              </button>
+
+              {canMergePdfs && canMutate && onBatchMergePdfs && (
+                <button
+                  type="button"
+                  onClick={onBatchMergePdfs}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/60 whitespace-nowrap"
+                >
+                  <FileStack className="w-3.5 h-3.5" />
+                  <span>Unir PDFs</span>
+                </button>
+              )}
+
+              {uiProfile !== 'essential' && selectedDossierEntries.length >= 2 && onOpenPdfDossier && (
+                <button
+                  type="button"
+                  onClick={() => onOpenPdfDossier(selectedDossierEntries)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                  title="Montar dossiê PDF misto com os PDFs, imagens e textos selecionados"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Dossiê PDF</span>
+                </button>
+              )}
+
+              {canBatchImagesToPdf && canMutate && onBatchImagesToPdf && (
+                <button
+                  type="button"
+                  onClick={onBatchImagesToPdf}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                  title="Gerar um PDF offline combinando as imagens selecionadas"
+                >
+                  <FileImage className="w-3.5 h-3.5" />
+                  <span>Imagens → PDF</span>
+                </button>
+              )}
+
+              {canBatchProcessImages && canMutate && onOpenBatchImageModal && (
+                <button
+                  type="button"
+                  onClick={onOpenBatchImageModal}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 whitespace-nowrap"
+                >
+                  <ImageDown className="w-3.5 h-3.5" />
+                  <span>Converter imagens</span>
+                </button>
+              )}
+
+              {canBatchProcessVideos && canMutate && onOpenBatchVideoModal && (
+                <button
+                  type="button"
+                  onClick={onOpenBatchVideoModal}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                  title="Converter vídeos (.flv, .avi, .mkv, .wmv...) em lote para MP4 ou MP3"
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  <span>Converter vídeos</span>
+                </button>
+              )}
+
+              {selectedPaths.size === 1 && onQuickLookEntry && (() => {
+                const singleEntry = entries.find((e) => e.kind === 'file' && selectedPaths.has(e.path));
+                if (!singleEntry) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onQuickLookEntry(singleEntry)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                    title="Quick Look instantâneo (Espaço)"
+                  >
+                    <Eye className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                    <span>Quick Look</span>
+                  </button>
+                );
+              })()}
+
+              {onOpenSideBySide && (() => {
+                const selectedFiles = entries.filter(
+                  (e) => e.kind === 'file' && selectedPaths.has(e.path)
+                );
+                if (selectedFiles.length !== 2) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSideBySide(selectedFiles[0], selectedFiles[1])}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 whitespace-nowrap"
+                    title="Abrir os 2 arquivos lado a lado para ler e editar ambos ao mesmo tempo"
+                  >
+                    <Columns2 className="w-3.5 h-3.5" />
+                    <span>Abrir lado a lado</span>
+                  </button>
+                );
+              })()}
+
+              {canCompareSelected && (
+                <button
+                  type="button"
+                  onClick={onCompareSelected}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                >
+                  <GitCompareArrows className="w-3.5 h-3.5" />
+                  <span>Comparar 2 arquivos</span>
+                </button>
+              )}
+
+              {uiProfile !== 'essential' && onOpenBatchMacro && (
+                <button
+                  type="button"
+                  onClick={onOpenBatchMacro}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                  title="Executar fluxo sequencial de ações em lote (otimizar, renomear, etiquetar, ZIP)"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Fluxo em lote</span>
+                </button>
+              )}
+
+              {uiProfile !== 'essential' && onOpenIntegrityChecker && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenIntegrityChecker(
+                      entries.filter((e) => e.kind === 'file' && selectedPaths.has(e.path))
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 whitespace-nowrap"
+                  title="Gerar ou conferir hashes SHA-256 dos selecionados"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>SHA-256</span>
+                </button>
+              )}
+
+              {onAddEntriesToShelf && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const list = entries.filter((e) => selectedPaths.has(e.path));
+                    if (list.length > 0) onAddEntriesToShelf(list);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                  title="Adicionar selecionados à prateleira persistente (para mover/copiar/compactar entre pastas)"
+                >
+                  <PackagePlus className="w-3.5 h-3.5" />
+                  <span>Prateleira</span>
+                </button>
+              )}
+
+              {onOpenPrivacySanitizer && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenPrivacySanitizer(
+                      entries.filter((e) => e.kind === 'file' && selectedPaths.has(e.path))
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                  title="Inspecionar e limpar metadados ocultos (EXIF, GPS, PDF, DOCX) dos selecionados"
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  <span>Sanitizar</span>
+                </button>
+              )}
+
+              {onOpenPhotoGallery &&
+                entries.some(
+                  (e) =>
+                    e.kind === 'file' &&
+                    selectedPaths.has(e.path) &&
+                    isImageExtension(e.extension)
+                ) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const firstImg = entries.find(
+                        (e) =>
+                          e.kind === 'file' &&
+                          selectedPaths.has(e.path) &&
+                          isImageExtension(e.extension)
+                      );
+                      onOpenPhotoGallery(firstImg?.path);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                    title="Abrir fotos selecionadas na galeria profissional (Lightbox / EXIF / antes e depois)"
+                  >
+                    <FileImage className="w-3.5 h-3.5" />
+                    <span>Galeria</span>
+                  </button>
+                )}
+
+              {canMutate && onOpenFolderOrganizer && (
+                <button
+                  type="button"
+                  onClick={onOpenFolderOrganizer}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
+                  title="Criar pastas por tipo e mover arquivos selecionados"
+                >
+                  <FolderTree className="w-3.5 h-3.5" />
+                  <span>Organizar por tipo</span>
+                </button>
+              )}
+
+              {canMutate && selectedPaths.size >= 2 && (
+                <button
+                  type="button"
+                  onClick={onBatchRename}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  <TextCursorInput className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Renomear em lote</span>
+                </button>
+              )}
+
+              {canMutate && (
+                <button
+                  type="button"
+                  onClick={onBatchMoveCopy}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  title="Mover, recortar ou copiar selecionados diretamente para outra pasta"
+                >
+                  <FolderInput className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                  <span>Mover / copiar</span>
+                </button>
+              )}
+
+              {onSendToDevice && (
+                <button
+                  type="button"
+                  onClick={onSendToDevice}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                  title="Mandar os selecionados para um celular ou tablet no mesmo Wi-Fi, por QR code"
+                >
+                  <Smartphone className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                  <span>Enviar pelo Wi-Fi</span>
+                </button>
+              )}
+
+              {onSendEntriesToGoogleDrive && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const picked = entries.filter((e) => selectedPaths.has(e.path));
+                    if (picked.length > 0) onSendEntriesToGoogleDrive(picked);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/50 whitespace-nowrap"
+                  title="Enviar arquivos ou pastas selecionados para o Google Drive (opcional)"
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  <span>Enviar ao Drive</span>
+                </button>
+              )}
+
+              {canMutate && onBatchCutSelected && (
+                <button
+                  type="button"
+                  onClick={onBatchCutSelected}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/50 whitespace-nowrap"
+                  title="Recortar selecionados para colar em outra pasta (Ctrl+X)"
+                >
+                  <Scissors className="w-3.5 h-3.5" />
+                  <span>Recortar</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onBatchFavorite}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+              >
+                <Star className="w-3.5 h-3.5 text-amber-500" />
+                <span>Favoritar</span>
+              </button>
+
+              {canMutate && (
+                <button
+                  type="button"
+                  onClick={onBatchDelete}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg bg-red-600 hover:bg-red-700 text-white whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Excluir</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onClearSelection}
+                className="p-1.5 rounded-lg text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60"
+                title="Limpar seleção"
+                aria-label="Limpar seleção"
+              >
+                <X className="w-4 h-4" />
+              </button>
+    </>
+  );
+
   const dragSummaryLabel =
     draggedEntries.length === 1
       ? `"${draggedEntries[0].name}"`
@@ -3008,7 +3308,7 @@ export const FileExplorer = memo(function FileExplorer({
 
   return (
     <div
-      className="relative flex-1 flex flex-col min-w-0 min-h-0 ld-glass-main"
+      className="ld-explorer-root relative flex-1 flex flex-col min-w-0 min-h-0 ld-glass-main"
       onContextMenu={handleWorkspaceContextMenu}
       onDragEnter={handleContainerDragEnter}
       onDragOver={handleContainerDragOver}
@@ -3037,15 +3337,18 @@ export const FileExplorer = memo(function FileExplorer({
         </div>
       )}
 
-      {/* Folder Tabs Bar + Multi-Folder New Tab + Split View Toggle */}
-      {tabs.length > 0 && (() => {
+      {/* Folder tabs: portal into the full-width logo+tabs bar (mockup).
+          Extras (connect folder, sessions, OS sync, split view) live in the
+          "..." menu at the right end of the tab strip. */}
+      {portalBar(
+        tabs.length > 0 && (() => {
         const distinctRoots = new Set(
           tabs.map((t) => t.workspaceId || t.workspaceName || rootName || 'root')
         );
         const hasMultipleRootFolders = distinctRoots.size > 1;
 
         return (
-          <div className="flex items-center justify-between gap-2 px-2 sm:px-3 pt-1.5 border-b ld-tab-strip shrink-0 relative z-30">
+          <div className="ld-bar-tabs flex-1 min-w-0 flex items-end justify-between gap-2 px-2 relative z-30">
             <div
               className="flex items-center gap-0.5 min-w-0 overflow-x-auto no-scrollbar"
               role="group"
@@ -3509,6 +3812,18 @@ export const FileExplorer = memo(function FileExplorer({
                 );
               })()}
 
+            </div>
+
+            {/* Tab-strip overflow: everything that is not a tab or "+" */}
+            <details className="relative shrink-0 mb-1">
+              <summary
+                className="list-none cursor-pointer [&::-webkit-details-marker]:hidden p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-100 transition-colors"
+                title="Mais opções de abas e painéis"
+                aria-label="Mais opções de abas e painéis"
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </summary>
+              <div className="ld-menu-rows absolute right-0 top-full mt-1 z-50 w-72 rounded-xl border ld-glass-popover p-2 space-y-1 shadow-xl">
               {onOpenFolderInNewTab && (
                 <button
                   type="button"
@@ -3543,9 +3858,7 @@ export const FileExplorer = memo(function FileExplorer({
                   ))}
                 </select>
               )}
-            </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
               {onSaveSessionProfile && (
                 <div ref={sessionsDropdownRef} className="relative mb-1">
                   <button
@@ -3838,17 +4151,20 @@ export const FileExplorer = memo(function FileExplorer({
                   <span className="hidden sm:inline">Dividir tela</span>
                 </button>
               )}
-            </div>
+              </div>
+            </details>
           </div>
         );
-      })()}
+        })(),
+        barSlots?.tabs
+      )}
 
-      <div className="relative z-20 shrink-0">
-        {/* Contextual sub-header: Strictly single-line native Back/Forward/Up + Sunken Chevron Address Bar + Tools + Sort + Visible View Switcher */}
-        <div
-          inert={selectedPaths.size > 0 || undefined}
-          className="flex items-center justify-between gap-2 px-3 sm:px-4 py-1.5 border-b ld-glass-strip shrink-0"
-        >
+      {portalBar(
+        <div className="relative z-20 shrink-0">
+        {/* Address bar (mockup): back/forward/up + path segments on the
+            left; only refresh / copy path / view / details / "..." on the
+            right. Everything else lives in the "..." menu. */}
+        <div className="ld-bar-address flex items-center justify-between gap-2 px-3 sm:px-4 py-1.5 border-b ld-glass-strip shrink-0">
           {/* Left: Flat desktop navigation icons + History Dropdown + Sunken Address Bar */}
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
             <div
@@ -3940,51 +4256,6 @@ export const FileExplorer = memo(function FileExplorer({
               >
                 <CornerLeftUp className="w-3.5 h-3.5 shrink-0" />
               </button>
-
-              {(onUndo || onRedo) && (
-                <div className="hidden sm:flex items-center gap-0.5 ml-0.5 pl-1 border-l border-slate-300/70 dark:border-white/[0.08]">
-                  {onUndo && (
-                    <button
-                      type="button"
-                      onClick={onUndo}
-                      disabled={!canUndo}
-                      className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors ${
-                        canUndo
-                          ? 'text-slate-600 dark:text-slate-200 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
-                          : 'text-slate-300 dark:text-slate-600 cursor-not-allowed'
-                      }`}
-                      title={
-                        canUndo && undoLabel
-                          ? `Desfazer: ${undoLabel} (Ctrl+Z)`
-                          : 'Desfazer (Ctrl+Z)'
-                      }
-                      aria-label="Desfazer"
-                    >
-                      <Undo2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                  {onRedo && (
-                    <button
-                      type="button"
-                      onClick={onRedo}
-                      disabled={!canRedo}
-                      className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors ${
-                        canRedo
-                          ? 'text-slate-600 dark:text-slate-200 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
-                          : 'text-slate-300 dark:text-slate-600 cursor-not-allowed'
-                      }`}
-                      title={
-                        canRedo && redoLabel
-                          ? `Refazer: ${redoLabel} (Ctrl+Y)`
-                          : 'Refazer (Ctrl+Y)'
-                      }
-                      aria-label="Refazer"
-                    >
-                      <Redo2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              )}
 
               {historyMenuOpen && navHistory.length > 0 && onJumpToHistory && (
                 <div className="absolute left-0 top-full mt-1.5 w-64 max-h-72 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
@@ -4240,54 +4511,6 @@ export const FileExplorer = memo(function FileExplorer({
                     <Loader2 className="w-3.5 h-3.5 ml-auto text-blue-500 animate-spin shrink-0" />
                   )}
                 </nav>
-                {permissionMode === 'fallback' && (
-                  <CopyModeBadge
-                    canEnableDirectWrite={fsApiSupported}
-                    onEnableDirectWrite={onConnectFolder}
-                  />
-                )}
-                {onTogglePinCurrentFolderTab && (
-                  <button
-                    type="button"
-                    onClick={onTogglePinCurrentFolderTab}
-                    className={`h-7 px-2 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 border transition-colors shrink-0 whitespace-nowrap ${
-                      isCurrentFolderPinnedAsTab
-                        ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50'
-                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:border-blue-300 dark:hover:border-blue-700 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-blue-50/70 dark:hover:bg-blue-950/40'
-                    }`}
-                    title={
-                      isCurrentFolderPinnedAsTab
-                        ? 'Remover esta pasta da barra de abas'
-                        : 'Fixar esta pasta na barra de abas para voltar a ela com um clique'
-                    }
-                    aria-label={isCurrentFolderPinnedAsTab ? 'Desafixar pasta das abas' : 'Fixar pasta como aba'}
-                  >
-                    {isCurrentFolderPinnedAsTab ? (
-                      <PinOff className="w-3 h-3 shrink-0" />
-                    ) : (
-                      <Pin className="w-3 h-3 shrink-0" />
-                    )}
-                    <span className="hidden 2xl:inline">
-                      {isCurrentFolderPinnedAsTab ? 'Fixada como aba' : 'Fixar como aba'}
-                    </span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPathDraft(currentPath);
-                    setEditingPath(true);
-                    window.setTimeout(() => {
-                      pathInputRef.current?.focus();
-                      pathInputRef.current?.select();
-                    }, 10);
-                  }}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
-                  title="Digitar ou colar caminho da pasta (Ctrl+L)"
-                  aria-label="Editar caminho"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                </button>
               </div>
             ) : (
               <div className="flex items-center gap-2 min-w-0 overflow-hidden">
@@ -4330,7 +4553,76 @@ export const FileExplorer = memo(function FileExplorer({
           </div>
 
           {/* Right: Pinned Tools + Compact "Ferramentas & Estúdios" Dropdown + Filters + Sort + View & Details controls */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
+            {(
+              <button
+                type="button"
+                onClick={onRefresh}
+                className="h-7 w-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] inline-flex items-center justify-center transition-colors"
+                title="Atualizar listagem do HD local"
+                aria-label="Atualizar pasta"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                const full = currentPath
+                  ? `${rootName || ''}/${currentPath}`
+                  : rootName || '';
+                void navigator.clipboard?.writeText(full).catch(() => undefined);
+                setCopiedPath(true);
+                window.setTimeout(() => setCopiedPath(false), 1600);
+              }}
+              className="h-7 w-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] inline-flex items-center justify-center transition-colors"
+              title={copiedPath ? 'Caminho copiado' : 'Copiar caminho da pasta'}
+              aria-label="Copiar caminho da pasta"
+            >
+              {copiedPath ? (
+                <Check className="w-3.5 h-3.5 text-emerald-500" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode(viewMode === 'grid' ? 'list' : 'grid')}
+              className="h-7 w-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] inline-flex items-center justify-center transition-colors"
+              title={viewMode === 'grid' ? 'Exibir como lista detalhada' : 'Exibir como ícones grandes'}
+              aria-label="Alternar visualização"
+            >
+              {viewMode === 'grid' ? (
+                <List className="w-3.5 h-3.5" />
+              ) : (
+                <LayoutGrid className="w-3.5 h-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={onToggleDetails}
+              aria-pressed={detailsOpen}
+              className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors ${
+                detailsOpen
+                  ? 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/50'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
+              }`}
+              title={detailsOpen ? 'Ocultar painel de detalhes' : 'Mostrar painel de detalhes'}
+              aria-label="Painel de detalhes"
+            >
+              <PanelRight className="w-3.5 h-3.5" />
+            </button>
+            <details className="relative shrink-0">
+              <summary
+                className="list-none cursor-pointer [&::-webkit-details-marker]:hidden h-7 w-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] inline-flex items-center justify-center transition-colors"
+                title="Mais ações desta pasta"
+                aria-label="Mais ações desta pasta"
+              >
+                <MoreVertical className="w-4 h-4" />
+              </summary>
+              <div className="ld-menu-rows absolute right-0 top-full mt-1 z-50 w-72 max-h-[70vh] overflow-y-auto rounded-xl border ld-glass-popover p-2 space-y-1 shadow-xl">
+
+                {/* Folder tools (organizer, sync, treemap, OCR, ...) */}
             {(() => {
               type ToolCategory =
                 | 'Organizar'
@@ -4661,453 +4953,93 @@ export const FileExplorer = memo(function FileExplorer({
               </button>
             )}
 
-            <div className="flex items-center gap-1">
-              <select
-                value={sortField}
-                onChange={(e) => onChangeSortField(e.target.value as SortField)}
-                aria-label="Ordenar por"
-                className="h-7 px-2 text-xs font-medium rounded-md border border-slate-300/80 dark:border-white/[0.1] bg-white/85 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-[var(--ld-accent-solid)]"
-              >
-                <option value="name">Nome</option>
-                <option value="lastModified">Modificação</option>
-                <option value="size">Tamanho</option>
-                <option value="category">Tipo</option>
-              </select>
-              <button
-                type="button"
-                onClick={onToggleSortDirection}
-                className="h-7 w-7 rounded-md border border-slate-300/80 dark:border-white/[0.1] bg-white/85 dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/[0.08] inline-flex items-center justify-center transition-colors"
-                title={
-                  sortDirection === 'asc'
-                    ? 'Ordem crescente (clique para inverter)'
-                    : 'Ordem decrescente (clique para inverter)'
-                }
-                aria-label="Inverter direção da ordenação"
-              >
-                {sortDirection === 'asc' ? (
-                  <ArrowUpAZ className="w-3.5 h-3.5" />
-                ) : (
-                  <ArrowDownAZ className="w-3.5 h-3.5" />
+                <div className="my-1 border-t border-slate-200/70 dark:border-white/[0.07]" />
+                {(onUndo || onRedo) && (
+                  <>
+                    {onUndo && (
+                      <button type="button" onClick={onUndo} disabled={!canUndo}
+                        className="w-full px-2.5 py-1.5 text-left text-xs rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 disabled:opacity-40">
+                        Desfazer{canUndo && undoLabel ? `: ${undoLabel}` : ''} (Ctrl+Z)
+                      </button>
+                    )}
+                    {onRedo && (
+                      <button type="button" onClick={onRedo} disabled={!canRedo}
+                        className="w-full px-2.5 py-1.5 text-left text-xs rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 disabled:opacity-40">
+                        Refazer{canRedo && redoLabel ? `: ${redoLabel}` : ''} (Ctrl+Y)
+                      </button>
+                    )}
+                  </>
                 )}
-              </button>
-            </div>
-
-            {/* Directly visible RustyFiles Segmented View Mode Switcher */}
-            <div
-              className="hidden sm:inline-flex items-center h-7 p-0.5 rounded-md border border-slate-300/80 dark:border-white/[0.1] bg-black/[0.03] dark:bg-white/[0.03]"
-              role="group"
-              aria-label="Alternar modo de visualização"
-            >
-              <button
-                type="button"
-                onClick={() => onChangeViewMode('list')}
-                aria-pressed={viewMode === 'list'}
-                title="Lista detalhada"
-                className={`h-6 w-6 rounded flex items-center justify-center transition-colors ${
-                  viewMode === 'list'
-                    ? 'bg-white dark:bg-[#242731] text-slate-900 dark:text-slate-50 shadow-2xs'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
-              >
-                <List className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeViewMode('grid')}
-                aria-pressed={viewMode === 'grid'}
-                title="Grade com miniaturas"
-                className={`h-6 w-6 rounded flex items-center justify-center transition-colors ${
-                  viewMode === 'grid'
-                    ? 'bg-white dark:bg-[#242731] text-slate-900 dark:text-slate-50 shadow-2xs'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
-              >
-                <LayoutGrid className="w-3.5 h-3.5" />
-              </button>
-              {activeSection === 'drive' && !isGlobalQuery && !activeZip && (
-                <button
-                  type="button"
-                  onClick={() => onChangeViewMode('columns')}
-                  aria-pressed={viewMode === 'columns'}
-                  title="Colunas em cascata (Miller Columns)"
-                  className={`h-6 w-6 rounded flex items-center justify-center transition-colors ${
-                    viewMode === 'columns'
-                      ? 'bg-white dark:bg-[#242731] text-slate-900 dark:text-slate-50 shadow-2xs'
-                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                  }`}
-                >
-                  <Columns3 className="w-3.5 h-3.5" />
+                {onTogglePinCurrentFolderTab && (
+                  <button type="button" onClick={onTogglePinCurrentFolderTab}
+                    className="w-full px-2.5 py-1.5 text-left text-xs rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">
+                    {isCurrentFolderPinnedAsTab ? 'Desafixar pasta das abas' : 'Fixar pasta como aba'}
+                  </button>
+                )}
+                <button type="button"
+                  onClick={() => {
+                    setPathDraft(currentPath);
+                    setEditingPath(true);
+                    window.setTimeout(() => {
+                      pathInputRef.current?.focus();
+                      pathInputRef.current?.select();
+                    }, 10);
+                  }}
+                  className="w-full px-2.5 py-1.5 text-left text-xs rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">
+                  Editar caminho (Ctrl+L)
                 </button>
-              )}
-            </div>
-
-            <ViewOptionsMenu
-              viewMode={viewMode}
-              density={density}
-              detailsOpen={detailsOpen}
-              groupBy={groupBy}
-              zoomLevel={zoomLevel}
-              allowColumnsView={activeSection === 'drive' && !isGlobalQuery && !activeZip}
-              onChangeZoomLevel={(lvl) => setZoomLevel(lvl, true)}
-              onChangeViewMode={onChangeViewMode}
-              onChangeDensity={onChangeDensity}
-              onChangeGroupBy={handleChangeGroupBy}
-              onToggleDetails={onToggleDetails}
-              openMode={openMode}
-              onChangeOpenMode={handleChangeOpenMode}
-            />
-
-            {permissionMode === 'granted' && (
-              <button
-                type="button"
-                onClick={onRefresh}
-                className="h-7 w-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] inline-flex items-center justify-center transition-colors"
-                title="Atualizar listagem do HD local"
-                aria-label="Atualizar pasta"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
-                />
-              </button>
-            )}
+                {permissionMode === 'fallback' && (
+                  <button type="button" onClick={onConnectFolder} disabled={!fsApiSupported}
+                    className="w-full px-2.5 py-1.5 text-left text-xs rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 disabled:opacity-40"
+                    title="Modo cópia: salvar baixa um arquivo novo. Ative a gravação direta para salvar no HD.">
+                    Modo cópia — ativar gravação direta
+                  </button>
+                )}
+                <div className="my-1 border-t border-slate-200/70 dark:border-white/[0.07]" />
+                <button type="button" onClick={onToggleSelectAll}
+                  className="w-full px-2.5 py-1.5 text-left text-xs rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">
+                  {allSelected ? 'Desmarcar todos' : `Selecionar todos (${entries.length})`} (Ctrl+A)
+                </button>
+                {onSelectFilesOnly && folders.length > 0 && files.length > 0 && (
+                  <button type="button" onClick={onSelectFilesOnly}
+                    className="w-full px-2.5 py-1.5 text-left text-xs rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">
+                    Selecionar só arquivos ({files.length})
+                  </button>
+                )}
+                {canMutate && onMoveAllCurrentEntries && (
+                  <button type="button" onClick={onMoveAllCurrentEntries}
+                    className="w-full px-2.5 py-1.5 text-left text-xs rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">
+                    Mover / recortar todos os itens
+                  </button>
+                )}
+                {!activeZip && folders.some((f) => f.handle && f.handle.kind === 'directory') && (
+                  <button type="button" disabled={folderSizesCalculating}
+                    onClick={() => void handleCalculateFolderSizes()}
+                    className="w-full px-2.5 py-1.5 text-left text-xs rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 disabled:opacity-40">
+                    {folderSizesCalculating
+                      ? 'Calculando tamanhos das pastas...'
+                      : liveFolderSizeMap.size > 0
+                        ? 'Recalcular tamanhos das pastas'
+                        : 'Calcular tamanhos das pastas'}
+                  </button>
+                )}
+              </div>
+            </details>
           </div>
         </div>
-        {/* Contextual Batch Action Bar */}
-        {selectedPaths.size > 0 && (
-          <div className="absolute inset-0 z-20 px-4 sm:px-6 ld-glass-selection-bar ld-animate-slide-down border-b flex items-center justify-between gap-3 min-w-0">
-            <div className="flex items-center gap-3 shrink-0 text-xs font-medium text-blue-800 dark:text-blue-200">
-              <span className="tabular-nums">
-                {selectedPaths.size}{' '}
-                {selectedPaths.size === 1 ? 'selecionado' : 'selecionados'}
-              </span>
-              <button
-                type="button"
-                onClick={onToggleSelectAll}
-                className="underline hover:no-underline text-blue-700 dark:text-blue-300"
-              >
-                {allSelected ? 'Desmarcar todos' : 'Selecionar todos'}
-              </button>
-            </div>
+        </div>,
+        barSlots?.address
+      )}
 
-            <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto [scrollbar-width:none] py-1">
-              <button
-                type="button"
-                disabled={exportingZip}
-                onClick={onBatchDownloadZip}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
-              >
-                {exportingZip ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Archive className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                )}
-                <span>{exportingZip ? 'Compactando...' : 'Baixar .ZIP'}</span>
-              </button>
-
-              {canMergePdfs && canMutate && onBatchMergePdfs && (
-                <button
-                  type="button"
-                  onClick={onBatchMergePdfs}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/60 whitespace-nowrap"
-                >
-                  <FileStack className="w-3.5 h-3.5" />
-                  <span>Unir PDFs</span>
-                </button>
-              )}
-
-              {uiProfile !== 'essential' && selectedDossierEntries.length >= 2 && onOpenPdfDossier && (
-                <button
-                  type="button"
-                  onClick={() => onOpenPdfDossier(selectedDossierEntries)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                  title="Montar dossiê PDF misto com os PDFs, imagens e textos selecionados"
-                >
-                  <BookOpen className="w-3.5 h-3.5" />
-                  <span>Dossiê PDF</span>
-                </button>
-              )}
-
-              {canBatchImagesToPdf && canMutate && onBatchImagesToPdf && (
-                <button
-                  type="button"
-                  onClick={onBatchImagesToPdf}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                  title="Gerar um PDF offline combinando as imagens selecionadas"
-                >
-                  <FileImage className="w-3.5 h-3.5" />
-                  <span>Imagens → PDF</span>
-                </button>
-              )}
-
-              {canBatchProcessImages && canMutate && onOpenBatchImageModal && (
-                <button
-                  type="button"
-                  onClick={onOpenBatchImageModal}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 whitespace-nowrap"
-                >
-                  <ImageDown className="w-3.5 h-3.5" />
-                  <span>Converter imagens</span>
-                </button>
-              )}
-
-              {canBatchProcessVideos && canMutate && onOpenBatchVideoModal && (
-                <button
-                  type="button"
-                  onClick={onOpenBatchVideoModal}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                  title="Converter vídeos (.flv, .avi, .mkv, .wmv...) em lote para MP4 ou MP3"
-                >
-                  <Film className="w-3.5 h-3.5" />
-                  <span>Converter vídeos</span>
-                </button>
-              )}
-
-              {selectedPaths.size === 1 && onQuickLookEntry && (() => {
-                const singleEntry = entries.find((e) => e.kind === 'file' && selectedPaths.has(e.path));
-                if (!singleEntry) return null;
-                return (
-                  <button
-                    type="button"
-                    onClick={() => onQuickLookEntry(singleEntry)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-                    title="Quick Look instantâneo (Espaço)"
-                  >
-                    <Eye className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                    <span>Quick Look</span>
-                  </button>
-                );
-              })()}
-
-              {onOpenSideBySide && (() => {
-                const selectedFiles = entries.filter(
-                  (e) => e.kind === 'file' && selectedPaths.has(e.path)
-                );
-                if (selectedFiles.length !== 2) return null;
-                return (
-                  <button
-                    type="button"
-                    onClick={() => onOpenSideBySide(selectedFiles[0], selectedFiles[1])}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 whitespace-nowrap"
-                    title="Abrir os 2 arquivos lado a lado para ler e editar ambos ao mesmo tempo"
-                  >
-                    <Columns2 className="w-3.5 h-3.5" />
-                    <span>Abrir lado a lado</span>
-                  </button>
-                );
-              })()}
-
-              {canCompareSelected && (
-                <button
-                  type="button"
-                  onClick={onCompareSelected}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                >
-                  <GitCompareArrows className="w-3.5 h-3.5" />
-                  <span>Comparar 2 arquivos</span>
-                </button>
-              )}
-
-              {uiProfile !== 'essential' && onOpenBatchMacro && (
-                <button
-                  type="button"
-                  onClick={onOpenBatchMacro}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                  title="Executar fluxo sequencial de ações em lote (otimizar, renomear, etiquetar, ZIP)"
-                >
-                  <Layers className="w-3.5 h-3.5" />
-                  <span>Fluxo em lote</span>
-                </button>
-              )}
-
-              {uiProfile !== 'essential' && onOpenIntegrityChecker && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOpenIntegrityChecker(
-                      entries.filter((e) => e.kind === 'file' && selectedPaths.has(e.path))
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 whitespace-nowrap"
-                  title="Gerar ou conferir hashes SHA-256 dos selecionados"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>SHA-256</span>
-                </button>
-              )}
-
-              {onAddEntriesToShelf && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const list = entries.filter((e) => selectedPaths.has(e.path));
-                    if (list.length > 0) onAddEntriesToShelf(list);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                  title="Adicionar selecionados à prateleira persistente (para mover/copiar/compactar entre pastas)"
-                >
-                  <PackagePlus className="w-3.5 h-3.5" />
-                  <span>Prateleira</span>
-                </button>
-              )}
-
-              {onOpenPrivacySanitizer && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOpenPrivacySanitizer(
-                      entries.filter((e) => e.kind === 'file' && selectedPaths.has(e.path))
-                    )
-                  }
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                  title="Inspecionar e limpar metadados ocultos (EXIF, GPS, PDF, DOCX) dos selecionados"
-                >
-                  <ShieldAlert className="w-3.5 h-3.5" />
-                  <span>Sanitizar</span>
-                </button>
-              )}
-
-              {onOpenPhotoGallery &&
-                entries.some(
-                  (e) =>
-                    e.kind === 'file' &&
-                    selectedPaths.has(e.path) &&
-                    isImageExtension(e.extension)
-                ) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const firstImg = entries.find(
-                        (e) =>
-                          e.kind === 'file' &&
-                          selectedPaths.has(e.path) &&
-                          isImageExtension(e.extension)
-                      );
-                      onOpenPhotoGallery(firstImg?.path);
-                    }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                    title="Abrir fotos selecionadas na galeria profissional (Lightbox / EXIF / antes e depois)"
-                  >
-                    <FileImage className="w-3.5 h-3.5" />
-                    <span>Galeria</span>
-                  </button>
-                )}
-
-              {canMutate && onOpenFolderOrganizer && (
-                <button
-                  type="button"
-                  onClick={onOpenFolderOrganizer}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/60 whitespace-nowrap"
-                  title="Criar pastas por tipo e mover arquivos selecionados"
-                >
-                  <FolderTree className="w-3.5 h-3.5" />
-                  <span>Organizar por tipo</span>
-                </button>
-              )}
-
-              {canMutate && selectedPaths.size >= 2 && (
-                <button
-                  type="button"
-                  onClick={onBatchRename}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-                >
-                  <TextCursorInput className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Renomear em lote</span>
-                </button>
-              )}
-
-              {canMutate && (
-                <button
-                  type="button"
-                  onClick={onBatchMoveCopy}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-                  title="Mover, recortar ou copiar selecionados diretamente para outra pasta"
-                >
-                  <FolderInput className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                  <span>Mover / copiar</span>
-                </button>
-              )}
-
-              {onSendToDevice && (
-                <button
-                  type="button"
-                  onClick={onSendToDevice}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-                  title="Mandar os selecionados para um celular ou tablet no mesmo Wi-Fi, por QR code"
-                >
-                  <Smartphone className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                  <span>Enviar pelo Wi-Fi</span>
-                </button>
-              )}
-
-              {onSendEntriesToGoogleDrive && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const picked = entries.filter((e) => selectedPaths.has(e.path));
-                    if (picked.length > 0) onSendEntriesToGoogleDrive(picked);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/50 whitespace-nowrap"
-                  title="Enviar arquivos ou pastas selecionados para o Google Drive (opcional)"
-                >
-                  <Cloud className="w-3.5 h-3.5" />
-                  <span>Enviar ao Drive</span>
-                </button>
-              )}
-
-              {canMutate && onBatchCutSelected && (
-                <button
-                  type="button"
-                  onClick={onBatchCutSelected}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/50 whitespace-nowrap"
-                  title="Recortar selecionados para colar em outra pasta (Ctrl+X)"
-                >
-                  <Scissors className="w-3.5 h-3.5" />
-                  <span>Recortar</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={onBatchFavorite}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-              >
-                <Star className="w-3.5 h-3.5 text-amber-500" />
-                <span>Favoritar</span>
-              </button>
-
-              {canMutate && (
-                <button
-                  type="button"
-                  onClick={onBatchDelete}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg bg-red-600 hover:bg-red-700 text-white whitespace-nowrap"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Excluir</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={onClearSelection}
-                className="p-1.5 rounded-lg text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60"
-                title="Limpar seleção"
-                aria-label="Limpar seleção"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
-
-      {/* Windows 11 Explorer-style command bar: always visible, actions
-          enable/disable with the selection (like Explorer's ribbon row). */}
-      {activeSection !== 'trash' && (
+      {/* Command bar (mockup): Novo/Cortar/Copiar/Colar/Renomear/
+          Compartilhar/Excluir | Ordenar | Exibir | "..." + search on the
+          right. Portals into the full-width row under the tabs. */}
+      {portalBar(
+        activeSection !== 'trash' && (
         <div
           role="toolbar"
           aria-label="Barra de comandos"
-          className="flex items-center gap-0.5 px-3 sm:px-4 py-1 border-b border-slate-200/70 dark:border-white/[0.06] bg-white/60 dark:bg-slate-900/40 shrink-0 overflow-x-auto [scrollbar-width:none]"
+          className="ld-bar-commands flex items-center gap-0.5 px-3 sm:px-4 py-1 border-b border-slate-200/70 dark:border-white/[0.06] ld-glass-strip shrink-0 min-w-0"
         >
           {(() => {
             const selected = entries.filter((e) => selectedPaths.has(e.path));
@@ -5118,7 +5050,7 @@ export const FileExplorer = memo(function FileExplorer({
               <>
                 <button type="button" className={`${btn} !flex-row bg-blue-600 hover:!bg-blue-500 text-white shadow-sm disabled:bg-blue-600/50 px-4`} disabled={!canMutate || !onRequestNewFolder}
                   onClick={() => onRequestNewFolder?.()} title="Nova pasta (Ctrl+Shift+N)">
-                  <FolderPlus className="w-4 h-4 text-amber-500" /><span>Novo</span>
+                  <Plus className="w-4 h-4" /><span>Novo</span><ChevronDown className="w-3.5 h-3.5 opacity-80" />
                 </button>
                 <span aria-hidden="true" className="w-px h-5 mx-1 bg-slate-200 dark:bg-white/10 shrink-0" />
                 <button type="button" className={btn} disabled={!canMutate || selected.length === 0}
@@ -5143,7 +5075,7 @@ export const FileExplorer = memo(function FileExplorer({
                   onClick={() => onSendToDevice?.()} title="Compartilhar com celular/PC na rede">
                   <Share2 className="w-4 h-4" /><span>Compartilhar</span>
                 </button>
-                <button type="button" className={`${btn} enabled:hover:bg-red-50 dark:enabled:hover:bg-red-950/40 enabled:hover:text-red-600 dark:enabled:hover:text-red-400`}
+                <button type="button" className={`${btn} !text-red-500 enabled:hover:bg-red-50 dark:enabled:hover:bg-red-950/40`}
                   disabled={!canMutate || selected.length === 0}
                   onClick={onBatchDelete} title="Excluir (Delete)">
                   <Trash2 className="w-4 h-4" /><span>Excluir</span>
@@ -5166,40 +5098,66 @@ export const FileExplorer = memo(function FileExplorer({
                     </button>
                   </div>
                 </details>
-                <details className="relative shrink-0">
-                  <summary className={`${btn} list-none cursor-pointer [&::-webkit-details-marker]:hidden`} title="Modo de exibição">
-                    <Eye className="w-4 h-4" /><span>Exibir</span>
-                  </summary>
-                  <div className="absolute left-0 top-full mt-1 z-40 min-w-44 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#1b1f2a] shadow-xl py-1 text-xs">
-                    {([['grid','Ícones grandes'],['list','Detalhes'],['columns','Colunas']] as [ViewMode,string][]).map(([mode,label]) => (
-                      <button key={mode} type="button" onClick={() => onChangeViewMode(mode)}
-                        className="w-full flex items-center justify-between px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">
-                        <span>{label}</span>{viewMode === mode && <Check className="w-3.5 h-3.5 text-blue-500" />}
-                      </button>
-                    ))}
-                  </div>
-                </details>
+                <ViewOptionsMenu
+                  triggerVariant="command"
+                  viewMode={viewMode}
+                  density={density}
+                  detailsOpen={detailsOpen}
+                  groupBy={groupBy}
+                  zoomLevel={zoomLevel}
+                  allowColumnsView={activeSection === 'drive' && !isGlobalQuery && !activeZip}
+                  onChangeZoomLevel={(lvl) => setZoomLevel(lvl, true)}
+                  onChangeViewMode={onChangeViewMode}
+                  onChangeDensity={onChangeDensity}
+                  onChangeGroupBy={handleChangeGroupBy}
+                  onToggleDetails={onToggleDetails}
+                  openMode={openMode}
+                  onChangeOpenMode={handleChangeOpenMode}
+                />
                 <details className="relative shrink-0">
                   <summary className={`${btn} list-none cursor-pointer [&::-webkit-details-marker]:hidden`} title="Mais ações e ferramentas">
-                    <MoreHorizontal className="w-4 h-4" /><span>Mais</span>
+                    <MoreHorizontal className="w-4 h-4" /><span className="sr-only">Mais</span>
                   </summary>
-                  <div className="absolute right-0 top-full mt-1 z-40 min-w-52 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#1b1f2a] shadow-xl py-1 text-xs">
-                    <button type="button" onClick={onRefresh} className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Atualizar pasta</button>
-                    <button type="button" onClick={onToggleSelectAll} className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Selecionar tudo</button>
-                    {onOpenFolderOrganizer && <button type="button" onClick={onOpenFolderOrganizer} className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Organizador de pastas</button>}
-                    {onOpenStorageAnalyzer && <button type="button" onClick={onOpenStorageAnalyzer} className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Analisar armazenamento</button>}
-                    <button type="button" onClick={onBatchDownloadZip} disabled={selected.length === 0} className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 disabled:opacity-40">Baixar selecionados (.zip)</button>
-                    <button type="button" onClick={onBatchFavorite} disabled={selected.length === 0} className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 disabled:opacity-40">Favoritar selecionados</button>
+                  <div className="ld-menu-rows absolute right-0 top-full mt-1 z-50 w-72 max-h-[70vh] overflow-y-auto rounded-xl border ld-glass-popover shadow-xl p-2 space-y-1 text-xs">
+                    {selected.length > 0 && (
+                      <>
+                        <p className="px-2.5 pt-1 pb-0.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                          {selected.length} {selected.length === 1 ? 'item selecionado' : 'itens selecionados'}
+                        </p>
+                        {batchMenuItems}
+                        <div className="my-1 border-t border-slate-200/70 dark:border-white/[0.07]" />
+                      </>
+                    )}
+                    <button type="button" onClick={onRefresh} className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Atualizar pasta</button>
+                    <button type="button" onClick={onToggleSelectAll} className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">{allSelected ? 'Desmarcar todos' : 'Selecionar tudo'} (Ctrl+A)</button>
+                    {onSelectFilesOnly && folders.length > 0 && files.length > 0 && (
+                      <button type="button" onClick={onSelectFilesOnly} className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Selecionar só arquivos ({files.length})</button>
+                    )}
+                    {canMutate && onMoveAllCurrentEntries && (
+                      <button type="button" onClick={onMoveAllCurrentEntries} className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Mover / recortar todos os itens</button>
+                    )}
+                    {onUndo && (
+                      <button type="button" onClick={onUndo} disabled={!canUndo} className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 disabled:opacity-40">Desfazer{canUndo && undoLabel ? `: ${undoLabel}` : ''} (Ctrl+Z)</button>
+                    )}
+                    {onRedo && (
+                      <button type="button" onClick={onRedo} disabled={!canRedo} className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 disabled:opacity-40">Refazer{canRedo && redoLabel ? `: ${redoLabel}` : ''} (Ctrl+Y)</button>
+                    )}
+                    <button type="button" onClick={onToggleDetails} aria-pressed={detailsOpen} className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">
+                      {detailsOpen ? 'Ocultar painel de detalhes' : 'Mostrar painel de detalhes'}
+                    </button>
+                    {onOpenFolderOrganizer && <button type="button" onClick={onOpenFolderOrganizer} className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Organizador de pastas</button>}
+                    {onOpenStorageAnalyzer && <button type="button" onClick={onOpenStorageAnalyzer} className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Analisar armazenamento</button>}
                   </div>
                 </details>
-                <button type="button" className={btn} aria-pressed={detailsOpen}
-                  onClick={onToggleDetails} title="Painel de detalhes/prévia">
-                  <PanelRight className="w-4 h-4" /><span>Detalhes</span>
-                </button>
               </>
             );
           })()}
+          {commandBarExtra && (
+            <div className="ml-auto flex items-center shrink-0 pl-3">{commandBarExtra}</div>
+          )}
         </div>
+        ),
+        barSlots?.commands
       )}
 
       {/* Discreet 1-click Organize Suggestion or Active Visual Grouping Strip */}
@@ -5541,6 +5499,53 @@ export const FileExplorer = memo(function FileExplorer({
               <span>Bloquear agora</span>
             </button>
           )}
+        </div>
+      )}
+
+      {/* Folder title row (mockup): name, item count, sort, view toggle */}
+      {activeSection !== 'trash' && (
+        <div className="flex items-center gap-3 px-4 sm:px-6 pt-4 pb-1 shrink-0">
+          <h2 className="text-[22px] font-semibold text-slate-900 dark:text-slate-50 truncate">
+            {activeSection === 'recent'
+              ? 'Recentes'
+              : activeSection === 'favorites'
+                ? 'Favoritos'
+                : searchQuery.trim()
+                    ? 'Resultados da busca'
+                    : activeTag
+                      ? activeTag.name
+                      : activeFilter !== 'all'
+                        ? FILTER_TITLES[activeFilter]
+                        : currentPath
+                          ? currentPath.split('/').filter(Boolean).pop()
+                          : rootName || 'Arquivos'}
+          </h2>
+          <span className="ml-auto text-[13px] text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+            {entries.length} {entries.length === 1 ? 'item' : 'itens'}
+          </span>
+          <label className="hidden sm:flex items-center gap-1.5 text-[13px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+            Classificar:
+            <select
+              value={sortField}
+              onChange={(e) => onChangeSortField(e.target.value as SortField)}
+              className="bg-transparent font-medium text-slate-800 dark:text-slate-100 focus:outline-none cursor-pointer"
+              aria-label="Classificar itens"
+            >
+              <option value="name">Nome</option>
+              <option value="lastModified">Modificação</option>
+              <option value="size">Tamanho</option>
+              <option value="category">Tipo</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            onClick={() => onChangeViewMode(viewMode === 'grid' ? 'list' : 'grid')}
+            className="p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+            title={viewMode === 'grid' ? 'Exibir como lista detalhada' : 'Exibir como ícones grandes'}
+            aria-label="Alternar visualização"
+          >
+            <LayoutGrid className="w-4 h-4" />
+          </button>
         </div>
       )}
 
@@ -6155,26 +6160,6 @@ export const FileExplorer = memo(function FileExplorer({
                   <div key={navMotionKey} className="w-full">
                     <AnimatePresence mode="popLayout" initial={false}>
                       {listRows.map((row, idx) => {
-                        if (row.type === 'section-header') {
-                          return (
-                            <div
-                              key={row.id}
-                              className={`flex items-end px-3 pb-1.5 ${
-                                row.isSecond
-                                  ? 'pt-4 mt-1 border-t border-slate-200/70 dark:border-slate-800/80'
-                                  : 'pt-2'
-                              }`}
-                            >
-                              <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                                {row.title}{' '}
-                                <span className="font-normal opacity-75">
-                                  · {row.count}
-                                </span>
-                              </h2>
-                            </div>
-                          );
-                        }
-
                         const entry = row.entry;
                         const isDropTarget =
                           entry.kind === 'directory' &&
@@ -6341,60 +6326,6 @@ export const FileExplorer = memo(function FileExplorer({
                 </div>
               </div>
             )}
-            {/* Master Select-All Bar for Grid View */}
-            <div className="flex flex-wrap items-center justify-between gap-2 py-2 border-b border-slate-200/80 dark:border-slate-800 text-xs shrink-0 select-none mb-2">
-              <div className="flex items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={onToggleSelectAll}
-                  className="inline-flex items-center gap-2 font-medium text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
-                  title={
-                    allSelected
-                      ? 'Desmarcar todos os itens'
-                      : 'Selecionar todos os itens de uma vez (Ctrl+A)'
-                  }
-                >
-                  <span
-                    className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
-                      allSelected || selectedPaths.size > 0
-                        ? 'bg-blue-600 border-blue-600 text-white'
-                        : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-600'
-                    }`}
-                  >
-                    {allSelected ? (
-                      <Check className="w-3 h-3" />
-                    ) : selectedPaths.size > 0 ? (
-                      <Minus className="w-3 h-3" />
-                    ) : null}
-                  </span>
-                  <span>
-                    {allSelected ? 'Desmarcar todos' : 'Selecionar todos'} (
-                    {entries.length})
-                  </span>
-                </button>
-                {onSelectFilesOnly && folders.length > 0 && files.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={onSelectFilesOnly}
-                    className="px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
-                  >
-                    Só arquivos ({files.length})
-                  </button>
-                )}
-              </div>
-              {canMutate && onMoveAllCurrentEntries && (
-                <button
-                  type="button"
-                  onClick={onMoveAllCurrentEntries}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100/70 dark:hover:bg-blue-950/70 font-medium transition-colors"
-                  title="Mover, recortar ou copiar todos os itens diretamente para outra pasta"
-                >
-                  <FolderInput className="w-3.5 h-3.5" />
-                  <span>Mover / recortar todos</span>
-                </button>
-              )}
-            </div>
-
           <MotionConfig reducedMotion="user">
             {groupBy !== 'none' ? (
               <div
@@ -6407,12 +6338,6 @@ export const FileExplorer = memo(function FileExplorer({
                 <div className="space-y-4 pb-24 pt-1">
                   {visualGroups.map((group) => {
                     const collapsed = collapsedVisualGroups.has(group.key);
-                    const groupFolders = group.entries.filter(
-                      (e) => e.kind === 'directory'
-                    );
-                    const groupFiles = group.entries.filter(
-                      (e) => e.kind === 'file'
-                    );
                     return (
                       <div key={group.key} className="space-y-2">
                         <button
@@ -6437,137 +6362,24 @@ export const FileExplorer = memo(function FileExplorer({
                           </span>
                         </button>
                         {!collapsed && (
-                          <div className="space-y-2.5">
-                            {groupFolders.length > 0 && (
+                          <div
+                            className={`grid ${GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4'} ${density === 'compact' ? 'gap-2.5' : 'gap-3'}`}
+                          >
+                            {group.entries.map((entry) => (
                               <div
-                                className={`grid ${GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4'} ${density === 'compact' ? 'gap-2.5' : 'gap-3'}`}
+                                key={entry.path}
+                                className={
+                                  entry.kind === 'directory'
+                                    ? getDirectGridFolderHeightClass(
+                                        zoomLevel,
+                                        density
+                                      )
+                                    : 'h-full'
+                                }
                               >
-                                {groupFolders.map((folder) => (
-                                  <div
-                                    key={folder.path}
-                                    className={getDirectGridFolderHeightClass(
-                                      zoomLevel,
-                                      density
-                                    )}
-                                  >
-                                    <FileExplorerItem
-                                      entry={folder}
-                                      workspaceKey={workspaceKey}
-                                      variant="grid-folder"
-                                      density={density}
-                                      zoomLevel={zoomLevel}
-                                      folderColor={
-                                        folderColors[
-                                          makeLocalFolderColorKey(
-                                            workspaceKey,
-                                            folder.path
-                                          )
-                                        ] ?? null
-                                      }
-                                      folderSizeInfo={mergedFolderSizeMap.get(folder.path)}
-                                      maxSiblingFolderBytes={maxSiblingFolderBytes}
-                                      isFavorite={false}
-                                      isSelected={selectedPaths.has(folder.path)}
-                                      isFocused={
-                                        detailsOpen &&
-                                        focusedEntryPath === folder.path
-                                      }
-                                      isDragging={draggedPathSet.has(folder.path)}
-                                      isTransferring={
-                                        transferringPath === folder.path
-                                      }
-                                      isDropTarget={
-                                        dropTarget?.path === folder.path
-                                      }
-                                      isCopyDrag={isCopyDrag}
-                                      canMutate={canMutate}
-                                      isGlobalQuery={isGlobalQuery}
-                                      isMenuOpen={
-                                        floatingMenu?.kind === 'item' &&
-                                        floatingMenu.entry.path === folder.path
-                                      }
-                                      folderLockState={
-                                        lockedFolderPaths?.has(folder.path)
-                                          ? unlockedFolderPaths?.has(folder.path)
-                                            ? 'unlocked'
-                                            : 'locked'
-                                          : null
-                                      }
-                                      entryMeta={annotationsMap[folder.path]}
-                                      tagById={tagById}
-                                      searchQuery={searchQuery}
-                                      onItemClick={handleItemClick}
-                                      onContextMenu={handleItemContextMenu}
-                                      onOpenEntry={handleItemDoubleOpen}
-                                      onToggleSelect={onToggleSelectEntry}
-                                      onFocusEntry={onFocusEntry}
-                                      onToggleFavorite={onToggleFavorite}
-                                      onOpenMenu={handleOpenMenu}
-                                      onDragStart={handleDragStart}
-                                      onDragEnd={handleDragEnd}
-                                      onTargetDragOver={handleTargetDragOver}
-                                      onTargetDragLeave={handleTargetDragLeave}
-                                      onTargetDrop={handleTargetDrop}
-                                    />
-                                  </div>
-                                ))}
+                                {renderGridItem(entry)}
                               </div>
-                            )}
-                            {groupFiles.length > 0 && (
-                              <div
-                                className={`grid ${GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4'} ${density === 'compact' ? 'gap-2.5' : 'gap-3'}`}
-                              >
-                                {groupFiles.map((file) => {
-                                  const contentHit =
-                                    searchMode === 'content'
-                                      ? contentHitMap.get(file.path)
-                                      : undefined;
-                                  return (
-                                    <div key={file.path} className="h-full">
-                                      <FileExplorerItem
-                                        videoProgress={videoProgressByPath?.get(file.path)}
-                                        entry={file}
-                                        workspaceKey={workspaceKey}
-                                        variant="grid-file"
-                                        density={density}
-                                        zoomLevel={zoomLevel}
-                                        isFavorite={favorites.has(file.path)}
-                                        isSelected={selectedPaths.has(file.path)}
-                                        isFocused={focusedEntryPath === file.path}
-                                        isDragging={draggedPathSet.has(file.path)}
-                                        isTransferring={
-                                          transferringPath === file.path
-                                        }
-                                        isDropTarget={false}
-                                        isCopyDrag={isCopyDrag}
-                                        canMutate={canMutate}
-                                        isGlobalQuery={isGlobalQuery}
-                                        isMenuOpen={
-                                          floatingMenu?.kind === 'item' &&
-                                          floatingMenu.entry.path === file.path
-                                        }
-                                        entryMeta={annotationsMap[file.path]}
-                                        tagById={tagById}
-                                        contentHit={contentHit}
-                                        searchQuery={searchQuery}
-                                        onItemClick={handleItemClick}
-                                        onContextMenu={handleItemContextMenu}
-                                        onOpenEntry={handleItemDoubleOpen}
-                                        onToggleSelect={onToggleSelectEntry}
-                                        onFocusEntry={onFocusEntry}
-                                        onToggleFavorite={onToggleFavorite}
-                                        onOpenMenu={handleOpenMenu}
-                                        onDragStart={handleDragStart}
-                                        onDragEnd={handleDragEnd}
-                                        onTargetDragOver={handleTargetDragOver}
-                                        onTargetDragLeave={handleTargetDragLeave}
-                                        onTargetDrop={handleTargetDrop}
-                                      />
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
+                            ))}
                           </div>
                         )}
                       </div>
@@ -6583,173 +6395,39 @@ export const FileExplorer = memo(function FileExplorer({
                   if (floatingMenu) setFloatingMenu(null);
                 }}
               >
-                <div key={navMotionKey} className="space-y-5 pb-24 pt-1">
-                  {folders.length > 0 && (
-                    <div>
-                      <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums pb-2">
-                        Pastas <span className="font-normal opacity-75">· {folders.length}</span>
-                      </h2>
-                      <div
-                        className={`grid ${GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4'} ${density === 'compact' || zoomLevel <= 2 ? 'gap-2.5' : 'gap-3'}`}
-                      >
-                        <AnimatePresence mode="popLayout" initial={false}>
-                          {folders.map((folder, idx) => (
-                            <motion.div
-                              key={folder.path}
-                              layout="position"
-                              initial={{ opacity: 0, y: 8, scale: 0.96 }}
-                              animate={{ opacity: 1, y: 0, scale: 1 }}
-                              exit={{
-                                opacity: 0,
-                                scale: 0.9,
-                                transition: { duration: 0.16, ease: EASE_IN_EXIT },
-                              }}
-                              transition={{
-                                duration: 0.18,
-                                delay: Math.min(idx, 12) * 0.014,
-                                ease: EASE_OUT_EXPO,
-                                layout: { duration: 0.2, ease: EASE_OUT_EXPO },
-                              }}
-                              className={getDirectGridFolderHeightClass(
-                                zoomLevel,
-                                density
-                              )}
-                            >
-                              <FileExplorerItem
-                                entry={folder}
-                                workspaceKey={workspaceKey}
-                                variant="grid-folder"
-                                density={density}
-                                zoomLevel={zoomLevel}
-                                folderColor={
-                                  folderColors[
-                                    makeLocalFolderColorKey(
-                                      workspaceKey,
-                                      folder.path
-                                    )
-                                  ] ?? null
-                                }
-                                folderSizeInfo={mergedFolderSizeMap.get(folder.path)}
-                                maxSiblingFolderBytes={maxSiblingFolderBytes}
-                                isFavorite={false}
-                                isSelected={selectedPaths.has(folder.path)}
-                                isFocused={detailsOpen && focusedEntryPath === folder.path}
-                                isDragging={draggedPathSet.has(folder.path)}
-                                isTransferring={transferringPath === folder.path}
-                                isDropTarget={dropTarget?.path === folder.path}
-                                isCopyDrag={isCopyDrag}
-                                canMutate={canMutate}
-                                isGlobalQuery={isGlobalQuery}
-                                isMenuOpen={
-                                  floatingMenu?.kind === 'item' &&
-                                  floatingMenu.entry.path === folder.path
-                                }
-                                folderLockState={
-                                  lockedFolderPaths?.has(folder.path)
-                                    ? unlockedFolderPaths?.has(folder.path)
-                                      ? 'unlocked'
-                                      : 'locked'
-                                    : null
-                                }
-                                entryMeta={annotationsMap[folder.path]}
-                                tagById={tagById}
-                                onItemClick={handleItemClick}
-                                onContextMenu={handleItemContextMenu}
-                                onOpenEntry={handleItemDoubleOpen}
-                                onToggleSelect={onToggleSelectEntry}
-                                onFocusEntry={onFocusEntry}
-                                onToggleFavorite={onToggleFavorite}
-                                onOpenMenu={handleOpenMenu}
-                                onDragStart={handleDragStart}
-                                onDragEnd={handleDragEnd}
-                                onTargetDragOver={handleTargetDragOver}
-                                onTargetDragLeave={handleTargetDragLeave}
-                                onTargetDrop={handleTargetDrop}
-                              />
-                            </motion.div>
-                          ))}
-                        </AnimatePresence>
-                      </div>
-                    </div>
-                  )}
-
-                  {files.length > 0 && (
-                    <div className={folders.length > 0 ? 'pt-3 border-t border-slate-200/70 dark:border-slate-800/80' : ''}>
-                      <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums pb-2">
-                        Arquivos <span className="font-normal opacity-75">· {files.length}</span>
-                      </h2>
-                      <div
-                        className={`grid ${GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4'} ${density === 'compact' || zoomLevel <= 2 ? 'gap-2.5' : 'gap-3.5'}`}
-                      >
-                        <AnimatePresence mode="popLayout" initial={false}>
-                          {files.map((file, idx) => {
-                            const contentHit =
-                              searchMode === 'content'
-                                ? contentHitMap.get(file.path)
-                                : undefined;
-                            return (
-                              <motion.div
-                                key={file.path}
-                                layout="position"
-                                initial={{ opacity: 0, y: 10, scale: 0.96 }}
-                                animate={{ opacity: 1, y: 0, scale: 1 }}
-                                exit={{
-                                  opacity: 0,
-                                  scale: 0.9,
-                                  transition: { duration: 0.16, ease: EASE_IN_EXIT },
-                                }}
-                                transition={{
-                                  duration: 0.18,
-                                  delay: Math.min(idx, 12) * 0.014,
-                                  ease: EASE_OUT_EXPO,
-                                  layout: { duration: 0.2, ease: EASE_OUT_EXPO },
-                                }}
-                                className="h-full"
-                              >
-                                <FileExplorerItem
-                                  videoProgress={videoProgressByPath?.get(file.path)}
-                                  entry={file}
-                                  workspaceKey={workspaceKey}
-                                  variant="grid-file"
-                                  density={density}
-                                  zoomLevel={zoomLevel}
-                                  isFavorite={favorites.has(file.path)}
-                                  isSelected={selectedPaths.has(file.path)}
-                                  isFocused={focusedEntryPath === file.path}
-                                  isDragging={draggedPathSet.has(file.path)}
-                                  isTransferring={transferringPath === file.path}
-                                  isDropTarget={false}
-                                  isCopyDrag={isCopyDrag}
-                                  canMutate={canMutate}
-                                  isGlobalQuery={isGlobalQuery}
-                                  isMenuOpen={
-                                    floatingMenu?.kind === 'item' &&
-                                    floatingMenu.entry.path === file.path
-                                  }
-                                  entryMeta={annotationsMap[file.path]}
-                                  tagById={tagById}
-                                  contentHit={contentHit}
-                                  searchQuery={searchQuery}
-                                  onItemClick={handleItemClick}
-                                  onContextMenu={handleItemContextMenu}
-                                  onOpenEntry={handleItemDoubleOpen}
-                                  onToggleSelect={onToggleSelectEntry}
-                                  onFocusEntry={onFocusEntry}
-                                  onToggleFavorite={onToggleFavorite}
-                                  onOpenMenu={handleOpenMenu}
-                                  onDragStart={handleDragStart}
-                                  onDragEnd={handleDragEnd}
-                                  onTargetDragOver={handleTargetDragOver}
-                                  onTargetDragLeave={handleTargetDragLeave}
-                                  onTargetDrop={handleTargetDrop}
-                                />
-                              </motion.div>
-                            );
-                          })}
-                        </AnimatePresence>
-                      </div>
-                    </div>
-                  )}
+                <div key={navMotionKey} className="pb-24 pt-1">
+                  <div
+                    className={`grid ${GRID_COLS_CLASS[gridCols] ?? 'grid-cols-4'} ${density === 'compact' || zoomLevel <= 2 ? 'gap-2.5' : 'gap-3'}`}
+                  >
+                    <AnimatePresence mode="popLayout" initial={false}>
+                      {entries.map((entry, idx) => (
+                        <motion.div
+                          key={entry.path}
+                          layout="position"
+                          initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{
+                            opacity: 0,
+                            scale: 0.9,
+                            transition: { duration: 0.16, ease: EASE_IN_EXIT },
+                          }}
+                          transition={{
+                            duration: 0.18,
+                            delay: Math.min(idx, 12) * 0.014,
+                            ease: EASE_OUT_EXPO,
+                            layout: { duration: 0.2, ease: EASE_OUT_EXPO },
+                          }}
+                          className={
+                            entry.kind === 'directory'
+                              ? getDirectGridFolderHeightClass(zoomLevel, density)
+                              : 'h-full'
+                          }
+                        >
+                          {renderGridItem(entry)}
+                        </motion.div>
+                      ))}
+                    </AnimatePresence>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -6778,8 +6456,9 @@ export const FileExplorer = memo(function FileExplorer({
         </MotionConfig>
       </div>
 
-      {/* RustyFiles-style native bottom status bar */}
-      <ExplorerStatusBar
+      {/* Status bar (mockup): full width at the very bottom via portal. */}
+      {portalBar(
+        <ExplorerStatusBar
         folderCount={folders.length}
         fileCount={files.length}
         totalBytes={totalFileBytes}
@@ -6790,21 +6469,22 @@ export const FileExplorer = memo(function FileExplorer({
         allowColumnsView={activeSection === 'drive' && !isGlobalQuery && !activeZip}
         zoomLevel={zoomLevel}
         onChangeZoomLevel={(lvl) => setZoomLevel(lvl, true)}
-        detailsOpen={detailsOpen}
-        onToggleDetails={onToggleDetails}
         typeAheadQuery={typeAheadQuery}
-        folderSizesCalculating={folderSizesCalculating}
-        folderSizesCalculated={liveFolderSizeMap.size > 0}
-        onCalculateFolderSizes={
-          !activeZip &&
-          folders.some((f) => f.handle && f.handle.kind === 'directory')
-            ? () => void handleCalculateFolderSizes()
-            : undefined
+        connectionLabel={
+          permissionMode === 'granted'
+            ? 'LocalDrive Studio conectado'
+            : permissionMode === 'fallback'
+              ? 'Modo cópia ativo'
+              : permissionMode === 'prompt' || permissionMode === 'denied'
+                ? 'Permissão de acesso pendente'
+                : undefined
         }
         extraStatusLabel={
           activeZip ? `Dentro de ${activeZip.loaded.archiveName}` : undefined
         }
-      />
+        />,
+        barSlots?.status
+      )}
 
       {/* Floating Item Context Menu */}
       {floatingMenu?.kind === 'item' && (() => {
@@ -8000,18 +7680,6 @@ export const FileExplorer = memo(function FileExplorer({
         />
       )}
 
-      {/* Windows Explorer-style status bar */}
-      <div
-        role="status"
-        aria-live="polite"
-        className="flex items-center justify-between gap-3 px-3 sm:px-4 py-1 border-t border-slate-200/70 dark:border-white/[0.06] bg-white/60 dark:bg-slate-900/40 text-[11px] text-slate-500 dark:text-slate-400 shrink-0 tabular-nums"
-      >
-        <span>{explorerStatusText(entries, selectedPaths)}</span>
-        <span className="hidden sm:inline truncate">
-          {viewMode === 'list' ? 'Detalhes' : viewMode === 'grid' ? 'Ícones' : 'Colunas'}
-          {currentPath ? ` · ${currentPath}` : ''}
-        </span>
-      </div>
       <ExplorerZoomHud
         visible={zoomHudVisible}
         zoomLevel={zoomLevel}

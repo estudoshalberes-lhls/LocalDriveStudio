@@ -190,6 +190,9 @@ describe('folderVisuals: explorer zoom clamping, persistence & responsive grids'
   });
 
   it('persists zoom level, handles corrupted values, and dispatches detail event', () => {
+    // Mockup layout migration: medium icons until the layout key is set.
+    assert.equal(readStoredExplorerZoom(), 3);
+    env.store.set('localdrive:layout-mockup:v2', '1');
     assert.equal(readStoredExplorerZoom(), DEFAULT_EXPLORER_ZOOM);
 
     writeStoredExplorerZoom(5);

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Columns3, LayoutGrid, List, Minus, Plus } from 'lucide-react';
+import { Check, ChevronDown, Columns3, Eye, LayoutGrid, List, Minus, Plus } from 'lucide-react';
 import type { GroupByMode, ListDensity, ViewMode } from '../types/files';
 import {
   EXPLORER_ZOOM_LABELS,
@@ -24,11 +24,13 @@ interface ViewOptionsMenuProps {
   onToggleDetails: () => void;
   /** How items open with the mouse: one click (web style) or two (Windows Explorer style). */
   openMode?: 'single' | 'double';
+  /** 'command' renders the tall icon+label trigger of the command bar. */
+  triggerVariant?: 'compact' | 'command';
   onChangeOpenMode?: (mode: 'single' | 'double') => void;
 }
 
 const GROUP_BY_OPTIONS: Array<{ value: GroupByMode; label: string }> = [
-  { value: 'none', label: 'Nenhum' },
+  { value: 'none', label: 'Nenhum (misto)' },
   { value: 'type', label: 'Tipo de arquivo' },
   { value: 'date', label: 'Data de modificação' },
   { value: 'size', label: 'Tamanho' },
@@ -51,6 +53,7 @@ export function ViewOptionsMenu({
   onToggleDetails,
   openMode,
   onChangeOpenMode,
+  triggerVariant = 'compact',
 }: ViewOptionsMenuProps) {
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<{ top: number; left: number; maxHeight: number }>({
@@ -148,22 +151,42 @@ export function ViewOptionsMenu({
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="menu"
         aria-expanded={open}
-        className={`h-7 px-2 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-          groupBy !== 'none'
-            ? 'border-[var(--ld-accent-solid)] bg-[var(--ld-accent-soft)] text-[var(--ld-accent-solid)]'
-            : 'border-slate-300/80 dark:border-white/[0.1] bg-white/85 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08]'
-        }`}
+        className={
+          triggerVariant === 'command'
+            ? `inline-flex flex-col items-center justify-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08] min-w-[3.5rem] ${
+                groupBy !== 'none'
+                  ? 'text-[var(--ld-accent-solid)]'
+                  : 'text-slate-700 dark:text-slate-200'
+              }`
+            : `h-7 px-2 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                groupBy !== 'none'
+                  ? 'border-[var(--ld-accent-solid)] bg-[var(--ld-accent-soft)] text-[var(--ld-accent-solid)]'
+                  : 'border-slate-300/80 dark:border-white/[0.1] bg-white/85 dark:bg-white/[0.04] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/[0.08]'
+              }`
+        }
         title="Escolher como os arquivos são exibidos e agrupados"
       >
-        {viewMode === 'grid' ? (
-          <LayoutGrid className="w-3.5 h-3.5" />
-        ) : viewMode === 'columns' ? (
-          <Columns3 className="w-3.5 h-3.5" />
+        {triggerVariant === 'command' ? (
+          <>
+            <Eye className="w-4 h-4" />
+            <span className="inline-flex items-center gap-0.5">
+              Exibir
+              <ChevronDown className="w-3 h-3 text-slate-400" />
+            </span>
+          </>
         ) : (
-          <List className="w-3.5 h-3.5" />
+          <>
+            {viewMode === 'grid' ? (
+              <LayoutGrid className="w-3.5 h-3.5" />
+            ) : viewMode === 'columns' ? (
+              <Columns3 className="w-3.5 h-3.5" />
+            ) : (
+              <List className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden sm:inline">Exibir</span>
+            <ChevronDown className="w-3 h-3 text-slate-400" />
+          </>
         )}
-        <span className="hidden sm:inline">Exibir</span>
-        <ChevronDown className="w-3 h-3 text-slate-400" />
       </button>
       {open &&
         typeof document !== 'undefined' &&

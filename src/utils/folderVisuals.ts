@@ -29,7 +29,7 @@ export const FOLDER_COLOR_PRESETS: readonly FolderColorPreset[] = [
     label: 'Âmbar (Padrão)',
     swatch: '#f59e0b',
     iconClass:
-      'text-amber-600 dark:text-amber-400 fill-amber-200/90 dark:fill-amber-400/25',
+      'text-[#c98a12] dark:text-[#e0a81e] fill-[#f7c948] dark:fill-[#f7c948]',
     tileClass:
       'bg-amber-50/95 dark:bg-amber-500/15 border-amber-200/70 dark:border-amber-400/20',
     cardAccentClass:
@@ -244,6 +244,10 @@ export function clampExplorerZoom(value: number): ExplorerZoomLevel {
 export function readStoredExplorerZoom(): ExplorerZoomLevel {
   if (typeof window === 'undefined') return DEFAULT_EXPLORER_ZOOM;
   try {
+    // Mockup layout migration: medium icons on first open of the new layout.
+    if (window.localStorage.getItem('localdrive:layout-mockup:v2') !== '1') {
+      return 3;
+    }
     const raw = window.localStorage.getItem(EXPLORER_ZOOM_STORAGE_KEY);
     if (!raw) return DEFAULT_EXPLORER_ZOOM;
     const num = Number(raw);

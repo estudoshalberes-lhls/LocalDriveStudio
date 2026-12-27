@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import mammoth from 'mammoth';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -7,22 +8,23 @@ import {
   Activity,
   ArrowRightLeft,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
   Copy,
   Download,
-  ExternalLink,
+  Eye,
+  Share2,
   FileCheck2,
   FilePlus2,
   Fingerprint,
   FolderInput,
   History,
-  Info,
   Loader2,
   Lock,
-  Maximize2,
   Minimize2,
+  MoreHorizontal,
   Pencil,
   Plus,
   RotateCcw,
@@ -96,6 +98,8 @@ interface DocxQuickPreview {
 }
 
 interface DetailsPanelProps {
+  /** Header row slot in the address bar (mockup); inline when absent. */
+  headerSlot?: HTMLElement | null;
   entry: LocalEntry;
   workspaceKey: string;
   isFavorite: boolean;
@@ -109,6 +113,8 @@ interface DetailsPanelProps {
   onOpenEditor: (entry: LocalEntry) => void;
   onToggleFavorite: (entry: LocalEntry) => void;
   onDownload: (entry: LocalEntry) => void;
+  onShare?: (entry: LocalEntry) => void;
+  overlayOnMobile?: boolean;
   onRename: (entry: LocalEntry) => void;
   onDelete: (entry: LocalEntry) => void;
   onToggleTag: (entryPath: string, tagId: string) => void;
@@ -190,6 +196,7 @@ function renderActivityIcon(kind: ActivityTimelineEntry['kind']) {
 }
 
 export function DetailsPanel({
+  headerSlot,
   entry,
   workspaceKey,
   isFavorite,
@@ -203,6 +210,8 @@ export function DetailsPanel({
   onOpenEditor,
   onToggleFavorite,
   onDownload,
+  onShare,
+  overlayOnMobile,
   onRename,
   onDelete,
   onToggleTag,
@@ -216,6 +225,9 @@ export function DetailsPanel({
   onVerifyIntegrity,
 }: DetailsPanelProps) {
   const [activeTab, setActiveTab] = useState<DetailsTab>('details');
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [morePropsOpen, setMorePropsOpen] = useState(false);
+  const [imageDims, setImageDims] = useState<string | null>(null);
   const [wideMode, setWideMode] = useState(false);
   const [pdfPageNum, setPdfPageNum] = useState(1);
   const [activeSheetName, setActiveSheetName] = useState<string>('');
@@ -248,6 +260,8 @@ export function DetailsPanel({
     setNoteDraft(entryMeta?.note ?? '');
     setPdfPageNum(1);
     setActiveSheetName('');
+    setImageDims(null);
+    setActiveTab('details');
   }, [entry.path, entryMeta?.note]);
 
   const ext = entry.extension.toLowerCase();
@@ -516,124 +530,115 @@ export function DetailsPanel({
   return (
     <aside
       className={`${
-        wideMode ? 'w-96 xl:w-[460px]' : 'w-80'
-      } shrink-0 border-l ld-glass-panel-right flex flex-col min-h-0 transition-[width] duration-150`}
+        wideMode ? 'w-[460px]' : 'ld-details-mockup w-[420px]'
+      } ld-details-panel ${overlayOnMobile ? 'ld-details-overlay' : ''} shrink-0 border-l ld-glass-panel-right flex flex-col min-h-0 transition-[width] duration-150`}
       aria-label="Detalhes, pré-visualização e atividade"
     >
-      {/* Header */}
-      <div className="flex items-center justify-between gap-1.5 px-3.5 py-3 border-b border-slate-200/75 dark:border-white/[0.07] shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <FileTypeIcon
-            category={entry.category}
-            extension={entry.extension}
-            className="w-4 h-4"
-          />
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-            {entry.name}
-          </h2>
-        </div>
-        <div className="flex items-center gap-0.5 shrink-0">
-          {onNavigateSibling && (canGoPrev || canGoNext) && (
-            <div className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 mr-1">
+      {/* Header (mockup): "Detalhes" + "..." + close. Sibling navigation,
+          wide mode and the activity view live in the "..." menu. */}
+      {(() => {
+        const headerNode = (
+          <div className="flex items-center justify-between gap-1.5 px-3.5 h-12 border-b border-slate-200/75 dark:border-white/[0.07] shrink-0">
+            <h2 className="text-[15px] font-semibold text-slate-900 dark:text-slate-100 truncate">
+              Detalhes
+            </h2>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <details className="relative">
+                <summary
+                  className="list-none cursor-pointer [&::-webkit-details-marker]:hidden p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-800 inline-flex"
+                  title="Mais opções do painel"
+                  aria-label="Mais opções do painel de detalhes"
+                >
+                  <MoreHorizontal className="w-4 h-4" />
+                </summary>
+                <div className="absolute right-0 top-full mt-1 z-50 w-64 rounded-xl border ld-glass-popover shadow-xl p-2 space-y-1 text-xs">
+                  {onNavigateSibling && (canGoPrev || canGoNext) && (
+                    <div className="flex items-center justify-between px-2.5 py-1.5">
+                      <span className="text-slate-600 dark:text-slate-300">
+                        Item {siblingPositionLabel ?? ''}
+                      </span>
+                      <span className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-700">
+                        <button
+                          type="button"
+                          disabled={!canGoPrev}
+                          onClick={() => onNavigateSibling(-1)}
+                          className="p-1 text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 rounded-l-md"
+                          title="Item anterior nesta pasta"
+                          aria-label="Item anterior"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canGoNext}
+                          onClick={() => onNavigateSibling(1)}
+                          className="p-1 text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 rounded-r-md"
+                          title="Próximo item nesta pasta"
+                          aria-label="Próximo item"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </span>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActiveTab(activeTab === 'activity' ? 'details' : 'activity')
+                    }
+                    className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200"
+                  >
+                    {activeTab === 'activity'
+                      ? 'Voltar aos detalhes'
+                      : `Atividade${timelineItems.length > 0 ? ` (${timelineItems.length})` : ''}`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNotesOpen((v) => !v)}
+                    className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200"
+                  >
+                    Notas locais{entryMeta?.note ? ' (com nota)' : ''}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWideMode((w) => !w)}
+                    className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200"
+                  >
+                    {wideMode ? 'Reduzir largura do painel' : 'Expandir largura do painel'}
+                  </button>
+                </div>
+              </details>
               <button
                 type="button"
-                disabled={!canGoPrev}
-                onClick={() => onNavigateSibling(-1)}
-                className="p-1 text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 rounded-l-md"
-                title="Item anterior nesta pasta"
-                aria-label="Item anterior"
+                onClick={onClose}
+                className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800"
+                aria-label="Fechar painel de detalhes"
               >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-              {siblingPositionLabel && (
-                <span className="px-1.5 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                  {siblingPositionLabel}
-                </span>
-              )}
-              <button
-                type="button"
-                disabled={!canGoNext}
-                onClick={() => onNavigateSibling(1)}
-                className="p-1 text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 rounded-r-md"
-                title="Próximo item nesta pasta"
-                aria-label="Próximo item"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
-          )}
-          <button
-            type="button"
-            onClick={() => setWideMode((w) => !w)}
-            className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800"
-            title={
-              wideMode
-                ? 'Reduzir largura do leitor rápido'
-                : 'Expandir leitor rápido lado a lado'
-            }
-            aria-label="Alternar largura do painel"
-          >
-            {wideMode ? (
-              <Minimize2 className="w-3.5 h-3.5" />
-            ) : (
-              <Maximize2 className="w-3.5 h-3.5" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800"
-            aria-label="Fechar painel de detalhes"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Tab Switcher: Detalhes | Atividade */}
-      <div
-        role="tablist"
-        aria-label="Seções do painel lateral"
-        className="flex items-center border-b border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-900/50 px-2 shrink-0"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'details'}
-          onClick={() => setActiveTab('details')}
-          className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-            activeTab === 'details'
-              ? 'border-blue-600 text-slate-900 dark:text-white'
-              : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-          }`}
-        >
-          <Info className="w-3.5 h-3.5" />
-          <span>Detalhes</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'activity'}
-          onClick={() => setActiveTab('activity')}
-          className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
-            activeTab === 'activity'
-              ? 'border-blue-600 text-slate-900 dark:text-white'
-              : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-          }`}
-        >
-          <Activity className="w-3.5 h-3.5" />
-          <span>Atividade</span>
-          {timelineItems.length > 0 && (
-            <span className="tabular-nums text-[11px] text-slate-400 dark:text-slate-500">
-              {timelineItems.length}
-            </span>
-          )}
-        </button>
-      </div>
+          </div>
+        );
+        return headerSlot ? createPortal(headerNode, headerSlot) : headerNode;
+      })()}
 
       {/* Scrollable body */}
       {activeTab === 'activity' ? (
         <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('details')}
+              className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              Detalhes
+            </button>
+            <h3 className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 inline-flex items-center gap-1.5">
+              <Activity className="w-3.5 h-3.5 text-slate-400" />
+              Atividade
+            </h3>
+          </div>
           {/* Header summary + Clear History button */}
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 tabular-nums">
@@ -748,18 +753,23 @@ export function DetailsPanel({
       ) : (
         <div className="flex-1 overflow-y-auto p-4 space-y-5">
         {/* Universal Quick Preview Box */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+        <div className="rounded-xl border border-slate-200 dark:border-white/[0.07] bg-white dark:bg-slate-900 overflow-hidden">
           {loadingPreview ? (
             <div className="h-44 flex items-center justify-center gap-2 text-xs text-slate-400">
               <Loader2 className="w-4 h-4 animate-spin text-blue-600 dark:text-blue-400" />
               <span>Carregando prévia...</span>
             </div>
           ) : isImage && mediaUrl ? (
-            <div className="ld-checkerboard flex items-center justify-center p-2 max-h-56 overflow-hidden">
+            <div className="flex items-center justify-center max-h-60 overflow-hidden">
               <img
                 src={mediaUrl}
                 alt={entry.name}
-                className="max-h-52 w-auto object-contain rounded"
+                className="w-full max-h-60 object-cover"
+                onLoad={(e) =>
+                  setImageDims(
+                    `${e.currentTarget.naturalWidth} × ${e.currentTarget.naturalHeight} pixels`
+                  )
+                }
               />
             </div>
           ) : isVideo && mediaUrl ? (
@@ -947,98 +957,121 @@ export function DetailsPanel({
           )}
         </div>
 
-        {/* Primary actions */}
-        <div className="space-y-2">
-          <button
-            type="button"
-            onClick={() => onOpenEditor(entry)}
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition-colors"
-          >
-            {isEncryptedVault ? (
-              <Unlock className="w-3.5 h-3.5" />
-            ) : (
-              <ExternalLink className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {entry.kind === 'directory'
-                ? 'Abrir pasta'
-                : isEncryptedVault
-                  ? 'Descriptografar (.ldenc)'
-                  : 'Abrir no Editor'}
-            </span>
-          </button>
+        <div className="min-w-0">
+          <p className="text-[17px] font-semibold text-slate-900 dark:text-slate-50 truncate" title={entry.name}>{entry.name}</p>
+          <p className="text-[12.5px] text-slate-500 dark:text-slate-400 mt-0.5">
+            {entry.extension ? `${entry.extension.toUpperCase()} · ` : ''}{getCategoryLabel(entry.category, entry.extension)}{entry.kind === 'file' ? ` · ${formatBytes(entry.size)}` : ''}
+          </p>
+        </div>
 
-          <div className="grid grid-cols-2 gap-1.5">
-            {entry.kind === 'file' && (
-              <button
-                type="button"
-                onClick={() => onToggleFavorite(entry)}
-                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+        {/* Primary actions (mockup): Compartilhar + Abrir */}
+        <div className="space-y-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => (onShare ? onShare(entry) : onDownload(entry))}
+              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-[13px] font-medium rounded-lg bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+            >
+              <Share2 className="w-4 h-4" />
+              <span>Compartilhar</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenEditor(entry)}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-[13px] font-medium rounded-lg border border-slate-300 dark:border-white/15 text-slate-800 dark:text-slate-100 hover:bg-black/[0.04] dark:hover:bg-white/[0.06] transition-colors"
+            >
+              {isEncryptedVault ? <Unlock className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              <span>{entry.kind === 'directory' ? 'Abrir pasta' : isEncryptedVault ? 'Descriptografar' : 'Abrir'}</span>
+            </button>
+            <details className="relative shrink-0">
+              <summary
+                className="list-none cursor-pointer [&::-webkit-details-marker]:hidden inline-flex items-center justify-center px-2.5 py-2.5 rounded-lg border border-slate-300 dark:border-white/15 text-slate-700 dark:text-slate-200 hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                title="Mais ações"
+                aria-label="Mais ações"
               >
-                <Star
-                  className={`w-3.5 h-3.5 ${
-                    isFavorite ? 'text-amber-500 fill-amber-500' : 'text-slate-400'
-                  }`}
-                />
-                <span>{isFavorite ? 'Favorito' : 'Favoritar'}</span>
-              </button>
-            )}
-            {entry.kind === 'file' && (
-              <button
-                type="button"
-                onClick={() => onDownload(entry)}
-                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <Download className="w-3.5 h-3.5 text-slate-400" />
-                <span>Baixar</span>
-              </button>
-            )}
-            {entry.kind === 'file' && (
-              <button
-                type="button"
-                onClick={() => onEncryptOrDecrypt(entry)}
-                className="col-span-2 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                {isEncryptedVault ? (
-                  <>
-                    <Unlock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>Descriptografar cofre AES-256</span>
-                  </>
-                ) : (
-                  <>
-                    <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                    <span>Criptografar (AES-256 .ldenc)</span>
-                  </>
+                <MoreHorizontal className="w-4 h-4" />
+              </summary>
+              <div className="absolute right-0 top-full mt-1 z-50 w-56 rounded-xl border ld-glass-popover shadow-xl p-2 space-y-1 text-xs">
+                {entry.kind === 'file' && (
+                  <button type="button" onClick={() => onToggleFavorite(entry)}
+                    className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">
+                    {isFavorite ? 'Remover dos favoritos' : 'Favoritar'}
+                  </button>
                 )}
-              </button>
-            )}
-            {canMutate && (
-              <button
-                type="button"
-                onClick={() => onRename(entry)}
-                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <Pencil className="w-3.5 h-3.5 text-slate-400" />
-                <span>Renomear</span>
-              </button>
-            )}
-            {canMutate && (
-              <button
-                type="button"
-                onClick={() => onDelete(entry)}
-                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-red-200 dark:border-red-900/60 bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Excluir</span>
-              </button>
-            )}
+                {entry.kind === 'file' && (
+                  <button type="button" onClick={() => onDownload(entry)}
+                    className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">
+                    Baixar
+                  </button>
+                )}
+                {canMutate && (
+                  <button type="button" onClick={() => onRename(entry)}
+                    className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">
+                    Renomear
+                  </button>
+                )}
+                <button type="button" onClick={() => setActiveTab('activity')}
+                  className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">
+                  Atividade
+                </button>
+                <button type="button" onClick={() => setNotesOpen(true)}
+                  className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">
+                  Notas locais
+                </button>
+                {canMutate && (
+                  <button type="button" onClick={() => onDelete(entry)}
+                    className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400">
+                    Excluir
+                  </button>
+                )}
+              </div>
+            </details>
           </div>
+        </div>
+
+        {/* Metadata (mockup): Tipo/Tamanho/Local/Modificado/Dimensões */}
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
+          <dl className="grid grid-cols-[7rem_1fr] gap-x-3 gap-y-2 text-[12.5px]">
+            <dt className="text-slate-500 dark:text-slate-400">Tipo:</dt>
+            <dd className="text-slate-800 dark:text-slate-100 min-w-0">
+              {getCategoryLabel(entry.category, entry.extension)}
+              {entry.extension ? ` (${entry.extension.toUpperCase()})` : ''}
+            </dd>
+            {entry.kind === 'file' && (
+              <>
+                <dt className="text-slate-500 dark:text-slate-400">Tamanho:</dt>
+                <dd className="text-slate-800 dark:text-slate-100 tabular-nums min-w-0">
+                  {formatBytes(entry.size)} ({entry.size.toLocaleString('pt-BR')} bytes)
+                </dd>
+              </>
+            )}
+            <dt className="text-slate-500 dark:text-slate-400">Local:</dt>
+            <dd className="text-slate-800 dark:text-slate-100 min-w-0 break-words">
+              {entry.parentPath ? entry.parentPath.split('/').join(' > ') : 'Raiz da pasta conectada'}
+            </dd>
+            {entry.lastModified > 0 && (
+              <>
+                <dt className="text-slate-500 dark:text-slate-400">Modificado:</dt>
+                <dd className="text-slate-800 dark:text-slate-100 tabular-nums min-w-0">
+                  {formatDate(entry.lastModified)}
+                </dd>
+              </>
+            )}
+            {imageDims && (
+              <>
+                <dt className="text-slate-500 dark:text-slate-400">Dimensões:</dt>
+                <dd className="text-slate-800 dark:text-slate-100 tabular-nums min-w-0">
+                  {imageDims}
+                </dd>
+              </>
+            )}
+          </dl>
         </div>
 
         {/* Tags section */}
         <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
           <div className="flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100 inline-flex items-center gap-1.5">
+            <h3 className="text-[13px] font-semibold text-slate-900 dark:text-slate-100 inline-flex items-center gap-1.5">
               <Tag className="w-3.5 h-3.5 text-slate-400" />
               <span>Etiquetas</span>
             </h3>
@@ -1119,12 +1152,94 @@ export function DetailsPanel({
           )}
         </div>
 
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+          <h3 className="text-[13px] font-semibold text-slate-900 dark:text-slate-100">Ações rápidas</h3>
+
+          <div className="ld-quick-actions space-y-0.5">
+            {entry.kind === 'file' && (
+              <button
+                type="button"
+                onClick={() => onToggleFavorite(entry)}
+                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Star
+                  className={`w-3.5 h-3.5 ${
+                    isFavorite ? 'text-amber-500 fill-amber-500' : 'text-slate-400'
+                  }`}
+                />
+                <span>{isFavorite ? 'Favorito' : 'Favoritar'}</span>
+              </button>
+            )}
+            {entry.kind === 'file' && (
+              <button
+                type="button"
+                onClick={() => onDownload(entry)}
+                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Download className="w-3.5 h-3.5 text-slate-400" />
+                <span>Baixar</span>
+              </button>
+            )}
+            {entry.kind === 'file' && (
+              <button
+                type="button"
+                onClick={() => onEncryptOrDecrypt(entry)}
+                className="col-span-2 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                {isEncryptedVault ? (
+                  <>
+                    <Unlock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>Descriptografar cofre AES-256</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                    <span>Criptografar (AES-256 .ldenc)</span>
+                  </>
+                )}
+              </button>
+            )}
+            {canMutate && (
+              <button
+                type="button"
+                onClick={() => onRename(entry)}
+                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Pencil className="w-3.5 h-3.5 text-slate-400" />
+                <span>Renomear</span>
+              </button>
+            )}
+            {canMutate && (
+              <button
+                type="button"
+                onClick={() => onDelete(entry)}
+                className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-red-200 dark:border-red-900/60 bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Excluir</span>
+              </button>
+            )}
+          </div>
+        </div>
         {/* Local Notes section */}
         <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
-          <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100 inline-flex items-center gap-1.5">
-            <StickyNote className="w-3.5 h-3.5 text-slate-400" />
-            <span>Notas locais</span>
-          </h3>
+          <button
+            type="button"
+            onClick={() => setNotesOpen((v) => !v)}
+            aria-expanded={notesOpen}
+            className="w-full flex items-center justify-between text-[13px] font-semibold text-slate-900 dark:text-slate-100"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <StickyNote className="w-3.5 h-3.5 text-slate-400" />
+              Notas locais{entryMeta?.note ? ' (com nota)' : ''}
+            </span>
+            {notesOpen ? (
+              <ChevronDown className="w-4 h-4 text-slate-400" />
+            ) : (
+              <ChevronRight className="w-4 h-4 text-slate-400" />
+            )}
+          </button>
+          {notesOpen && (
           <textarea
             rows={3}
             value={noteDraft}
@@ -1137,44 +1252,32 @@ export function DetailsPanel({
             placeholder="Anote lembretes ou contexto sobre este item (salvo apenas no seu navegador)..."
             className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 resize-y"
           />
+          )}
         </div>
 
-        {/* Metadata list */}
-        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
-          <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-            Propriedades
-          </h3>
-          <dl className="space-y-2.5 text-xs">
-            <div>
-              <dt className="text-slate-500 dark:text-slate-400">Tipo</dt>
-              <dd className="text-slate-900 dark:text-slate-100 font-medium mt-0.5">
-                {getCategoryLabel(entry.category, entry.extension)}
-              </dd>
-            </div>
-            {entry.kind === 'file' && (
+        {/* Extra properties, collapsed by default */}
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setMorePropsOpen((v) => !v)}
+            aria-expanded={morePropsOpen}
+            className="w-full flex items-center justify-between text-[13px] font-semibold text-slate-900 dark:text-slate-100"
+          >
+            <span>Mais propriedades</span>
+            {morePropsOpen ? (
+              <ChevronDown className="w-4 h-4 text-slate-400" />
+            ) : (
+              <ChevronRight className="w-4 h-4 text-slate-400" />
+            )}
+          </button>
+          {morePropsOpen && (
+            <dl className="mt-3 space-y-2.5 text-xs">
               <div>
-                <dt className="text-slate-500 dark:text-slate-400">Tamanho</dt>
-                <dd className="text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
-                  {formatBytes(entry.size)}
+                <dt className="text-slate-500 dark:text-slate-400">Caminho local</dt>
+                <dd className="text-slate-700 dark:text-slate-300 font-mono text-[11px] break-all mt-0.5">
+                  /{entry.path}
                 </dd>
               </div>
-            )}
-            {entry.kind === 'file' && entry.lastModified > 0 && (
-              <div>
-                <dt className="text-slate-500 dark:text-slate-400">
-                  Última modificação
-                </dt>
-                <dd className="text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
-                  {formatDate(entry.lastModified)}
-                </dd>
-              </div>
-            )}
-            <div>
-              <dt className="text-slate-500 dark:text-slate-400">Caminho local</dt>
-              <dd className="text-slate-700 dark:text-slate-300 font-mono text-[11px] break-all mt-0.5">
-                /{entry.path}
-              </dd>
-            </div>
             {entry.kind === 'file' && entry.mimeType && (
               <div>
                 <dt className="text-slate-500 dark:text-slate-400">MIME</dt>
@@ -1261,7 +1364,8 @@ export function DetailsPanel({
                 </button>
               </div>
             )}
-          </dl>
+            </dl>
+          )}
         </div>
       </div>
       )}

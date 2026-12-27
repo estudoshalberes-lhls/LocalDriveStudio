@@ -80,6 +80,9 @@ interface TopBarProps {
   onOpenShortcutsModal?: () => void;
   tags?: FileTag[];
   onSaveSmartSearchAsFolder?: (query: string) => void;
+  /** 'command': search + overflow inside the Explorer command bar (mockup). */
+  variant?: 'bar' | 'command';
+  currentFolderName?: string;
 }
 
 const QUICK_SEARCH_CHIPS: Array<{
@@ -132,8 +135,11 @@ export function TopBar({
   onOpenShortcutsModal,
   tags = [],
   onSaveSmartSearchAsFolder,
+  variant = 'bar',
+  currentFolderName,
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const [overflowOpen, setOverflowOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
@@ -222,8 +228,8 @@ export function TopBar({
   };
 
   return (
-    <header className="h-10 px-2.5 sm:px-3 border-b ld-glass-topbar flex items-center justify-between gap-2 shrink-0 relative z-40">
-      <div className="flex items-center gap-2 flex-1 max-w-2xl min-w-0">
+    <header className={variant === 'command' ? 'flex items-center gap-2 relative z-40' : 'h-10 px-2.5 sm:px-3 border-b ld-glass-topbar flex items-center justify-between gap-2 shrink-0 relative z-40'}>
+      <div className={variant === 'command' ? 'flex items-center gap-2 w-[380px] max-w-[26vw] min-w-[180px] min-w-0' : 'flex items-center gap-2 flex-1 max-w-2xl min-w-0'}>
         <button
           type="button"
           onClick={onOpenMobileMenu}
@@ -246,7 +252,9 @@ export function TopBar({
               placeholder={
                 searchMode === 'content'
                   ? 'Buscar palavras dentro de textos, .md, .docx e .pdf...'
-                  : 'Buscar arquivos, ext:pdf, maior:10mb, hoje...'
+                  : currentFolderName
+                    ? `Pesquisar em ${currentFolderName}`
+                    : 'Buscar arquivos, ext:pdf, maior:10mb, hoje...'
               }
               className="flex-1 min-w-0 h-7 px-2 bg-transparent text-[12.5px] text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none"
               aria-label="Buscar arquivos"
@@ -256,7 +264,7 @@ export function TopBar({
                 className="hidden md:inline-flex items-center justify-center h-5 min-w-5 px-1.5 mr-1.5 rounded border border-slate-300/80 dark:border-slate-600 bg-white/70 dark:bg-slate-800 text-[11px] font-mono text-slate-400 dark:text-slate-400 pointer-events-none select-none shrink-0"
                 aria-hidden="true"
               >
-                {shortcuts?.quickSearchSlash || '/'}
+                {variant === 'command' ? 'Ctrl + F' : shortcuts?.quickSearchSlash || '/'}
               </kbd>
             )}
             {searchQuery.trim() && onSaveSmartSearchAsFolder && searchMode === 'name' && (
@@ -283,7 +291,7 @@ export function TopBar({
 
             {/* Segmented Name vs Content search toggle */}
             <div
-              className="hidden sm:flex items-center gap-0.5 p-0.5 mr-1.5 rounded-lg bg-slate-200/80 dark:bg-slate-700/70 shrink-0"
+              className={variant === 'command' ? 'hidden' : 'hidden sm:flex items-center gap-0.5 p-0.5 mr-1.5 rounded-lg bg-slate-200/80 dark:bg-slate-700/70 shrink-0'}
               role="group"
               aria-label="Escopo da busca"
             >
@@ -359,6 +367,14 @@ export function TopBar({
                 </div>
               )}
 
+              <div className="flex items-center gap-1.5" role="group" aria-label="Escopo da busca">
+                <span className="text-[11px] font-semibold text-slate-400 mr-1">Buscar por:</span>
+                <button type="button" onClick={() => onSearchModeChange('name')}
+                  className={`px-2 py-1 text-[11px] font-medium rounded-md ${searchMode === 'name' ? 'bg-blue-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>Nome</button>
+                <button type="button" onClick={() => onSearchModeChange('content')}
+                  title={contentIndexing ? 'Indexando conteúdo em segundo plano...' : `${indexedContentCount} arquivos indexados para busca por conteúdo`}
+                  className={`px-2 py-1 text-[11px] font-medium rounded-md ${searchMode === 'content' ? 'bg-blue-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>Conteúdo</button>
+              </div>
               {searchMode === 'name' && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] font-semibold text-slate-400 mr-1">
@@ -403,7 +419,18 @@ export function TopBar({
         </div>
       </div>
 
-      <div className="flex items-center gap-1 shrink-0">
+      {variant === 'command' && (
+        <button type="button" onClick={() => setOverflowOpen((o) => !o)}
+          className="h-8 w-8 rounded-md inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] shrink-0"
+          aria-label="Mais opções: comandos, histórico, novo arquivo e aparência" aria-expanded={overflowOpen} title="Mais opções">
+          <span className="text-base leading-none tracking-widest">···</span>
+        </button>
+      )}
+      <div className={variant === 'command'
+        ? overflowOpen
+          ? 'absolute right-0 top-full mt-1.5 z-50 flex items-center gap-1 rounded-xl border ld-glass-popover px-2 py-1.5 shadow-xl'
+          : 'hidden'
+        : 'flex items-center gap-1 shrink-0'}>
         <button
           type="button"
           onClick={onOpenCommandPalette}

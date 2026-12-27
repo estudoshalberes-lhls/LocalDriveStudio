@@ -48,7 +48,17 @@ test('explorador lista a pasta e entra nas subpastas', async ({ page, isMobile }
     await expect(page.locator('[data-entry-path="Biologia/Trabalho.docx"]')).toHaveCount(0);
     await folder.dblclick();
   }
-  await expect(page.locator('[data-entry-path="Biologia/Trabalho.docx"]').first()).toBeVisible();
+  // Virtualized grid: scroll the entry into view before asserting, like
+  // the editor test below (a mounted-but-offscreen row is not visible).
+  await expect(async () => {
+    await page.locator('[data-entry-path="Biologia/Trabalho.docx"]').first().scrollIntoViewIfNeeded({ timeout: 2000 });
+    await expect(page.locator('[data-entry-path="Biologia/Trabalho.docx"]').first()).toBeVisible({ timeout: 2000 });
+  }).toPass({ timeout: 15_000 });
+  if (isMobile) {
+    // Tapping a folder must navigate, not summon the details overlay over
+    // the folder just opened (it only appears on explicit request).
+    await expect(page.locator('.ld-details-overlay')).toBeHidden();
+  }
   await expectAccessible(page);
   await expectNoHorizontalScroll(page);
 });
@@ -56,6 +66,10 @@ test('explorador lista a pasta e entra nas subpastas', async ({ page, isMobile }
 test('abre documento, planilha e texto nos editores', async ({ page, isMobile }) => {
   test.skip(isMobile, 'coberto no computador');
   await openFixture(page);
+  // Virtualized grid can remount the row while scrolling: retry until stable.
+  await expect(async () => {
+    await page.locator('[data-entry-path="Resumo.md"]').first().scrollIntoViewIfNeeded({ timeout: 2000 });
+  }).toPass({ timeout: 15_000 });
   await page.locator('[data-entry-path="Resumo.md"]').first().dblclick();
   const editor = page.getByRole('dialog', { name: /Editor de Resumo\.md/ });
   await expect(editor).toBeVisible();
@@ -73,15 +87,24 @@ test('abre documento, planilha e texto nos editores', async ({ page, isMobile })
 test('seleção arrastando o mouse marca vários itens', async ({ page, isMobile }) => {
   test.skip(isMobile, 'arrastar com o mouse só no computador');
   await openFixture(page);
+  // Wait for the grid layout to settle (fonts/thumbnails) before measuring,
+  // so a late 6px reflow is not mistaken for a selection-bar layout jump.
+  await expect(async () => {
+    const a = await page.locator('[data-entry-path]').first().boundingBox();
+    await page.waitForTimeout(250);
+    const b = await page.locator('[data-entry-path]').first().boundingBox();
+    expect(a && b && Math.abs(a.y - b.y)).toBeLessThan(1);
+  }).toPass({ timeout: 10_000 });
   const first = await page.locator('[data-entry-path]').first().boundingBox();
   const last = await page.locator('[data-entry-path]').last().boundingBox();
   expect(first && last).toBeTruthy();
   const x = first!.x - 6; // side padding, outside the rows
   await page.mouse.move(x, first!.y + 4);
   await page.mouse.down();
-  await page.mouse.move(x + 300, last!.y + last!.height - 4, { steps: 8 });
+  // Medium-icon grid: drag across several items inside the visible area.
+  await page.mouse.move(x + 560, Math.min(last!.y + last!.height - 4, first!.y + 420), { steps: 8 });
   await page.mouse.up();
-  await expect(page.getByText(/\d+ selecionados/).first()).toBeVisible();
+  await expect(page.locator('.ld-bar-status').getByText(/\d+ itens selecionados/)).toBeVisible();
   // The selection bar must not push the list (no layout jump).
   const after = await page.locator('[data-entry-path]').first().boundingBox();
   expect(Math.abs(after!.y - first!.y)).toBeLessThan(2);
@@ -90,7 +113,38 @@ test('seleção arrastando o mouse marca vários itens', async ({ page, isMobile
 test('ferramentas e paleta de comandos', async ({ page, isMobile }) => {
   test.skip(isMobile, 'coberto no computador');
   await openFixture(page);
+  // Ferramentas lives inside the collapsed "Mais ferramentas" section.
+  await page.getByRole('button', { name: 'Mais ferramentas' }).first().click();
   await page.getByRole('button', { name: 'Ferramentas', exact: true }).first().click();
   await expect(page.getByText('Biblioteca de vídeos (Streaming)').first()).toBeVisible();
   await expectAccessible(page);
+});
+
+test('estrutura do mockup: logo e aba na mesma barra, grade mista, lateral enxuto', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'estrutura de computador');
+  await openFixture(page);
+  // Logo + folder tab share the top bar (same vertical band).
+  // Scope to the brand/tabs bar with exact text: the status bar also
+  // contains "LocalDrive Studio conectado", which made the bare
+  // getByText ambiguous (strict mode violation) in CI.
+  const logo = await page.locator('.ld-bar-brandtabs').getByText('LocalDrive Studio', { exact: true }).boundingBox();
+  const tab = await page.locator('.ld-bar-tabs').getByText('Estudos').first().boundingBox();
+  expect(logo && tab).toBeTruthy();
+  expect(Math.abs(logo!.y - tab!.y)).toBeLessThan(24);
+  // Mixed grid: no Pastas/Arquivos section headers, no visible select-all row.
+  await expect(page.getByText('Selecionar todos', { exact: true }).first()).toBeHidden();
+  // Slim sidebar: quick access visible, extras collapsed behind Mais ferramentas.
+  await expect(page.getByRole('button', { name: 'Mais ferramentas' }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Ferramentas', exact: true }).first()).toBeHidden();
+  // Item count derived from the entries actually rendered, not a rigid
+  // fixture size: the repo fixture root has 4 items (2 folders + 2 files),
+  // and a hard-coded "6 itens" only passed against a divergent local copy.
+  const entryPaths = await page.locator('[data-entry-path]').evaluateAll((nodes) => [
+    ...new Set(nodes.map((n) => n.getAttribute('data-entry-path'))),
+  ]);
+  expect(entryPaths.length).toBeGreaterThan(0);
+  await expect(
+    page.locator('.ld-bar-status').getByText(new RegExp(`^${entryPaths.length} itens?$`)).first(),
+  ).toBeVisible();
+  await expectNoHorizontalScroll(page);
 });

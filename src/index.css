@@ -1569,3 +1569,79 @@ button:not(:disabled):active {
 }
 
 
+
+/* =====================================================================
+   Mockup aprovado (referência visual do Leandro): tema escuro
+   azul-marinho, três barras limpas de largura total (logo+abas,
+   comandos+busca, endereço), lateral enxuta, grade mista, detalhes
+   à direita e status embaixo. A estrutura é real (portais para as
+   linhas do App); esta camada só cuida de estética e dos menus
+   onde o excesso de funções passou a viver — nada foi removido.
+   ===================================================================== */
+:root { --ld-mockup-sidebar-w: 272px; --ld-mockup-details-w: 420px; }
+html.dark body, html.dark .ld-app-backdrop { background-color: #0a1120; }
+html.dark .ld-glass-sidebar { background-color: #0c1424; border-color: rgba(255,255,255,.07); }
+html.dark .ld-glass-main { background-color: #0d1526; }
+html.dark .ld-glass-topbar, html.dark .ld-glass-strip, html.dark .ld-tab-strip { background-color: #0e1729; border-color: rgba(255,255,255,.07); }
+html.dark .ld-glass-panel-right { background-color: #0c1424; border-color: rgba(255,255,255,.07); }
+html.dark .ld-address-bar { background-color: #0a1120; border-color: rgba(255,255,255,.1); border-radius: 8px; }
+body { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
+
+/* Bar (a): logo + folder tabs */
+.ld-bar-brandtabs { min-height: 44px; }
+.ld-bar-tabs { min-height: 44px; }
+
+/* Lateral no tamanho da imagem */
+.ld-sidebar-mockup { width: var(--ld-mockup-sidebar-w) !important; }
+.ld-sidebar-mockup .ld-nav-item { border-radius: 8px; }
+
+/* Detalhes à direita no tamanho da imagem; o cabeçalho mora na linha
+   do endereço, com a mesma largura do painel. */
+.ld-details-mockup { width: var(--ld-mockup-details-w) !important; }
+.ld-details-header-slot { width: var(--ld-mockup-details-w); }
+.ld-details-header-slot > div { border-bottom: 0 !important; }
+
+/* Grade de ícones grandes: sem cartão, seleção azul como na imagem */
+html.dark .ld-grid-item.ld-card-surface { background: transparent; border-color: transparent; box-shadow: none; }
+html.dark .ld-grid-item.ld-card-surface:hover { background: rgba(255,255,255,.045); border-color: transparent; box-shadow: none; }
+html.dark .ld-grid-item.ld-card-selected { background: linear-gradient(180deg, rgba(47,124,246,.32), rgba(47,124,246,.2)); border-color: rgba(96,165,250,.55); box-shadow: none; }
+.ld-grid-item { border-radius: 10px !important; }
+.ld-grid-item .ld-grid-checkbox { opacity: 1 !important; }
+.ld-grid-item > div > div[class*="rounded-xl"][class*="border"] { background: transparent !important; border-color: transparent !important; }
+.ld-grid-item button[aria-label^="Selecionar"] { opacity: 1 !important; }
+.ld-grid-item > div > div[class*="w-24"] { background: transparent !important; border-color: transparent !important; }
+
+/* Menus "..." que receberam o excesso das barras: botões viram linhas
+   de menu de largura total, com rótulos sempre visíveis. */
+.ld-menu-rows > button,
+.ld-menu-rows > div > button {
+  width: 100%;
+  justify-content: flex-start !important;
+  text-align: left;
+}
+.ld-menu-rows button > span.hidden { display: inline !important; }
+.ld-menu-rows > select { width: 100%; max-width: none !important; }
+.ld-menu-rows > div { margin-bottom: 0 !important; }
+
+/* Ações rápidas do painel de detalhes como lista (imagem), sem cartões */
+.ld-quick-actions > button {
+  width: 100%;
+  justify-content: flex-start !important;
+  border-color: transparent !important;
+  background: transparent !important;
+  padding: 6px 8px !important;
+  font-size: 13px !important;
+  font-weight: 400 !important;
+}
+.ld-quick-actions > button:hover { background: rgba(127,127,127,.12) !important; }
+
+/* Contraste AA do botão primário no tema escuro do mockup */
+html.dark .ld-btn-primary { background-color: #2f5bd3; }
+html.dark .ld-btn-primary:hover:not(:disabled) { background-color: #3565e0; }
+@media (max-width: 1599px) {
+  :root { --ld-mockup-sidebar-w: 240px; --ld-mockup-details-w: 340px; }
+}
+@media (max-width: 1023px) { .ld-details-panel { display: none !important; } }
+@media (max-width: 1023px) {
+  .ld-details-panel.ld-details-overlay { display: flex !important; position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 94vw) !important; z-index: 60; box-shadow: -16px 0 40px rgba(0,0,0,.5); }
+}
