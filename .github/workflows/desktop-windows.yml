@@ -78,10 +78,10 @@ jobs:
       - name: Montar o app de desktop
         env:
         # Credenciais do cliente OAuth Desktop do Google Drive: o stage
-        # embute no app instalado (google-oauth.json). Sem os secrets, o
-        # build segue normal, só sem login persistente do Drive.
-        GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
-        GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+          # embute no app instalado (google-oauth.json). Sem os secrets, o
+          # build segue normal, só sem login persistente do Drive.
+          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
         run: node scripts/desktop-stage.mjs --platform=win32 --arch=x64
 
       - name: Gerar instalador e versão portátil
