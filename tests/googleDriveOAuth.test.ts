@@ -9,6 +9,7 @@ import {
   GDRIVE_RT_COOKIE,
   GDRIVE_TX_COOKIE,
   generatePkcePair,
+  hasRequiredDriveScope,
   handleGoogleDriveAuthRequest,
   parseCookies,
   sealPayload,
@@ -135,6 +136,10 @@ describe('googleDriveOAuth: fluxo Authorization Code + refresh_token', () => {
       const authUrl = new URL(location);
       assert.equal(authUrl.origin, 'https://accounts.google.com');
       assert.equal(authUrl.searchParams.get('access_type'), 'offline');
+      assert.match(
+        authUrl.searchParams.get('scope') ?? '',
+        /https:\/\/www\.googleapis\.com\/auth\/drive(\s|$)/
+      );
       assert.equal(authUrl.searchParams.get('code_challenge_method'), 'S256');
       assert.equal(authUrl.searchParams.get('login_hint'), 'user@gmail.com');
       assert.equal(
@@ -497,6 +502,128 @@ describe('googleDriveOAuth: login no navegador do sistema (app instalado)', () =
       const refreshJson = JSON.parse(refreshRes.body);
       assert.equal(refreshJson.ok, true);
       assert.equal(refreshJson.user.email, 'dono@gmail.com');
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('googleDriveOAuth: escopo do Drive concedido', () => {
+  it('hasRequiredDriveScope exige o escopo completo do Drive', () => {
+    assert.equal(hasRequiredDriveScope(undefined), true);
+    assert.equal(
+      hasRequiredDriveScope(
+        'openid email profile https://www.googleapis.com/auth/drive'
+      ),
+      true
+    );
+    // Consentimento granular com a opção do Drive desmarcada:
+    assert.equal(hasRequiredDriveScope('openid email profile'), false);
+    assert.equal(
+      hasRequiredDriveScope(
+        'openid https://www.googleapis.com/auth/drive.file'
+      ),
+      false
+    );
+  });
+
+  it('callback sem escopo do Drive não salva sessão e refresh antigo é invalidado', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ld-gdrive-scope-'));
+    const tokenFile = path.join(tmpDir, 'gdrive-oauth.enc');
+    const env: NodeJS.ProcessEnv = {
+      GOOGLE_OAUTH_CLIENT_ID: 'client-id-123',
+      GOOGLE_OAUTH_CLIENT_SECRET: 'client-secret-456',
+      GOOGLE_OAUTH_SESSION_SECRET: 'session-secret-789',
+      LOCALDRIVE_GDRIVE_TOKEN_FILE: tokenFile,
+    };
+    const tokenFetch =
+      (scope: string): typeof fetch =>
+      async (input) => {
+        const target = String(input);
+        if (target === 'https://oauth2.googleapis.com/token') {
+          return new Response(
+            JSON.stringify({
+              access_token: 'access-token-x',
+              expires_in: 3600,
+              refresh_token: 'refresh-token-x',
+              scope,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({ sub: 'uid-1', email: 'user@gmail.com', name: 'U' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      };
+
+    try {
+      // Login com a permissão do Drive desmarcada: não persiste sessão.
+      const startRes = createMockRes();
+      await handleGoogleDriveAuthRequest(
+        createMockReq({ url: '/api/gdrive/auth/start?popup=1' }),
+        startRes as unknown as ServerResponse,
+        'start',
+        { env }
+      );
+      const state = new URL(String(startRes.getHeader('location'))).searchParams.get('state')!;
+      const cbRes = createMockRes();
+      await handleGoogleDriveAuthRequest(
+        createMockReq({
+          url: `/api/gdrive/auth/callback?code=c1&state=${encodeURIComponent(state)}`,
+          headers: { cookie: extractCookieHeader(startRes) },
+        }),
+        cbRes as unknown as ServerResponse,
+        'callback',
+        { env, fetchImpl: tokenFetch('openid email profile') }
+      );
+      assert.match(cbRes.body, /insufficient-scope/);
+      assert.match(cbRes.body, /permissão do Google Drive não foi concedida/);
+      await assert.rejects(fs.readFile(tokenFile, 'utf8'));
+
+      // Sessão antiga (salva antes da correção) sem escopo: o refresh
+      // invalida em vez de renovar um token que só recebe 403.
+      const start2Res = createMockRes();
+      await handleGoogleDriveAuthRequest(
+        createMockReq({ url: '/api/gdrive/auth/start?popup=1' }),
+        start2Res as unknown as ServerResponse,
+        'start',
+        { env }
+      );
+      const state2 = new URL(String(start2Res.getHeader('location'))).searchParams.get('state')!;
+      const cb2Res = createMockRes();
+      await handleGoogleDriveAuthRequest(
+        createMockReq({
+          url: `/api/gdrive/auth/callback?code=c2&state=${encodeURIComponent(state2)}`,
+          headers: { cookie: extractCookieHeader(start2Res) },
+        }),
+        cb2Res as unknown as ServerResponse,
+        'callback',
+        {
+          env,
+          fetchImpl: tokenFetch(
+            'openid email profile https://www.googleapis.com/auth/drive'
+          ),
+        }
+      );
+      assert.match(cb2Res.body, /"ok":true/);
+      const rtCookie = extractCookieHeader(cb2Res);
+
+      const refreshRes = createMockRes();
+      await handleGoogleDriveAuthRequest(
+        createMockReq({
+          method: 'POST',
+          url: '/api/gdrive/auth/refresh',
+          headers: { cookie: rtCookie, 'sec-fetch-site': 'same-origin' },
+        }),
+        refreshRes as unknown as ServerResponse,
+        'refresh',
+        { env, fetchImpl: tokenFetch('openid email profile') }
+      );
+      assert.equal(refreshRes.statusCode, 401);
+      const refreshJson = JSON.parse(refreshRes.body);
+      assert.equal(refreshJson.reason, 'insufficient-scope');
+      assert.match(refreshJson.error, /Desconecte e conecte de novo/);
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }

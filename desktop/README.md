@@ -72,10 +72,20 @@ tipo **Desktop**:
    **ID do cliente OAuth → Tipo de aplicativo: App para computador**
    (Desktop). Não precisa cadastrar URI de redirecionamento: cliente
    Desktop aceita retorno em `localhost` em qualquer porta.
-2. No GitHub, em **Settings → Secrets and variables → Actions** do
+2. No mesmo projeto, em **Google Auth Platform → Data Access (Acesso a
+   dados)**, adicione o escopo `https://www.googleapis.com/auth/drive`
+   (escopo restrito). Sem ele declarado, a tela de consentimento pode
+   concluir o login só com a identidade (openid/email/profile) e a Drive
+   API responde 403 "insufficient authentication scopes" — a conta aparece
+   conectada, mas "Meu Drive" lista 0 itens. Em modo **Testando**, só
+   contas cadastradas como usuários de teste conseguem conceder o escopo.
+   Na tela de consentimento, a opção de acesso ao Drive precisa ficar
+   **marcada**; o app agora detecta quando ela vem desmarcada e orienta
+   desconectar e conectar de novo.
+3. No GitHub, em **Settings → Secrets and variables → Actions** do
    repositório, cadastre os secrets `GOOGLE_OAUTH_CLIENT_ID` e
    `GOOGLE_OAUTH_CLIENT_SECRET` com os valores dessa credencial.
-3. Publique uma nova versão (tag ou *Run workflow* com a versão). O
+4. Publique uma nova versão (tag ou *Run workflow* com a versão). O
    workflow passa os secrets para o build, que grava `google-oauth.json`
    dentro do app. Sem os secrets, o build segue normal, só sem o login
    persistente do Drive no app instalado.

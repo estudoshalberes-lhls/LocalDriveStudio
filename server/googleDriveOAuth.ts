@@ -13,6 +13,26 @@ export const GOOGLE_DRIVE_OAUTH_SCOPES = [
   'https://www.googleapis.com/auth/drive',
 ] as const;
 
+export const GOOGLE_DRIVE_REQUIRED_SCOPE =
+  'https://www.googleapis.com/auth/drive';
+
+export const GOOGLE_DRIVE_INSUFFICIENT_SCOPE_MESSAGE =
+  'A permissão do Google Drive não foi concedida. Desconecte e conecte de novo, marcando a opção de acesso ao Google Drive na tela do Google.';
+
+/**
+ * O Google permite desmarcar a permissão do Drive na tela de consentimento
+ * (consentimento granular): o login conclui só com openid/email/profile e
+ * toda chamada à Drive API volta 403 "insufficient authentication scopes".
+ * Quando a resposta do token traz o campo scope, ele precisa conter o
+ * escopo completo do Drive — é ele que permite listar/organizar arquivos
+ * que o app não criou (Meu Drive, compartilhados, estrela, lixeira...).
+ * Sem o campo (respostas antigas/mocks), não bloqueia.
+ */
+export function hasRequiredDriveScope(scope: string | undefined): boolean {
+  if (!scope) return true;
+  return scope.split(/\s+/).includes(GOOGLE_DRIVE_REQUIRED_SCOPE);
+}
+
 export const GDRIVE_TX_COOKIE = 'ld_gdrive_tx';
 export const GDRIVE_RT_COOKIE = 'ld_gdrive_rt';
 const COOKIE_PATH = '/api/gdrive/auth';
@@ -693,6 +713,25 @@ export async function handleGoogleDriveAuthRequest(
       return;
     }
 
+    if (!hasRequiredDriveScope(tokenData.scope)) {
+      // Não salva sessão sem a permissão do Drive: ela só geraria
+      // "0 itens" com erro 403 ao listar. Orienta reconectar marcando
+      // a opção do Drive na tela de consentimento do Google.
+      sendCallbackHtml(
+        res,
+        200,
+        targetOrigin,
+        {
+          type: 'localdrive-gdrive-oauth',
+          ok: false,
+          code: 'insufficient-scope',
+          error: GOOGLE_DRIVE_INSUFFICIENT_SCOPE_MESSAGE,
+        },
+        popup
+      );
+      return;
+    }
+
     const existing = await readStoredSession(req, config);
     const refreshToken = (tokenData.refresh_token || existing?.refreshToken || '').trim();
     const fetchedUser =
@@ -803,6 +842,20 @@ export async function handleGoogleDriveAuthRequest(
           tokenData.error_description ||
           tokenData.error ||
           'Não foi possível renovar o token do Google Drive.',
+      });
+      return;
+    }
+
+    if (!hasRequiredDriveScope(tokenData.scope)) {
+      // Sessão antiga salva sem a permissão do Drive (consentimento
+      // granular desmarcado): invalida em vez de renovar um token que
+      // só recebe 403 da Drive API e mostra a pasta vazia.
+      await clearStoredSession(res, config, isSecure);
+      sendJson(res, 401, {
+        ok: false,
+        reason: 'insufficient-scope',
+        user: stored.user,
+        error: GOOGLE_DRIVE_INSUFFICIENT_SCOPE_MESSAGE,
       });
       return;
     }
