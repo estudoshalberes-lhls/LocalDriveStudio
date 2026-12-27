@@ -25,10 +25,12 @@ import {
 import {
   downloadBlobAsFile,
   readEntryAsArrayBuffer,
+  readEntryFile,
 } from '../../services/fileSystem';
 import {
   detectArchiveFormat,
   inspectArchiveBuffer,
+  inspectRarBlob,
   type ArchiveEntryInfo,
   type ArchiveFormat,
 } from '../../services/archiveInspector';
@@ -217,6 +219,21 @@ export function ZipViewer({
 
     void (async () => {
       try {
+        // RAR: list by reading only the headers via Blob slices, so a
+        // multi-GB .rar never loads whole into memory just to be listed
+        // or to preview a stored entry.
+        if (/\.rar$/i.test(entry.name)) {
+          const file = await readEntryFile(entry);
+          if (cancelled) return;
+          const inspected = await inspectRarBlob(file, entry.name);
+          if (cancelled) return;
+          setArchiveFormat(inspected.format);
+          setFormatLabel(inspected.formatLabel);
+          setCanExtractAllInBrowser(inspected.canExtractAllInBrowser);
+          setArchiveNotice(inspected.notice ?? null);
+          setAllEntries(mapInspectedEntries(inspected.entries));
+          return;
+        }
         const buffer = await readEntryAsArrayBuffer(entry);
         if (cancelled) return;
         const headerBytes = new Uint8Array(

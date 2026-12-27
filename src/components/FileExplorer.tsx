@@ -93,6 +93,8 @@ import {
   Upload,
   X,
   Smartphone,
+  Share2,
+  PanelRight,
   ListEnd,
   ListPlus,
 } from 'lucide-react';
@@ -155,6 +157,7 @@ import {
   isImageExtension,
   isVideoExtension,
 } from '../utils/fileHelpers';
+import { explorerStatusText } from '../utils/explorerStatus';
 import { FileExplorerItem, type VideoProgressBadge } from './FileExplorerItem';
 import { FileTypeIcon } from './FileTypeIcon';
 import { ViewOptionsMenu } from './ViewOptionsMenu';
@@ -5097,6 +5100,65 @@ export const FileExplorer = memo(function FileExplorer({
         )}
       </div>
 
+
+      {/* Windows 11 Explorer-style command bar: always visible, actions
+          enable/disable with the selection (like Explorer's ribbon row). */}
+      {activeSection !== 'trash' && (
+        <div
+          role="toolbar"
+          aria-label="Barra de comandos"
+          className="flex items-center gap-0.5 px-3 sm:px-4 py-1 border-b border-slate-200/70 dark:border-white/[0.06] bg-white/60 dark:bg-slate-900/40 shrink-0 overflow-x-auto [scrollbar-width:none]"
+        >
+          {(() => {
+            const selected = entries.filter((e) => selectedPaths.has(e.path));
+            const single = selected.length === 1 ? selected[0] : null;
+            const btn =
+              'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors disabled:opacity-40 disabled:cursor-not-allowed enabled:hover:bg-black/[0.06] dark:enabled:hover:bg-white/[0.08] text-slate-700 dark:text-slate-200';
+            return (
+              <>
+                <button type="button" className={btn} disabled={!canMutate || !onRequestNewFolder}
+                  onClick={() => onRequestNewFolder?.()} title="Nova pasta (Ctrl+Shift+N)">
+                  <FolderPlus className="w-4 h-4 text-amber-500" /><span>Novo</span>
+                </button>
+                <span aria-hidden="true" className="w-px h-5 mx-1 bg-slate-200 dark:bg-white/10 shrink-0" />
+                <button type="button" className={btn} disabled={!canMutate || selected.length === 0}
+                  onClick={() => { if (single && onCopyOrCutEntry) onCopyOrCutEntry(single, 'cut'); else onBatchCutSelected?.(); }}
+                  title="Recortar (Ctrl+X)">
+                  <Scissors className="w-4 h-4" /><span className="hidden md:inline">Recortar</span>
+                </button>
+                <button type="button" className={btn} disabled={selected.length === 0}
+                  onClick={() => { if (single && onCopyOrCutEntry) onCopyOrCutEntry(single, 'copy'); else onBatchMoveCopy(); }}
+                  title="Copiar (Ctrl+C)">
+                  <Copy className="w-4 h-4" /><span className="hidden md:inline">Copiar</span>
+                </button>
+                <button type="button" className={btn} disabled={!canMutate || !clipboardInfo || clipboardInfo.count === 0}
+                  onClick={() => onPasteClipboard?.()} title="Colar (Ctrl+V)">
+                  <ClipboardPaste className="w-4 h-4" /><span className="hidden md:inline">Colar</span>
+                </button>
+                <button type="button" className={btn} disabled={!canMutate || !single}
+                  onClick={() => single && onRenameEntry(single)} title="Renomear (F2)">
+                  <Pencil className="w-4 h-4" /><span className="hidden md:inline">Renomear</span>
+                </button>
+                <button type="button" className={btn} disabled={selected.length === 0 || !onSendToDevice}
+                  onClick={() => onSendToDevice?.()} title="Compartilhar com celular/PC na rede">
+                  <Share2 className="w-4 h-4" /><span className="hidden md:inline">Compartilhar</span>
+                </button>
+                <button type="button" className={`${btn} enabled:hover:bg-red-50 dark:enabled:hover:bg-red-950/40 enabled:hover:text-red-600 dark:enabled:hover:text-red-400`}
+                  disabled={!canMutate || selected.length === 0}
+                  onClick={onBatchDelete} title="Excluir (Delete)">
+                  <Trash2 className="w-4 h-4" /><span className="hidden md:inline">Excluir</span>
+                </button>
+                <span aria-hidden="true" className="w-px h-5 mx-1 bg-slate-200 dark:bg-white/10 shrink-0" />
+                <button type="button" className={btn} aria-pressed={detailsOpen}
+                  onClick={onToggleDetails} title="Painel de detalhes/prévia">
+                  <PanelRight className="w-4 h-4" /><span className="hidden lg:inline">Detalhes</span>
+                </button>
+              </>
+            );
+          })()}
+        </div>
+      )}
+
       {/* Discreet 1-click Organize Suggestion or Active Visual Grouping Strip */}
       {activeSection !== 'trash' &&
         (groupBy !== 'none' ||
@@ -7894,6 +7956,19 @@ export const FileExplorer = memo(function FileExplorer({
           }}
         />
       )}
+
+      {/* Windows Explorer-style status bar */}
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex items-center justify-between gap-3 px-3 sm:px-4 py-1 border-t border-slate-200/70 dark:border-white/[0.06] bg-white/60 dark:bg-slate-900/40 text-[11px] text-slate-500 dark:text-slate-400 shrink-0 tabular-nums"
+      >
+        <span>{explorerStatusText(entries, selectedPaths)}</span>
+        <span className="hidden sm:inline truncate">
+          {viewMode === 'list' ? 'Detalhes' : viewMode === 'grid' ? 'Ícones' : 'Colunas'}
+          {currentPath ? ` · ${currentPath}` : ''}
+        </span>
+      </div>
       <ExplorerZoomHud
         visible={zoomHudVisible}
         zoomLevel={zoomLevel}

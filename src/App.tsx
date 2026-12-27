@@ -311,6 +311,7 @@ import type {
 } from './components/FolderOrganizerModal';
 import type { SyncDiffEntry } from './components/FolderSyncModal';
 import { buildSearchRegex } from './utils/searchRegex';
+import { tabsAfterLeavingViewer, upsertEditorTab } from './utils/editorTabs';
 import { isDossierCompatibleEntry } from './utils/dossier';
 import {
   collectFolderPaths,
@@ -3397,35 +3398,7 @@ function AppContent({
       }
 
       setOpenEntry(resolvedEntry);
-      setOpenEditorTabs((prev) => {
-        const exists = prev.some((t) => t.path === resolvedEntry.path);
-        if (exists) {
-          return prev.map((t) =>
-            t.path === resolvedEntry.path ? resolvedEntry : t
-          );
-        }
-        if (isAudioExtension(resolvedEntry.extension)) {
-          const existingAudioIdx = prev.findIndex((t) =>
-            isAudioExtension(t.extension)
-          );
-          if (existingAudioIdx >= 0) {
-            return prev.map((t, idx) =>
-              idx === existingAudioIdx ? resolvedEntry : t
-            );
-          }
-        }
-        if (isVideoExtension(resolvedEntry.extension)) {
-          const existingVideoIdx = prev.findIndex((t) =>
-            isVideoExtension(t.extension)
-          );
-          if (existingVideoIdx >= 0) {
-            return prev.map((t, idx) =>
-              idx === existingVideoIdx ? resolvedEntry : t
-            );
-          }
-        }
-        return [...prev, resolvedEntry].slice(-12);
-      });
+      setOpenEditorTabs((prev) => upsertEditorTab(prev, resolvedEntry));
 
       const nextRecent: RecentFileMeta = {
         path: resolvedEntry.path,
@@ -16028,6 +16001,10 @@ function AppContent({
             setOpenHistoryOnMount(false);
             setOpenSplitPickerOnMount(false);
             setMediaLaunchOpts({});
+            // Photos (and audio/video) are ephemeral: leaving the viewer
+            // closes their tab automatically, like Explorer. Other files
+            // keep their tab; tabs for other files are never touched.
+            setOpenEditorTabs((prev) => tabsAfterLeavingViewer(prev, openEntry));
             setOpenEntry(null);
             setSplitEditorEntry(null);
           }}

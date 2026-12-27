@@ -781,3 +781,207 @@ export async function inspectArchiveBuffer(
 
   throw new Error('Formato de arquivo compactado não reconhecido ou corrompido.');
 }
+
+/**
+ * RAR inspection by slices: walks only the headers of a (possibly huge)
+ * .rar via Blob.slice, skipping compressed data by offset, so listing a
+ * multi-GB archive never loads it into memory. Stored (uncompressed)
+ * entries can be previewed/extracted by reading just their byte range;
+ * compressed entries still need the native extractor (desktop), exactly
+ * as before. Multipart names (.part1.rar) are recognised and reported.
+ */
+export function isMultipartRarName(fileName: string): boolean {
+  return /\.part\d+\.rar$/i.test(fileName.trim());
+}
+
+const RAR_HEADER_SLICE_CAP = 1024 * 1024;
+
+async function readSlice(blob: Blob, start: number, end: number): Promise<Uint8Array> {
+  return new Uint8Array(await blob.slice(start, Math.min(end, blob.size)).arrayBuffer());
+}
+
+export async function inspectRarBlob(blob: Blob, fileName: string): Promise<InspectedArchive> {
+  const head = await readSlice(blob, 0, 8);
+  const hasRarSignature =
+    hasPrefix(head, [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00]) ||
+    hasPrefix(head, [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00]);
+  const format = hasRarSignature ? detectArchiveFormat(fileName, head) : 'unknown';
+  if (format !== 'rar4' && format !== 'rar5') {
+    throw new Error('Este arquivo não é um RAR válido (assinatura não encontrada). Ele pode estar corrompido ou ser de outro formato com extensão .rar.');
+  }
+  const entries: ArchiveEntryInfo[] = [];
+  let encrypted = false;
+  let truncated = false;
+
+  if (format === 'rar4') {
+    let offset = 7;
+    while (offset + 7 <= blob.size) {
+      const fixed = await readSlice(blob, offset, offset + 32);
+      if (fixed.length < 7) { truncated = true; break; }
+      const view = new DataView(fixed.buffer, fixed.byteOffset, fixed.byteLength);
+      const headType = fixed[2];
+      const headFlags = view.getUint16(3, true);
+      const headSize = view.getUint16(5, true);
+      if (headSize < 7 || headSize > RAR_HEADER_SLICE_CAP) { truncated = true; break; }
+      if (offset + headSize > blob.size) { truncated = true; break; }
+      let addSize = 0;
+      if ((headFlags & 0x8000) !== 0 || headType === 0x74) {
+        if (fixed.length >= 11) addSize = view.getUint32(7, true);
+      }
+      if (headType === 0x73 && (headFlags & 0x0080) !== 0) encrypted = true;
+      if (headType === 0x74 && headSize >= 32) {
+        const header = await readSlice(blob, offset, offset + headSize);
+        const hv = new DataView(header.buffer, header.byteOffset, header.byteLength);
+        let packSize = hv.getUint32(7, true);
+        let unpSize = hv.getUint32(11, true);
+        const dosTime = hv.getUint32(20, true);
+        const method = header[25];
+        const nameSize = hv.getUint16(26, true);
+        let nameOffset = 32;
+        if ((headFlags & 0x0100) !== 0 && headSize >= 40) {
+          packSize += hv.getUint32(32, true) * 0x100000000;
+          unpSize += hv.getUint32(36, true) * 0x100000000;
+          nameOffset += 8;
+          addSize = packSize;
+        }
+        const rawName = utf8Decoder.decode(header.subarray(nameOffset, Math.min(headSize, nameOffset + nameSize))).split('\0')[0];
+        const isDir = (headFlags & 0x00e0) === 0x00e0;
+        const isEncrypted = (headFlags & 0x0004) !== 0;
+        if (isEncrypted) encrypted = true;
+        const isStored = method === 0x30;
+        const isSplit = (headFlags & 0x0003) !== 0;
+        const safePath = sanitizeArchiveEntryPath(rawName);
+        const dataStart = offset + headSize;
+        if (safePath) {
+          const baseName = getBaseName(safePath);
+          const canExtract = !isEncrypted && !isSplit && (isDir || (isStored && dataStart + packSize <= blob.size));
+          entries.push({
+            path: isDir ? `${safePath}/` : safePath,
+            name: baseName, dir: isDir,
+            size: isDir ? 0 : unpSize,
+            compressedSize: isDir ? 0 : packSize,
+            date: decodeDosDateTime(dosTime),
+            ext: isDir ? '' : getExtensionFromName(baseName),
+            encrypted: isEncrypted,
+            method: isStored ? 'Store' : `RAR4-m${method - 0x30}`,
+            canExtractInBrowser: canExtract,
+            extractBytes: !isDir && canExtract
+              ? async () => readSlice(blob, dataStart, dataStart + packSize)
+              : undefined,
+          });
+        }
+      }
+      if (headType === 0x7b) break;
+      const next = offset + headSize + addSize;
+      if (next <= offset) { truncated = true; break; }
+      offset = next;
+    }
+  } else {
+    let offset = 8;
+    while (offset + 5 < blob.size) {
+      // Header size vint sits right after the 4-byte CRC; read a small
+      // window first, then exactly the header (never the data area).
+      const probe = await readSlice(blob, offset, offset + 64);
+      const headSizeRead = readVint(probe, 4);
+      if (!headSizeRead) { truncated = true; break; }
+      const headSize = headSizeRead.value;
+      if (headSize <= 0 || headSize > RAR_HEADER_SLICE_CAP) { truncated = true; break; }
+      const headStart = offset + headSizeRead.next;
+      const headEnd = headStart + headSize;
+      if (headEnd > blob.size) { truncated = true; break; }
+      const header = await readSlice(blob, headStart, headEnd);
+      const hv = new DataView(header.buffer, header.byteOffset, header.byteLength);
+      let pos = 0;
+      const headTypeRead = readVint(header, pos); if (!headTypeRead) break;
+      const headType = headTypeRead.value; pos = headTypeRead.next;
+      const headFlagsRead = readVint(header, pos); if (!headFlagsRead) break;
+      const headFlags = headFlagsRead.value; pos = headFlagsRead.next;
+      if ((headFlags & 0x0001) !== 0) {
+        const extra = readVint(header, pos); if (!extra) break; pos = extra.next;
+      }
+      let dataSize = 0;
+      if ((headFlags & 0x0002) !== 0) {
+        const ds = readVint(header, pos); if (!ds) break; dataSize = ds.value; pos = ds.next;
+      }
+      if (headType === 4) encrypted = true;
+      if (headType === 2) {
+        const fileFlagsRead = readVint(header, pos);
+        const unpSizeRead = fileFlagsRead ? readVint(header, fileFlagsRead.next) : null;
+        const attrsRead = unpSizeRead ? readVint(header, unpSizeRead.next) : null;
+        if (fileFlagsRead && unpSizeRead && attrsRead) {
+          const fileFlags = fileFlagsRead.value;
+          const unpSize = unpSizeRead.value;
+          let cursor = attrsRead.next;
+          let mtime: Date | null = null;
+          if ((fileFlags & 0x0002) !== 0 && cursor + 4 <= header.length) {
+            const unixSec = hv.getUint32(cursor, true);
+            mtime = unixSec > 0 ? new Date(unixSec * 1000) : null;
+            cursor += 4;
+          }
+          if ((fileFlags & 0x0004) !== 0 && cursor + 4 <= header.length) cursor += 4;
+          const compInfoRead = readVint(header, cursor);
+          const hostOsRead = compInfoRead ? readVint(header, compInfoRead.next) : null;
+          const nameLenRead = hostOsRead ? readVint(header, hostOsRead.next) : null;
+          if (compInfoRead && hostOsRead && nameLenRead) {
+            const compMethod = (compInfoRead.value >> 7) & 0x07;
+            const nameStart = nameLenRead.next;
+            const rawName = utf8Decoder.decode(header.subarray(nameStart, Math.min(header.length, nameStart + nameLenRead.value)));
+            const isDir = (fileFlags & 0x0001) !== 0;
+            const isSplit = (headFlags & 0x0018) !== 0;
+            const isStored = compMethod === 0;
+            const safePath = sanitizeArchiveEntryPath(rawName);
+            const dataStart = headEnd;
+            if (safePath) {
+              const baseName = getBaseName(safePath);
+              const canExtract = !encrypted && !isSplit && (isDir || (isStored && dataStart + dataSize <= blob.size));
+              entries.push({
+                path: isDir ? `${safePath}/` : safePath,
+                name: baseName, dir: isDir,
+                size: isDir ? 0 : unpSize,
+                compressedSize: isDir ? 0 : dataSize,
+                date: mtime,
+                ext: isDir ? '' : getExtensionFromName(baseName),
+                encrypted,
+                method: isStored ? 'Store' : `RAR5-m${compMethod}`,
+                canExtractInBrowser: canExtract,
+                extractBytes: !isDir && canExtract
+                  ? async () => readSlice(blob, dataStart, dataStart + dataSize)
+                  : undefined,
+              });
+            }
+          }
+        }
+      }
+      if (headType === 5) break;
+      const next = headEnd + dataSize;
+      if (next <= offset) { truncated = true; break; }
+      offset = next;
+    }
+  }
+
+  if (entries.length === 0 && !encrypted) {
+    throw new Error(truncated
+      ? 'Este RAR parece incompleto ou corrompido: os cabeçalhos terminam antes do esperado. Se for multipart (.part1.rar, .part2.rar...), baixe todas as partes e abra a primeira.'
+      : 'Nenhum arquivo foi encontrado dentro deste RAR. Ele pode estar corrompido ou protegido por senha nos cabeçalhos.');
+  }
+  const fileEntries = entries.filter((i) => !i.dir);
+  const allExtractable = fileEntries.length > 0 && fileEntries.every((i) => i.canExtractInBrowser);
+  const multipart = isMultipartRarName(fileName);
+  return {
+    format,
+    formatLabel: format === 'rar5' ? 'RAR5' : 'RAR4',
+    entries,
+    canExtractAllInBrowser: allExtractable,
+    hasEncryptedEntries: encrypted,
+    supportsNativeFallback: true,
+    notice: encrypted
+      ? 'Este RAR é protegido por senha. A listagem pode estar oculta; extraia pelo aplicativo desktop informando a senha no 7-Zip/WinRAR, ou remova a senha do arquivo.'
+      : multipart
+        ? 'RAR em várias partes: a listagem veio desta parte. Para extrair, mantenha todas as partes (.part1, .part2...) na mesma pasta e extraia a partir da primeira.'
+        : truncated
+          ? 'A listagem parou antes do fim do arquivo — ele pode estar incompleto ou corrompido. Os itens acima foram lidos dos cabeçalhos.'
+          : allExtractable
+            ? undefined
+            : 'Conteúdo listado lendo só os cabeçalhos, sem carregar o arquivo inteiro. Itens comprimidos são extraídos nativamente no aplicativo desktop (7-Zip/WinRAR).',
+  };
+}

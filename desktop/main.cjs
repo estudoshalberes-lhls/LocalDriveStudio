@@ -847,14 +847,14 @@ const nativeFsHandlers = {
       name: 'UnRAR',
       list: async () => {
         try {
-          const technical = nativeFsGuard.parseUnrarTechnical(await runTool(cmd, ['lt', '-y', src], listOpts));
+          const technical = nativeFsGuard.parseUnrarTechnical(await runTool(cmd, ['lt', '-y', '-p-', src], listOpts));
           if (technical.entries.length) return technical;
         } catch (err) {
           if (err && err.code === 'ENOENT') throw err;
         }
-        return { entries: nativeFsGuard.parseUnrarList(await runTool(cmd, ['lb', '-y', src], listOpts)), hasLink: false };
+        return { entries: nativeFsGuard.parseUnrarList(await runTool(cmd, ['lb', '-y', '-p-', src], listOpts)), hasLink: false };
       },
-      extract: (tmp) => runTool(cmd, ['x', '-o+', '-idq', src, tmp + path.sep]),
+      extract: (tmp) => runTool(cmd, ['x', '-o+', '-idq', '-p-', src, tmp + path.sep]),
     });
 
     const sevenZipCandidates =
@@ -935,9 +935,13 @@ const nativeFsHandlers = {
       await cleanupTemp(tmp);
       return { ok: true, tool: tool.name };
     }
+    const rawError = lastErr instanceof Error ? lastErr.message : '';
     return {
       ok: false,
-      error: lastErr instanceof Error ? lastErr.message : 'Nenhum extrator nativo (7-Zip / UnRAR / tar) encontrado.',
+      error:
+        nativeFsGuard.describeArchiveError(rawError, src) ||
+        rawError ||
+        'Nenhum extrator nativo (7-Zip / UnRAR / tar) encontrado. Instale o 7-Zip ou o WinRAR e tente de novo.',
     };
   },
 };
