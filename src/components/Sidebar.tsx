@@ -20,7 +20,6 @@ import {
   LayoutDashboard,
   Lock,
   Network,
-  PanelLeftClose,
   PanelLeftOpen,
   PieChart as PieChartIcon,
   Pin,
@@ -33,6 +32,9 @@ import {
   StickyNote,
   CalendarDays,
   CircleHelp,
+  Download,
+  Inbox,
+  Monitor,
   Settings,
   Tag,
   Trash2,
@@ -52,7 +54,6 @@ import type {
 } from '../types/files';
 import { lazyNamed } from '../utils/lazyComponent';
 import type { ShortcutMap } from '../utils/appShortcuts';
-import { BrandMark } from './BrandMark';
 import { FolderSwitcher } from './FolderSwitcher';
 import { FolderTree } from './FolderTree';
 import { useWebHdHost } from '../services/webHdHost';
@@ -138,6 +139,8 @@ interface SidebarProps {
   onOpenMusicLibrary?: () => void;
   onOpenVideoLibrary?: () => void;
   onOpenPhotoLibrary?: () => void;
+  /** Opens the file shelf drawer (Prateleira) from Mais ferramentas. */
+  onOpenShelf?: () => void;
 }
 
 interface HdFolderTreeNode {
@@ -268,17 +271,32 @@ export const Sidebar = memo(function Sidebar({
   onOpenMusicLibrary,
   onOpenVideoLibrary,
   onOpenPhotoLibrary,
+  onOpenShelf,
 }: SidebarProps) {
   const [openQuickAccess, setOpenQuickAccess] = useState(true);
   const [openHdSubfolders, setOpenHdSubfolders] = useState(true);
   const [expandedFolderPaths, setExpandedFolderPaths] = useState<Set<string>>(
     () => new Set()
   );
-  const [openFilters, setOpenFilters] = useState(true);
-  const [openTags, setOpenTags] = useState(true);
+  const [openFilters, setOpenFilters] = useState(false);
+  const [openTags, setOpenTags] = useState(false);
   const [openSmartFolders, setOpenSmartFolders] = useState(false);
   const [openPinned, setOpenPinned] = useState(false);
   const [openStorage, setOpenStorage] = useState(false);
+  // Everything beyond the mockup's lean sidebar lives in this section,
+  // closed by default; it opens itself when a hidden section is active.
+  const [openMoreTools, setOpenMoreTools] = useState(false);
+  useEffect(() => {
+    if (
+      ['dashboard', 'organizer', 'notes', 'recent', 'favorites', 'trash'].includes(
+        activeSection
+      ) ||
+      activeTagId ||
+      activeSmartFolderId
+    ) {
+      setOpenMoreTools(true);
+    }
+  }, [activeSection, activeTagId, activeSmartFolderId]);
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
   const [dropTargetGoogleDrive, setDropTargetGoogleDrive] = useState(false);
   const webHdHostSnap = useWebHdHost();
@@ -747,35 +765,325 @@ export const Sidebar = memo(function Sidebar({
     </div>
   );
 
+
+  // Mockup quick-access places, resolved against real connected folders:
+  // a pinned quick-access folder, a connected workspace, or a top-level
+  // subfolder of the current root with a matching name. When none exists,
+  // clicking lets the user pin/connect that folder (nothing is invented).
+  const knownFolders = useMemo(() => {
+    const norm = (v: string) =>
+      v
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
+    const defs: {
+      label: string;
+      aliases: string[];
+      icon: typeof Monitor;
+    }[] = [
+      { label: 'Área de Trabalho', aliases: ['area de trabalho', 'desktop'], icon: Monitor },
+      { label: 'Downloads', aliases: ['downloads', 'download'], icon: Download },
+      { label: 'Documentos', aliases: ['documentos', 'documents', 'documentos e arquivos'], icon: FileText },
+      { label: 'Imagens', aliases: ['imagens', 'pictures', 'fotos', 'images'], icon: ImageIcon },
+    ];
+    return defs.map((def) => {
+      const qa = quickAccessFolders.find((q) =>
+        def.aliases.includes(norm(q.name))
+      );
+      const ws = workspaces.find((w) => def.aliases.includes(norm(w.name)));
+      const topPath = folderPaths.find((fp) => {
+        const top = fp.replace(/^\/+|\/+$/g, '').split('/')[0];
+        return top && def.aliases.includes(norm(top)) && !fp.includes('/');
+      });
+      const active = qa
+        ? activeQuickAccessId === qa.id
+        : topPath
+          ? activeSection === 'drive' && currentPath === topPath
+          : ws
+            ? activeSection === 'drive' && activeWorkspaceId === ws.id && !currentPath
+            : false;
+      return { ...def, qa, ws, topPath, active };
+    });
+  }, [
+    activeQuickAccessId,
+    activeSection,
+    activeWorkspaceId,
+    currentPath,
+    folderPaths,
+    quickAccessFolders,
+    workspaces,
+  ]);
+
+  const openKnownFolder = (kf: (typeof knownFolders)[number]) => {
+    if (kf.qa && onSelectQuickAccessFolder) {
+      onSelectQuickAccessFolder(kf.qa);
+    } else if (kf.topPath && onSelectPinnedFolder) {
+      onSelectTag(null);
+      onSelectPinnedFolder(kf.topPath);
+    } else if (kf.ws) {
+      onSelectWorkspace(kf.ws);
+    } else if (fsApiSupported && onPinHdFolder) {
+      onPinHdFolder();
+    } else {
+      onConnectFolder();
+    }
+    onCloseMobile();
+  };
+
   const sidebarContent = (
     <div className="ld-sidebar-mockup flex flex-col h-full w-[272px] ld-glass-sidebar border-r">
-      {/* Brand header aligned to 40px native topbar */}
-      <div className="flex items-center justify-between px-3 h-10 shrink-0 border-b border-slate-300/60 dark:border-white/[0.08]">
-        <div className="flex items-center gap-2 min-w-0">
-          <BrandMark className="w-6 h-6" />
-          <span className="font-display text-[13px] font-semibold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
-            LocalDrive Studio
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={onToggleCollapse}
-          className="hidden lg:inline-flex p-1 rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors shrink-0"
-          title="Recolher barra lateral"
-          aria-label="Recolher barra lateral"
-        >
-          <PanelLeftClose className="w-3.5 h-3.5" />
-        </button>
+      {/* Mobile drawer close (logo+tabs live in the full-width top bar) */}
+      <div className="lg:hidden flex items-center justify-between px-3 h-10 shrink-0 border-b border-slate-300/60 dark:border-white/[0.08]">
+        <span className="text-[13px] font-semibold">Navegação</span>
         <button
           type="button"
           onClick={onCloseMobile}
-          className="lg:hidden p-1 rounded-md text-slate-500 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+          className="p-1 rounded-md text-slate-500 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
           aria-label="Fechar menu"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
+      <nav className="flex-1 overflow-y-auto px-3 pt-3 pb-3" aria-label="Navegação principal">
+        <h2 className="px-2.5 pb-1.5 text-[13px] text-slate-500 dark:text-slate-400">
+          Acesso rápido
+        </h2>
+        <div className="space-y-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              onSelectTag(null);
+              if (onSelectPinnedFolder) onSelectPinnedFolder('');
+              else onSelectSection('drive');
+              onCloseMobile();
+            }}
+            aria-current={
+              activeSection === 'drive' && !currentPath && !activeTagId
+                ? 'page'
+                : undefined
+            }
+            className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[14px] ld-nav-item ${
+              activeSection === 'drive' && !currentPath && !activeTagId
+                ? 'ld-nav-item-active font-medium'
+                : 'text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <Star className="w-[18px] h-[18px] shrink-0 text-blue-500" />
+            <span>Acesso rápido</span>
+          </button>
+          {knownFolders.map((kf) => {
+            const Icon = kf.icon;
+            const connected = Boolean(kf.qa || kf.ws || kf.topPath);
+            return (
+              <button
+                key={kf.label}
+                type="button"
+                onClick={() => openKnownFolder(kf)}
+                aria-current={kf.active ? 'page' : undefined}
+                title={
+                  connected
+                    ? `Abrir ${kf.label}`
+                    : `Conectar/fixar a pasta ${kf.label} do computador`
+                }
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[14px] ld-nav-item ${
+                  kf.active
+                    ? 'ld-nav-item-active font-medium'
+                    : 'text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <Icon className="w-[18px] h-[18px] shrink-0" />
+                <span className="truncate">{kf.label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onDragOver={handleGoogleDriveDragOver}
+            onDragLeave={handleGoogleDriveDragLeave}
+            onDrop={handleGoogleDriveDrop}
+            onClick={() => {
+              onSelectTag(null);
+              onSelectSection('google-drive');
+              onCloseMobile();
+            }}
+            title="Google Drive (opcional · arraste arquivos ou pastas aqui para enviar)"
+            aria-current={activeSection === 'google-drive' ? 'page' : undefined}
+            className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[14px] ld-nav-item ${
+              dropTargetGoogleDrive
+                ? 'bg-blue-100/90 dark:bg-blue-900/70 text-blue-800 dark:text-blue-200 ring-1 ring-blue-500'
+                : activeSection === 'google-drive'
+                  ? 'ld-nav-item-active font-medium'
+                  : 'text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <Cloud className="w-[18px] h-[18px] shrink-0" />
+            <span className="flex-1 text-left truncate">
+              {dropTargetGoogleDrive ? 'Soltar p/ enviar ao Drive' : 'Google Drive'}
+            </span>
+            {googleDriveConnected && !dropTargetGoogleDrive && (
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
+                title="Google Drive conectado"
+              />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onSelectTag(null);
+              onSelectSection('network-hd');
+              onCloseMobile();
+            }}
+            aria-current={activeSection === 'network-hd' ? 'page' : undefined}
+            className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-[14px] ld-nav-item ${
+              activeSection === 'network-hd'
+                ? 'ld-nav-item-active font-medium'
+                : 'text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <Network className="w-[18px] h-[18px] shrink-0 mt-0.5" />
+            <span className="flex-1 text-left leading-snug">
+              Compartilhar HD
+              <br />
+              na rede
+            </span>
+            {networkHdActive && (
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0 mt-2"
+                title="Compartilhando HD na rede"
+              />
+            )}
+            {networkHdPeersCount > 0 && (
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                {networkHdPeersCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <div className="my-3 border-t border-slate-300/45 dark:border-white/[0.06]" />
+
+        <h2 className="px-2.5 pb-1.5 text-[13px] text-slate-500 dark:text-slate-400">
+          Este PC
+        </h2>
+        <div className="space-y-0.5">
+          {workspaces.length > 0 ? (
+            workspaces.map((ws) => {
+              const active =
+                activeSection === 'drive' && activeWorkspaceId === ws.id;
+              return (
+                <button
+                  key={ws.id}
+                  type="button"
+                  onDragOver={(e) => handleFolderDragOver(e, '')}
+                  onDragLeave={() => handleFolderDragLeave('')}
+                  onDrop={(e) => handleFolderDrop(e, '')}
+                  onClick={() => {
+                    onSelectTag(null);
+                    onSelectWorkspace(ws);
+                    onCloseMobile();
+                  }}
+                  aria-current={active ? 'page' : undefined}
+                  title={`Abrir ${ws.name}`}
+                  className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-[14px] ld-nav-item ${
+                    active
+                      ? 'ld-nav-item-active font-medium'
+                      : 'text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <HardDrive className="w-[18px] h-[18px] shrink-0 mt-0.5" />
+                  <span className="min-w-0 flex-1 text-left">
+                    <span className="block truncate leading-snug">{ws.name}</span>
+                    {active && (
+                      <span className="block text-[11.5px] font-normal text-slate-500 dark:text-slate-400 leading-snug">
+                        {permissionMode === 'fallback'
+                          ? 'Modo cópia'
+                          : permissionMode === 'granted'
+                            ? 'Gravação direta'
+                            : 'Pasta conectada'}
+                      </span>
+                    )}
+                  </span>
+                </button>
+              );
+            })
+          ) : rootName ? (
+            <button
+              type="button"
+              onClick={() => {
+                onSelectTag(null);
+                if (onSelectPinnedFolder) onSelectPinnedFolder('');
+                else onSelectSection('drive');
+                onCloseMobile();
+              }}
+              aria-current={activeSection === 'drive' ? 'page' : undefined}
+              className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-[14px] ld-nav-item ${
+                activeSection === 'drive'
+                  ? 'ld-nav-item-active font-medium'
+                  : 'text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <HardDrive className="w-[18px] h-[18px] shrink-0 mt-0.5" />
+              <span className="min-w-0 flex-1 text-left">
+                <span className="block truncate leading-snug">{rootName}</span>
+                <span className="block text-[11.5px] font-normal text-slate-500 dark:text-slate-400 leading-snug">
+                  {permissionMode === 'fallback'
+                    ? 'Modo cópia'
+                    : permissionMode === 'granted'
+                      ? 'Gravação direta'
+                      : 'Pasta conectada'}
+                </span>
+              </span>
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  onConnectFolder();
+                  onCloseMobile();
+                }}
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[14px] text-slate-700 dark:text-slate-200 ld-nav-item"
+              >
+                <FolderPlus className="w-[18px] h-[18px] shrink-0" />
+                <span>Conectar pasta</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onFallbackFolder();
+                  onCloseMobile();
+                }}
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[14px] text-slate-700 dark:text-slate-200 ld-nav-item"
+              >
+                <FolderOpen className="w-[18px] h-[18px] shrink-0" />
+                <span>Abrir em modo cópia</span>
+              </button>
+            </>
+          )}
+        </div>
+
+        <div className="my-3 border-t border-slate-300/45 dark:border-white/[0.06]" />
+
+        {/* Everything else, closed by default (mockup: lean sidebar) */}
+        <button
+          type="button"
+          onClick={() => setOpenMoreTools((o) => !o)}
+          aria-expanded={openMoreTools}
+          className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[14px] text-slate-700 dark:text-slate-200 ld-nav-item"
+        >
+          <Wrench className="w-[18px] h-[18px] shrink-0" />
+          <span className="flex-1 text-left">Mais ferramentas</span>
+          {openMoreTools ? (
+            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+          ) : (
+            <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+          )}
+        </button>
+        {openMoreTools && (
+          <div className="mt-1 space-y-2.5">
       {/* Current folder + every way to change it */}
       <div className="px-2.5 py-2 shrink-0 border-b border-slate-300/45 dark:border-white/[0.06]">
         <FolderSwitcher
@@ -792,8 +1100,6 @@ export const Sidebar = memo(function Sidebar({
         />
       </div>
 
-      {/* Navigation */}
-      <nav className="flex-1 overflow-y-auto px-2 pt-2 space-y-2.5 pb-3">
         {/* Quick Access Pinned HD Folders Selector */}
         <div>
           <div className="flex items-center justify-between gap-1 px-2.5 pb-1">
@@ -972,11 +1278,56 @@ export const Sidebar = memo(function Sidebar({
           )}
         </div>
 
+        {rootName && (
+          <div>
+            <button
+              type="button"
+              onClick={() => setOpenHdSubfolders((o) => !o)}
+              className="w-full flex items-center justify-between px-2.5 pb-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+              aria-expanded={openHdSubfolders}
+            >
+              <span className="truncate">Subpastas de {rootName}</span>
+              {openHdSubfolders ? (
+                <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+              )}
+            </button>
+            {openHdSubfolders && (
+              <div className="ml-1">
+                <FolderTree
+                  nodes={hdFolderTree}
+                  rootName={rootName}
+                  currentPath={activeSection === 'drive' ? currentPath.replace(/^\/+|\/+$/g, '') : null}
+                  expanded={expandedFolderPaths}
+                  onToggle={toggleExpandFolder}
+                  onSetExpanded={(paths) => {
+                    autoExpandedRef.current = new Set();
+                    setExpandedFolderPaths(paths);
+                  }}
+                  onOpen={(path) => {
+                    onSelectTag(null);
+                    onSelectPinnedFolder?.(path);
+                    onCloseMobile();
+                  }}
+                  loading={indexing}
+                  lockedPaths={lockedFolderPaths}
+                  pinnedPaths={pinnedTabPaths}
+                  onTogglePin={onPinFolderToTab}
+                  dropTargetPath={dropTargetPath}
+                  onDragOverFolder={handleFolderDragOver}
+                  onDragLeaveFolder={handleFolderDragLeave}
+                  onDropOnFolder={handleFolderDrop}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="space-y-0.5">
-          <p className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            Locais
-          </p>
-          {navItems.filter((item) => item.id !== 'trash').map((item) => {
+          {navItems.filter((item) =>
+            ['dashboard', 'organizer', 'notes', 'recent', 'favorites'].includes(item.id)
+          ).map((item) => {
             const Icon = item.icon;
             const active = activeSection === item.id && !activeTagId;
             const isDriveItem = item.id === 'drive';
@@ -1079,34 +1430,6 @@ export const Sidebar = memo(function Sidebar({
                   )}
                 </div>
 
-                {isDriveItem && rootName && openHdSubfolders && (
-                  <div className="mt-1 ml-1">
-                    <FolderTree
-                      nodes={hdFolderTree}
-                      rootName={rootName}
-                      currentPath={activeSection === 'drive' ? currentPath.replace(/^\/+|\/+$/g, '') : null}
-                      expanded={expandedFolderPaths}
-                      onToggle={toggleExpandFolder}
-                      onSetExpanded={(paths) => {
-                        autoExpandedRef.current = new Set();
-                        setExpandedFolderPaths(paths);
-                      }}
-                      onOpen={(path) => {
-                        onSelectTag(null);
-                        onSelectPinnedFolder?.(path);
-                        onCloseMobile();
-                      }}
-                      loading={indexing}
-                      lockedPaths={lockedFolderPaths}
-                      pinnedPaths={pinnedTabPaths}
-                      onTogglePin={onPinFolderToTab}
-                      dropTargetPath={dropTargetPath}
-                      onDragOverFolder={handleFolderDragOver}
-                      onDragLeaveFolder={handleFolderDragLeave}
-                      onDropOnFolder={handleFolderDrop}
-                    />
-                  </div>
-                )}
               </div>
             );
           })}
@@ -1205,6 +1528,21 @@ export const Sidebar = memo(function Sidebar({
               );
             })}
         </div>
+
+        {onOpenShelf && (
+          <button
+            type="button"
+            onClick={() => {
+              onOpenShelf();
+              onCloseMobile();
+            }}
+            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-[12.5px] font-medium text-slate-700 dark:text-slate-300 ld-nav-item"
+            title="Prateleira: colete arquivos de várias pastas e mova/copie/compacte tudo junto"
+          >
+            <Inbox className="w-3.5 h-3.5 shrink-0" />
+            <span>Prateleira</span>
+          </button>
+        )}
 
         {/* Category filters (collapsible) */}
         <div className="pt-1.5 border-t border-slate-300/45 dark:border-white/[0.06]">
@@ -1545,8 +1883,6 @@ export const Sidebar = memo(function Sidebar({
             )}
           </div>
         )}
-      </nav>
-
       {/* Collapsible storage usage section (Studio profile) */}
       {rootName && uiProfile !== 'essential' && (
         <div className="border-t border-slate-200 dark:border-slate-800 shrink-0">
@@ -1593,6 +1929,14 @@ export const Sidebar = memo(function Sidebar({
         </div>
       )}
 
+      {/* Bottom local disk permission summary */}
+      <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 shrink-0">
+        {renderPermissionStatus()}
+      </div>
+          </div>
+        )}
+      </nav>
+
       {/* Ajuda e Configurações (mockup) */}
       <div className="px-2 py-2 border-t border-slate-200 dark:border-white/[0.07] shrink-0 space-y-0.5">
         <button type="button" onClick={() => { onOpenShortcutsModal?.(); onCloseMobile(); }}
@@ -1605,10 +1949,6 @@ export const Sidebar = memo(function Sidebar({
         </button>
       </div>
 
-      {/* Bottom local disk permission summary */}
-      <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 shrink-0">
-        {renderPermissionStatus()}
-      </div>
     </div>
   );
 

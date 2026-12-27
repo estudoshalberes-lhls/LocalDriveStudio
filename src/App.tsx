@@ -17,6 +17,7 @@ import {
   Map as MapIcon,
   Music2,
   Network,
+  PanelLeft,
   Clapperboard,
   PenTool,
   Replace,
@@ -34,6 +35,7 @@ import {
 } from 'lucide-react';
 import type { ToolsHubItem } from './components/ToolsHubModal';
 import { FileTypeIcon } from './components/FileTypeIcon';
+import { BrandMark } from './components/BrandMark';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { lazyNamed, PanelLoadingFallback } from './utils/lazyComponent';
 import type { BatchImageOptions } from './components/BatchImageModal';
@@ -562,6 +564,28 @@ function AppContent({
   const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [density, setDensity] = useState<ListDensity>('comfortable');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  // Full-width bar slots (mockup structure): the explorer portals its tab,
+  // command, address and status bars into these header/footer rows so the
+  // logo+tabs, commands+search and address rows span the whole window,
+  // above the sidebar / grid / details columns.
+  const [tabsSlot, setTabsSlot] = useState<HTMLDivElement | null>(null);
+  const [commandsSlot, setCommandsSlot] = useState<HTMLDivElement | null>(null);
+  const [addressSlot, setAddressSlot] = useState<HTMLDivElement | null>(null);
+  const [statusSlot, setStatusSlot] = useState<HTMLDivElement | null>(null);
+  const [detailsHeaderSlot, setDetailsHeaderSlot] =
+    useState<HTMLDivElement | null>(null);
+  const [isLgViewport, setIsLgViewport] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      window.matchMedia('(min-width: 1024px)').matches
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = () => setIsLgViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  const [shelfOpenSignal, setShelfOpenSignal] = useState(0);
   const [focusMode, setFocusMode] = useState(false);
   const focusPrevLayoutRef = useRef<{
     sidebarCollapsed: boolean;
@@ -1992,14 +2016,14 @@ function AppContent({
       const hydratedUiProfile: UiProfileMode =
         prefs.uiProfile === 'essential' ? 'essential' : 'studio';
       // Mockup layout migration (one-time): the approved reference image is
-      // dark + large icons + details panel open. Saved preferences from the
+      // dark + medium icons + details panel open. Saved preferences from the
       // old interface must not hide it on first open of this version; after
       // this runs once, the user's own choices win again.
       const mockupLayoutMigrated =
-        window.localStorage.getItem('localdrive:layout-mockup:v1') === '1';
+        window.localStorage.getItem('localdrive:layout-mockup:v2') === '1';
       if (!mockupLayoutMigrated) {
-        window.localStorage.setItem('localdrive:layout-mockup:v1', '1');
-        window.localStorage.setItem('localdrive:explorer-zoom-level:v1', '4');
+        window.localStorage.setItem('localdrive:layout-mockup:v2', '1');
+        window.localStorage.setItem('localdrive:explorer-zoom-level:v1', '3');
         setTheme('dark');
         setViewMode('grid');
         setSidebarCollapsed(false);
@@ -14903,9 +14927,66 @@ function AppContent({
     />
   );
   const isExplorerSection = !['dashboard','google-drive','network-hd','organizer','notes'].includes(activeSection);
+  const showExplorerBars =
+    isExplorerSection &&
+    Boolean(rootName) &&
+    permissionMode !== 'prompt' &&
+    permissionMode !== 'denied' &&
+    permissionMode !== 'disconnected';
+  const showDetailsHeaderSlot =
+    showExplorerBars && isLgViewport && detailsOpen && Boolean(detailsEntry);
 
   return (
     <div data-explorer-section={isExplorerSection ? '1' : undefined} className="h-screen w-screen overflow-hidden flex flex-col ld-app-backdrop text-slate-900 dark:text-slate-100">
+      {/* Bar (a): logo + folder tabs, full width (mockup). The window itself
+          is native (Electron without frame:false), so no window controls
+          are duplicated here. */}
+      <div className="ld-bar-brandtabs flex items-stretch min-w-0 shrink-0 border-b ld-tab-strip relative z-40">
+        <div className="flex items-center gap-2 px-3 shrink-0">
+          <BrandMark className="w-6 h-6" />
+          <span className="font-display text-[15px] font-semibold tracking-tight whitespace-nowrap">
+            LocalDrive <span className="text-blue-500">Studio</span>
+          </span>
+        </div>
+        <div ref={setTabsSlot} className="flex-1 min-w-0 flex items-stretch" />
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(true)}
+          className="lg:hidden self-center mr-2 p-1.5 rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] shrink-0"
+          title="Abrir navegação"
+          aria-label="Abrir navegação"
+        >
+          <PanelLeft className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={handleToggleSidebarCollapse}
+          className="hidden lg:inline-flex self-center mr-2 p-1.5 rounded-md text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] shrink-0"
+          title={sidebarCollapsed ? 'Expandir barra lateral' : 'Recolher barra lateral'}
+          aria-label={sidebarCollapsed ? 'Expandir barra lateral' : 'Recolher barra lateral'}
+        >
+          <PanelLeft className="w-4 h-4" />
+        </button>
+      </div>
+      {/* Bar (b): commands + search (explorer) or the section top bar. */}
+      {showExplorerBars ? (
+        <div ref={setCommandsSlot} className="shrink-0 relative z-30" />
+      ) : (
+        !isExplorerSection && renderTopBar('bar')
+      )}
+      {/* Bar (c): back/forward/up + path, with the details header aligned
+          on the right when the panel is open (mockup). */}
+      {showExplorerBars && (
+        <div className="flex items-stretch min-w-0 shrink-0 relative z-20">
+          <div ref={setAddressSlot} className="flex-1 min-w-0" />
+          {showDetailsHeaderSlot && (
+            <div
+              ref={setDetailsHeaderSlot}
+              className="ld-details-header-slot shrink-0 border-l border-slate-200/75 dark:border-white/[0.07] ld-glass-panel-right"
+            />
+          )}
+        </div>
+      )}
       <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden">
       {/* Hidden fallback file inputs */}
       <input
@@ -15056,6 +15137,7 @@ function AppContent({
         onOpenMusicLibrary={openMusicLibraryExclusive}
         onOpenVideoLibrary={openVideoLibraryExclusive}
         onOpenPhotoLibrary={openPhotoLibraryExclusive}
+        onOpenShelf={() => setShelfOpenSignal((n) => n + 1)}
         googleDriveConnected={gdrive.isConnected}
         networkHdPeersCount={networkHdPeersCount}
         onDropEntriesOnGoogleDrive={(paths) =>
@@ -15069,7 +15151,6 @@ function AppContent({
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
-        {!isExplorerSection && renderTopBar('bar')}
 
         {/* Persistent Open File Tabs Strip in Main Explorer (always visible when any file tab is open) */}
         {openEditorTabs.length > 0 && (
@@ -15540,6 +15621,12 @@ function AppContent({
                 focusedEntryPath={focusedEntryPath}
                 detailsOpen={detailsOpen}
                 commandBarExtra={renderTopBar('command')}
+                barSlots={{
+                  tabs: tabsSlot,
+                  commands: commandsSlot,
+                  address: addressSlot,
+                  status: statusSlot,
+                }}
                 exportingZip={exportingZip}
                 canCompareSelected={Boolean(comparablePair)}
                 onToggleSelectEntry={handleToggleSelectEntry}
@@ -15869,6 +15956,7 @@ function AppContent({
               {/* Right Quick Preview, Tags, Notes & Metadata Details Panel */}
               {detailsOpen && detailsEntry && (
                 <DetailsPanel
+                  headerSlot={isLgViewport ? detailsHeaderSlot : null}
                   entry={detailsEntry}
                   workspaceKey={workspaceKey}
                   isFavorite={favoritesSet.has(detailsEntry.path)}
@@ -15920,6 +16008,9 @@ function AppContent({
         </div>
       </div>
       </div>
+      {isExplorerSection && (
+        <div ref={setStatusSlot} className="shrink-0 relative z-20" />
+      )}
 
       {/* Persistent Cross-Tab Bottom Music Dock (only for explorer playback; hidden inside sidebar Music/Video modes) */}
       {!isEditorOpenOnAudio && !musicLibraryOpen && !videoLibraryOpen && (
@@ -17443,6 +17534,7 @@ function AppContent({
           items={shelfEntries}
           currentFolderLabel={currentPath || rootName}
           canMutate={permissionMode === 'granted'}
+          openSignal={shelfOpenSignal}
           bottomOffsetClass={isMusicDockVisible ? 'bottom-40 lg:bottom-20' : 'bottom-24 lg:bottom-12'}
           leftOffsetClass={
             sidebarCollapsed ? 'left-4 lg:left-[84px]' : 'left-4 lg:left-[272px]'

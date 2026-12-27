@@ -1800,7 +1800,8 @@ export const FileExplorerItem = memo(function FileExplorerItem({
   }
 
   if (variant === 'grid-folder') {
-    const isLargeVertical = zoomLevel >= 4;
+    // Mockup: folders are vertical icon-over-name from medium zoom up.
+    const isLargeVertical = zoomLevel >= 3;
     const isExtraLarge = zoomLevel >= 5;
 
     if (isLargeVertical) {

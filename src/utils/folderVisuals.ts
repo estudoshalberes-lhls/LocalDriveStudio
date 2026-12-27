@@ -244,9 +244,9 @@ export function clampExplorerZoom(value: number): ExplorerZoomLevel {
 export function readStoredExplorerZoom(): ExplorerZoomLevel {
   if (typeof window === 'undefined') return DEFAULT_EXPLORER_ZOOM;
   try {
-    // Mockup layout migration: large icons on first open of the new layout.
-    if (window.localStorage.getItem('localdrive:layout-mockup:v1') !== '1') {
-      return 4;
+    // Mockup layout migration: medium icons on first open of the new layout.
+    if (window.localStorage.getItem('localdrive:layout-mockup:v2') !== '1') {
+      return 3;
     }
     const raw = window.localStorage.getItem(EXPLORER_ZOOM_STORAGE_KEY);
     if (!raw) return DEFAULT_EXPLORER_ZOOM;

@@ -36,6 +36,8 @@ async function openOrganizerTab(page: Page, isMobile: boolean, label: string) {
 async function openOrganizer(page: Page, isMobile: boolean) {
   await page.goto('/');
   if (isMobile) await page.getByRole('navigation', { name: 'Navegação principal' }).getByRole('button', { name: 'Mais' }).click();
+  // Organizador lives inside the collapsed "Mais ferramentas" sidebar section.
+  await page.getByRole('button', { name: 'Mais ferramentas' }).locator('visible=true').first().click();
   await page.getByRole('button', { name: 'Organizador', exact: true }).locator('visible=true').first().click();
   await page.getByRole('button', { name: /Escolher pasta do organizador/ }).click();
   await expect(page.getByRole('region', { name: /^Quadro Meu quadro/ })).toBeVisible();

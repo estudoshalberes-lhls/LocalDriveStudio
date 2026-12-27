@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Archive,
   ChevronDown,
@@ -19,6 +19,8 @@ interface FileShelfDrawerProps {
   items: LocalEntry[];
   currentFolderLabel: string;
   canMutate: boolean;
+  /** Increment to open the drawer (from Mais ferramentas / menus). */
+  openSignal?: number;
   bottomOffsetClass?: string;
   /** Horizontal offset so the tray clears the desktop sidebar. */
   leftOffsetClass?: string;
@@ -36,6 +38,7 @@ export function FileShelfDrawer({
   items,
   currentFolderLabel,
   canMutate,
+  openSignal = 0,
   bottomOffsetClass = 'bottom-5',
   leftOffsetClass = 'left-4',
   onAddPaths,
@@ -49,6 +52,10 @@ export function FileShelfDrawer({
 }: FileShelfDrawerProps) {
   const [expanded, setExpanded] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+
+  useEffect(() => {
+    if (openSignal > 0) setExpanded(true);
+  }, [openSignal]);
 
   const totalBytes = items.reduce(
     (acc, item) => acc + (item.kind === 'file' ? item.size : 0),
@@ -92,7 +99,7 @@ export function FileShelfDrawer({
       onDrop={handleDrop}
       className={`fixed ${leftOffsetClass} ${bottomOffsetClass} z-30 transition-all`}
     >
-      {!expanded ? (
+      {!expanded && items.length === 0 && !dragOver ? null : !expanded ? (
         <button
           type="button"
           onClick={() => setExpanded(true)}

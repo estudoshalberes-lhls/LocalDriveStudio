@@ -5362,8 +5362,7 @@ export function GoogleDriveView({
         allowColumnsView={false}
         zoomLevel={zoomLevel}
         onChangeZoomLevel={(lvl) => setZoomLevel(lvl, true)}
-        detailsOpen={detailsOpen}
-        onToggleDetails={() => setDetailsOpen((v) => !v)}
+        connectionLabel="Google Drive conectado"
         extraStatusLabel={
           nextPageToken ? 'Mais itens disponíveis' : undefined
         }
