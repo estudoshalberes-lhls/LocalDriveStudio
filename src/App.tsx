@@ -395,6 +395,10 @@ const AppShortcutsModal = lazyNamed(
 const LanTransferModal = lazyNamed(() => import('./components/LanTransferModal'), 'LanTransferModal');
 const RemoteAccessModal = lazyNamed(() => import('./components/RemoteAccessModal'), 'RemoteAccessModal');
 const UpdateModal = lazyNamed(() => import('./components/UpdateModal'), 'UpdateModal');
+const UpdateStatusIndicator = lazyNamed(
+  () => import('./components/UpdateStatusIndicator'),
+  'UpdateStatusIndicator'
+);
 const OrganizerView = lazyNamed(() => import('./components/OrganizerView'), 'OrganizerView');
 const GoogleDriveView = lazyNamed(() => import('./components/GoogleDriveView'), 'GoogleDriveView');
 const NetworkHdView = lazyNamed(() => import('./components/NetworkHdView'), 'NetworkHdView', lazyFallback);
@@ -16190,6 +16194,8 @@ function AppContent({
 
       {/* Installed app: phone browses / streams / edits shared folders */}
       {updateOpen && <UpdateModal onClose={() => setUpdateOpen(false)} />}
+      {/* Installed app: discreet "Verificando atualizações..." card at startup */}
+      {!updateOpen && <UpdateStatusIndicator onOpen={() => setUpdateOpen(true)} />}
       {remoteAccessOpen && (
         <RemoteAccessModal
           onClose={() => setRemoteAccessOpen(false)}

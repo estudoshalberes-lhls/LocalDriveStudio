@@ -13,6 +13,7 @@ const net = require('node:net');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { applyGoogleOAuthEnv, isGoogleDriveAuthStartUrl } = require('./googleOAuthConfig.cjs');
+const { shouldAutoDownload, shouldAutoInstallOnQuit, updateReadyNotification } = require('./updatePolicy.cjs');
 
 // A fixed port keeps the same origin on every launch, so connected folders,
 // settings, notes and playlists stored by the browser engine are kept.
@@ -456,11 +457,13 @@ function getUpdater() {
   }
   try {
     const { autoUpdater } = require('electron-updater');
-    // "Atualizar automaticamente": download in the background as soon as one is found.
-    autoUpdater.autoDownload = updateState.autoCheck && !isPortable;
-    // A6: sem assinatura digital, nada instala sozinho ao fechar — a
-    // instalação exige confirmação explícita (ver ld:update:install).
-    autoUpdater.autoInstallOnAppQuit = false;
+    // "Atualizar automaticamente" (pedido do Leandro, 2026-12-27): baixa em
+    // segundo plano e instala sozinho ao fechar o programa, por cima da
+    // versão atual, sem desinstalar manualmente. Ver updatePolicy.cjs
+    // (inclui a nota sobre a assinatura digital ainda pendente, item A6).
+    const policyState = { autoCheck: updateState.autoCheck, isPortable };
+    autoUpdater.autoDownload = shouldAutoDownload(policyState);
+    autoUpdater.autoInstallOnAppQuit = shouldAutoInstallOnQuit(policyState);
     autoUpdater.allowPrerelease = false;
     autoUpdater.logger = null;
     autoUpdater.on('checking-for-update', () => setUpdateState({ status: 'checking', error: '' }));
@@ -495,7 +498,7 @@ function notifyUpdateReady(version) {
   if (notifiedVersion === version || !Notification.isSupported()) return;
   if (BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible() && !w.isMinimized())) return;
   notifiedVersion = version;
-  const note = new Notification({ title: APP_TITLE, body: `Versão ${version} baixada. Clique para instalar.` });
+  const note = new Notification({ title: APP_TITLE, body: updateReadyNotification(version) });
   note.on('click', () => showMainWindow());
   note.show();
 }
@@ -539,23 +542,10 @@ const updateHandlers = {
   'ld:update:install': async () => {
     const up = getUpdater();
     if (!up || updateState.status !== 'ready') return updateState;
-    // A6: confirmação nativa mostrando versão e origem antes de instalar.
-    // O instalador ainda não tem assinatura digital, então a garantia é a
-    // conta do GitHub que publica as Releases — o usuário precisa saber.
-    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : BrowserWindow.getAllWindows()[0];
-    const { response } = await dialog.showMessageBox(win, {
-      type: 'warning',
-      buttons: ['Instalar agora', 'Cancelar'],
-      defaultId: 1,
-      cancelId: 1,
-      title: 'Instalar atualização',
-      message: `Instalar a versão ${updateState.version} do LocalDrive Studio?`,
-      detail:
-        'Origem: Releases do repositório estudoshalberes-lhls/LocalDriveStudio-releases no GitHub. ' +
-        'O instalador ainda não tem assinatura digital; só continue se você reconhece esta atualização. ' +
-        'O aplicativo será fechado, atualizado e reaberto.',
-    });
-    if (response !== 0) return updateState;
+    // Instalação automática pedida pelo Leandro (2026-12-27): sem janela de
+    // confirmação. quitAndInstall(silent, forceRunAfter): o NSIS instala por
+    // cima (perMachine=false, mesmo diretório) e reabre o programa sozinho;
+    // userData, configurações e sessão do Drive são preservados.
     setImmediate(() => up.quitAndInstall(true, true));
     return updateState;
   },
@@ -563,7 +553,11 @@ const updateHandlers = {
     updateState.autoCheck = Boolean(on);
     saveUpdateConfig();
     const up = getUpdater();
-    if (up) up.autoDownload = updateState.autoCheck && !isPortable;
+    if (up) {
+      const policyState = { autoCheck: updateState.autoCheck, isPortable };
+      up.autoDownload = shouldAutoDownload(policyState);
+      up.autoInstallOnAppQuit = shouldAutoInstallOnQuit(policyState);
+    }
     setUpdateState({});
     if (updateState.autoCheck) void checkForUpdates();
     return updateState;

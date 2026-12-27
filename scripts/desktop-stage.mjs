@@ -49,6 +49,7 @@ fs.cpSync(path.join(root, 'dist'), path.join(out, 'dist'), { recursive: true });
 fs.copyFileSync(path.join(root, 'desktop', 'main.cjs'), path.join(out, 'main.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'nativeFsGuard.cjs'), path.join(out, 'nativeFsGuard.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'googleOAuthConfig.cjs'), path.join(out, 'googleOAuthConfig.cjs'));
+fs.copyFileSync(path.join(root, 'desktop', 'updatePolicy.cjs'), path.join(out, 'updatePolicy.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'preload.cjs'), path.join(out, 'preload.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'icon.png'), path.join(out, 'icon.png'));
 

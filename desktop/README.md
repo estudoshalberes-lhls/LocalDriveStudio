@@ -36,9 +36,15 @@ A versão mostrada no instalador vem de `desktopVersion` no `package.json`.
 ## Atualização automática e assinatura digital
 
 O app instalado verifica as Releases do repositório público
-`LocalDriveStudio-releases`, baixa a nova versão em segundo plano e **só
-instala com confirmação explícita** numa janela do sistema que mostra a
-versão e a origem (nada instala sozinho ao fechar o app).
+`LocalDriveStudio-releases` ao iniciar (e a cada 6 horas), mostrando um
+aviso discreto "Verificando atualizações..." no canto da tela. A nova
+versão é baixada em segundo plano e **instalada automaticamente ao fechar
+o programa** (ou na hora, em "Instalar agora"), por cima da versão atual,
+sem precisar desinstalar — configurações e sessão do Drive são mantidas.
+Esse comportamento foi pedido explicitamente pelo Leandro em 2026-12-27,
+substituindo a confirmação nativa anterior (item A6 da revisão de
+segurança). Dá para desligar em Ferramentas → Verificar atualizações; a
+versão portátil não se atualiza sozinha.
 
 O instalador **ainda não tem assinatura digital** (code signing). Enquanto
 isso não muda, a integridade da atualização depende da conta do GitHub que
