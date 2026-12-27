@@ -136,6 +136,15 @@ test('estrutura do mockup: logo e aba na mesma barra, grade mista, lateral enxut
   // Slim sidebar: quick access visible, extras collapsed behind Mais ferramentas.
   await expect(page.getByRole('button', { name: 'Mais ferramentas' }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: 'Ferramentas', exact: true }).first()).toBeHidden();
-  await expect(page.getByText(/6 itens/).first()).toBeVisible();
+  // Item count derived from the entries actually rendered, not a rigid
+  // fixture size: the repo fixture root has 4 items (2 folders + 2 files),
+  // and a hard-coded "6 itens" only passed against a divergent local copy.
+  const entryPaths = await page.locator('[data-entry-path]').evaluateAll((nodes) => [
+    ...new Set(nodes.map((n) => n.getAttribute('data-entry-path'))),
+  ]);
+  expect(entryPaths.length).toBeGreaterThan(0);
+  await expect(
+    page.locator('.ld-bar-status').getByText(new RegExp(`^${entryPaths.length} itens?$`)).first(),
+  ).toBeVisible();
   await expectNoHorizontalScroll(page);
 });
