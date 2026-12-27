@@ -465,16 +465,23 @@ function FilesView({
     const files = Array.from(list);
     setUploads(files.map((f) => ({ name: f.name, ratio: 0 })));
     let ok = 0;
-    for (let i = 0; i < files.length; i += 1) {
-      try {
-        await remoteApi.putFile(share.id, joinPath(path, files[i].name), files[i], 'new', (r) =>
-          setUploads((u) => u.map((x, j) => (j === i ? { ...x, ratio: r } : x)))
-        );
-        ok += 1;
-      } catch (err) {
-        notify(`${files[i].name}: ${(err as Error).message}`, true);
+    // Up to 3 files at once: many small photos no longer wait in line.
+    let next = 0;
+    const worker = async () => {
+      while (next < files.length) {
+        const i = next;
+        next += 1;
+        try {
+          await remoteApi.putFile(share.id, joinPath(path, files[i].name), files[i], 'new', (r) =>
+            setUploads((u) => u.map((x, j) => (j === i ? { ...x, ratio: r } : x)))
+          );
+          ok += 1;
+        } catch (err) {
+          notify(`${files[i].name}: ${(err as Error).message}`, true);
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, files.length) }, worker));
     setUploads([]);
     if (ok) notify(ok === 1 ? 'Arquivo enviado para o computador.' : `${ok} arquivos enviados para o computador.`);
     void load();

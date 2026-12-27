@@ -72,33 +72,89 @@ export const remoteApi = {
     const blob = await res.blob();
     return new File([blob], name, { type: blob.type, lastModified });
   },
-  /** Uploads with progress (XHR: fetch has no upload progress). */
-  putFile(
+  /**
+   * Uploads in sequential 4 MB blocks with progress (XHR: fetch has no
+   * upload progress). A dropped connection retries the current block and
+   * resumes from the offset the computer reports, instead of restarting
+   * the whole file.
+   */
+  async putFile(
     share: string,
     path: string,
     data: Blob,
     mode: 'replace' | 'new',
     onProgress?: (ratio: number) => void
   ): Promise<{ name: string; size: number; lastModified: number }> {
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('PUT', `/api/remote/file?${q({ share, path, mode })}`);
-      xhr.setRequestHeader('X-LocalDrive-Remote', '1');
-      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-      xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total);
-      xhr.onload = () => {
-        let body: { error?: string; name: string; size: number; lastModified: number } | null = null;
-        try {
-          body = JSON.parse(xhr.responseText);
-        } catch {
-          // ignore
+    const CHUNK = 4 * 1024 * 1024;
+    const uploadId =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+    const sendChunk = (start: number, end: number) =>
+      new Promise<{ status: number; body: { error?: string; name?: string; size?: number; lastModified?: number; received?: number; complete?: boolean } }>(
+        (resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('PUT', `/api/remote/file?${q({ share, path, mode })}`);
+          xhr.setRequestHeader('X-LocalDrive-Remote', '1');
+          xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+          xhr.setRequestHeader('X-LocalDrive-Upload-Id', uploadId);
+          xhr.setRequestHeader(
+            'Content-Range',
+            data.size === 0 ? 'bytes */0' : `bytes ${start}-${end}/${data.size}`
+          );
+          xhr.upload.onprogress = (e) => {
+            if (e.lengthComputable && data.size > 0) {
+              onProgress?.(Math.min(1, (start + e.loaded) / data.size));
+            }
+          };
+          xhr.onload = () => {
+            let body: { error?: string; name?: string; size?: number; lastModified?: number; received?: number; complete?: boolean } = {};
+            try {
+              body = JSON.parse(xhr.responseText);
+            } catch {
+              // ignore
+            }
+            resolve({ status: xhr.status, body });
+          };
+          xhr.onerror = () => reject(new RemoteError('A conexão com o computador caiu.', 0));
+          xhr.send(data.size === 0 ? data : data.slice(start, end + 1));
         }
-        if (xhr.status >= 200 && xhr.status < 300 && body) resolve(body);
-        else reject(new RemoteError(body?.error || `Erro ${xhr.status}`, xhr.status));
-      };
-      xhr.onerror = () => reject(new RemoteError('A conexão com o computador caiu.', 0));
-      xhr.send(data);
-    });
+      );
+
+    let offset = 0;
+    let failures = 0;
+    for (;;) {
+      const end = data.size === 0 ? -1 : Math.min(data.size - 1, offset + CHUNK - 1);
+      try {
+        const { status, body } = await sendChunk(offset, end);
+        if (status >= 200 && status < 300) {
+          failures = 0;
+          if (body.complete || data.size === 0) {
+            onProgress?.(1);
+            return {
+              name: body.name || path.split('/').pop() || '',
+              size: body.size ?? data.size,
+              lastModified: body.lastModified ?? Date.now(),
+            };
+          }
+          offset = typeof body.received === 'number' ? body.received : end + 1;
+          continue;
+        }
+        if (status === 409 && typeof body.received === 'number' && body.received >= 0 && failures < 10) {
+          // Server tells us where it actually is: resync and continue.
+          offset = Math.min(body.received, data.size);
+          failures += 1;
+          continue;
+        }
+        throw new RemoteError(body.error || `Erro ${status}`, status);
+      } catch (err) {
+        if (err instanceof RemoteError && err.status !== 0) throw err;
+        failures += 1;
+        if (failures > 5) throw err;
+        await new Promise((r) => setTimeout(r, 500 * failures));
+        // Same block is retried; the server rewinds/validates the offset.
+      }
+    }
   },
   mkdir: (share: string, path: string, name: string) =>
     call<{ ok: true }>(`/api/remote/mkdir?${q({ share, path, name })}`, { method: 'POST', headers: WRITE_HEADERS }),
