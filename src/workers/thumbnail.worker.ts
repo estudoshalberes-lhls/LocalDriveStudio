@@ -21,7 +21,17 @@ self.onmessage = async (event: MessageEvent<ThumbWorkerRequest>) => {
       return;
     }
 
-    const bitmap = await createImageBitmap(file);
+    // Decode already downscaled when the engine supports it: a 12 MP photo
+    // never materializes at full size just to become a 240px thumbnail.
+    let bitmap: ImageBitmap;
+    try {
+      bitmap = await createImageBitmap(file, {
+        resizeWidth: maxSide,
+        resizeQuality: 'medium',
+      });
+    } catch {
+      bitmap = await createImageBitmap(file);
+    }
     try {
       const srcW = bitmap.width;
       const srcH = bitmap.height;

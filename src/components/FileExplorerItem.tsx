@@ -54,6 +54,19 @@ import {
 } from '../utils/folderSizeCalc';
 
 const THUMB_MAX_DIM = 240;
+
+/** 1 when the item is actually on screen, 0 when only inside the prefetch margin. */
+function thumbPriority(obsEntries: IntersectionObserverEntry[]): number {
+  return obsEntries.some((oe) => {
+    if (!oe.isIntersecting) return false;
+    const root = oe.rootBounds;
+    if (!root) return true;
+    const r = oe.boundingClientRect;
+    return r.bottom > root.top && r.top < root.bottom && r.right > root.left && r.left < root.right;
+  })
+    ? 1
+    : 0;
+}
 const MAX_IMAGE_THUMB_BYTES = 40 * 1024 * 1024;
 const MAX_PDF_THUMB_BYTES = 50 * 1024 * 1024;
 const MAX_EPUB_THUMB_BYTES = 30 * 1024 * 1024;
@@ -213,11 +226,16 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
     setFailed(false);
     setThumbUrl(null);
 
-    const loadThumb = async () => {
+    const loadThumb = async (priority = 0) => {
       if (loaded || cancelled) return;
       loaded = true;
       const current = entryRef.current;
       try {
+        if (current.externalFileLoader && current.externalThumbnailUrl) {
+          setMemoryThumb(memKey, current.externalThumbnailUrl);
+          setThumbUrl(current.externalThumbnailUrl);
+          return;
+        }
         if (workspaceKey) {
           const cached = await loadCachedThumbnail(
             workspaceKey,
@@ -262,7 +280,7 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
 
           objectUrl = URL.createObjectURL(file);
           if (!cancelled) setThumbUrl(objectUrl);
-        }, ac.signal);
+        }, ac.signal, priority);
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') return;
         if (!cancelled) setFailed(true);
@@ -281,7 +299,7 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
     const observer = new IntersectionObserver(
       (obsEntries) => {
         if (obsEntries.some((oe) => oe.isIntersecting)) {
-          void loadThumb();
+          void loadThumb(thumbPriority(obsEntries));
           observer.disconnect();
         }
       },
@@ -387,7 +405,7 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
     let loaded = false;
     setThumbUrl(null);
 
-    const loadVideoThumb = async () => {
+    const loadVideoThumb = async (priority = 0) => {
       if (loaded || cancelled) return;
       loaded = true;
       const current = entryRef.current;
@@ -470,7 +488,7 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
             vid.load();
             URL.revokeObjectURL(tempUrl);
           }
-        }, ac.signal);
+        }, ac.signal, priority);
       } catch {
         // Fallback to icon
       }
@@ -479,7 +497,7 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
     const observer = new IntersectionObserver(
       (obsEntries) => {
         if (obsEntries.some((oe) => oe.isIntersecting)) {
-          void loadVideoThumb();
+          void loadVideoThumb(thumbPriority(obsEntries));
           observer.disconnect();
         }
       },
@@ -559,7 +577,7 @@ const GridPdfThumbnail = memo(function GridPdfThumbnail({
     setThumbUrl(null);
     setPageCount(null);
 
-    const loadPdfThumb = async () => {
+    const loadPdfThumb = async (priority = 0) => {
       if (loaded || cancelled) return;
       loaded = true;
       const current = entryRef.current;
@@ -628,7 +646,7 @@ const GridPdfThumbnail = memo(function GridPdfThumbnail({
             }
             URL.revokeObjectURL(objectUrl);
           }
-        }, ac.signal);
+        }, ac.signal, priority);
       } catch {
         // Fallback to icon
       }
@@ -637,7 +655,7 @@ const GridPdfThumbnail = memo(function GridPdfThumbnail({
     const observer = new IntersectionObserver(
       (obsEntries) => {
         if (obsEntries.some((oe) => oe.isIntersecting)) {
-          void loadPdfThumb();
+          void loadPdfThumb(thumbPriority(obsEntries));
           observer.disconnect();
         }
       },
@@ -717,7 +735,7 @@ const GridAudioThumbnail = memo(function GridAudioThumbnail({
     let loaded = false;
     setCoverUrl(null);
 
-    const loadAudioCover = async () => {
+    const loadAudioCover = async (priority = 0) => {
       if (loaded || cancelled) return;
       loaded = true;
       const current = entryRef.current;
@@ -764,7 +782,7 @@ const GridAudioThumbnail = memo(function GridAudioThumbnail({
               );
             }
           }
-        }, ac.signal);
+        }, ac.signal, priority);
       } catch {
         // fallback disc UI
       }
@@ -773,7 +791,7 @@ const GridAudioThumbnail = memo(function GridAudioThumbnail({
     const observer = new IntersectionObserver(
       (obsEntries) => {
         if (obsEntries.some((oe) => oe.isIntersecting)) {
-          void loadAudioCover();
+          void loadAudioCover(thumbPriority(obsEntries));
           observer.disconnect();
         }
       },
@@ -851,7 +869,7 @@ const GridEpubThumbnail = memo(function GridEpubThumbnail({
     let loaded = false;
     setCoverUrl(null);
 
-    const loadEpubCover = async () => {
+    const loadEpubCover = async (priority = 0) => {
       if (loaded || cancelled) return;
       loaded = true;
       const current = entryRef.current;
@@ -935,7 +953,7 @@ const GridEpubThumbnail = memo(function GridEpubThumbnail({
               );
             }
           }
-        }, ac.signal);
+        }, ac.signal, priority);
       } catch {
         // fallback icon UI
       }
@@ -944,7 +962,7 @@ const GridEpubThumbnail = memo(function GridEpubThumbnail({
     const observer = new IntersectionObserver(
       (obsEntries) => {
         if (obsEntries.some((oe) => oe.isIntersecting)) {
-          void loadEpubCover();
+          void loadEpubCover(thumbPriority(obsEntries));
           observer.disconnect();
         }
       },
