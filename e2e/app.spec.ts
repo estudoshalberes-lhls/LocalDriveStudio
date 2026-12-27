@@ -77,6 +77,14 @@ test('abre documento, planilha e texto nos editores', async ({ page, isMobile })
 test('seleção arrastando o mouse marca vários itens', async ({ page, isMobile }) => {
   test.skip(isMobile, 'arrastar com o mouse só no computador');
   await openFixture(page);
+  // Wait for the grid layout to settle (fonts/thumbnails) before measuring,
+  // so a late 6px reflow is not mistaken for a selection-bar layout jump.
+  await expect(async () => {
+    const a = await page.locator('[data-entry-path]').first().boundingBox();
+    await page.waitForTimeout(250);
+    const b = await page.locator('[data-entry-path]').first().boundingBox();
+    expect(a && b && Math.abs(a.y - b.y)).toBeLessThan(1);
+  }).toPass({ timeout: 10_000 });
   const first = await page.locator('[data-entry-path]').first().boundingBox();
   const last = await page.locator('[data-entry-path]').last().boundingBox();
   expect(first && last).toBeTruthy();
@@ -106,7 +114,10 @@ test('estrutura do mockup: logo e aba na mesma barra, grade mista, lateral enxut
   test.skip(isMobile, 'estrutura de computador');
   await openFixture(page);
   // Logo + folder tab share the top bar (same vertical band).
-  const logo = await page.getByText('LocalDrive Studio').first().boundingBox();
+  // Scope to the brand/tabs bar with exact text: the status bar also
+  // contains "LocalDrive Studio conectado", which made the bare
+  // getByText ambiguous (strict mode violation) in CI.
+  const logo = await page.locator('.ld-bar-brandtabs').getByText('LocalDrive Studio', { exact: true }).boundingBox();
   const tab = await page.locator('.ld-bar-tabs').getByText('Estudos').first().boundingBox();
   expect(logo && tab).toBeTruthy();
   expect(Math.abs(logo!.y - tab!.y)).toBeLessThan(24);
