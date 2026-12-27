@@ -268,6 +268,10 @@ function sendCallbackHtml(
   payload: Record<string, unknown>,
   popup: boolean
 ): void {
+  // popup=true (web): postMessage para a janela que abriu; sem opener e com
+  // sucesso, volta para a raiz do app. popup=false (login no navegador do
+  // sistema a partir do app instalado): página standalone de sucesso/erro,
+  // sem redirecionar — quem percebe a sessão é o app, via polling.
   const safePayload = escapeJsonForHtml(payload);
   const safeOrigin = escapeJsonForHtml(targetOrigin);
   const title = payload.ok ? 'Google Drive conectado' : 'Falha ao conectar Google Drive';
@@ -311,7 +315,7 @@ function sendCallbackHtml(
           return;
         }
       } catch (e) {}
-      if (${popup ? 'false' : 'true'} || payload.ok) {
+      if (${popup ? 'true' : 'false'} && payload.ok) {
         window.location.replace(targetOrigin + '/');
       }
     })();

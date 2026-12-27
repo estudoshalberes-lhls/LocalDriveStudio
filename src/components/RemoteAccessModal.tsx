@@ -452,6 +452,7 @@ export function RemoteAccessModal({ onClose, connectedRoot, onOpenNetworkHd }: P
   const [qr, setQr] = useState('');
   const [copiedPcLink, setCopiedPcLink] = useState(false);
   const [newWritable, setNewWritable] = useState(true);
+  const [addrIdx, setAddrIdx] = useState(0);
   const desk = getDesktopSettingsApi();
   const [ds, setDs] = useState<DesktopSettings | null>(null);
   useEffect(() => {
@@ -488,7 +489,10 @@ export function RemoteAccessModal({ onClose, connectedRoot, onOpenNetworkHd }: P
     return () => window.removeEventListener('keydown', onKey);
   }, [api, onClose]);
 
-  const link = st?.enabled ? st.pairing?.url ?? '' : '';
+  const addrCount = st?.pairing?.urls.length ?? 0;
+  const selIdx = addrCount > 0 ? Math.min(addrIdx, addrCount - 1) : 0;
+  const link = st?.enabled ? st.pairing?.urls[selIdx] ?? st.pairing?.url ?? '' : '';
+  const selAddress = st?.addresses[selIdx] ?? st?.addresses[0] ?? '';
   useEffect(() => {
     if (!link) {
       setQr('');
@@ -496,7 +500,7 @@ export function RemoteAccessModal({ onClose, connectedRoot, onOpenNetworkHd }: P
     }
     let cancelled = false;
     void import('qrcode').then((QR) =>
-      QR.toDataURL(link, { margin: 1, width: 448, errorCorrectionLevel: 'M', color: { dark: '#111318', light: '#ffffff' } }).then(
+      QR.toDataURL(link, { margin: 2, width: 448, errorCorrectionLevel: 'M', color: { dark: '#111318', light: '#ffffff' } }).then(
         (url) => !cancelled && setQr(url)
       )
     );
@@ -664,6 +668,24 @@ export function RemoteAccessModal({ onClose, connectedRoot, onOpenNetworkHd }: P
                 </p>
               ) : st.pairing && link ? (
                 <div className="mt-3 space-y-4">
+                  {st.addresses.length > 1 && (
+                    <label className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                      <span className="font-semibold">Endereço de rede:</span>
+                      <select
+                        value={selIdx}
+                        onChange={(e) => setAddrIdx(Number(e.target.value))}
+                        className="h-8 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 text-xs"
+                        aria-label="Escolher endereço de rede do QR code"
+                      >
+                        {st.addresses.map((a, i) => (
+                          <option key={a} value={i}>
+                            {st.addressDetails?.[i]?.interface ? `${st.addressDetails[i].interface} — ` : ''}{a}
+                          </option>
+                        ))}
+                      </select>
+                      <span>Se o celular não abrir, troque para o endereço da sua rede Wi-Fi/cabo (adaptadores virtuais como VMware/VirtualBox não servem).</span>
+                    </label>
+                  )}
                   {/* PC-to-PC quick pairing strip */}
                   <div className="rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700 p-3 space-y-2">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -689,7 +711,7 @@ export function RemoteAccessModal({ onClose, connectedRoot, onOpenNetworkHd }: P
                       No outro PC, abra <strong>HD na Rede → Conectar PC</strong> e cole o código copiado (ou clique em <strong>Procurar PCs</strong>).
                     </p>
                     <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <span>IP: {st.addresses[0]}:{st.port}</span>
+                      <span>IP: {selAddress}:{st.port}</span>
                       {st.pairing.code && <span className="break-all">Código: {st.pairing.code}</span>}
                     </div>
                   </div>
@@ -716,14 +738,41 @@ export function RemoteAccessModal({ onClose, connectedRoot, onOpenNetworkHd }: P
                       <p className="mt-2 text-[11px] text-amber-700 dark:text-amber-300">
                         Atenção: o QR abre uma conexão não segura (http) — quem está no mesmo Wi-Fi pode ver os arquivos acessados pelo celular. Use só em rede de confiança e, depois de parear, ative a conexão segura (https) no celular.
                       </p>
-                      {st.secure && st.addresses[0] && (
+                      {st.secure && selAddress && (
                         <p className="mt-2 text-[11px] text-slate-600 dark:text-slate-300">
                           HTTPS no celular:{' '}
-                          <span className="font-mono break-all">https://{st.addresses[0]}:{st.secure.port}/remoto</span> · Impressão digital:{' '}
+                          <span className="font-mono break-all">https://{selAddress}:{st.secure.port}/remoto</span> · Impressão digital:{' '}
                           <span className="font-mono break-all">{st.secure.fingerprint.slice(0, 23)}…</span>
                         </p>
                       )}
                     </div>
+                  </div>
+
+                  {/* O endereço abre neste PC mas não no celular/outro PC:
+                      quase sempre é o firewall do Windows ou a rede marcada
+                      como pública barrando a entrada — o app não consegue
+                      liberar isso sozinho. */}
+                  <div className="rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-3">
+                    <p className="text-xs font-semibold text-amber-900 dark:text-amber-100">
+                      Não abriu no celular ou no outro PC?
+                    </p>
+                    <ul className="mt-1 space-y-1 list-disc pl-5 text-xs text-amber-800 dark:text-amber-200">
+                      <li>
+                        No Windows, a rede precisa estar como <strong>privada</strong>:
+                        Configurações → Rede e internet → Wi-Fi → sua rede → Tipo de perfil de rede → Rede privada.
+                        Em rede pública o Windows bloqueia a entrada.
+                      </li>
+                      <li>
+                        Se o Firewall do Windows perguntar, permita o <strong>LocalDrive Studio</strong> em
+                        redes privadas. Se você já recusou uma vez: Configurações → Privacidade e segurança →
+                        Segurança do Windows → Firewall → Permitir um aplicativo pelo firewall → marque
+                        LocalDrive Studio em <strong>Privada</strong>.
+                      </li>
+                      <li>
+                        O celular precisa estar no mesmo Wi-Fi (sem VPN ligada e sem usar a rede de
+                        convidados do roteador, que isola os aparelhos).
+                      </li>
+                    </ul>
                   </div>
                 </div>
               ) : (

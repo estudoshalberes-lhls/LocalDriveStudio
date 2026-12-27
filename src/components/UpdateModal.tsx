@@ -65,7 +65,7 @@ export function UpdateModal({ onClose }: { onClose: () => void }) {
               <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
                 {st?.portable
                   ? 'A versão portátil não se atualiza sozinha: baixe a nova versão na página de downloads.'
-                  : 'A atualização é baixada em segundo plano e instalada por cima da atual. Seus arquivos e configurações são mantidos.'}
+                  : 'A atualização é baixada em segundo plano e instalada automaticamente ao fechar o programa, por cima da atual, sem precisar desinstalar. Seus arquivos e configurações são mantidos.'}
               </p>
             </div>
           ) : s === 'downloading' ? (
@@ -107,7 +107,7 @@ export function UpdateModal({ onClose }: { onClose: () => void }) {
 
         <label className="mt-4 flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
           <input type="checkbox" checked={Boolean(st?.autoCheck)} onChange={(e) => void api.setAutoCheck(e.target.checked).then(setSt)} className="accent-blue-600" />
-          Atualizar automaticamente (procura e baixa sozinho)
+          Atualizar automaticamente (procura ao iniciar, baixa e instala sozinho ao fechar)
         </label>
         <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Última verificação: {when(st?.lastChecked ?? 0)}</p>
       </div>

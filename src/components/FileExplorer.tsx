@@ -93,6 +93,10 @@ import {
   Upload,
   X,
   Smartphone,
+  MoreHorizontal,
+  ArrowUpDown,
+  Share2,
+  PanelRight,
   ListEnd,
   ListPlus,
 } from 'lucide-react';
@@ -155,6 +159,7 @@ import {
   isImageExtension,
   isVideoExtension,
 } from '../utils/fileHelpers';
+import { explorerStatusText } from '../utils/explorerStatus';
 import { FileExplorerItem, type VideoProgressBadge } from './FileExplorerItem';
 import { FileTypeIcon } from './FileTypeIcon';
 import { ViewOptionsMenu } from './ViewOptionsMenu';
@@ -1417,8 +1422,6 @@ export const FileExplorer = memo(function FileExplorer({
   selectedPathsRef.current = selectedPaths;
   const draggedEntriesRef = useRef(draggedEntries);
   draggedEntriesRef.current = draggedEntries;
-  const detailsOpenRef = useRef(detailsOpen);
-  detailsOpenRef.current = detailsOpen;
   const canMutate = permissionMode === 'granted';
   const canMutateRef = useRef(canMutate);
   canMutateRef.current = canMutate;
@@ -2283,10 +2286,10 @@ export const FileExplorer = memo(function FileExplorer({
         });
         return;
       }
-      if (detailsOpenRef.current) {
-        onFocusEntry(entry);
-        return;
-      }
+      // Focus first so the details panel follows the item, but an open
+      // details panel must not swallow the click/tap: touch always opens
+      // with a tap, and the open-mode check below already keeps a single
+      // mouse click as highlight-only in two-click mode.
       onFocusEntry(entry);
       const pointerType = (e.nativeEvent as PointerEvent).pointerType;
       // Two-click mode: a single mouse click only highlights the item.
@@ -5097,6 +5100,108 @@ export const FileExplorer = memo(function FileExplorer({
         )}
       </div>
 
+
+      {/* Windows 11 Explorer-style command bar: always visible, actions
+          enable/disable with the selection (like Explorer's ribbon row). */}
+      {activeSection !== 'trash' && (
+        <div
+          role="toolbar"
+          aria-label="Barra de comandos"
+          className="flex items-center gap-0.5 px-3 sm:px-4 py-1 border-b border-slate-200/70 dark:border-white/[0.06] bg-white/60 dark:bg-slate-900/40 shrink-0 overflow-x-auto [scrollbar-width:none]"
+        >
+          {(() => {
+            const selected = entries.filter((e) => selectedPaths.has(e.path));
+            const single = selected.length === 1 ? selected[0] : null;
+            const btn =
+              'inline-flex flex-col items-center justify-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors disabled:opacity-40 disabled:cursor-not-allowed enabled:hover:bg-black/[0.06] dark:enabled:hover:bg-white/[0.08] text-slate-700 dark:text-slate-200 min-w-[3.5rem]';
+            return (
+              <>
+                <button type="button" className={`${btn} !flex-row bg-blue-600 hover:!bg-blue-500 text-white shadow-sm disabled:bg-blue-600/50 px-4`} disabled={!canMutate || !onRequestNewFolder}
+                  onClick={() => onRequestNewFolder?.()} title="Nova pasta (Ctrl+Shift+N)">
+                  <FolderPlus className="w-4 h-4 text-amber-500" /><span>Novo</span>
+                </button>
+                <span aria-hidden="true" className="w-px h-5 mx-1 bg-slate-200 dark:bg-white/10 shrink-0" />
+                <button type="button" className={btn} disabled={!canMutate || selected.length === 0}
+                  onClick={() => { if (single && onCopyOrCutEntry) onCopyOrCutEntry(single, 'cut'); else onBatchCutSelected?.(); }}
+                  title="Recortar (Ctrl+X)">
+                  <Scissors className="w-4 h-4" /><span>Cortar</span>
+                </button>
+                <button type="button" className={btn} disabled={selected.length === 0}
+                  onClick={() => { if (single && onCopyOrCutEntry) onCopyOrCutEntry(single, 'copy'); else onBatchMoveCopy(); }}
+                  title="Copiar (Ctrl+C)">
+                  <Copy className="w-4 h-4" /><span>Copiar</span>
+                </button>
+                <button type="button" className={btn} disabled={!canMutate || !clipboardInfo || clipboardInfo.count === 0}
+                  onClick={() => onPasteClipboard?.()} title="Colar (Ctrl+V)">
+                  <ClipboardPaste className="w-4 h-4" /><span>Colar</span>
+                </button>
+                <button type="button" className={btn} disabled={!canMutate || !single}
+                  onClick={() => single && onRenameEntry(single)} title="Renomear (F2)">
+                  <Pencil className="w-4 h-4" /><span>Renomear</span>
+                </button>
+                <button type="button" className={btn} disabled={selected.length === 0 || !onSendToDevice}
+                  onClick={() => onSendToDevice?.()} title="Compartilhar com celular/PC na rede">
+                  <Share2 className="w-4 h-4" /><span>Compartilhar</span>
+                </button>
+                <button type="button" className={`${btn} enabled:hover:bg-red-50 dark:enabled:hover:bg-red-950/40 enabled:hover:text-red-600 dark:enabled:hover:text-red-400`}
+                  disabled={!canMutate || selected.length === 0}
+                  onClick={onBatchDelete} title="Excluir (Delete)">
+                  <Trash2 className="w-4 h-4" /><span>Excluir</span>
+                </button>
+                <span aria-hidden="true" className="w-px h-5 mx-1 bg-slate-200 dark:bg-white/10 shrink-0" />
+                <details className="relative shrink-0">
+                  <summary className={`${btn} list-none cursor-pointer [&::-webkit-details-marker]:hidden`} title="Ordenar itens">
+                    <ArrowUpDown className="w-4 h-4" /><span>Ordenar</span>
+                  </summary>
+                  <div className="absolute left-0 top-full mt-1 z-40 min-w-44 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#1b1f2a] shadow-xl py-1 text-xs">
+                    {([['name','Nome'],['lastModified','Modificação'],['size','Tamanho'],['category','Tipo']] as [SortField,string][]).map(([field,label]) => (
+                      <button key={field} type="button" onClick={() => onChangeSortField(field)}
+                        className="w-full flex items-center justify-between px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">
+                        <span>{label}</span>{sortField === field && <Check className="w-3.5 h-3.5 text-blue-500" />}
+                      </button>
+                    ))}
+                    <button type="button" onClick={onToggleSortDirection}
+                      className="w-full px-3 py-2 text-left border-t border-slate-200/70 dark:border-white/[0.07] hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">
+                      {sortDirection === 'asc' ? 'Crescente ↑' : 'Decrescente ↓'}
+                    </button>
+                  </div>
+                </details>
+                <details className="relative shrink-0">
+                  <summary className={`${btn} list-none cursor-pointer [&::-webkit-details-marker]:hidden`} title="Modo de exibição">
+                    <Eye className="w-4 h-4" /><span>Exibir</span>
+                  </summary>
+                  <div className="absolute left-0 top-full mt-1 z-40 min-w-44 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#1b1f2a] shadow-xl py-1 text-xs">
+                    {([['grid','Ícones grandes'],['list','Detalhes'],['columns','Colunas']] as [ViewMode,string][]).map(([mode,label]) => (
+                      <button key={mode} type="button" onClick={() => onChangeViewMode(mode)}
+                        className="w-full flex items-center justify-between px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">
+                        <span>{label}</span>{viewMode === mode && <Check className="w-3.5 h-3.5 text-blue-500" />}
+                      </button>
+                    ))}
+                  </div>
+                </details>
+                <details className="relative shrink-0">
+                  <summary className={`${btn} list-none cursor-pointer [&::-webkit-details-marker]:hidden`} title="Mais ações e ferramentas">
+                    <MoreHorizontal className="w-4 h-4" /><span>Mais</span>
+                  </summary>
+                  <div className="absolute right-0 top-full mt-1 z-40 min-w-52 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#1b1f2a] shadow-xl py-1 text-xs">
+                    <button type="button" onClick={onRefresh} className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Atualizar pasta</button>
+                    <button type="button" onClick={onToggleSelectAll} className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Selecionar tudo</button>
+                    {onOpenFolderOrganizer && <button type="button" onClick={onOpenFolderOrganizer} className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Organizador de pastas</button>}
+                    {onOpenStorageAnalyzer && <button type="button" onClick={onOpenStorageAnalyzer} className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Analisar armazenamento</button>}
+                    <button type="button" onClick={onBatchDownloadZip} disabled={selected.length === 0} className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 disabled:opacity-40">Baixar selecionados (.zip)</button>
+                    <button type="button" onClick={onBatchFavorite} disabled={selected.length === 0} className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 disabled:opacity-40">Favoritar selecionados</button>
+                  </div>
+                </details>
+                <button type="button" className={btn} aria-pressed={detailsOpen}
+                  onClick={onToggleDetails} title="Painel de detalhes/prévia">
+                  <PanelRight className="w-4 h-4" /><span>Detalhes</span>
+                </button>
+              </>
+            );
+          })()}
+        </div>
+      )}
+
       {/* Discreet 1-click Organize Suggestion or Active Visual Grouping Strip */}
       {activeSection !== 'trash' &&
         (groupBy !== 'none' ||
@@ -7894,6 +7999,19 @@ export const FileExplorer = memo(function FileExplorer({
           }}
         />
       )}
+
+      {/* Windows Explorer-style status bar */}
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex items-center justify-between gap-3 px-3 sm:px-4 py-1 border-t border-slate-200/70 dark:border-white/[0.06] bg-white/60 dark:bg-slate-900/40 text-[11px] text-slate-500 dark:text-slate-400 shrink-0 tabular-nums"
+      >
+        <span>{explorerStatusText(entries, selectedPaths)}</span>
+        <span className="hidden sm:inline truncate">
+          {viewMode === 'list' ? 'Detalhes' : viewMode === 'grid' ? 'Ícones' : 'Colunas'}
+          {currentPath ? ` · ${currentPath}` : ''}
+        </span>
+      </div>
       <ExplorerZoomHud
         visible={zoomHudVisible}
         zoomLevel={zoomLevel}

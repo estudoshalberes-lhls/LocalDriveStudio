@@ -104,6 +104,7 @@ export interface RemoteStatus {
   port: number;
   computer?: string;
   addresses: string[];
+  addressDetails?: Array<{ address: string; interface: string }>;
   shares: Array<{ id: string; name: string; absPath: string; writable: boolean; missing?: boolean }>;
   devices: Array<{ id: string; name: string; kind?: 'pc' | 'phone'; pairedAt: number; lastSeen: number }>;
   pairing: { url: string; urls: string[]; path: string; code?: string; expiresAt: number } | null;

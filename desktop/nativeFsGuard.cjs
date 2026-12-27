@@ -433,6 +433,27 @@ async function moveExtractedTree(tempDir, destDir, entries) {
   return moved;
 }
 
+/**
+ * Turns an extractor failure (7-Zip/UnRAR/tar stderr) into a clear message
+ * for the user: password-protected, missing multipart volume, corrupt or
+ * truncated archive — instead of raw tool output. Returns null when the
+ * failure is not recognisable (caller keeps the original message).
+ */
+function describeArchiveError(message, fileName = '') {
+  const text = String(message || '');
+  const lower = text.toLowerCase();
+  if (/password|encrypted|wrong password|senha/.test(lower)) {
+    return 'Este arquivo compactado é protegido por senha. Extraia com o 7-Zip/WinRAR informando a senha, ou use uma cópia sem senha.';
+  }
+  if (/cannot find volume|missing volume|next volume|part\d+\.rar|volume.*not found/.test(lower) || (/\.part\d+\.rar$/i.test(fileName) && /cannot open|no such file|not found/.test(lower))) {
+    return 'Falta uma parte deste RAR multipart. Mantenha todas as partes (.part1.rar, .part2.rar...) na mesma pasta, com os nomes originais, e extraia a partir da primeira.';
+  }
+  if (/unexpected end|truncated|corrupt|damaged|crc failed|checksum|invalid header|headers error|data error|archive is corrupted/.test(lower)) {
+    return 'Este arquivo compactado parece corrompido ou incompleto (o download pode ter sido interrompido). Baixe de novo e tente outra vez.';
+  }
+  return null;
+}
+
 module.exports = {
   ARCHIVE_EXTENSIONS,
   EXTRACT_ENTRY_LIMIT,
@@ -455,4 +476,5 @@ module.exports = {
   validateArchiveEntries,
   validateArchiveEntry,
   validateExtractedTree,
+  describeArchiveError,
 };

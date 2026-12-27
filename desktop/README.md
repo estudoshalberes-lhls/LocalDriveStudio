@@ -36,9 +36,15 @@ A versão mostrada no instalador vem de `desktopVersion` no `package.json`.
 ## Atualização automática e assinatura digital
 
 O app instalado verifica as Releases do repositório público
-`LocalDriveStudio-releases`, baixa a nova versão em segundo plano e **só
-instala com confirmação explícita** numa janela do sistema que mostra a
-versão e a origem (nada instala sozinho ao fechar o app).
+`LocalDriveStudio-releases` ao iniciar (e a cada 6 horas), mostrando um
+aviso discreto "Verificando atualizações..." no canto da tela. A nova
+versão é baixada em segundo plano e **instalada automaticamente ao fechar
+o programa** (ou na hora, em "Instalar agora"), por cima da versão atual,
+sem precisar desinstalar — configurações e sessão do Drive são mantidas.
+Esse comportamento foi pedido explicitamente pelo Leandro em 2026-12-27,
+substituindo a confirmação nativa anterior (item A6 da revisão de
+segurança). Dá para desligar em Ferramentas → Verificar atualizações; a
+versão portátil não se atualiza sozinha.
 
 O instalador **ainda não tem assinatura digital** (code signing). Enquanto
 isso não muda, a integridade da atualização depende da conta do GitHub que
@@ -51,3 +57,34 @@ publica as Releases. Passo restante para fechar esse item:
 2. Restringir o token `RELEASES_TOKEN` ao mínimo: só publicar releases no
    repositório `LocalDriveStudio-releases`, com validade curta e rotação.
 3. Proteger a conta do GitHub com 2FA (de preferência chave de hardware).
+
+## Google Drive no app instalado
+
+O login do Google Drive no programa instalado usa o navegador padrão do
+computador: ao clicar em conectar, o login abre no navegador, volta para o
+app pela porta local (`http://localhost:47821/api/gdrive/auth/callback`) e
+a sessão fica salva, renovando sozinha. Para isso funcionar numa versão
+publicada, o build precisa embutir as credenciais de um cliente OAuth do
+tipo **Desktop**:
+
+1. No [Google Cloud Console](https://console.cloud.google.com/apis/credentials),
+   no projeto do Firebase (`analytical-avatar-fvc14`), crie uma credencial
+   **ID do cliente OAuth → Tipo de aplicativo: App para computador**
+   (Desktop). Não precisa cadastrar URI de redirecionamento: cliente
+   Desktop aceita retorno em `localhost` em qualquer porta.
+2. No GitHub, em **Settings → Secrets and variables → Actions** do
+   repositório, cadastre os secrets `GOOGLE_OAUTH_CLIENT_ID` e
+   `GOOGLE_OAUTH_CLIENT_SECRET` com os valores dessa credencial.
+3. Publique uma nova versão (tag ou *Run workflow* com a versão). O
+   workflow passa os secrets para o build, que grava `google-oauth.json`
+   dentro do app. Sem os secrets, o build segue normal, só sem o login
+   persistente do Drive no app instalado.
+
+Sobre segurança: pelo modelo do Google para aplicativos instalados, o
+"secret" de um cliente OAuth Desktop vai embutido no instalador e **não é
+confidencial** — qualquer pessoa com o instalador consegue lê-lo, e ele
+sozinho não dá acesso a conta nenhuma (cada usuário autoriza a própria
+conta no navegador). O que protege a sessão salva é um segredo aleatório
+gerado na primeira abertura em cada computador
+(`%APPDATA%\LocalDrive Studio\google-oauth-session-secret.txt`), que sela
+o token guardado em disco e nunca sai da máquina.

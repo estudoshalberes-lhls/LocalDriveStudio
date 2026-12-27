@@ -311,6 +311,7 @@ import type {
 } from './components/FolderOrganizerModal';
 import type { SyncDiffEntry } from './components/FolderSyncModal';
 import { buildSearchRegex } from './utils/searchRegex';
+import { tabsAfterLeavingViewer, upsertEditorTab } from './utils/editorTabs';
 import { isDossierCompatibleEntry } from './utils/dossier';
 import {
   collectFolderPaths,
@@ -395,6 +396,10 @@ const AppShortcutsModal = lazyNamed(
 const LanTransferModal = lazyNamed(() => import('./components/LanTransferModal'), 'LanTransferModal');
 const RemoteAccessModal = lazyNamed(() => import('./components/RemoteAccessModal'), 'RemoteAccessModal');
 const UpdateModal = lazyNamed(() => import('./components/UpdateModal'), 'UpdateModal');
+const UpdateStatusIndicator = lazyNamed(
+  () => import('./components/UpdateStatusIndicator'),
+  'UpdateStatusIndicator'
+);
 const OrganizerView = lazyNamed(() => import('./components/OrganizerView'), 'OrganizerView');
 const GoogleDriveView = lazyNamed(() => import('./components/GoogleDriveView'), 'GoogleDriveView');
 const NetworkHdView = lazyNamed(() => import('./components/NetworkHdView'), 'NetworkHdView', lazyFallback);
@@ -542,7 +547,7 @@ function AppContent({
   const gdriveTokenRef = useRef<string | null>(gdrive.accessToken);
   gdriveTokenRef.current = gdrive.accessToken;
   // Preferences & UI state
-  const [theme, setTheme] = useState<ThemeMode>('light');
+  const [theme, setTheme] = useState<ThemeMode>('dark');
   const [appearancePrefs, setAppearancePrefs] = useState<AppearancePrefs>(() =>
     loadAppearancePrefs()
   );
@@ -554,7 +559,7 @@ function AppContent({
     applyAppearancePrefs(appearancePrefs);
     saveAppearancePrefs(appearancePrefs);
   }, [appearancePrefs]);
-  const [viewMode, setViewMode] = useState<ViewMode>('list');
+  const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [density, setDensity] = useState<ListDensity>('comfortable');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
@@ -1006,7 +1011,7 @@ function AppContent({
   // Multi-selection & Details Panel
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const lastSelectedPathRef = useRef<string | null>(null);
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(true);
   const [focusedEntryPath, setFocusedEntryPath] = useState<string | null>(null);
   const [exportingZip, setExportingZip] = useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
@@ -3393,35 +3398,7 @@ function AppContent({
       }
 
       setOpenEntry(resolvedEntry);
-      setOpenEditorTabs((prev) => {
-        const exists = prev.some((t) => t.path === resolvedEntry.path);
-        if (exists) {
-          return prev.map((t) =>
-            t.path === resolvedEntry.path ? resolvedEntry : t
-          );
-        }
-        if (isAudioExtension(resolvedEntry.extension)) {
-          const existingAudioIdx = prev.findIndex((t) =>
-            isAudioExtension(t.extension)
-          );
-          if (existingAudioIdx >= 0) {
-            return prev.map((t, idx) =>
-              idx === existingAudioIdx ? resolvedEntry : t
-            );
-          }
-        }
-        if (isVideoExtension(resolvedEntry.extension)) {
-          const existingVideoIdx = prev.findIndex((t) =>
-            isVideoExtension(t.extension)
-          );
-          if (existingVideoIdx >= 0) {
-            return prev.map((t, idx) =>
-              idx === existingVideoIdx ? resolvedEntry : t
-            );
-          }
-        }
-        return [...prev, resolvedEntry].slice(-12);
-      });
+      setOpenEditorTabs((prev) => upsertEditorTab(prev, resolvedEntry));
 
       const nextRecent: RecentFileMeta = {
         path: resolvedEntry.path,
@@ -16024,6 +16001,10 @@ function AppContent({
             setOpenHistoryOnMount(false);
             setOpenSplitPickerOnMount(false);
             setMediaLaunchOpts({});
+            // Photos (and audio/video) are ephemeral: leaving the viewer
+            // closes their tab automatically, like Explorer. Other files
+            // keep their tab; tabs for other files are never touched.
+            setOpenEditorTabs((prev) => tabsAfterLeavingViewer(prev, openEntry));
             setOpenEntry(null);
             setSplitEditorEntry(null);
           }}
@@ -16190,6 +16171,8 @@ function AppContent({
 
       {/* Installed app: phone browses / streams / edits shared folders */}
       {updateOpen && <UpdateModal onClose={() => setUpdateOpen(false)} />}
+      {/* Installed app: discreet "Verificando atualizações..." card at startup */}
+      {!updateOpen && <UpdateStatusIndicator onOpen={() => setUpdateOpen(true)} />}
       {remoteAccessOpen && (
         <RemoteAccessModal
           onClose={() => setRemoteAccessOpen(false)}
