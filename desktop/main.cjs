@@ -14,6 +14,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { applyGoogleOAuthEnv, isGoogleDriveAuthStartUrl } = require('./googleOAuthConfig.cjs');
 const { shouldAutoDownload, shouldAutoInstallOnQuit, updateReadyNotification } = require('./updatePolicy.cjs');
+const trayPolicy = require('./trayPolicy.cjs');
 
 // A fixed port keeps the same origin on every launch, so connected folders,
 // settings, notes and playlists stored by the browser engine are kept.
@@ -440,6 +441,7 @@ function saveUpdateConfig() {
 }
 function setUpdateState(patch) {
   updateState = { ...updateState, ...patch };
+  refreshTray();
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed()) win.webContents.send('ld:update:state', updateState);
   }
@@ -546,6 +548,7 @@ const updateHandlers = {
     // confirmação. quitAndInstall(silent, forceRunAfter): o NSIS instala por
     // cima (perMachine=false, mesmo diretório) e reabre o programa sozinho;
     // userData, configurações e sessão do Drive são preservados.
+    isQuitting = true; // fechar para a bandeja nunca bloqueia a instalação
     setImmediate(() => up.quitAndInstall(true, true));
     return updateState;
   },
@@ -594,12 +597,15 @@ const startHidden = process.argv.includes('--hidden');
 
 function loadAppSettings() {
   if (appSettings) return appSettings;
+  let raw = null;
   try {
-    const c = JSON.parse(fs.readFileSync(appSettingsFile(), 'utf8'));
-    appSettings = { closeToTray: Boolean(c.closeToTray) };
+    raw = JSON.parse(fs.readFileSync(appSettingsFile(), 'utf8'));
   } catch {
-    appSettings = { closeToTray: false };
+    // primeira abertura: padrões ligados (bandeja + abrir ao iniciar)
   }
+  const { migrated, ...settings } = trayPolicy.normalizeAppSettings(raw);
+  appSettings = settings;
+  if (migrated) saveAppSettings();
   return appSettings;
 }
 function saveAppSettings() {
@@ -609,14 +615,39 @@ function saveAppSettings() {
     // not critical
   }
 }
-const openAtLogin = () => (process.platform === 'win32' ? app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin : false);
+const canOpenAtLogin = () =>
+  trayPolicy.canOpenAtLogin({ platform: process.platform, isPackaged: app.isPackaged, isPortable });
+const openAtLogin = () =>
+  canOpenAtLogin() ? app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin : loadAppSettings().openAtLogin;
 function setOpenAtLogin(on) {
-  if (process.platform !== 'win32') return;
-  app.setLoginItemSettings({ openAtLogin: Boolean(on), args: ['--hidden'] });
+  loadAppSettings();
+  appSettings.openAtLogin = Boolean(on);
+  saveAppSettings();
+  if (canOpenAtLogin()) app.setLoginItemSettings(trayPolicy.loginItemSettings(on));
+}
+/** Aplica a preferência salva (padrão: ligado) ao item de login do Windows. */
+function applyOpenAtLogin() {
+  if (canOpenAtLogin()) app.setLoginItemSettings(trayPolicy.loginItemSettings(loadAppSettings().openAtLogin));
 }
 function desktopSettings() {
   loadAppSettings();
-  return { closeToTray: appSettings.closeToTray, openAtLogin: openAtLogin(), canOpenAtLogin: process.platform === 'win32' && app.isPackaged };
+  return {
+    closeToTray: appSettings.closeToTray,
+    openAtLogin: openAtLogin(),
+    canOpenAtLogin: canOpenAtLogin(),
+    portable: isPortable,
+  };
+}
+function quitApp() {
+  // Sair de verdade: autoInstallOnAppQuit instala a atualização baixada.
+  isQuitting = true;
+  app.quit();
+}
+function installUpdateNow() {
+  const up = getUpdater();
+  if (!up || updateState.status !== 'ready') return;
+  isQuitting = true;
+  setImmediate(() => up.quitAndInstall(true, true));
 }
 
 function showMainWindow() {
@@ -633,10 +664,18 @@ function refreshTray() {
   if (!tray) return;
   const ctl = globalThis.__localDriveRemote;
   const remoteOn = Boolean(ctl && ctl.status().enabled);
-  tray.setToolTip(remoteOn ? 'LocalDrive Studio — acesso pelo celular ligado' : 'LocalDrive Studio');
+  tray.setToolTip(updateState.status === 'ready' ? `LocalDrive Studio — versão ${updateState.version} pronta: reinicie para atualizar` : remoteOn ? 'LocalDrive Studio — acesso pelo celular ligado' : 'LocalDrive Studio');
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Abrir LocalDrive Studio', click: showMainWindow },
+      (() => {
+        const item = trayPolicy.trayUpdateItem(updateState.status, updateState.version);
+        return {
+          label: item.label,
+          enabled: item.action !== 'none' && !isPortable,
+          click: () => (item.action === 'install' ? installUpdateNow() : void checkForUpdates()),
+        };
+      })(),
       { type: 'separator' },
       {
         label: 'Acesso pelo celular',
@@ -650,12 +689,12 @@ function refreshTray() {
           refreshTray();
         },
       },
-      { label: 'Continuar na bandeja ao fechar a janela', type: 'checkbox', checked: desktopSettings().closeToTray, click: (item) => { appSettings.closeToTray = item.checked; saveAppSettings(); } },
+      { label: 'Fechar para a bandeja de ícones ocultos', type: 'checkbox', checked: desktopSettings().closeToTray, click: (item) => { appSettings.closeToTray = item.checked; saveAppSettings(); } },
       ...(desktopSettings().canOpenAtLogin
-        ? [{ label: 'Iniciar com o Windows', type: 'checkbox', checked: openAtLogin(), click: (item) => setOpenAtLogin(item.checked) }]
+        ? [{ label: 'Abrir ao iniciar o Windows', type: 'checkbox', checked: openAtLogin(), click: (item) => setOpenAtLogin(item.checked) }]
         : []),
       { type: 'separator' },
-      { label: 'Sair', click: () => { isQuitting = true; app.quit(); } },
+      { label: updateState.status === 'ready' ? 'Sair e instalar atualização' : 'Sair', click: quitApp },
     ])
   );
 }
@@ -979,9 +1018,18 @@ function createWindow() {
   });
   mainWindow.on('close', (event) => {
     saveWindowState(mainWindow);
-    if (!isQuitting && loadAppSettings().closeToTray && tray) {
+    if (trayPolicy.shouldHideOnClose({ isQuitting, closeToTray: loadAppSettings().closeToTray, hasTray: Boolean(tray) })) {
       event.preventDefault();
-      mainWindow.hide();
+      mainWindow.hide(); // só esconde: não encerra nem instala atualização
+      if (!appSettings.trayHintShown) {
+        appSettings.trayHintShown = true;
+        saveAppSettings();
+        if (Notification.isSupported()) {
+          const note = new Notification({ title: APP_TITLE, body: trayPolicy.TRAY_HINT });
+          note.on('click', () => showMainWindow());
+          note.show();
+        }
+      }
     }
   });
   mainWindow.on('closed', () => {
@@ -1085,6 +1133,8 @@ app.whenReady().then(async () => {
     app.quit();
     return;
   }
+  loadAppSettings();
+  applyOpenAtLogin();
   createTray();
   createWindow();
   scheduleAutoUpdateCheck();
