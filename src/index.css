@@ -993,7 +993,7 @@ html.dark[data-accent='amber'] {
 }
 
 html.dark .ld-app-backdrop {
-  background-color: #0e1014;
+  background-color: #0b111e;
   background-image: none;
 }
 
@@ -1004,7 +1004,7 @@ html.dark .ld-app-backdrop {
 }
 
 html.dark .ld-glass-sidebar {
-  background-color: #111317;
+  background-color: #0d1424;
   border-color: rgba(255, 255, 255, 0.08);
 }
 
@@ -1015,7 +1015,7 @@ html.dark .ld-glass-sidebar {
 }
 
 html.dark .ld-glass-panel-right {
-  background-color: #13151a;
+  background-color: #101827;
   border-color: rgba(255, 255, 255, 0.08);
 }
 
@@ -1026,7 +1026,7 @@ html.dark .ld-glass-panel-right {
 }
 
 html.dark .ld-glass-topbar {
-  background-color: #14161b;
+  background-color: #0e1626;
   border-color: rgba(255, 255, 255, 0.08);
 }
 
@@ -1037,7 +1037,7 @@ html.dark .ld-glass-topbar {
 }
 
 html.dark .ld-glass-strip {
-  background-color: #171920;
+  background-color: #111a2c;
   border-color: rgba(255, 255, 255, 0.075);
 }
 
@@ -1048,7 +1048,7 @@ html.dark .ld-glass-strip {
 }
 
 html.dark .ld-tab-strip {
-  background-color: #0e1014;
+  background-color: #0a101d;
   border-color: rgba(255, 255, 255, 0.075);
 }
 

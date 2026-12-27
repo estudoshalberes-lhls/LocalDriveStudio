@@ -547,7 +547,7 @@ function AppContent({
   const gdriveTokenRef = useRef<string | null>(gdrive.accessToken);
   gdriveTokenRef.current = gdrive.accessToken;
   // Preferences & UI state
-  const [theme, setTheme] = useState<ThemeMode>('light');
+  const [theme, setTheme] = useState<ThemeMode>('dark');
   const [appearancePrefs, setAppearancePrefs] = useState<AppearancePrefs>(() =>
     loadAppearancePrefs()
   );
@@ -559,7 +559,7 @@ function AppContent({
     applyAppearancePrefs(appearancePrefs);
     saveAppearancePrefs(appearancePrefs);
   }, [appearancePrefs]);
-  const [viewMode, setViewMode] = useState<ViewMode>('list');
+  const [viewMode, setViewMode] = useState<ViewMode>('grid');
   const [density, setDensity] = useState<ListDensity>('comfortable');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
@@ -1011,7 +1011,7 @@ function AppContent({
   // Multi-selection & Details Panel
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const lastSelectedPathRef = useRef<string | null>(null);
-  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(true);
   const [focusedEntryPath, setFocusedEntryPath] = useState<string | null>(null);
   const [exportingZip, setExportingZip] = useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
