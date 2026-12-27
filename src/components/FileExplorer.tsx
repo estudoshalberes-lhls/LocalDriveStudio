@@ -2203,8 +2203,14 @@ export const FileExplorer = memo(function FileExplorer({
       onFocusEntry(entry);
       const pointerType = (e.nativeEvent as PointerEvent).pointerType;
       // Two-click mode: a single mouse click only highlights the item.
+      // Mobile layout (<1024px, bottom-nav UI) always opens on one
+      // tap/click: pointer classification there is unreliable (touch
+      // laptops, emulated devices and some headless browsers report a
+      // fine pointer and a mouse click for a tap), and two-click
+      // highlight-only left the folder unopenable by tapping it.
       const finePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches;
-      if (openModeRef.current === 'double' && finePointer && pointerType !== 'touch' && pointerType !== 'pen') return;
+      const smallViewport = typeof window !== 'undefined' && window.innerWidth < 1024;
+      if (openModeRef.current === 'double' && finePointer && !smallViewport && pointerType !== 'touch' && pointerType !== 'pen') return;
       handleOpenEntryInternal(entry);
     },
     [handleOpenEntryInternal, onFocusEntry, onToggleSelectEntry]
@@ -2565,21 +2571,24 @@ export const FileExplorer = memo(function FileExplorer({
         };
         return baseByZoom[zoom] + (row.hasHit ? 22 : 0);
       }
+      // Vertical folder/file cards (zoom >= 3) measure ~174px tall at
+      // zoom 3; the old 148/152px rows let each card overflow and
+      // overlap the next virtual row by ~26px on narrow screens.
       const noThumbByZoom: Record<ExplorerZoomLevel, number> = {
         1: 118,
         2: 132,
-        3: compact ? 136 : 152,
-        4: 178,
-        5: 204,
+        3: compact ? 168 : 186,
+        4: 190,
+        5: 212,
       };
       const folderOnly =
         row.hasFolder && row.items.every((i) => i.kind === 'directory');
       if (folderOnly) {
         if (zoom === 1) return 56;
         if (zoom === 2) return 72;
-        if (zoom === 3) return compact ? 132 : 148;
-        if (zoom === 4) return 162;
-        return 204;
+        if (zoom === 3) return compact ? 168 : 186;
+        if (zoom === 4) return 190;
+        return 212;
       }
       return noThumbByZoom[zoom] + (row.hasHit ? 22 : 0);
     },

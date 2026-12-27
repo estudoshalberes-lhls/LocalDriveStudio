@@ -48,7 +48,12 @@ test('explorador lista a pasta e entra nas subpastas', async ({ page, isMobile }
     await expect(page.locator('[data-entry-path="Biologia/Trabalho.docx"]')).toHaveCount(0);
     await folder.dblclick();
   }
-  await expect(page.locator('[data-entry-path="Biologia/Trabalho.docx"]').first()).toBeVisible();
+  // Virtualized grid: scroll the entry into view before asserting, like
+  // the editor test below (a mounted-but-offscreen row is not visible).
+  await expect(async () => {
+    await page.locator('[data-entry-path="Biologia/Trabalho.docx"]').first().scrollIntoViewIfNeeded({ timeout: 2000 });
+    await expect(page.locator('[data-entry-path="Biologia/Trabalho.docx"]').first()).toBeVisible({ timeout: 2000 });
+  }).toPass({ timeout: 15_000 });
   if (isMobile) {
     // Tapping a folder must navigate, not summon the details overlay over
     // the folder just opened (it only appears on explicit request).
