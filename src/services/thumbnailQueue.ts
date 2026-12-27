@@ -4,13 +4,14 @@
  * Prevents main-thread jank when scrolling rapidly through large image/video folders.
  */
 
-const MAX_CONCURRENT_THUMB_JOBS = 3;
+const MAX_CONCURRENT_THUMB_JOBS = 4;
 
 interface QueueTask<T> {
   run: () => Promise<T>;
   resolve: (value: T) => void;
   reject: (err: unknown) => void;
   signal?: AbortSignal;
+  priority: number;
 }
 
 const pendingQueue: QueueTask<unknown>[] = [];
@@ -39,7 +40,8 @@ function pumpQueue() {
 
 export function enqueueThumbnailTask<T>(
   run: () => Promise<T>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  priority = 0
 ): Promise<T> {
   if (signal?.aborted) {
     return Promise.reject(new DOMException('Thumbnail cancelled', 'AbortError'));
@@ -51,6 +53,7 @@ export function enqueueThumbnailTask<T>(
       resolve: resolve as (value: unknown) => void,
       reject,
       signal,
+      priority,
     };
 
     const onAbort = () => {
@@ -62,7 +65,15 @@ export function enqueueThumbnailTask<T>(
     };
 
     signal?.addEventListener('abort', onAbort, { once: true });
-    pendingQueue.push(task);
+    // Visible items (priority > 0) jump ahead of off-screen prefetch work,
+    // so the thumbnails the user is looking at never wait behind overscan.
+    if (priority > 0) {
+      const firstNormal = pendingQueue.findIndex((t) => t.priority <= 0);
+      if (firstNormal === -1) pendingQueue.push(task);
+      else pendingQueue.splice(firstNormal, 0, task);
+    } else {
+      pendingQueue.push(task);
+    }
     pumpQueue();
   });
 }
