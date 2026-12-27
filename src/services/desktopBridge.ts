@@ -57,6 +57,8 @@ export interface DesktopSettings {
   closeToTray: boolean;
   openAtLogin: boolean;
   canOpenAtLogin: boolean;
+  /** Portable .exe: cannot register itself to open at Windows login. */
+  portable?: boolean;
 }
 
 export interface DesktopSettingsApi {
