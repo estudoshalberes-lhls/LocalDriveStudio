@@ -49,6 +49,11 @@ test('explorador lista a pasta e entra nas subpastas', async ({ page, isMobile }
     await folder.dblclick();
   }
   await expect(page.locator('[data-entry-path="Biologia/Trabalho.docx"]').first()).toBeVisible();
+  if (isMobile) {
+    // Tapping a folder must navigate, not summon the details overlay over
+    // the folder just opened (it only appears on explicit request).
+    await expect(page.locator('.ld-details-overlay')).toBeHidden();
+  }
   await expectAccessible(page);
   await expectNoHorizontalScroll(page);
 });

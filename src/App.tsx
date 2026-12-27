@@ -1036,6 +1036,11 @@ function AppContent({
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const lastSelectedPathRef = useRef<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(true);
+  // On phones the details panel is a full-screen overlay. It must only
+  // appear when details are explicitly requested (info button / Detalhes
+  // toggle): summoning it on every focus covered the folder the tap had
+  // just opened, so tapping a folder seemed not to navigate.
+  const [mobileDetailsOverlay, setMobileDetailsOverlay] = useState(false);
   const [focusedEntryPath, setFocusedEntryPath] = useState<string | null>(null);
   const [exportingZip, setExportingZip] = useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
@@ -12521,6 +12526,8 @@ function AppContent({
       if (next && typeof window !== 'undefined' && window.innerWidth < 1280) {
         setSplitViewOpen(false);
       }
+      // Explicit toggle: on phones this is what summons/dismisses the overlay.
+      setMobileDetailsOverlay(next);
       return next;
     });
   }, []);
@@ -12533,6 +12540,7 @@ function AppContent({
           setSplitViewOpen(false);
         }
         setDetailsOpen(true);
+        setMobileDetailsOverlay(true);
       }
     },
     []
@@ -15969,12 +15977,12 @@ function AppContent({
                     setOpenHistoryOnMount(true);
                     void handleOpenEntry(entry);
                   }}
-                  onClose={() => setDetailsOpen(false)}
+                  onClose={() => { setMobileDetailsOverlay(false); setDetailsOpen(false); }}
                   onOpenEditor={(entry) => void handleOpenEntry(entry)}
                   onToggleFavorite={handleToggleFavorite}
                   onDownload={(entry) => void handleDownloadEntry(entry)}
                   onShare={(entry) => setLanTransfer({ mode: 'send', entries: [entry] })}
-                  overlayOnMobile={Boolean(focusedEntry)}
+                  overlayOnMobile={mobileDetailsOverlay}
                   onRename={(entry) => setRenamingEntry(entry)}
                   onDelete={(entry) => setDeletingEntry(entry)}
                   onToggleTag={handleToggleTagOnEntry}
