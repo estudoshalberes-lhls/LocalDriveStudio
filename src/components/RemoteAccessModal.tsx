@@ -851,12 +851,15 @@ export function RemoteAccessModal({ onClose, connectedRoot, onOpenNetworkHd }: P
               <legend className="text-sm font-semibold text-slate-900 dark:text-slate-100">Manter disponível para o celular</legend>
               <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
                 <input type="checkbox" checked={ds.closeToTray} onChange={(e) => void desk.setCloseToTray(e.target.checked).then(setDs)} className="accent-blue-600" />
-                Continuar na bandeja (perto do relógio) ao fechar a janela
+                Fechar para a bandeja de ícones ocultos (perto do relógio)
               </label>
+              {ds.portable && (
+                <p className="text-xs text-slate-500 dark:text-slate-400">Abrir ao iniciar o Windows está indisponível na versão portátil; use a versão instalada.</p>
+              )}
               {ds.canOpenAtLogin && (
                 <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
                   <input type="checkbox" checked={ds.openAtLogin} onChange={(e) => void desk.setOpenAtLogin(e.target.checked).then(setDs)} className="accent-blue-600" />
-                  Iniciar com o Windows (abre escondido na bandeja)
+                  Abrir ao iniciar o Windows (abre escondido na bandeja)
                 </label>
               )}
             </fieldset>

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Search, X } from 'lucide-react';
+import { getDesktopSettingsApi, type DesktopSettings } from '../services/desktopBridge';
 
 export type ToolsHubCategory =
   | 'Organizar'
@@ -93,6 +94,7 @@ export function ToolsHubModal({ tools, onClose }: ToolsHubModalProps) {
           </label>
         </div>
         <div className="flex-1 overflow-y-auto px-5 pb-6">
+          <DesktopTraySettings />
           {groups.length === 0 ? (
             <p className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
               Nenhuma ferramenta com “{query}”. Tente outro termo.
@@ -141,5 +143,39 @@ export function ToolsHubModal({ tools, onClose }: ToolsHubModalProps) {
         </div>
       </div>
     </div>
+  );
+}
+
+/** Bandeja + abrir ao iniciar (só no app de desktop; padrões ligados). */
+function DesktopTraySettings() {
+  const api = getDesktopSettingsApi();
+  const [ds, setDs] = useState<DesktopSettings | null>(null);
+  useEffect(() => {
+    if (api) void api.settings().then(setDs).catch(() => setDs(null));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  if (!api || !ds) return null;
+  return (
+    <fieldset className="mb-6 space-y-2 rounded-xl border border-slate-200/70 dark:border-white/[0.08] px-4 py-3">
+      <legend className="px-1 text-sm font-semibold text-slate-900 dark:text-slate-100">Bandeja e inicialização</legend>
+      <label className="flex items-start gap-2 text-sm text-slate-700 dark:text-slate-200">
+        <input type="checkbox" checked={ds.closeToTray} onChange={(e) => void api.setCloseToTray(e.target.checked).then(setDs)} className="accent-blue-600 mt-0.5" />
+        <span>
+          Fechar para a bandeja de ícones ocultos
+          <span className="block text-xs text-slate-500 dark:text-slate-400">O X esconde a janela perto do relógio e o programa continua aberto. Para sair de verdade, use Sair no menu do ícone da bandeja.</span>
+        </span>
+      </label>
+      <label className="flex items-start gap-2 text-sm text-slate-700 dark:text-slate-200">
+        <input type="checkbox" checked={ds.openAtLogin} disabled={!ds.canOpenAtLogin} onChange={(e) => void api.setOpenAtLogin(e.target.checked).then(setDs)} className="accent-blue-600 mt-0.5" />
+        <span>
+          Abrir ao iniciar o Windows
+          <span className="block text-xs text-slate-500 dark:text-slate-400">
+            {ds.portable
+              ? 'Indisponível na versão portátil: ela não se registra na inicialização do Windows. Use a versão instalada.'
+              : 'Abre escondido na bandeja ao ligar o PC, sem janela na tela.'}
+          </span>
+        </span>
+      </label>
+    </fieldset>
   );
 }

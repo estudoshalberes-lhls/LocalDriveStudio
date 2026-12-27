@@ -514,20 +514,48 @@ export function sanitizeDownloadFilename(
   return `${cleaned}.${normalizedExt}`;
 }
 
+export const DRIVE_INSUFFICIENT_SCOPE_MESSAGE =
+  'A permissão do Google Drive não foi concedida. Desconecte e conecte de novo, marcando a opção de acesso ao Google Drive na tela do Google.';
+
+/** 403 da Drive API quando o token não tem o escopo do Drive. */
+export function isInsufficientScopeError(
+  status: number,
+  message: string,
+  reason?: string
+): boolean {
+  if (status !== 403) return false;
+  return (
+    reason === 'insufficientPermissions' ||
+    /insufficient authentication scopes/i.test(message)
+  );
+}
+
 async function parseErrorResponse(res: Response): Promise<never> {
   if (res.status === 401) {
     throw new DriveAuthError();
   }
   let message = `Erro ${res.status} na API do Google Drive.`;
+  let reason: string | undefined;
   try {
     const json = (await res.json()) as {
-      error?: { message?: string };
+      error?: {
+        message?: string;
+        errors?: Array<{ reason?: string }>;
+        status?: string;
+      };
     };
     if (json?.error?.message) {
       message = json.error.message;
     }
+    reason = json?.error?.errors?.[0]?.reason;
   } catch {
     // Keep fallback status message
+  }
+  if (isInsufficientScopeError(res.status, message, reason)) {
+    // Trata como sessão inválida: a tela orienta reconectar (e a
+    // renovação invalida a sessão salva) em vez de mostrar pasta vazia
+    // com a mensagem crua em inglês do Google.
+    throw new DriveAuthError(DRIVE_INSUFFICIENT_SCOPE_MESSAGE);
   }
   throw new DriveApiError(res.status, message);
 }

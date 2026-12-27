@@ -207,7 +207,11 @@ export function GoogleDriveSessionProvider({
         return true;
       }
 
-      if (result.reason === 'revoked' || result.reason === 'no-session') {
+      if (
+        result.reason === 'revoked' ||
+        result.reason === 'no-session' ||
+        result.reason === 'insufficient-scope'
+      ) {
         if (result.user) setUser(result.user);
         if (opts?.notifyOnRevoked) {
           disconnectExpired(result.error);

@@ -35,7 +35,10 @@ const STORE_WORKSPACES = 'workspaces';
 const STORE_SNAPSHOTS = 'snapshots';
 const STORE_HASHES = 'hashes';
 const STORE_THUMBS = 'thumbnails';
-const MAX_THUMBS_PER_WORKSPACE = 300;
+// 300 was smaller than one photo folder: opening a 500-photo folder evicted
+// its own thumbnails, so every reopen regenerated them from scratch.
+const MAX_THUMBS_PER_WORKSPACE = 2000;
+let lastThumbEvictionCheckAt = 0;
 
 const MAX_SNAPSHOTS_PER_FILE = 12;
 const MAX_SNAPSHOT_BYTES = 15 * 1024 * 1024; // 15 MB safety cap per snapshot
@@ -673,6 +676,19 @@ export async function saveCachedThumbnail(
       tx.onerror = () => reject(tx.error);
     });
 
+    // Eviction check is throttled and count-based: the old code loaded every
+    // cached thumbnail (getAll) on EVERY save, making a folder of N photos
+    // cost O(N^2) IndexedDB reads while thumbnails were being generated.
+    const now = Date.now();
+    if (now - lastThumbEvictionCheckAt < 30_000) return;
+    lastThumbEvictionCheckAt = now;
+    const totalForWs = await new Promise<number>((resolve, reject) => {
+      const tx = db.transaction(STORE_THUMBS, 'readonly');
+      const req = tx.objectStore(STORE_THUMBS).index('by_workspace').count(workspaceKey);
+      req.onsuccess = () => resolve(req.result ?? 0);
+      req.onerror = () => reject(req.error);
+    });
+    if (totalForWs <= MAX_THUMBS_PER_WORKSPACE) return;
     const allForWs = await new Promise<CachedThumbnailRecord[]>(
       (resolve, reject) => {
         const tx = db.transaction(STORE_THUMBS, 'readonly');
@@ -683,7 +699,6 @@ export async function saveCachedThumbnail(
         req.onerror = () => reject(req.error);
       }
     );
-
     if (allForWs.length > MAX_THUMBS_PER_WORKSPACE) {
       const sorted = allForWs.sort((a, b) => a.updatedAt - b.updatedAt);
       const excess = sorted.slice(0, allForWs.length - MAX_THUMBS_PER_WORKSPACE);

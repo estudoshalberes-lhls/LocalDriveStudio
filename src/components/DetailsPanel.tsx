@@ -39,9 +39,10 @@ import {
 } from 'lucide-react';
 import {
   readEntryAsArrayBuffer,
-  readEntryAsText,
   readEntryFile,
+  readEntryTextSlice,
 } from '../services/fileSystem';
+import { generateImageThumbnailInWorker } from '../services/thumbnailQueue';
 import { loadFileSnapshots } from '../services/storage';
 import type {
   FileActivityEvent,
@@ -79,6 +80,43 @@ const TAG_SWATCHES = [
   '#db2777',
   '#475569',
 ];
+
+
+/** Real image dimensions from the file header (no full decode). */
+async function readImageDimensions(file: File): Promise<string | null> {
+  try {
+    const buf = new Uint8Array(await file.slice(0, 128 * 1024).arrayBuffer());
+    const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    // PNG IHDR
+    if (buf.length > 24 && buf[0] === 0x89 && buf[1] === 0x50) {
+      return `${dv.getUint32(16)} × ${dv.getUint32(20)} pixels`;
+    }
+    // GIF
+    if (buf.length > 10 && buf[0] === 0x47 && buf[1] === 0x49) {
+      return `${dv.getUint16(6, true)} × ${dv.getUint16(8, true)} pixels`;
+    }
+    // JPEG SOF0/SOF2
+    if (buf.length > 4 && buf[0] === 0xff && buf[1] === 0xd8) {
+      let off = 2;
+      while (off + 9 < buf.length) {
+        if (buf[off] !== 0xff) break;
+        const marker = buf[off + 1];
+        const len = dv.getUint16(off + 2);
+        if (marker === 0xc0 || marker === 0xc2) {
+          return `${dv.getUint16(off + 7)} × ${dv.getUint16(off + 5)} pixels`;
+        }
+        off += 2 + len;
+      }
+    }
+    // WebP VP8X
+    if (buf.length > 30 && buf[0] === 0x52 && buf[8] === 0x57) {
+      const w = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+      const h = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+      return `${w} × ${h} pixels`;
+    }
+  } catch { /* dims are optional */ }
+  return null;
+}
 
 interface SheetQuickPreview {
   sheetNames: string[];
@@ -310,7 +348,13 @@ export function DetailsPanel({
       setLoadingPreview(true);
       setOpusMeta(null);
       try {
-        if (isImage || isVideo || isAudio) {
+        if (isImage && entry.externalThumbnailUrl) {
+          // Drive thumbnail enlarged by the CDN instead of downloading the
+          // original file just to preview it in a 420px panel.
+          setMediaUrl(
+            entry.externalThumbnailUrl.replace(/=s\d+(-[a-z]+)?$/, '=s800')
+          );
+        } else if (isImage || isVideo || isAudio) {
           const file = await readEntryFile(entry);
           if (cancelled) return;
           if (isAudio && (ext === 'opus' || ext === 'oga' || ext === 'weba')) {
@@ -322,12 +366,22 @@ export function DetailsPanel({
             activeObjectUrl = URL.createObjectURL(blob);
             setMediaUrl(activeObjectUrl);
             setOpusMeta(parsedOpus);
+          } else if (isImage && entry.size > 512 * 1024) {
+            // Panel is ~420px wide: decode an 800px preview, not the
+            // multi-megapixel original, on every selection change.
+            void readImageDimensions(file).then((dims) => {
+              if (!cancelled && dims) setImageDims(dims);
+            });
+            const previewBlob = await generateImageThumbnailInWorker(file, 800, 0.82);
+            if (cancelled) return;
+            activeObjectUrl = URL.createObjectURL(previewBlob ?? file);
+            setMediaUrl(activeObjectUrl);
           } else {
             activeObjectUrl = URL.createObjectURL(file);
             setMediaUrl(activeObjectUrl);
           }
         } else if (isTextPreviewable) {
-          const raw = await readEntryAsText(entry);
+          const { text: raw } = await readEntryTextSlice(entry, 64 * 1024);
           if (cancelled) return;
           const lines = raw.split('\n').slice(0, 32).join('\n');
           setTextPreview(lines.slice(0, 2400));
@@ -425,9 +479,12 @@ export function DetailsPanel({
       }
     }
 
-    void loadQuickPreview();
+    // Debounce: arrow-key navigation through the grid must not start a full
+    // preview load (original image decode, PDF parse, docx unzip) per item.
+    const timer = window.setTimeout(() => void loadQuickPreview(), 200);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
       if (activeObjectUrl) URL.revokeObjectURL(activeObjectUrl);
     };
   }, [
@@ -767,7 +824,9 @@ export function DetailsPanel({
                 className="w-full max-h-60 object-cover"
                 onLoad={(e) =>
                   setImageDims(
-                    `${e.currentTarget.naturalWidth} × ${e.currentTarget.naturalHeight} pixels`
+                    (prev) =>
+                      prev ??
+                      `${e.currentTarget.naturalWidth} × ${e.currentTarget.naturalHeight} pixels`
                   )
                 }
               />

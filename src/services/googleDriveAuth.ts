@@ -43,7 +43,13 @@ export type GoogleDriveRefreshResult =
   | { ok: true; session: GoogleDriveSession }
   | {
       ok: false;
-      reason: 'revoked' | 'no-session' | 'network' | 'unsupported' | 'error';
+      reason:
+        | 'revoked'
+        | 'no-session'
+        | 'insufficient-scope'
+        | 'network'
+        | 'unsupported'
+        | 'error';
       user?: GoogleDriveUser | null;
       error?: string;
     };
@@ -177,7 +183,10 @@ export async function refreshGoogleDriveSession(): Promise<GoogleDriveRefreshRes
 
       if (res.status === 401) {
         cachedAccessToken = null;
-        const reason = data.reason === 'revoked' ? 'revoked' : 'no-session';
+        const reason =
+          data.reason === 'revoked' || data.reason === 'insufficient-scope'
+            ? data.reason
+            : 'no-session';
         return {
           ok: false,
           reason,
@@ -228,7 +237,7 @@ export function initGoogleDriveAuth(
           onAuthSuccess(refreshed.session);
           return;
         }
-        if (refreshed.reason === 'revoked') {
+        if (refreshed.reason === 'revoked' || refreshed.reason === 'insufficient-scope') {
           onAuthStateCleared(
             'token-expired',
             refreshed.user ?? probe.user,
@@ -440,7 +449,7 @@ async function signInWithOAuthRefreshSystemBrowser(opts?: {
     }
     if (Date.now() >= deadline) {
       throw new GoogleDriveAuthError(
-        'O login do Google não foi concluído a tempo. Termine o login na janela do navegador e tente conectar novamente.',
+        'O login do Google não foi concluído a tempo. Termine o login na janela do navegador, marcando a opção de acesso ao Google Drive, e tente conectar novamente.',
         { code: 'error' }
       );
     }
