@@ -59,9 +59,21 @@ export function listLanAddresses(
     }
   }
   // Home routers almost always hand out 192.168.x.x; virtual adapters
-  // (Docker, VPNs) tend to use 172.x / 10.x, so list 192.168 first.
-  const rank = (ip: string) => (ip.startsWith('192.168.') ? 0 : ip.startsWith('10.') ? 1 : 2);
-  return out.sort((a, b) => rank(a.address) - rank(b.address));
+  // (Docker, VPNs) tend to use 172.x / 10.x, so list 192.168 first. But
+  // VirtualBox/VMware/Hyper-V host-only adapters ALSO use 192.168.x.x, and
+  // the pairing QR encodes the first address — if a virtual adapter wins,
+  // the QR points at a network the phone is not on (yet it still opens on
+  // the PC itself, which masks the problem). Deprioritise known virtual
+  // interface names regardless of the address range.
+  const virtualName =
+    /virtual|vmware|vbox|hyper-?v|vethernet|docker|wsl|tailscale|zerotier|hamachi|\btap\b|\btun\b|vpn|host-?only|loopback/i;
+  const rank = (a: LanAddress) =>
+    (virtualName.test(a.interface) ? 10 : 0) +
+    // A host ending in .1 is usually the gateway or a virtual host adapter
+    // (VMware VMnet gives the host .1), rarely the PC itself on the home LAN.
+    (a.address.endsWith('.1') ? 3 : 0) +
+    (a.address.startsWith('192.168.') ? 0 : a.address.startsWith('10.') ? 1 : 2);
+  return out.sort((a, b) => rank(a) - rank(b));
 }
 
 export function escapeHtml(value: string): string {

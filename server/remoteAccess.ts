@@ -54,6 +54,8 @@ export interface RemoteStatus {
   port: number;
   computer: string;
   addresses: string[];
+  /** Same addresses with interface names, best first (for the address picker). */
+  addressDetails: Array<{ address: string; interface: string }>;
   shares: RemoteShare[];
   devices: Array<Omit<Device, 'keyHash'>>;
   pairing: { url: string; urls: string[]; path: string; code: string; expiresAt: number } | null;
@@ -375,7 +377,8 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
 
   const status = (): RemoteStatus => {
     refreshTls();
-    const addrs = addresses();
+    const details = listLanAddresses(os.networkInterfaces());
+    const addrs = details.map((a) => a.address);
     const p = currentPort();
     const live = pairing && pairing.expiresAt > Date.now() ? pairing : null;
     const urls = live ? addrs.map((a) => `http://${a}:${p}/remoto/parear/${live.code}`) : [];
@@ -384,6 +387,7 @@ export function registerRemoteAccess(app: ExpressApp, options: RemoteAccessOptio
       port: p,
       computer: os.hostname(),
       addresses: addrs,
+      addressDetails: details,
       shares: shares.map((s) => ({ ...s })),
       devices: devices.map(({ keyHash: _k, ...d }) => d),
       pairing: live ? { url: urls[0] ?? '', urls, path: `/remoto/parear/${live.code}`, code: live.code, expiresAt: live.expiresAt } : null,

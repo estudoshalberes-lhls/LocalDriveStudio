@@ -42,6 +42,37 @@ describe('lanUtils', () => {
     assert.deepEqual(list.map((a) => a.address), ['192.168.1.20', '172.17.0.1']);
   });
 
+  it('never puts a virtual adapter first, even with a 192.168 address', () => {
+    // Real-world case: VMware VMnet host adapter at 192.168.208.1 enumerated
+    // before the Wi-Fi — the pairing QR encoded it and the phone could not
+    // reach it, while it opened fine on the PC itself.
+    const list = listLanAddresses({
+      'VMware Network Adapter VMnet8': [
+        { address: '192.168.208.1', family: 'IPv4', internal: false } as os.NetworkInterfaceInfo,
+      ],
+      'VirtualBox Host-Only Network': [
+        { address: '192.168.56.1', family: 'IPv4', internal: false } as os.NetworkInterfaceInfo,
+      ],
+      'vEthernet (WSL)': [
+        { address: '172.25.16.1', family: 'IPv4', internal: false } as os.NetworkInterfaceInfo,
+      ],
+      'Wi-Fi': [{ address: '192.168.1.20', family: 'IPv4', internal: false } as os.NetworkInterfaceInfo],
+      Ethernet: [{ address: '192.168.0.15', family: 'IPv4', internal: false } as os.NetworkInterfaceInfo],
+    });
+    assert.equal(list[0].interface, 'Wi-Fi');
+    assert.ok(
+      list.findIndex((a) => a.interface === 'Ethernet') <
+        list.findIndex((a) => a.interface.startsWith('VMware')),
+      'real adapters before virtual ones'
+    );
+    // A lone .1 host address is deprioritised when a normal host exists.
+    const dotted = listLanAddresses({
+      Ethernet: [{ address: '192.168.1.1', family: 'IPv4', internal: false } as os.NetworkInterfaceInfo],
+      'Wi-Fi': [{ address: '10.0.0.8', family: 'IPv4', internal: false } as os.NetworkInterfaceInfo],
+    });
+    assert.equal(dotted[0].address, '10.0.0.8');
+  });
+
   it('sanitises names, escapes HTML and encodes download headers', () => {
     assert.equal(sanitizeTransferName('../../etc/passwd'), 'passwd');
     assert.equal(sanitizeTransferName('C:\\a\\b<>.txt'), 'b__.txt');
