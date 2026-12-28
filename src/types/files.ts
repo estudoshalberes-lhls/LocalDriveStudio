@@ -494,7 +494,9 @@ export type DateFolderTemplate =
   | 'year-month'
   | 'year'
   | 'year-month-name'
-  | 'year-month-day';
+  | 'year-month-day'
+  | 'month'
+  | 'day';
 
 export type GroupByMode =
   | 'none'

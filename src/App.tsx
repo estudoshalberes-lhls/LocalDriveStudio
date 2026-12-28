@@ -7040,13 +7040,19 @@ function AppContent({
           visited.add(cur);
           try {
             const dirHandle = await resolveDirectoryByPath(root, cur);
+            // Windows/macOS leave hidden files behind; with only those the folder looks empty.
             let isEmpty = true;
-            for await (const _entry of dirHandle.values()) {
-              void _entry;
+            const junk: string[] = [];
+            for await (const entry of dirHandle.values()) {
+              if (entry.kind === 'file' && /^(thumbs\.db|desktop\.ini|\.ds_store)$/i.test(entry.name)) {
+                junk.push(entry.name);
+                continue;
+              }
               isEmpty = false;
               break;
             }
             if (!isEmpty) break;
+            for (const name of junk) await dirHandle.removeEntry(name);
             const segs = cur.split('/');
             const leaf = segs.pop()!;
             const parentPath = segs.join('/');
@@ -7102,6 +7108,8 @@ function AppContent({
       const movedUndoItems: { entry: LocalEntry; originalParentPath: string }[] = [];
       const historyMoves: OrganizeHistoryMove[] = [];
       const touchedSourceParents = new Set<string>();
+      /** Destination folders created by this run (removed again if nothing lands in them). */
+      const createdTargets = new Set<string>();
 
       try {
         const perm = await requestHandlePermission(rootHandle, 'readwrite');
@@ -7137,10 +7145,14 @@ function AppContent({
           if (!isFlattenRoot && segments.length === 0) continue;
 
           let targetDirHandle = baseDirHandle;
+          let walked = currentPath;
           for (const seg of segments) {
+            walked = walked ? `${walked}/${seg}` : seg;
+            const existed = await targetDirHandle.getDirectoryHandle(seg).then(() => true, () => false);
             targetDirHandle = await targetDirHandle.getDirectoryHandle(seg, {
               create: true,
             });
+            if (!existed) createdTargets.add(walked);
           }
           const targetDirPath = isFlattenRoot
             ? currentPath
@@ -7301,6 +7313,18 @@ function AppContent({
           );
         }
 
+        if (!signal.aborted && !isCopy && options.removeEmptyFolders && options.sweepEmptySubfolders) {
+          // "Pasta + subpastas": folders that were empty before the run go away too.
+          const walk = async (dir: ExtendedFileSystemDirectoryHandle, path: string) => {
+            for await (const child of dir.values()) {
+              if (child.kind !== 'directory' || child.name.startsWith('.')) continue;
+              const childPath = path ? `${path}/${child.name}` : child.name;
+              touchedSourceParents.add(childPath);
+              await walk(child as ExtendedFileSystemDirectoryHandle, childPath);
+            }
+          };
+          await walk(baseDirHandle, currentPath);
+        }
         if (
           !signal.aborted &&
           !isCopy &&
@@ -7312,6 +7336,10 @@ function AppContent({
             touchedSourceParents,
             currentPath
           );
+        }
+        // Folders made for files that ended up skipped or failed stay empty: undo them.
+        if (createdTargets.size > 0) {
+          await pruneEmptyDirectories(rootHandle, createdTargets, currentPath);
         }
       } catch (err) {
         if (!(err instanceof DOMException && err.name === 'AbortError')) {

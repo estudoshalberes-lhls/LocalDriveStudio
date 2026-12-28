@@ -1411,10 +1411,10 @@ export function EditorModal({
       })()}
 
       {/* Top editor header */}
-      <header className="flex items-center justify-between gap-4 px-4 sm:px-6 h-14 border-b ld-glass-topbar shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-4 sm:px-6 min-h-14 py-1.5 border-b ld-glass-topbar shrink-0">
+        <div className="flex items-center gap-3 min-w-0 flex-1 basis-56">
           {renderIcon()}
-          <div className="min-w-0">
+          <div className="min-w-0 overflow-hidden">
             <div className="flex items-center gap-2 min-w-0">
               <h2 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
                 {activeHeaderEntry.name}
@@ -1425,8 +1425,8 @@ export function EditorModal({
                 </span>
               )}
             </div>
-            <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              <span className="truncate max-w-[340px]">
+            <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap overflow-hidden">
+              <span className="truncate min-w-0 max-w-[340px]">
                 {activeHeaderEntry.path}
               </span>
               <span aria-hidden="true">·</span>
@@ -1441,7 +1441,7 @@ export function EditorModal({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center justify-end gap-2 max-w-full">
           {hasCarousel && siblings && (
             <div className="hidden sm:inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 p-0.5">
               <button

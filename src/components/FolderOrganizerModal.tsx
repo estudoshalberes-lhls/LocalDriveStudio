@@ -156,7 +156,8 @@ export function FolderOrganizerModal({
     useState<OrganizeConflictMode>('skip-identical');
   const [ignoreAlreadyOrganized, setIgnoreAlreadyOrganized] = useState(true);
   const [keepCompanionsTogether, setKeepCompanionsTogether] = useState(true);
-  const [removeEmptyFolders, setRemoveEmptyFolders] = useState(false);
+  // On by default: moving files out should not leave empty folders behind.
+  const [removeEmptyFolders, setRemoveEmptyFolders] = useState(true);
   const [searchFilter, setSearchFilter] = useState('');
 
   // Custom smart rules state
@@ -725,6 +726,7 @@ export function FolderOrganizerModal({
         conflictMode,
         baseSubfolder: sanitizeFolderSubpath(baseSubfolder) || undefined,
         removeEmptyFolders: operation === 'move' ? removeEmptyFolders : false,
+        sweepEmptySubfolders: scope === 'recursive',
         keepCompanionsTogether,
       });
       onClose();
@@ -766,8 +768,8 @@ export function FolderOrganizerModal({
     },
     {
       id: 'date',
-      label: 'Ano / mês',
-      desc: 'Cronológico flexível',
+      label: 'Data',
+      desc: 'Por dia, mês ou ano',
       icon: <Calendar className="w-3.5 h-3.5" />,
     },
     {
@@ -1097,27 +1099,6 @@ export function FolderOrganizerModal({
                       <option value="descriptive">Nome: Arquivos PDF...</option>
                     </select>
                   )}
-                  {hasDateMode && (
-                    <select
-                      value={dateTemplate}
-                      disabled={running}
-                      onChange={(e) => {
-                        setDateTemplate(e.target.value as DateFolderTemplate);
-                        setCustomFolderNames({});
-                      }}
-                      aria-label="Formato das pastas de data"
-                      className="h-7 px-2 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200"
-                    >
-                      <option value="year-month">2026 / 2026-11</option>
-                      <option value="year-month-name">
-                        2026 / 11 - Novembro
-                      </option>
-                      <option value="year">Somente Ano (2026)</option>
-                      <option value="year-month-day">
-                        Ano / Mês / Dia
-                      </option>
-                    </select>
-                  )}
                   <select
                     value={minAgeDays}
                     disabled={running}
@@ -1175,6 +1156,64 @@ export function FolderOrganizerModal({
                   );
                 })}
               </div>
+
+              {hasDateMode && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-slate-200 dark:border-slate-700 p-3">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">Separar datas por</span>
+                  <div role="group" aria-label="Separar datas por" className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
+                    {(
+                      [
+                        ['year', 'Ano', ['year']],
+                        ['year-month', 'Mês', ['year-month', 'year-month-name', 'month']],
+                        ['year-month-day', 'Dia', ['year-month-day', 'day']],
+                      ] as const
+                    ).map(([first, label, group]) => {
+                      const active = (group as readonly string[]).includes(dateTemplate);
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          disabled={running}
+                          aria-pressed={active}
+                          onClick={() => {
+                            if (active) return;
+                            setDateTemplate(first);
+                            setCustomFolderNames({});
+                          }}
+                          className={`px-4 py-1 rounded-md text-xs font-semibold ${active ? 'bg-blue-600 text-white' : 'text-slate-600 dark:text-slate-300'}`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {dateTemplate !== 'year' && (
+                    <select
+                      value={dateTemplate}
+                      disabled={running}
+                      onChange={(e) => {
+                        setDateTemplate(e.target.value as DateFolderTemplate);
+                        setCustomFolderNames({});
+                      }}
+                      aria-label="Formato das pastas de data"
+                      className="h-7 px-2 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                    >
+                      {dateTemplate === 'year-month-day' || dateTemplate === 'day' ? (
+                        <>
+                          <option value="year-month-day">Pastas Ano › Mês › Dia</option>
+                          <option value="day">Uma pasta por dia (13-12-2026)</option>
+                        </>
+                      ) : (
+                        <>
+                          <option value="year-month">Pastas Ano › Mês (2026 / 2026-12)</option>
+                          <option value="year-month-name">Pastas Ano › Nome do mês (2026 / 12 - Dezembro)</option>
+                          <option value="month">Uma pasta por mês (2026-12)</option>
+                        </>
+                      )}
+                    </select>
+                  )}
+                </div>
+              )}
 
               {/* Active folder hierarchy order & live path preview */}
               <div className="rounded-xl border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/25 px-3 py-2.5 flex flex-col gap-2">
