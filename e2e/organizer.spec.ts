@@ -48,6 +48,12 @@ const today = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
+const tomorrow = () => {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
 /** Real HTML5 drag events (Playwright's dragTo scrolls mid-drag in horizontal boards). */
 async function dragCard(page: Page, cardTitle: string, targetSelector: string) {
   await page.evaluate(
@@ -272,7 +278,10 @@ test('organizador: lembrete, modelo, automação, plantões com horas e troca, b
   await page.getByLabel('Título do cartão').press('Enter');
   await todo.getByRole('button', { name: 'Abrir cartão Consulta' }).click();
   const dialog = page.locator('[aria-labelledby="ld-card-title"]');
-  await dialog.getByLabel('Data', { exact: true }).fill(today());
+  // Tomorrow 23:59 with a 1h-before reminder: always in the future. Today
+  // 23:59 made the reminder (22:59) already past when CI ran after 22:59
+  // runner time, so "Próximos 14 dias" correctly listed nothing.
+  await dialog.getByLabel('Data', { exact: true }).fill(tomorrow());
   await dialog.getByLabel('Horário').fill('23:59');
   await dialog.getByLabel('Lembrete').selectOption({ label: '1 hora antes' });
   const desc = dialog.locator('#ld-card-desc-text');

@@ -146,6 +146,9 @@ export function TopBar({
   const menuRef = useRef<HTMLDivElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
   const themeMenuRef = useRef<HTMLDivElement>(null);
+  const overflowRef = useRef<HTMLDivElement>(null);
+  const overflowButtonRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLDivElement>(null);
 
   const parsedSearch = useMemo(
     () => parseSmartSearchQuery(searchQuery),
@@ -184,8 +187,17 @@ export function TopBar({
     onSearchChange(next);
   };
 
+  // Every TopBar popover (new-item menu, history, theme, the "..."
+  // overflow and the search suggestions) closes on outside pointerdown
+  // and on Escape. The overflow and the search popover were missing from
+  // this handler, so they stayed open after clicking elsewhere; the
+  // search popover also relied on input blur, which grid clicks that
+  // preventDefault never trigger.
   useEffect(() => {
-    const handleOutside = (e: MouseEvent) => {
+    if (!menuOpen && !historyOpen && !themeMenuOpen && !overflowOpen && !searchFocused) {
+      return;
+    }
+    const handleOutside = (e: PointerEvent) => {
       const target = e.target as Node;
       if (menuRef.current && !menuRef.current.contains(target)) {
         setMenuOpen(false);
@@ -196,12 +208,32 @@ export function TopBar({
       if (themeMenuRef.current && !themeMenuRef.current.contains(target)) {
         setThemeMenuOpen(false);
       }
+      if (
+        overflowRef.current &&
+        !overflowRef.current.contains(target) &&
+        !overflowButtonRef.current?.contains(target)
+      ) {
+        setOverflowOpen(false);
+      }
+      if (searchRef.current && !searchRef.current.contains(target)) {
+        setSearchFocused(false);
+      }
     };
-    if (menuOpen || historyOpen || themeMenuOpen) {
-      document.addEventListener('mousedown', handleOutside);
-    }
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, [menuOpen, historyOpen, themeMenuOpen]);
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setMenuOpen(false);
+      setHistoryOpen(false);
+      setThemeMenuOpen(false);
+      setOverflowOpen(false);
+      setSearchFocused(false);
+    };
+    document.addEventListener('pointerdown', handleOutside, true);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside, true);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [menuOpen, historyOpen, themeMenuOpen, overflowOpen, searchFocused]);
 
   const formatHistoryTime = (ts: number) => {
     try {
@@ -239,7 +271,7 @@ export function TopBar({
           <Menu className="w-4 h-4" />
         </button>
 
-        <div className="relative flex-1 min-w-0">
+        <div ref={searchRef} className="relative flex-1 min-w-0">
           <div className="flex items-center rounded-md border ld-search-glass">
             <Search className="w-3.5 h-3.5 text-slate-400 ml-2.5 shrink-0 pointer-events-none" />
             <input
@@ -420,13 +452,13 @@ export function TopBar({
       </div>
 
       {variant === 'command' && (
-        <button type="button" onClick={() => setOverflowOpen((o) => !o)}
+        <button ref={overflowButtonRef} type="button" onClick={() => { setMenuOpen(false); setHistoryOpen(false); setThemeMenuOpen(false); setOverflowOpen((o) => !o); }}
           className="h-8 w-8 rounded-md inline-flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08] shrink-0"
           aria-label="Mais opções: comandos, histórico, novo arquivo e aparência" aria-expanded={overflowOpen} title="Mais opções">
           <span className="text-base leading-none tracking-widest">···</span>
         </button>
       )}
-      <div className={variant === 'command'
+      <div ref={overflowRef} className={variant === 'command'
         ? overflowOpen
           ? 'absolute right-0 top-full mt-1.5 z-50 flex items-center gap-1 rounded-xl border ld-glass-popover px-2 py-1.5 shadow-xl'
           : 'hidden'

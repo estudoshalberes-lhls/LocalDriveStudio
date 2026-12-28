@@ -815,6 +815,29 @@ export const Sidebar = memo(function Sidebar({
     workspaces,
   ]);
 
+  // Exactly one highlighted item in the lean sidebar (reported bug:
+  // "Acesso rápido", Downloads and the Este PC workspace all lit up at
+  // once at a workspace root). Priority: the specific known folder >
+  // the Este PC workspace > the Acesso rápido home entry, which only
+  // lights when no folder/workspace entry matches the open view.
+  const knownFolderActive = knownFolders.some((kf) => kf.active);
+  const workspaceEntryActive = (wsId: string) =>
+    !knownFolderActive &&
+    activeSection === 'drive' &&
+    activeWorkspaceId === wsId;
+  const rootEntryActive =
+    !knownFolderActive &&
+    activeSection === 'drive' &&
+    workspaces.length === 0 &&
+    Boolean(rootName);
+  const quickAccessHomeActive =
+    !knownFolderActive &&
+    !rootEntryActive &&
+    workspaces.length === 0 &&
+    activeSection === 'drive' &&
+    !currentPath &&
+    !activeTagId;
+
   const openKnownFolder = (kf: (typeof knownFolders)[number]) => {
     if (kf.qa && onSelectQuickAccessFolder) {
       onSelectQuickAccessFolder(kf.qa);
@@ -859,13 +882,9 @@ export const Sidebar = memo(function Sidebar({
               else onSelectSection('drive');
               onCloseMobile();
             }}
-            aria-current={
-              activeSection === 'drive' && !currentPath && !activeTagId
-                ? 'page'
-                : undefined
-            }
+            aria-current={quickAccessHomeActive ? 'page' : undefined}
             className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[14px] ld-nav-item ${
-              activeSection === 'drive' && !currentPath && !activeTagId
+              quickAccessHomeActive
                 ? 'ld-nav-item-active font-medium'
                 : 'text-slate-700 dark:text-slate-200'
             }`}
@@ -971,8 +990,7 @@ export const Sidebar = memo(function Sidebar({
         <div className="space-y-0.5">
           {workspaces.length > 0 ? (
             workspaces.map((ws) => {
-              const active =
-                activeSection === 'drive' && activeWorkspaceId === ws.id;
+              const active = workspaceEntryActive(ws.id);
               return (
                 <button
                   key={ws.id}
@@ -1018,9 +1036,9 @@ export const Sidebar = memo(function Sidebar({
                 else onSelectSection('drive');
                 onCloseMobile();
               }}
-              aria-current={activeSection === 'drive' ? 'page' : undefined}
+              aria-current={rootEntryActive ? 'page' : undefined}
               className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-[14px] ld-nav-item ${
-                activeSection === 'drive'
+                rootEntryActive
                   ? 'ld-nav-item-active font-medium'
                   : 'text-slate-700 dark:text-slate-200'
               }`}
