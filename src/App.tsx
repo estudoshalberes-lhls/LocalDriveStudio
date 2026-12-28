@@ -562,7 +562,7 @@ function AppContent({
     applyAppearancePrefs(appearancePrefs);
     saveAppearancePrefs(appearancePrefs);
   }, [appearancePrefs]);
-  const [viewMode, setViewMode] = useState<ViewMode>('grid');
+  const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [density, setDensity] = useState<ListDensity>('comfortable');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   // Full-width bar slots (mockup structure): the explorer portals its tab,
@@ -2036,13 +2036,13 @@ function AppContent({
         window.localStorage.setItem('localdrive:layout-mockup:v2', '1');
         window.localStorage.setItem('localdrive:explorer-zoom-level:v1', '3');
         setTheme('dark');
-        setViewMode('grid');
+        setViewMode('list');
         setSidebarCollapsed(false);
         setDetailsOpen(true);
         void savePreferences({
           ...prefs,
           theme: 'dark',
-          viewMode: 'grid',
+          viewMode: 'list',
           sidebarCollapsed: false,
         });
       } else {
@@ -15010,16 +15010,10 @@ function AppContent({
           <PanelLeft className="w-4 h-4" />
         </button>
       </div>
-      {/* Bar (b): commands + search (explorer) or the section top bar. */}
-      {showExplorerBars ? (
-        <div ref={setCommandsSlot} className="shrink-0 relative z-30" />
-      ) : (
-        !isExplorerSection && renderTopBar('bar')
-      )}
-      {/* Bar (c): back/forward/up + path, with the details header aligned
+      {/* Bar (b): back/forward/up + path, with the details header aligned
           on the right when the panel is open (mockup). */}
       {showExplorerBars && (
-        <div className="flex items-stretch min-w-0 shrink-0 relative z-20">
+        <div className="ld-row-address flex items-stretch min-w-0 shrink-0 relative z-30">
           <div ref={setAddressSlot} className="flex-1 min-w-0" />
           {showDetailsHeaderSlot && (
             <div
@@ -15193,6 +15187,12 @@ function AppContent({
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        {/* Bar (c): commands + search (explorer) or the section top bar. */}
+        {showExplorerBars ? (
+          <div ref={setCommandsSlot} className="ld-row-commands shrink-0 relative z-20" />
+        ) : (
+          !isExplorerSection && renderTopBar('bar')
+        )}
 
         {/* Persistent Open File Tabs Strip in Main Explorer (always visible when any file tab is open) */}
         {openEditorTabs.length > 0 && (

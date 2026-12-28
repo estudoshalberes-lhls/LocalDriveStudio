@@ -1626,7 +1626,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
               />
             </div>
           )}
-          <div className="min-w-0 flex-1">
+          <div className={isSelected ? 'min-w-0 flex-1' : 'min-w-0'}>
             <div className="flex items-center gap-2 min-w-0">
               <span
                 className={`${listNameTextClass} ${isDirectory ? 'font-semibold' : 'font-medium'} truncate ${

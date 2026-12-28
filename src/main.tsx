@@ -11,6 +11,7 @@ import '@fontsource-variable/dm-sans/opsz.css';
 import '@fontsource-variable/dm-sans/opsz-italic.css';
 import '@fontsource-variable/jetbrains-mono/wght.css';
 import './index.css';
+import './styles/rusty-look.css';
 
 if (import.meta.env.PROD) {
   registerSW({ immediate: true });
