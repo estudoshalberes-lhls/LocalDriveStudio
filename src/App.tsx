@@ -38,6 +38,7 @@ import { FileTypeIcon } from './components/FileTypeIcon';
 import { BrandMark } from './components/BrandMark';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { lazyNamed, PanelLoadingFallback } from './utils/lazyComponent';
+import { preloadEditorsWhenIdle } from './utils/preloadEditors';
 import type { BatchImageOptions } from './components/BatchImageModal';
 import {
   loadCustomShortcuts,
@@ -1384,6 +1385,11 @@ function AppContent({
     resolve: (saved: boolean) => void;
   } | null>(null);
   const [driveSaveBusy, setDriveSaveBusy] = useState(false);
+
+  // Once a folder is open, get the viewers ready so the first file opens quickly.
+  useEffect(() => {
+    if (currentEntries.length > 0) preloadEditorsWhenIdle();
+  }, [currentEntries.length]);
 
   // Organizer reminders (also while another screen is open or the app is in the tray).
   const openOrganizerCard = useCallback((cardId?: string) => {
