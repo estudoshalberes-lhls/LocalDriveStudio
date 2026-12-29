@@ -1179,7 +1179,7 @@ export const WebHdExplorer = memo(function WebHdExplorer({
                         <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0 w-24 text-right">
                           {item.kind === 'file' ? formatBytes(item.size) : 'Pasta'}
                         </span>
-                        <span className="hidden md:inline text-xs text-slate-400 tabular-nums shrink-0 w-32 text-right">
+                        <span className="hidden md:inline text-xs text-slate-400 tabular-nums shrink-0 w-44 text-right">
                           {item.lastModified ? formatDate(item.lastModified) : '—'}
                         </span>
                         <button

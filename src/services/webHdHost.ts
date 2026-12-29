@@ -14,6 +14,7 @@ import {
   P2P_ICE_SERVERS,
   type WebHdTransportMode,
 } from './webHdP2pProtocol';
+import { compareNames } from '../utils/compareNames';
 
 /**
  * Browser-side Host engine for "HD na Rede (Web)".
@@ -1382,7 +1383,7 @@ class WebHdHostManager {
       }
       entries.sort((a, b) => {
         if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
-        return a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' });
+        return compareNames(a.name, b.name);
       });
       return {
         share: share.id,

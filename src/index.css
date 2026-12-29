@@ -1624,6 +1624,13 @@ html.dark .ld-grid-item.ld-card-selected { background: linear-gradient(180deg, r
 .ld-menu-rows button > span.hidden { display: inline !important; }
 .ld-menu-rows > select { width: 100%; max-width: none !important; }
 .ld-menu-rows > div { margin-bottom: 0 !important; }
+/* A submenu expands inside its menu; floating, it was cut off by the menu's edges. */
+.ld-menu-rows .ld-submenu {
+  position: static;
+  width: 100%;
+  margin-top: 4px;
+  box-shadow: none;
+}
 
 /* Ações rápidas do painel de detalhes como lista (imagem), sem cartões */
 .ld-quick-actions > button {

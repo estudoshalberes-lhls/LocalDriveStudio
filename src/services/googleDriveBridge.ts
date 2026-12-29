@@ -36,6 +36,7 @@ import {
   getCachedDriveMediaFile,
   putCachedDriveMediaFile,
 } from './driveMediaCache';
+import { compareNames } from '../utils/compareNames';
 
 export const GDRIVE_PATH_PREFIX = 'gdrive://';
 
@@ -566,7 +567,7 @@ export async function listDriveFolderMediaScope(opts: {
     entries.sort((a, b) => b.lastModified - a.lastModified);
   } else {
     entries.sort((a, b) =>
-      a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
+      compareNames(a.name, b.name)
     );
   }
 

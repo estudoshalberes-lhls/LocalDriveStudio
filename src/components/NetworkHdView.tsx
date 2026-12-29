@@ -71,6 +71,7 @@ import {
 } from '../utils/fileHelpers';
 import { FileTypeIcon } from './FileTypeIcon';
 import { WebHdExplorer } from './WebHdExplorer';
+import { compareNames } from '../utils/compareNames';
 
 interface NetworkHdViewProps {
   onNotify: (toast: Omit<ToastItem, 'id'>) => void;
@@ -715,7 +716,7 @@ export const NetworkHdView = memo(function NetworkHdView({
       }
       let cmp = 0;
       if (sortBy === 'name') {
-        cmp = a.item.name.localeCompare(b.item.name, 'pt-BR', { numeric: true });
+        cmp = compareNames(a.item.name, b.item.name);
       } else if (sortBy === 'size') {
         cmp = a.item.size - b.item.size;
       } else {
@@ -1359,7 +1360,7 @@ export const NetworkHdView = memo(function NetworkHdView({
                           <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0 w-24 text-right">
                             {item.kind === 'directory' ? 'Pasta' : formatBytes(item.size)}
                           </span>
-                          <span className="hidden md:inline text-xs text-slate-400 dark:text-slate-500 tabular-nums whitespace-nowrap shrink-0 w-32 text-right">
+                          <span className="hidden md:inline text-xs text-slate-400 dark:text-slate-500 tabular-nums whitespace-nowrap shrink-0 w-44 text-right">
                             {formatDate(item.lastModified)}
                           </span>
 
@@ -1380,6 +1381,8 @@ export const NetworkHdView = memo(function NetworkHdView({
                                 <Download className="w-4 h-4" />
                               </a>
                             )}
+                            {/* Folders keep the download slot so the columns line up. */}
+                            {item.kind === 'directory' && <span className="w-7" aria-hidden="true" />}
                             {selectedShare?.writable && (
                               <>
                                 <button

@@ -104,6 +104,7 @@ import {
   List as VirtualList,
   useListRef,
   type RowComponentProps,
+  useDynamicRowHeight,
 } from 'react-window';
 import type {
   AdvancedFilterState,
@@ -191,6 +192,7 @@ import {
   analyzeFolderClutter,
   groupEntriesVisually,
 } from '../services/folderOrganizer';
+import { compareNames } from '../utils/compareNames';
 
 export interface FileExplorerProps {
   rootName: string | null;
@@ -746,7 +748,7 @@ function VirtualizedGridRow({
       <div
         {...ariaAttributes}
         style={style}
-        className="w-full h-full"
+        className="w-full h-24"
         aria-hidden="true"
       />
     );
@@ -762,7 +764,7 @@ function VirtualizedGridRow({
       style={style}
       className={compact ? 'pb-2.5' : 'pb-3'}
     >
-      <div className={`grid ${colsClass} ${compact ? 'gap-2.5' : 'gap-3'} h-full`}>
+      <div className={`grid ${colsClass} ${compact ? 'gap-2.5' : 'gap-3'}`}>
         {row.items.map((entry) => {
           const isDir = entry.kind === 'directory';
           const contentHit =
@@ -1822,7 +1824,7 @@ export const FileExplorer = memo(function FileExplorer({
         const sa = mergedFolderSizeMap.get(a.path)?.bytes ?? -1;
         const sb = mergedFolderSizeMap.get(b.path)?.bytes ?? -1;
         if (sa !== sb) return (sa - sb) * dirMult;
-        return a.name.localeCompare(b.name, 'pt-BR', { numeric: true, sensitivity: 'base' });
+        return compareNames(a.name, b.name);
       });
     }
     return {
@@ -1875,13 +1877,14 @@ export const FileExplorer = memo(function FileExplorer({
     [entries]
   );
 
-  // Grid rows are mixed (folders and files in the same rows, in sort
-  // order) like the mockup — no "Pastas"/"Arquivos" section headers.
-  // Grouping stays available as an opt-in in the Exibir menu.
+  // Folders and files never share a row: a compact folder card beside a tall
+  // file card was stretched to the file's height.
   const gridRows = useMemo<GridVirtualRow[]>(() => {
     const built: GridVirtualRow[] = [];
-    for (let i = 0; i < entries.length; i += gridCols) {
-      const chunk = entries.slice(i, i + gridCols);
+    for (let i = 0, end = 0; i < entries.length; i = end) {
+      end = i + 1;
+      while (end < entries.length && end - i < gridCols && entries[end].kind === entries[i].kind) end++;
+      const chunk = entries.slice(i, end);
       const hasImage = chunk.some((f) => {
         if (f.kind !== 'file') return false;
         const ext = f.extension.toLowerCase();
@@ -2563,45 +2566,12 @@ export const FileExplorer = memo(function FileExplorer({
     []
   );
 
-  const getGridRowHeight = useCallback(
-    (index: number, data: GridRowData) => {
-      const compact = data.density === 'compact';
-      const zoom = data.zoomLevel;
-      const row = data.rows[index];
-      if (!row) return 148;
-      if (row.hasImage) {
-        const baseByZoom: Record<ExplorerZoomLevel, number> = {
-          1: 204,
-          2: 232,
-          3: compact ? 236 : 262,
-          4: 304,
-          5: 344,
-        };
-        return baseByZoom[zoom] + (row.hasHit ? 22 : 0);
-      }
-      // Vertical folder/file cards (zoom >= 3) measure ~174px tall at
-      // zoom 3; the old 148/152px rows let each card overflow and
-      // overlap the next virtual row by ~26px on narrow screens.
-      const noThumbByZoom: Record<ExplorerZoomLevel, number> = {
-        1: 118,
-        2: 132,
-        3: compact ? 168 : 186,
-        4: 190,
-        5: 212,
-      };
-      const folderOnly =
-        row.hasFolder && row.items.every((i) => i.kind === 'directory');
-      if (folderOnly) {
-        if (zoom === 1) return 56;
-        if (zoom === 2) return 72;
-        if (zoom === 3) return compact ? 168 : 186;
-        if (zoom === 4) return 190;
-        return 212;
-      }
-      return noThumbByZoom[zoom] + (row.hasHit ? 22 : 0);
-    },
-    []
-  );
+  // Measured from the cards: fixed guesses were smaller than some cards, which
+  // then covered the next row.
+  const gridRowHeight = useDynamicRowHeight({
+    defaultRowHeight: 180,
+    key: `${currentPath}:${activeSection}:${gridCols}:${zoomLevel}:${density}`,
+  });
 
   const getGridRowKey = useCallback(
     (index: number, data: GridRowData) =>
@@ -3891,7 +3861,7 @@ export const FileExplorer = memo(function FileExplorer({
                   </button>
 
                   {sessionsMenuOpen && (
-                    <div className="absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-3 z-50 space-y-2.5">
+                    <div className="ld-submenu absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-3 z-50 space-y-2.5">
                       <div>
                         <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                           Perfis de sessão
@@ -4006,7 +3976,7 @@ export const FileExplorer = memo(function FileExplorer({
                   </button>
 
                   {osSyncMenuOpen && (
-                    <div className="absolute right-0 top-full mt-1.5 w-80 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-3 z-50 space-y-3">
+                    <div className="ld-submenu absolute right-0 top-full mt-1.5 w-80 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-3 z-50 space-y-3">
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
@@ -4842,6 +4812,8 @@ export const FileExplorer = memo(function FileExplorer({
                     <button
                       type="button"
                       onClick={() => setToolsMenuOpen((v) => !v)}
+                      aria-haspopup="menu"
+                      aria-expanded={toolsMenuOpen}
                       className={`h-7 px-2 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                         toolsMenuOpen
                           ? 'border-[var(--ld-accent-solid)] bg-[var(--ld-accent-soft)] text-[var(--ld-accent-solid)]'
@@ -4855,7 +4827,7 @@ export const FileExplorer = memo(function FileExplorer({
                     </button>
 
                     {toolsMenuOpen && (
-                      <div className="absolute right-0 top-full mt-1.5 w-76 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
+                      <div className="ld-submenu absolute right-0 top-full mt-1.5 w-76 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
                         <div className="px-3 py-1.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
                           <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                             Ferramentas desta pasta ({availableTools.length})
@@ -4912,6 +4884,7 @@ export const FileExplorer = memo(function FileExplorer({
                                       </button>
                                       <button
                                         type="button"
+                                        data-keep-popover-open
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           togglePinTool(tool.id);
@@ -5551,6 +5524,15 @@ export const FileExplorer = memo(function FileExplorer({
           </label>
           <button
             type="button"
+            onClick={onToggleSortDirection}
+            className="hidden sm:inline-flex px-1.5 py-1 rounded-md text-[13px] font-medium text-slate-600 dark:text-slate-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+            title={sortDirection === 'asc' ? 'Crescente (clique para inverter)' : 'Decrescente (clique para inverter)'}
+            aria-label="Inverter ordem"
+          >
+            {sortDirection === 'asc' ? '↑' : '↓'}
+          </button>
+          <button
+            type="button"
             onClick={() => onChangeViewMode(viewMode === 'grid' ? 'list' : 'grid')}
             className="p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
             title={viewMode === 'grid' ? 'Exibir como lista detalhada' : 'Exibir como ícones grandes'}
@@ -5869,6 +5851,12 @@ export const FileExplorer = memo(function FileExplorer({
             onDeleteEntry={onDeleteEntry}
             onContextMenuEntry={handleItemContextMenu}
             onBrowseZipEntry={(entry) => void handleBrowseZipEntry(entry)}
+            dropTargetPath={dropTarget?.path ?? null}
+            onDragStart={handleDragStart}
+            onDragEnd={handleDragEnd}
+            onTargetDragOver={handleTargetDragOver}
+            onTargetDragLeave={handleTargetDragLeave}
+            onTargetDrop={handleTargetDrop}
           />
         ) : viewMode === 'list' ? (
           /* VIRTUALIZED LIST VIEW */
@@ -6449,7 +6437,7 @@ export const FileExplorer = memo(function FileExplorer({
                   className="h-full w-full"
                   defaultHeight={520}
                   rowCount={gridRows.length + 1}
-                  rowHeight={getGridRowHeight}
+                  rowHeight={gridRowHeight}
                   rowKey={getGridRowKey}
                   rowComponent={VirtualizedGridRow}
                   rowProps={gridRowProps}

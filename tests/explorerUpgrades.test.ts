@@ -209,6 +209,21 @@ describe('incremental directory index patching', () => {
     ]);
     assert.equal(patched.find((e) => e.path === 'Docs/keep.pdf')?.size, 250);
   });
+
+  it('keeps the same index when the folder has not changed, so nothing is recomputed', () => {
+    const prev: LocalEntry[] = [
+      makeEntry('Docs', 'directory'),
+      makeEntry('Docs/keep.pdf', 'file', 100),
+      makeEntry('Docs/Sub', 'directory'),
+      makeEntry('Docs/Sub/stay.txt', 'file', 60),
+    ];
+    // Listed again from disk: new objects, another order, same content.
+    const again = [makeEntry('Docs/Sub', 'directory'), makeEntry('Docs/keep.pdf', 'file', 100)];
+
+    assert.equal(patchIndexedEntriesForDirectory(prev, 'Docs', again), prev);
+    assert.notEqual(patchIndexedEntriesForDirectory(prev, 'Docs', [again[0]]), prev);
+    assert.notEqual(patchIndexedEntriesForDirectory(prev, 'Docs', [again[0], makeEntry('Docs/keep.pdf', 'file', 101)]), prev);
+  });
 });
 
 describe('universal archive inspector (TAR, TAR.GZ, RAR4, RAR5, 7Z)', () => {

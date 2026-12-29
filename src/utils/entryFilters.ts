@@ -12,6 +12,7 @@ import type {
   SortField,
 } from '../types/files';
 import { matchesSmartSearchEntry, parseSmartSearchQuery } from './smartSearchParser';
+import { compareNames } from './compareNames';
 
 const MB = 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -131,6 +132,11 @@ export function applyAdvancedFilters(
   return out;
 }
 
+/** Direction on choosing a criterion, as in Windows: newest and largest first. */
+export function defaultSortDirection(field: SortField): SortDirection {
+  return field === 'lastModified' || field === 'size' ? 'desc' : 'asc';
+}
+
 export function sortEntries(
   list: LocalEntry[],
   sortField: SortField,
@@ -147,24 +153,18 @@ export function sortEntries(
     if (a.kind !== b.kind) {
       return a.kind === 'directory' ? -1 : 1;
     }
+    // Equal (folders often have no date or size): by name, not by disk order.
+    const byName = compareNames(a.name, b.name);
     switch (sortField) {
       case 'size':
-        return (a.size - b.size) * dirFactor;
+        return (a.size - b.size) * dirFactor || byName;
       case 'lastModified':
-        return (a.lastModified - b.lastModified) * dirFactor;
+        return (a.lastModified - b.lastModified) * dirFactor || byName;
       case 'category':
-        return (
-          a.category.localeCompare(b.category, 'pt-BR') * dirFactor ||
-          a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
-        );
+        return a.category.localeCompare(b.category, 'pt-BR') * dirFactor || byName;
       case 'name':
       default:
-        return (
-          a.name.localeCompare(b.name, 'pt-BR', {
-            sensitivity: 'base',
-            numeric: true,
-          }) * dirFactor
-        );
+        return byName * dirFactor;
     }
   });
 }
@@ -178,7 +178,7 @@ export interface DisplayedEntriesInput {
   contentHitMap: Map<string, ContentSearchHit>;
   currentEntries: LocalEntry[];
   indexedEntries: LocalEntry[];
-  indexedByPath: Map<string, LocalEntry>;
+  indexedByPath: Pick<Map<string, LocalEntry>, 'get'>;
   customTags: FileTag[];
   favorites: string[];
   recents: RecentFileMeta[];

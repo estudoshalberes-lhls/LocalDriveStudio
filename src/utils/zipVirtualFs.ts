@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import type { LocalEntry } from '../types/files';
 import { classifyFile, getExtension } from './fileHelpers';
+import { compareNames } from './compareNames';
 
 const ZIP_ENTRY_MIME_BY_EXT: Record<string, string> = {
   txt: 'text/plain',
@@ -190,7 +191,7 @@ export function buildVirtualZipTree(
   for (const [, list] of directories) {
     list.sort((a, b) => {
       if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
-      return a.name.localeCompare(b.name, 'pt-BR', { numeric: true, sensitivity: 'base' });
+      return compareNames(a.name, b.name);
     });
   }
 

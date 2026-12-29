@@ -100,6 +100,7 @@ import {
   guessMimeType,
 } from '../utils/fileHelpers';
 import { FileTypeIcon } from './FileTypeIcon';
+import { compareNames } from '../utils/compareNames';
 
 export type SplitPaneSource = 'local' | 'google-drive';
 
@@ -373,7 +374,7 @@ export function SplitPaneExplorer({
               })
               .sort((a, b) => {
                 if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
-                return a.name.localeCompare(b.name, 'pt-BR', { numeric: true });
+                return compareNames(a.name, b.name);
               })
           );
           setSelectedPaths((prev) => {
@@ -540,10 +541,10 @@ export function SplitPaneExplorer({
     return [...filtered].sort((a, b) => {
       if (localSort === 'folder_name') {
         if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
-        return a.name.localeCompare(b.name, 'pt-BR', { numeric: true });
+        return compareNames(a.name, b.name);
       }
       if (localSort === 'name_asc') {
-        return a.name.localeCompare(b.name, 'pt-BR', { numeric: true });
+        return compareNames(a.name, b.name);
       }
       if (localSort === 'modified_desc') {
         if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;

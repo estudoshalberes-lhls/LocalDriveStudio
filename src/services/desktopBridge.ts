@@ -180,6 +180,25 @@ export async function getFolderAbsolutePath(
   return found;
 }
 
+let mediaRoot: ExtendedFileSystemDirectoryHandle | null = null;
+/** The connected folder, so the video converter can read files where they are. */
+export function setMediaRoot(handle: ExtendedFileSystemDirectoryHandle | null): void {
+  mediaRoot = handle;
+}
+
+/** Where a file of the connected folder is on disk; '' outside the installed app. */
+export async function nativePathOfHandle(handle: FileSystemHandle | undefined | null): Promise<string> {
+  if (!api() || !mediaRoot || !handle) return '';
+  try {
+    const parts = await mediaRoot.resolve?.(handle as FileSystemFileHandle);
+    if (!parts) return '';
+    const rootAbs = await getFolderAbsolutePath(mediaRoot, false);
+    return rootAbs ? joinAbsolute(rootAbs, parts.join('/')) : '';
+  } catch {
+    return '';
+  }
+}
+
 /** Joins the folder's absolute path with an entry path such as "Fotos/2024/a.jpg". */
 export function joinAbsolute(rootAbs: string, relPath: string): string {
   const sep = rootAbs.includes('\\') ? '\\' : '/';
@@ -282,7 +301,7 @@ export async function nativeFolderMetadata(
     const items = await nfs.listDir(joinAbsolute(rootAbs, relDir));
     return new Map(
       items
-        .filter((i) => i.kind === 'file' && !i.isSymlink)
+        .filter((i) => !i.isSymlink)
         .map((i) => [i.name, { size: i.size, lastModified: i.lastModified }])
     );
   } catch {

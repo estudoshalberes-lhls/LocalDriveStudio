@@ -233,10 +233,24 @@ export function patchIndexedEntriesForDirectory(
   freshDirEntries: readonly LocalEntry[]
 ): LocalEntry[] {
   const normDir = normalizeCachePath(dirPath);
-  const freshChildPaths = new Set<string>();
+  // Unchanged folder: same array, so that nothing built over the index runs again.
+  const fresh = new Map(freshDirEntries.map((entry) => [entry.path, entry]));
+  let matching = 0;
+  let changed = false;
+  for (const entry of prevIndexed) {
+    if (normalizeCachePath(entry.parentPath) !== normDir) continue;
+    const now = fresh.get(entry.path);
+    // A folder's date changes with its contents and is not read everywhere.
+    if (!now || now.kind !== entry.kind || now.size !== entry.size || (now.kind === 'file' && now.lastModified !== entry.lastModified)) {
+      changed = true;
+      break;
+    }
+    matching += 1;
+  }
+  if (!changed && matching === fresh.size) return prevIndexed as LocalEntry[];
+
   const freshSubdirPaths = new Set<string>();
   for (const entry of freshDirEntries) {
-    freshChildPaths.add(entry.path);
     if (entry.kind === 'directory') {
       freshSubdirPaths.add(entry.path);
     }
@@ -640,7 +654,16 @@ export async function listDirectoryEntries(
     return [];
   }
 
+  // Folders only have a date in the installed app, from the same native call.
+  const withFolderDates = (meta: NativeFileMetadata | null | undefined) => {
+    folders.forEach((folder, i) => {
+      const known = meta?.get(folder.name);
+      if (known) folders[i] = { ...folder, lastModified: known.lastModified };
+    });
+  };
+
   if (fileHandles.length === 0) {
+    withFolderDates(await options?.nativeMetadata?.catch(() => null));
     return folders;
   }
 
@@ -663,6 +686,7 @@ export async function listDirectoryEntries(
   if (signal?.aborted) {
     return [];
   }
+  withFolderDates(metadata);
   const pending: number[] = [];
   hydratedFiles.forEach((entry, index) => {
     const known = metadata?.get(entry.name);
@@ -703,6 +727,27 @@ export async function listDirectoryEntries(
     return [];
   }
   return [...folders, ...hydratedFiles];
+}
+
+/**
+ * Names of the loose files of a folder, plus size and date of those not in
+ * `skip`. Cheap enough to repeat every few seconds on a watched folder.
+ */
+export async function listNewFiles(
+  dirHandle: ExtendedFileSystemDirectoryHandle,
+  dirPath: string,
+  skip: ReadonlySet<string>
+): Promise<{ names: string[]; fresh: LocalEntry[] }> {
+  const names: string[] = [];
+  const fresh: LocalEntry[] = [];
+  for await (const handle of dirHandle.values()) {
+    if (handle.kind !== 'file' || isIgnoredSystemEntry(handle.name.toLowerCase())) continue;
+    names.push(handle.name);
+    if (!skip.has(handle.name)) {
+      fresh.push(await buildEntryFromHandle(handle as ExtendedFileSystemFileHandle, dirPath, { timeoutMs: 5000 }));
+    }
+  }
+  return { names, fresh };
 }
 
 export interface IndexOptions {

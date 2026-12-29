@@ -260,7 +260,7 @@ export function TopBar({
   };
 
   return (
-    <header className={variant === 'command' ? 'flex items-center gap-2 relative z-40' : 'h-10 px-2.5 sm:px-3 border-b ld-glass-topbar flex items-center justify-between gap-2 shrink-0 relative z-40'}>
+    <header className={variant === 'command' ? 'flex items-center gap-2 relative z-30' : 'h-10 px-2.5 sm:px-3 border-b ld-glass-topbar flex items-center justify-between gap-2 shrink-0 relative z-40'}>
       <div className={variant === 'command' ? 'flex items-center gap-2 w-[380px] max-w-[26vw] min-w-[180px] min-w-0' : 'flex items-center gap-2 flex-1 max-w-2xl min-w-0'}>
         <button
           type="button"

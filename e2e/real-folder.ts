@@ -28,7 +28,8 @@ export const test = base.extend({
     });
     await use(context);
     await context.close();
-    fs.rmSync(profile, { recursive: true, force: true });
+    // Windows lets go of the browser's files a moment after it closes.
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   },
 });
 const ROOT = path.join(import.meta.dirname, 'fixtures', 'Estudos');

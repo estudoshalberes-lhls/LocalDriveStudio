@@ -30,7 +30,7 @@ async function copyFileWithProgress(source, destination, { onDelta, isCancelled 
       if (copied !== stat.size) throw new Error('O arquivo mudou durante a cópia.');
       await output.utimes(stat.atime, stat.mtime).catch(() => {});
       complete = true;
-      return { size: copied, lastModified: Math.round(stat.mtimeMs) };
+      return { size: copied, lastModified: Math.floor(stat.mtimeMs) };
     } finally {
       await output.close();
       if (!complete) await fs.promises.rm(destination, { force: true });

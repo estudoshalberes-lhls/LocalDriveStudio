@@ -17,6 +17,7 @@ import {
   UNKNOWN_ALBUM,
   UNKNOWN_ARTIST,
 } from '../utils/musicLibrary';
+import { compareNames } from '../utils/compareNames';
 
 export interface OrganizeFolderPlanGroup {
   /** Logical key before any inline user folder rename */
@@ -37,6 +38,8 @@ export interface OrganizeExecutionOptions {
   /** With removeEmptyFolders: also remove folders that were already empty below the current one. */
   sweepEmptySubfolders?: boolean;
   keepCompanionsTogether?: boolean;
+  /** Folder the plan is relative to; the one on screen when omitted. */
+  basePath?: string;
 }
 
 export interface OrganizeMusicTagHint {
@@ -627,17 +630,17 @@ export function getExtensionFolderName(
   return raw.toUpperCase();
 }
 
+/** Folder for files whose date could not be read: never "today". */
+export const NO_DATE_FOLDER = 'Sem data';
+
 export function getDateFolderName(
   entry: LocalEntry,
   template: DateFolderTemplate = 'year-month',
   overrideTimestampMs?: number
 ): string {
   const ts =
-    overrideTimestampMs && overrideTimestampMs > 0
-      ? overrideTimestampMs
-      : entry.lastModified > 0
-        ? entry.lastModified
-        : Date.now();
+    overrideTimestampMs && overrideTimestampMs > 0 ? overrideTimestampMs : entry.lastModified;
+  if (!(ts > 0)) return NO_DATE_FOLDER;
   const d = new Date(ts);
   const year = String(d.getFullYear());
   const monthNum = d.getMonth();
@@ -671,17 +674,14 @@ export function resolvePathTokens(
 ): string {
   if (!template.includes('{')) return sanitizeFolderSubpath(template);
   const ts =
-    overrideTimestampMs && overrideTimestampMs > 0
-      ? overrideTimestampMs
-      : entry.lastModified > 0
-        ? entry.lastModified
-        : Date.now();
-  const d = new Date(ts);
-  const year = String(d.getFullYear());
+    overrideTimestampMs && overrideTimestampMs > 0 ? overrideTimestampMs : entry.lastModified;
+  const d = new Date(ts > 0 ? ts : NaN);
+  const known = ts > 0;
+  const year = known ? String(d.getFullYear()) : NO_DATE_FOLDER;
   const monthIdx = d.getMonth();
-  const month = String(monthIdx + 1).padStart(2, '0');
-  const monthName = PT_MONTH_NAMES[monthIdx] ?? month;
-  const day = String(d.getDate()).padStart(2, '0');
+  const month = known ? String(monthIdx + 1).padStart(2, '0') : NO_DATE_FOLDER;
+  const monthName = known ? (PT_MONTH_NAMES[monthIdx] ?? month) : NO_DATE_FOLDER;
+  const day = known ? String(d.getDate()).padStart(2, '0') : NO_DATE_FOLDER;
   const ext = (entry.extension.trim().replace(/^\./, '') || 'SEM_EXT').toUpperCase();
   const type = getSmartTypeFolderName(entry);
   const firstCharMatch = /[a-zA-Z0-9]/.exec(foldForMatch(entry.name));
@@ -699,7 +699,8 @@ export function resolvePathTokens(
     .replace(/\{primeira_letra\}/gi, firstLetter)
     .replace(/\{origem\}/gi, origin);
 
-  return sanitizeFolderSubpath(replaced);
+  // '{ano}/{mes}' with no date is one folder, not 'Sem data/Sem data'.
+  return sanitizeFolderSubpath(replaced.replace(/Sem data(?:[-_/ ]+Sem data)+/g, NO_DATE_FOLDER));
 }
 
 export function matchesCustomRule(
@@ -992,10 +993,7 @@ export function buildOrganizeGroups({
         groupKey: '__flatten__',
         folderName: folderLabel,
         files: [...filesToMove].sort((a, b) =>
-          a.name.localeCompare(b.name, 'pt-BR', {
-            sensitivity: 'base',
-            numeric: true,
-          })
+          compareNames(a.name, b.name)
         ),
       },
     ];
@@ -1153,10 +1151,7 @@ export function buildOrganizeGroups({
       groupKey,
       folderName: data.folderName,
       files: [...data.files].sort((a, b) =>
-        a.name.localeCompare(b.name, 'pt-BR', {
-          sensitivity: 'base',
-          numeric: true,
-        })
+        compareNames(a.name, b.name)
       ),
     }))
     .sort(
@@ -1291,7 +1286,7 @@ export function groupEntriesVisually(
     .sort(
       (a, b) =>
         a[1].order - b[1].order ||
-        a[1].label.localeCompare(b[1].label, 'pt-BR', { sensitivity: 'base' })
+        compareNames(a[1].label, b[1].label)
     )
     .map(([key, b]) => ({
       key,

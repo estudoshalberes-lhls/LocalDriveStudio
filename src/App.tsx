@@ -1,4 +1,4 @@
-import { getDesktopSettingsApi, getUpdateApi, isDesktopApp, nativeExtractArchiveToFolder, nativeFolderMetadata, copyWithNativeFs, moveFolderWithNativeFs, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
+import { getDesktopSettingsApi, getUpdateApi, isDesktopApp, nativeExtractArchiveToFolder, nativeFolderMetadata, copyWithNativeFs, moveFolderWithNativeFs, openInSystem, setMediaRoot, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
 import { requestOpenCard, useOrganizerReminders } from './services/organizerBackground';
 import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SelectionDetailsPanel } from './components/SelectionDetailsPanel';
@@ -152,6 +152,7 @@ import {
   moveEntryToTrash,
   moveOrCopyEntryBetweenRoots,
   moveOrCopyEntryToDirectory,
+  listNewFiles,
   patchIndexedEntriesForDirectory,
   permanentlyDeleteTrashEntry,
   pickLocalDirectory,
@@ -328,6 +329,7 @@ import {
   computeCategoryCounts,
   computeDisplayedEntries,
   hasActiveAdvancedFilters,
+  defaultSortDirection
 } from './utils/entryFilters';
 import { AppSplashIntro } from './components/AppSplashIntro';
 import { FileShelfDrawer } from './components/FileShelfDrawer';
@@ -355,7 +357,7 @@ import {
 } from './services/mediaFolderPrefs';
 import {
   buildWatchedRuleGroups,
-  findMatchingWatchedRules,
+  pickWatchedCandidates,
   loadWatchedFolderRules,
   saveWatchedFolderRules,
   type WatchedFolderRule,
@@ -373,6 +375,7 @@ import {
   isImageExtension,
   isVideoExtension,
 } from './utils/fileHelpers';
+import { compareNames } from './utils/compareNames';
 
 const lazyFallback = <PanelLoadingFallback />;
 const EditorModal = lazyNamed(() => import('./components/editors/EditorModal'), 'EditorModal');
@@ -637,6 +640,7 @@ function AppContent({
   const hasHydratedRef = useRef(false);
 
   rootHandleRef.current = rootHandle;
+  setMediaRoot(rootHandle);
   fallbackTreeRef.current = fallbackTree;
   currentPathRef.current = currentPath;
   activeWorkspaceIdRef.current = activeWorkspaceId;
@@ -780,9 +784,8 @@ function AppContent({
   const watchedRulesRef = useRef<WatchedFolderRule[]>([]);
   watchedRulesRef.current = watchedRules;
   const runningWatchedRulesRef = useRef<boolean>(false);
-  const runWatchedRulesForFolderRef = useRef<
-    ((folderPath: string, candidateFiles: LocalEntry[]) => Promise<void>) | null
-  >(null);
+  const runWatchedRulesRef = useRef<(() => Promise<void>) | null>(null);
+  const watchedSizesRef = useRef(new Map<string, Map<string, number>>());
   const [shelfPaths, setShelfPaths] = useState<string[]>([]);
   const [batchPdfEntries, setBatchPdfEntries] = useState<LocalEntry[]>([]);
   const [batchAudioEntries, setBatchAudioEntries] = useState<LocalEntry[]>([]);
@@ -2288,13 +2291,6 @@ function AppContent({
         void refreshRecursiveIndex(rootHandle);
         void refreshTrashItems(rootHandle);
 
-        if (diff.added.length > 0 && runWatchedRulesForFolderRef.current) {
-          void runWatchedRulesForFolderRef.current(
-            dirPath,
-            currentEntriesRef.current
-          );
-        }
-
         publishFsSyncEvent({
           type: 'mutated',
           sourceTabId: activeTabIdRef.current,
@@ -2900,9 +2896,6 @@ function AppContent({
                 'created',
                 `Importado (${formatBytes(imp.size)})`
               );
-            }
-            if (runWatchedRulesForFolderRef.current) {
-              void runWatchedRulesForFolderRef.current(destPath, imported);
             }
           }
 
@@ -4632,6 +4625,17 @@ function AppContent({
 
       setSelectedPaths(new Set());
       if (rootHandle) {
+        // The other columns read from the index: bring the folders involved up to
+        // date now, without waiting for the whole index to be rebuilt.
+        for (const dir of new Set([normalizedDestPath, ...entriesToProcess.map((e) => e.parentPath)])) {
+          try {
+            const list = await listDirectoryEntries(await resolveDirectoryByPath(rootHandle, dir), dir);
+            invalidateDirectoryCache(rootHandle, dir);
+            setIndexedEntries((prev) => (prev.length > 0 ? patchIndexedEntriesForDirectory(prev, dir, list) : prev));
+          } catch {
+            // Gone or unreadable: the rebuild below covers it.
+          }
+        }
         await loadDirectoryContents(currentPath);
         void refreshRecursiveIndex(rootHandle);
       }
@@ -4901,27 +4905,33 @@ function AppContent({
     return map;
   }, [contentHits]);
 
+  // These run over the whole index (up to 50 thousand items): keep them tied to
+  // it, not to the folder on screen, which changes on every navigation.
+  const searchPool = indexedEntries.length > 0 ? indexedEntries : currentEntries;
+  const indexMap = useMemo(() => new Map(indexedEntries.map((e) => [e.path, e])), [indexedEntries]);
   const indexedByPath = useMemo(() => {
-    const map = new Map<string, LocalEntry>();
-    for (const item of indexedEntries) {
-      map.set(item.path, item);
-    }
-    for (const item of currentEntries) {
-      map.set(item.path, item);
-    }
-    return map;
-  }, [currentEntries, indexedEntries]);
+    const current = new Map(currentEntries.map((e) => [e.path, e]));
+    return {
+      get: (path: string) => current.get(path) ?? indexMap.get(path),
+      has: (path: string) => current.has(path) || indexMap.has(path),
+    };
+  }, [currentEntries, indexMap]);
 
   // All folder paths for batch move/copy picker & HD subfolder tree (merged live from indexed + current dir)
+  const indexedFolderPaths = useMemo(() => collectFolderPaths(indexedEntries), [indexedEntries]);
+  const indexedFolderSet = useMemo(() => new Set(indexedFolderPaths), [indexedFolderPaths]);
   const allFolderPaths = useMemo(
-    () => collectFolderPaths(indexedEntries, currentEntries),
-    [currentEntries, indexedEntries]
+    () =>
+      currentEntries.every((e) => e.kind !== 'directory' || indexedFolderSet.has(e.path))
+        ? indexedFolderPaths
+        : collectFolderPaths(indexedEntries, currentEntries),
+    [currentEntries, indexedEntries, indexedFolderPaths, indexedFolderSet]
   );
 
   // Compute live counts for sidebar categories
   const categoryCounts = useMemo<Record<FilterCategory, number>>(
-    () => computeCategoryCounts(indexedEntries.length > 0 ? indexedEntries : currentEntries),
-    [currentEntries, indexedEntries]
+    () => computeCategoryCounts(searchPool),
+    [searchPool]
   );
 
   const hasAdvancedFilters = useMemo(
@@ -7266,6 +7276,7 @@ function AppContent({
       const totalFiles = groups.reduce((sum, g) => sum + g.files.length, 0);
       if (totalFiles === 0) return;
 
+      const basePath = options.basePath ?? currentPath;
       const modeLabel = (
         formatOrganizeModesLabel(options.mode, options.modes) ||
         'organização personalizada'
@@ -7302,7 +7313,7 @@ function AppContent({
             'Permissão de leitura e escrita necessária para organizar pastas.'
           );
         }
-        const baseDirHandle = await resolveDirectoryByPath(rootHandle, currentPath);
+        const baseDirHandle = await resolveDirectoryByPath(rootHandle, basePath);
         const sourceParentCache = new Map<
           string,
           Promise<ExtendedFileSystemDirectoryHandle>
@@ -7329,7 +7340,7 @@ function AppContent({
           if (!isFlattenRoot && segments.length === 0) continue;
 
           let targetDirHandle = baseDirHandle;
-          let walked = currentPath;
+          let walked = basePath;
           for (const seg of segments) {
             walked = walked ? `${walked}/${seg}` : seg;
             const existed = await targetDirHandle.getDirectoryHandle(seg).then(() => true, () => false);
@@ -7339,9 +7350,9 @@ function AppContent({
             if (!existed) createdTargets.add(walked);
           }
           const targetDirPath = isFlattenRoot
-            ? currentPath
-            : currentPath
-              ? `${currentPath}/${segments.join('/')}`
+            ? basePath
+            : basePath
+              ? `${basePath}/${segments.join('/')}`
               : segments.join('/');
 
           // Pre-scan destination names once so non-colliding moves/copies run in parallel
@@ -7426,8 +7437,8 @@ function AppContent({
                           );
                       }
                       effectiveTargetDirHandle = quarantineDirHandle;
-                      effectiveTargetDirPath = currentPath
-                        ? `${currentPath}/_Duplicados`
+                      effectiveTargetDirPath = basePath
+                        ? `${basePath}/_Duplicados`
                         : '_Duplicados';
                       duplicateQuarantinedCount += 1;
                     }
@@ -7507,7 +7518,7 @@ function AppContent({
               await walk(child as ExtendedFileSystemDirectoryHandle, childPath);
             }
           };
-          await walk(baseDirHandle, currentPath);
+          await walk(baseDirHandle, basePath);
         }
         if (
           !signal.aborted &&
@@ -7518,12 +7529,12 @@ function AppContent({
           emptyFoldersRemoved = await pruneEmptyDirectories(
             rootHandle,
             touchedSourceParents,
-            currentPath
+            basePath
           );
         }
         // Folders made for files that ended up skipped or failed stay empty: undo them.
         if (createdTargets.size > 0) {
-          await pruneEmptyDirectories(rootHandle, createdTargets, currentPath);
+          await pruneEmptyDirectories(rootHandle, createdTargets, basePath);
         }
       } catch (err) {
         if (!(err instanceof DOMException && err.name === 'AbortError')) {
@@ -7581,7 +7592,7 @@ function AppContent({
           timestamp: Date.now(),
           mode: options.mode,
           operation: options.operation,
-          baseFolderPath: currentPath,
+          baseFolderPath: basePath,
           movedCount: doneCount,
           skippedCount,
           emptyFoldersRemoved,
@@ -7590,7 +7601,7 @@ function AppContent({
       }
 
       setSelectedPaths(new Set());
-      await loadDirectoryContents(currentPath);
+      await loadDirectoryContents(currentPathRef.current);
       setSplitRefreshSignal((n) => n + 1);
       void refreshRecursiveIndex(rootHandle);
 
@@ -8517,63 +8528,74 @@ function AppContent({
     [addToast]
   );
 
-  runWatchedRulesForFolderRef.current = async (
-    folderPath: string,
-    candidateFiles: LocalEntry[]
-  ) => {
-    if (
-      runningWatchedRulesRef.current ||
-      permissionMode !== 'granted' ||
-      !rootHandle ||
-      folderPath !== currentPathRef.current
-    ) {
-      return;
-    }
-    const matching = findMatchingWatchedRules(
-      watchedRulesRef.current,
-      folderPath
-    );
-    if (matching.length === 0) return;
+  // Watched folders are checked every few seconds, whatever folder is on screen.
+  runWatchedRulesRef.current = async () => {
+    if (runningWatchedRulesRef.current || permissionMode !== 'granted' || !rootHandle) return;
+    const rules = watchedRulesRef.current.filter((r) => r.enabled);
+    if (rules.length === 0) return;
 
     runningWatchedRulesRef.current = true;
     try {
-      let totalAutoMoved = 0;
-      const updatedRules = [...watchedRulesRef.current];
-      for (const rule of matching) {
-        const groups = buildWatchedRuleGroups(rule, candidateFiles);
+      for (const rule of rules) {
+        if (findBlockingLockedAncestor(rule.folderPath, folderLocksRef.current, unlockedFolderPathsRef.current)) continue;
+        const dir = await resolveDirectoryByPath(rootHandle, rule.folderPath).catch(() => null);
+        if (!dir) continue;
+        const { names, fresh } = await listNewFiles(dir, rule.folderPath, new Set(rule.existing ?? []));
+        // A rule from an older version starts from what is in the folder today.
+        const existing = rule.existing ? rule.existing.filter((n) => names.includes(n)) : names;
+        const { ready, sizes } = pickWatchedCandidates(
+          existing,
+          rule.existing ? fresh : [],
+          watchedSizesRef.current.get(rule.id) ?? new Map()
+        );
+        watchedSizesRef.current.set(rule.id, sizes);
+
+        const groups = ready.length > 0 ? buildWatchedRuleGroups(rule, ready) : [];
         const count = groups.reduce((acc, g) => acc + g.files.length, 0);
-        if (count === 0) continue;
-        lastInternalMutationAtRef.current = Date.now();
-        await handleOrganizeCurrentFolder(groups, {
-          mode: rule.mode,
-          operation: rule.operation,
-          conflictMode: rule.conflictMode,
-        });
-        totalAutoMoved += count;
-        const idx = updatedRules.findIndex((r) => r.id === rule.id);
-        if (idx >= 0) {
-          updatedRules[idx] = {
-            ...updatedRules[idx],
-            lastRunAt: Date.now(),
-            lastMovedCount: count,
-          };
+        if (count > 0) {
+          lastInternalMutationAtRef.current = Date.now();
+          await handleOrganizeCurrentFolder(groups, {
+            mode: rule.mode,
+            operation: rule.operation,
+            conflictMode: rule.conflictMode,
+            basePath: rule.folderPath,
+          });
+        }
+        // Copies and skipped files stay in the folder: remember them, or they repeat.
+        const after = count > 0 ? [...existing, ...ready.map((f) => f.name)] : existing;
+        if (count > 0 || !rule.existing || after.length !== rule.existing.length) {
+          const updated = watchedRulesRef.current.map((r) =>
+            r.id === rule.id
+              ? { ...r, existing: after, ...(count > 0 ? { lastRunAt: Date.now(), lastMovedCount: count } : {}) }
+              : r
+          );
+          watchedRulesRef.current = updated;
+          setWatchedRules(updated);
+          saveWatchedFolderRules(workspaceKeyRef.current, updated);
+        }
+        if (count > 0) {
+          addToast({
+            type: 'info',
+            title: 'Pasta vigiada aplicada automaticamente',
+            description: `${count} arquivo(s) novo(s) organizado(s) em "${rule.folderPath || 'Raiz'}".`,
+          });
         }
       }
-      if (totalAutoMoved > 0) {
-        setWatchedRules(updatedRules);
-        saveWatchedFolderRules(workspaceKeyRef.current, updatedRules);
-        addToast({
-          type: 'info',
-          title: 'Pasta vigiada aplicada automaticamente',
-          description: `${totalAutoMoved} arquivo(s) organizado(s) em tempo real pelas regras ativas.`,
-        });
-      }
+    } catch {
+      // A folder that cannot be read right now is tried again on the next check.
     } finally {
-      window.setTimeout(() => {
-        runningWatchedRulesRef.current = false;
-      }, 900);
+      runningWatchedRulesRef.current = false;
     }
   };
+
+  const hasActiveWatchedRules = watchedRules.some((r) => r.enabled);
+  useEffect(() => {
+    if (!hasActiveWatchedRules || !rootHandle || permissionMode !== 'granted') return;
+    const check = () => void runWatchedRulesRef.current?.();
+    check();
+    const timer = window.setInterval(check, 5000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveWatchedRules, permissionMode, rootHandle]);
 
   const handleSelectSmartFolder = useCallback((folder: SmartFolder) => {
     setActiveSection('drive');
@@ -13454,8 +13476,11 @@ function AppContent({
   }, []);
 
   const handleChangeSortFieldStable = useCallback((field: SortField) => {
+    if (latestActionsRef.current.sortField === field) return;
+    const sortDirection = defaultSortDirection(field);
     setSortField(field);
-    latestActionsRef.current.persistPrefs({ sortField: field });
+    setSortDirection(sortDirection);
+    latestActionsRef.current.persistPrefs({ sortField: field, sortDirection });
   }, []);
 
   const handleToggleSortDirectionStable = useCallback(() => {
@@ -13472,12 +13497,10 @@ function AppContent({
       setSortDirection(nextDir);
       latestActionsRef.current.persistPrefs({ sortDirection: nextDir });
     } else {
+      const sortDirection = defaultSortDirection(field);
       setSortField(field);
-      setSortDirection('asc');
-      latestActionsRef.current.persistPrefs({
-        sortField: field,
-        sortDirection: 'asc',
-      });
+      setSortDirection(sortDirection);
+      latestActionsRef.current.persistPrefs({ sortField: field, sortDirection });
     }
   }, []);
 
@@ -13666,20 +13689,18 @@ function AppContent({
   );
 
   const allWorkspaceAudioEntries = useMemo(() => {
-    const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
-    return source
+    return searchPool
       .filter((item) => item.kind === 'file' && isAudioExtension(item.extension))
       .sort((a, b) =>
-        a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
+        compareNames(a.name, b.name)
       );
-  }, [currentEntries, indexedEntries]);
+  }, [searchPool]);
 
   const workspacePlaylistFiles = useMemo(() => {
-    const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
-    return source.filter(
+    return searchPool.filter(
       (item) => item.kind === 'file' && ['m3u', 'm3u8'].includes(item.extension.toLowerCase())
     );
-  }, [currentEntries, indexedEntries]);
+  }, [searchPool]);
 
   const watchedVideos = useWatchedVideos(workspaceKey);
   const videoProgressByPath = useMemo(() => {
@@ -13695,13 +13716,12 @@ function AppContent({
   }, [mediaResumeMap, watchedVideos]);
 
   const allWorkspaceVideoEntries = useMemo(() => {
-    const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
-    return source
+    return searchPool
       .filter((item) => item.kind === 'file' && isVideoExtension(item.extension))
       .sort((a, b) =>
-        a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
+        compareNames(a.name, b.name)
       );
-  }, [currentEntries, indexedEntries]);
+  }, [searchPool]);
 
   // Fixed / Pinned folders for Video & Music libraries (avoids reading the entire HD)
   const [pinnedVideoFolder, setPinnedVideoFolder] = useState<string>(() =>
@@ -13780,7 +13800,7 @@ function AppContent({
       if (kind === 'video') {
         const videos = indexed
           .filter((item) => item.kind === 'file' && isVideoExtension(item.extension))
-          .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true }));
+          .sort((a, b) => compareNames(a.name, b.name));
         setDedicatedVideoScope({
           name: dirHandle.name,
           entries: videos,
@@ -13789,7 +13809,7 @@ function AppContent({
       } else {
         const audios = indexed
           .filter((item) => item.kind === 'file' && isAudioExtension(item.extension))
-          .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true }));
+          .sort((a, b) => compareNames(a.name, b.name));
         const playlists = indexed.filter(
           (item) =>
             item.kind === 'file' &&
@@ -14073,15 +14093,8 @@ function AppContent({
   const scopedVideoCompanionFiles = useMemo(() => {
     if (linkedDriveVideoScope) return linkedDriveVideoScope.allFiles;
     if (dedicatedVideoScope) return dedicatedVideoScope.allFiles;
-    const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
-    return filterEntriesByPinnedFolder(source, pinnedVideoFolder);
-  }, [
-    currentEntries,
-    dedicatedVideoScope,
-    indexedEntries,
-    linkedDriveVideoScope,
-    pinnedVideoFolder,
-  ]);
+    return filterEntriesByPinnedFolder(searchPool, pinnedVideoFolder);
+  }, [dedicatedVideoScope, linkedDriveVideoScope, pinnedVideoFolder, searchPool]);
 
   const scopedMusicEntries = useMemo(() => {
     if (linkedDriveMusicScope) return linkedDriveMusicScope.entries;
@@ -14139,7 +14152,7 @@ function AppContent({
       const subfolders = indexed
         .filter((item) => item.kind === 'directory')
         .map((item) => ({ path: item.path, name: item.name }))
-        .sort((a, b) => a.path.localeCompare(b.path, 'pt-BR', { numeric: true }));
+        .sort((a, b) => compareNames(a.path, b.path));
       setDedicatedPhotoScope({
         name: dirHandle.name,
         dirHandle,
@@ -14178,11 +14191,10 @@ function AppContent({
   ]);
 
   const allWorkspacePhotoEntries = useMemo(() => {
-    const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
-    return source
+    return searchPool
       .filter((item) => item.kind === 'file' && isImageExtension(item.extension))
       .sort((a, b) => b.lastModified - a.lastModified);
-  }, [currentEntries, indexedEntries]);
+  }, [searchPool]);
 
   const scopedPhotoEntries = useMemo(() => {
     if (linkedDrivePhotoScope) return linkedDrivePhotoScope.entries;
@@ -14778,7 +14790,7 @@ function AppContent({
             const nextSubs = [
               ...prev.subfolders,
               { id: created.id, name: created.name || cleanName, path: newPath },
-            ].sort((a, b) => a.path.localeCompare(b.path, 'pt-BR', { numeric: true }));
+            ].sort((a, b) => compareNames(a.path, b.path));
             return { ...prev, subfolders: nextSubs };
           });
           addToast({
@@ -15032,7 +15044,7 @@ function AppContent({
         const list = [...(fallback.directories.get(cleaned) ?? [])];
         list.sort((a, b) => {
           if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
-          return a.name.localeCompare(b.name, 'pt-BR', { numeric: true });
+          return compareNames(a.name, b.name);
         });
         return list;
       }
@@ -15042,7 +15054,7 @@ function AppContent({
         const list = await listDirectoryEntries(targetDir, cleaned);
         list.sort((a, b) => {
           if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
-          return a.name.localeCompare(b.name, 'pt-BR', { numeric: true });
+          return compareNames(a.name, b.name);
         });
         return list;
       }
@@ -15202,7 +15214,7 @@ function AppContent({
       {/* Bar (b): back/forward/up + path, with the details header aligned
           on the right when the panel is open (mockup). */}
       {showExplorerBars && (
-        <div className="ld-row-address flex items-stretch min-w-0 shrink-0 relative z-30">
+        <div className="ld-row-address flex items-stretch min-w-0 shrink-0 relative z-[35]">
           <div ref={setAddressSlot} className="flex-1 min-w-0" />
           {showDetailsHeaderSlot && (
             <div

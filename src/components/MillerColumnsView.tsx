@@ -20,6 +20,7 @@ import {
   type FolderColorId,
 } from '../utils/folderVisuals';
 import type { FolderSizeInfo } from '../utils/folderSizeCalc';
+import { compareNames } from '../utils/compareNames';
 
 interface MillerColumnsViewProps {
   rootName: string | null;
@@ -41,6 +42,13 @@ interface MillerColumnsViewProps {
   onDeleteEntry?: (entry: LocalEntry) => void;
   onContextMenuEntry?: (e: React.MouseEvent, entry: LocalEntry) => void;
   onBrowseZipEntry?: (entry: LocalEntry) => void;
+  /** Drag between columns: onto a folder, or onto a column (its folder). */
+  dropTargetPath: string | null;
+  onDragStart: (e: React.DragEvent<HTMLElement>, entry: LocalEntry) => void;
+  onDragEnd: () => void;
+  onTargetDragOver: (e: React.DragEvent<HTMLElement>, path: string, label: string) => void;
+  onTargetDragLeave: (e: React.DragEvent<HTMLElement>, path: string) => void;
+  onTargetDrop: (e: React.DragEvent<HTMLElement>, path: string) => void;
 }
 
 function ImageColumnPreview({ entry }: { entry: LocalEntry }) {
@@ -124,6 +132,12 @@ export function MillerColumnsView({
   onDeleteEntry,
   onContextMenuEntry,
   onBrowseZipEntry,
+  dropTargetPath,
+  onDragStart,
+  onDragEnd,
+  onTargetDragOver,
+  onTargetDragLeave,
+  onTargetDrop,
 }: MillerColumnsViewProps) {
   const scrollerRef = useRef<HTMLDivElement>(null);
 
@@ -140,10 +154,7 @@ export function MillerColumnsView({
     for (const [, list] of map) {
       list.sort((a, b) => {
         if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
-        return a.name.localeCompare(b.name, 'pt-BR', {
-          numeric: true,
-          sensitivity: 'base',
-        });
+        return compareNames(a.name, b.name);
       });
     }
     const cleanCurrent = currentPath.replace(/^\/+|\/+$/g, '');
@@ -208,7 +219,13 @@ export function MillerColumnsView({
         return (
           <section
             key={col.path || '__root'}
-            className="w-60 sm:w-64 shrink-0 flex flex-col min-h-0 bg-white/40 dark:bg-white/[0.01]"
+            data-column-path={col.path}
+            onDragOver={(e) => onTargetDragOver(e, col.path, col.title)}
+            onDragLeave={(e) => onTargetDragLeave(e, col.path)}
+            onDrop={(e) => onTargetDrop(e, col.path)}
+            className={`w-60 sm:w-64 shrink-0 flex flex-col min-h-0 bg-white/40 dark:bg-white/[0.01] ${
+              dropTargetPath === col.path ? 'ring-2 ring-inset ring-blue-500/50' : ''
+            }`}
           >
             <header className="h-8 px-3 border-b border-slate-200/70 dark:border-white/[0.06] flex items-center justify-between gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0">
               <span className="truncate">{col.title}</span>
@@ -239,6 +256,12 @@ export function MillerColumnsView({
                       key={entry.path}
                       type="button"
                       data-entry-path={entry.path}
+                      draggable={canMutate}
+                      onDragStart={(e) => onDragStart(e, entry)}
+                      onDragEnd={onDragEnd}
+                      onDragOver={isDir ? (e) => onTargetDragOver(e, entry.path, entry.name) : undefined}
+                      onDragLeave={isDir ? (e) => onTargetDragLeave(e, entry.path) : undefined}
+                      onDrop={isDir ? (e) => onTargetDrop(e, entry.path) : undefined}
                       onClick={() => {
                         onFocusEntry(entry);
                         if (isDir) {
@@ -254,6 +277,8 @@ export function MillerColumnsView({
                       }}
                       onContextMenu={(e) => onContextMenuEntry?.(e, entry)}
                       className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left text-[13px] transition-colors group ${
+                        isDir && dropTargetPath === entry.path ? 'ring-2 ring-blue-500 ' : ''
+                      }${
                         isActiveBranch || isFocused || isSelected
                           ? 'bg-blue-600/12 dark:bg-blue-500/20 text-blue-900 dark:text-blue-100 font-medium'
                           : 'text-slate-700 dark:text-slate-200 hover:bg-slate-900/[0.04] dark:hover:bg-white/[0.05]'

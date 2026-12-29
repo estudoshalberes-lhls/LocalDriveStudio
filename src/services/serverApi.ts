@@ -1,3 +1,4 @@
+import { isDesktopApp } from './desktopBridge';
 import type { ConversionOption, ServerCapabilities } from '../types/files';
 import { optimizeFileLocally } from './localConverter';
 
@@ -205,6 +206,8 @@ export interface UniversalVideoStreamResult {
   vcodec: string;
   acodec: string;
   mode: 'remux' | 'transcode';
+  /** Still converting: plays already, any point can be chosen once it ends. */
+  live?: boolean;
 }
 
 export async function requestUniversalVideoStream(
@@ -212,18 +215,28 @@ export async function requestUniversalVideoStream(
   fileName: string,
   signal?: AbortSignal,
   /** Video codecs the player shows, so that only the sound gets converted. */
-  playable: string[] = []
+  playable: string[] = [],
+  /** Installed app: the file's place on disk, so that it is not copied first. */
+  sourcePath = '',
+  /** Which sound track to keep, for files with more than one. */
+  audioStreamIndex = 0,
+  /** Installed app: play while converting. */
+  playWhileConverting = true
 ): Promise<UniversalVideoStreamResult> {
   const apiBase = getMediaApiBaseUrl();
-  const formData = new FormData();
-  if (playable.length > 0) formData.append('playable', playable.join(','));
-  formData.append('file', file, fileName);
+  const post = (path: string) => {
+    const formData = new FormData();
+    if (playable.length > 0) formData.append('playable', playable.join(','));
+    // Only the installed app plays while converting: phones need the whole file.
+    if (isDesktopApp() && playWhileConverting) formData.append('live', '1');
+    if (audioStreamIndex) formData.append('audioStreamIndex', String(audioStreamIndex));
+    if (path) formData.append('sourcePath', path);
+    else formData.append('file', file, fileName);
+    return fetch(`${apiBase}/api/media/video-preview`, { method: 'POST', body: formData, signal });
+  };
 
-  const res = await fetch(`${apiBase}/api/media/video-preview`, {
-    method: 'POST',
-    body: formData,
-    signal,
-  });
+  let res = await post(apiBase ? '' : sourcePath);
+  if (res.status === 403 && sourcePath) res = await post('');
 
   if (!res.ok) {
     const payload = (await res.json().catch(() => ({}))) as { error?: string };
@@ -237,6 +250,15 @@ export async function requestUniversalVideoStream(
     return { ...data, streamUrl: `${apiBase}${data.streamUrl}` };
   }
   return data;
+}
+
+export async function fetchUniversalVideoStatus(
+  sessionId: string
+): Promise<{ done: boolean; failed: boolean } | null> {
+  const res = await fetch(
+    `${getMediaApiBaseUrl()}/api/media/video-preview/${encodeURIComponent(sessionId)}/status`
+  ).catch(() => null);
+  return res?.ok ? ((await res.json()) as { done: boolean; failed: boolean }) : null;
 }
 
 export function releaseUniversalVideoStream(sessionId: string): void {

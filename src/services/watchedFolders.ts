@@ -30,6 +30,8 @@ export interface WatchedFolderRule {
   removeEmptyFolders?: boolean;
   autoTagId?: string | null;
   createdAt: number;
+  /** Names already in the folder when the rule was created: left where they are. */
+  existing?: string[];
   lastRunAt?: number;
   lastMovedCount?: number;
 }
@@ -102,4 +104,32 @@ export function buildWatchedRuleGroups(
     keepCompanionsTogether: rule.keepCompanionsTogether ?? true,
     minAgeDays: 0,
   });
+}
+
+const INCOMPLETE_FILE = /\.(crdownload|part|partial|tmp|download|opdownload|!ut)$/i;
+
+/** A download still in progress, or a temporary/hidden file: never to be moved. */
+export function isIncompleteFile(name: string): boolean {
+  return name.startsWith('.') || name.startsWith('~$') || INCOMPLETE_FILE.test(name);
+}
+
+/**
+ * Which new files are ready to be organised. `existing` are the names that were
+ * already there when the rule was created; `previous` the sizes seen on the last
+ * check. A file is ready once it shows the same size twice in a row.
+ */
+export function pickWatchedCandidates<T extends { name: string; size: number }>(
+  existing: readonly string[],
+  files: readonly T[],
+  previous: ReadonlyMap<string, number>
+): { ready: T[]; sizes: Map<string, number> } {
+  const skip = new Set(existing);
+  const ready: T[] = [];
+  const sizes = new Map<string, number>();
+  for (const file of files) {
+    if (skip.has(file.name) || isIncompleteFile(file.name) || file.size <= 0) continue;
+    sizes.set(file.name, file.size);
+    if (previous.get(file.name) === file.size) ready.push(file);
+  }
+  return { ready, sizes };
 }

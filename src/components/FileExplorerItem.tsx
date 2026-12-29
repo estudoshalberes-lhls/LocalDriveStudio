@@ -1,3 +1,9 @@
+import {
+  forgetHoverPreview,
+  getHoverPreview,
+  rememberHoverPreview,
+  type HoverPreviewMedia,
+} from '../services/hoverPreviewCache';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -16,6 +22,7 @@ import {
   StickyNote,
 } from 'lucide-react';
 import { readEntryFile } from '../services/fileSystem';
+import { fetchNativeStill } from '../services/nativeVideo';
 import { readMp3Tags } from '../services/mp3Tags';
 import {
   loadCachedThumbnail,
@@ -100,6 +107,31 @@ function setMemoryThumb(key: string, dataUrl: string): void {
     if (oldest !== undefined) memoryThumbCache.delete(oldest);
   }
   memoryThumbCache.set(key, dataUrl);
+}
+
+/** Videos FFmpeg could not read: not asked again while the program is open. */
+const unreadableVideos = new Set<string>();
+
+/** The grid's picture of a video made by the installed app's FFmpeg; '' when there is none. */
+export async function getNativeVideoStill(
+  workspaceKey: string | undefined,
+  entry: LocalEntry
+): Promise<string> {
+  const memKey = makeMemoryThumbKey(workspaceKey, 'vid', entry.path, entry.size, entry.lastModified);
+  const ready = getMemoryThumb(memKey);
+  if (ready) return ready;
+  if (unreadableVideos.has(memKey)) return '';
+  const cached = workspaceKey
+    ? await loadCachedThumbnail(workspaceKey, `vid:${entry.path}`, entry.size, entry.lastModified)
+    : null;
+  const still = cached ?? (await fetchNativeStill(entry));
+  if (still === 'unreadable') unreadableVideos.add(memKey);
+  if (!still || still === 'unreadable') return '';
+  setMemoryThumb(memKey, still);
+  if (!cached && workspaceKey) {
+    void saveCachedThumbnail(workspaceKey, `vid:${entry.path}`, entry.size, entry.lastModified, still);
+  }
+  return still;
 }
 
 function getGridThumbHeightClass(
@@ -432,8 +464,10 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
         }
         await enqueueThumbnailTask(async () => {
           if (cancelled || ac.signal.aborted) return;
+          if (unreadableVideos.has(memKey)) return;
           const file = await readEntryFile(current);
           if (cancelled || ac.signal.aborted) return;
+          let drawn = false;
           const tempUrl = URL.createObjectURL(file);
           const vid = document.createElement('video');
           try {
@@ -468,6 +502,7 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
             if (ctx) {
               ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
               const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+              drawn = true;
               setMemoryThumb(memKey, dataUrl);
               setThumbUrl(dataUrl);
               if (workspaceKey) {
@@ -481,6 +516,8 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
               }
             }
           }
+          } catch {
+            // The player cannot read it: the installed app's FFmpeg may.
           } finally {
             // Stop the element from reading before the temporary URL goes away.
             vid.onerror = null;
@@ -488,6 +525,9 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
             vid.load();
             URL.revokeObjectURL(tempUrl);
           }
+          if (drawn || cancelled) return;
+          const still = await getNativeVideoStill(workspaceKey, current);
+          if (still && !cancelled) setThumbUrl(still);
         }, ac.signal, priority);
       } catch {
         // Fallback to icon
@@ -1059,40 +1099,54 @@ function HoverMediaPreviewPortal({
   entry,
   kind,
   anchor,
+  workspaceKey,
 }: {
+  workspaceKey?: string;
   entry: LocalEntry;
   kind: 'image' | 'video';
   anchor: HoverPreviewAnchor;
 }) {
-  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  // Size and date are part of the key: a changed file is read again.
+  const cacheKey = `${workspaceKey ?? ''}|${entry.path}|${entry.size}|${entry.lastModified}`;
+  const [cached] = useState(() => getHoverPreview(cacheKey));
+  const [objectUrl, setObjectUrl] = useState<string | null>(cached?.url ?? null);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(cached?.dims ?? null);
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [totalDuration, setTotalDuration] = useState<number | null>(null);
+  const [totalDuration, setTotalDuration] = useState<number | null>(cached?.duration ?? null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  // A format the player has no picture for plays black: show a still instead.
+  const [noPicture, setNoPicture] = useState(false);
+  const [still, setStill] = useState('');
 
   const requiresUniversalDecode =
     kind === 'video' && isTranscodeRecommendedVideoExtension(entry.extension);
+  const needsStill = kind === 'video' && (requiresUniversalDecode || noPicture || loadFailed);
 
   useEffect(() => {
+    if (!needsStill) return;
     let cancelled = false;
-    let createdUrl: string | null = null;
-    setObjectUrl(null);
-    setLoadFailed(false);
-    setDims(null);
-    setElapsedSec(0);
-    setTotalDuration(null);
+    void getNativeVideoStill(workspaceKey, entry)
+      .then((url) => {
+        if (!cancelled) setStill(url);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [needsStill, workspaceKey, entry]);
 
-    if (requiresUniversalDecode) {
-      return;
-    }
+  useEffect(() => {
+    if (requiresUniversalDecode || cached) return;
+    let cancelled = false;
 
     async function loadMedia() {
       try {
         const file = await readEntryFile(entry);
         if (cancelled) return;
-        createdUrl = URL.createObjectURL(file);
-        setObjectUrl(createdUrl);
+        const url = URL.createObjectURL(file);
+        rememberHoverPreview(cacheKey, { url });
+        setObjectUrl(url);
       } catch {
         if (!cancelled) setLoadFailed(true);
       }
@@ -1101,11 +1155,25 @@ function HoverMediaPreviewPortal({
 
     return () => {
       cancelled = true;
-      if (createdUrl) {
-        URL.revokeObjectURL(createdUrl);
-      }
     };
-  }, [entry, requiresUniversalDecode]);
+  }, [cacheKey, cached, entry, requiresUniversalDecode]);
+
+  const keep = (patch: Partial<HoverPreviewMedia>) => {
+    const hit = getHoverPreview(cacheKey);
+    if (hit) rememberHoverPreview(cacheKey, { ...hit, ...patch });
+  };
+  const fail = () => {
+    forgetHoverPreview(cacheKey);
+    setLoadFailed(true);
+  };
+  const keepPoster = (video: HTMLVideoElement) => {
+    if (getHoverPreview(cacheKey)?.poster || !video.videoWidth) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = 360;
+    canvas.height = Math.round((360 * video.videoHeight) / video.videoWidth);
+    canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height);
+    keep({ poster: canvas.toDataURL('image/jpeg', 0.7) });
+  };
 
   if (typeof document === 'undefined') return null;
 
@@ -1123,7 +1191,14 @@ function HoverMediaPreviewPortal({
       role="tooltip"
     >
       <div className="relative rounded-lg overflow-hidden bg-slate-950/95 dark:bg-black flex items-center justify-center min-h-[180px] max-h-[260px]">
-        {requiresUniversalDecode ? (
+        {needsStill && still ? (
+          <div className="w-full">
+            <img src={still} alt={entry.name} className="max-h-[220px] w-full object-contain" />
+            <p className="py-1.5 px-3 text-center text-[11px] text-slate-300">
+              Este formato não roda na prévia. Clique para abrir o vídeo.
+            </p>
+          </div>
+        ) : requiresUniversalDecode ? (
           <div className="py-10 px-4 flex flex-col items-center gap-2 text-center text-xs text-slate-300">
             <Film className="w-6 h-6 text-blue-400" />
             <span className="font-medium text-white">
@@ -1133,7 +1208,7 @@ function HoverMediaPreviewPortal({
               Clique para abrir e reproduzir com decodificação FFmpeg automática.
             </span>
           </div>
-        ) : loadFailed ? (
+        ) : loadFailed || noPicture ? (
           <div className="py-10 px-4 text-center text-xs text-slate-400">
             Prévia indisponível para este arquivo.
           </div>
@@ -1149,10 +1224,12 @@ function HoverMediaPreviewPortal({
             onLoad={(e) => {
               const img = e.currentTarget;
               if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                setDims({ w: img.naturalWidth, h: img.naturalHeight });
+                const size = { w: img.naturalWidth, h: img.naturalHeight };
+                setDims(size);
+                keep({ dims: size });
               }
             }}
-            onError={() => setLoadFailed(true)}
+            onError={fail}
             className="max-w-full max-h-[256px] w-auto h-auto object-contain"
           />
         ) : (
@@ -1163,13 +1240,21 @@ function HoverMediaPreviewPortal({
             autoPlay
             playsInline
             preload="metadata"
+            poster={cached?.poster}
+            onLoadedData={(e) => keepPoster(e.currentTarget)}
             onLoadedMetadata={(e) => {
               const v = e.currentTarget;
               if (v.videoWidth > 0 && v.videoHeight > 0) {
-                setDims({ w: v.videoWidth, h: v.videoHeight });
+                const size = { w: v.videoWidth, h: v.videoHeight };
+                setDims(size);
+                keep({ dims: size });
+              } else {
+                setNoPicture(true);
+                return;
               }
               if (Number.isFinite(v.duration) && v.duration > 0) {
                 setTotalDuration(v.duration);
+                keep({ duration: v.duration });
               }
               v.currentTime = 0;
               void v.play().catch(() => {});
@@ -1190,13 +1275,13 @@ function HoverMediaPreviewPortal({
               setElapsedSec(0);
               void v.play().catch(() => {});
             }}
-            onError={() => setLoadFailed(true)}
+            onError={fail}
             className="max-w-full max-h-[256px] w-full object-contain"
           />
         )}
       </div>
 
-      {kind === 'video' && objectUrl && !loadFailed && (
+      {kind === 'video' && objectUrl && !loadFailed && !noPicture && (
         <div className="mt-2 space-y-1">
           <div className="h-1 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
             <div
@@ -1451,6 +1536,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         entry={entry}
         kind={isVidFile ? 'video' : 'image'}
         anchor={hoverAnchor}
+        workspaceKey={workspaceKey}
       />
     ) : null;
 
@@ -1983,6 +2069,24 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         } ${isDragging || isTransferring ? 'opacity-45' : ''}`}
       >
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSelect(entry, {
+                  shiftKey: e.shiftKey,
+                  ctrlOrMeta: true,
+                });
+              }}
+              className={`w-4 h-4 shrink-0 rounded-[5px] border flex items-center justify-center transition-all ${
+                isSelected
+                  ? 'ld-checkbox-checked opacity-100'
+                  : 'border-slate-300/90 dark:border-slate-600 bg-white dark:bg-slate-900 opacity-0 group-hover:opacity-100 hover:border-blue-500'
+              }`}
+              aria-label={`Selecionar ${entry.name}`}
+            >
+              {isSelected && <Check className="w-3 h-3 stroke-[2.5]" />}
+            </button>
           <div className="relative shrink-0">
             <div
               className={`${tileSizeClass} border ${folderPreset.tileClass} flex items-center justify-center transition-transform group-hover:scale-[1.04]`}
@@ -1997,24 +2101,6 @@ export const FileExplorerItem = memo(function FileExplorerItem({
                 />
               )}
             </div>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleSelect(entry, {
-                  shiftKey: e.shiftKey,
-                  ctrlOrMeta: true,
-                });
-              }}
-              className={`absolute -top-1.5 -left-1.5 w-4 h-4 rounded-[5px] border flex items-center justify-center transition-all ${
-                isSelected
-                  ? 'ld-checkbox-checked opacity-100'
-                  : 'border-slate-300/90 dark:border-slate-600 bg-white dark:bg-slate-900 opacity-0 group-hover:opacity-100 hover:border-blue-500'
-              }`}
-              aria-label={`Selecionar ${entry.name}`}
-            >
-              {isSelected && <Check className="w-3 h-3 stroke-[2.5]" />}
-            </button>
           </div>
 
           <div className="min-w-0 flex-1">

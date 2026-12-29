@@ -85,6 +85,9 @@ async function startServer() {
   applyGoogleOAuthEnv({ appDir: __dirname, userDataDir: app.getPath('userData') });
   // Lets the server move items to the Recycle Bin (phone access "Excluir").
   globalThis.__localDriveHooks = { trashItem: (p) => shell.trashItem(p) };
+  // Lets the video converter read a file in place, only inside connected folders.
+  globalThis.localDriveResolveMedia = async (target) =>
+    (await nativeFsGuard.resolveApprovedPath(target, loadKnownFolders(), { mustExist: true, allowRoot: false })).path;
   await import(pathToFileURL(path.join(__dirname, 'server.mjs')).href);
   const url = `http://localhost:${port}/`;
   await waitForServer(url);
@@ -794,7 +797,7 @@ const nativeFsHandlers = {
     return {
       isDirectory: st.isDirectory(),
       size: st.size,
-      lastModified: Math.round(st.mtimeMs),
+      lastModified: Math.floor(st.mtimeMs),
       isSymlink: approved.isSymlink,
     };
   },
@@ -829,7 +832,7 @@ const nativeFsHandlers = {
       throw err;
     }
     const st = await fs.promises.stat(destFinal);
-    return { ok: true, size: st.size, lastModified: Math.round(st.mtimeMs) };
+    return { ok: true, size: st.size, lastModified: Math.floor(st.mtimeMs) };
   },
   'ld:fs:copy-cancel': async (event, jobId) => {
     fromApp(event);

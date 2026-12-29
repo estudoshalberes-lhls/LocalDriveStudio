@@ -92,7 +92,7 @@ export function diffDirectorySnapshots(
     } else if (
       prev.kind !== next.kind ||
       prev.size !== next.size ||
-      prev.lastModified !== next.lastModified
+      (next.kind === 'file' && prev.lastModified !== next.lastModified)
     ) {
       modified.push(next);
     }

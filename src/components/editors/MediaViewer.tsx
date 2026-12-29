@@ -1,3 +1,5 @@
+import { nativePathOfHandle } from '../../services/desktopBridge';
+import { fetchNativeSubtitle, fetchNativeVideoLog } from '../../services/nativeVideo';
 import {
   forwardRef,
   useCallback,
@@ -101,6 +103,7 @@ import {
 } from '../../services/mp3Tags';
 import {
   releaseUniversalVideoStream,
+  fetchUniversalVideoStatus,
   requestUniversalVideoStream,
   runVideoToolOnServer,
   type UniversalVideoStreamResult,
@@ -191,6 +194,7 @@ import {
   describeUnsupportedCodec,
   extractSubtitleStream,
   probeMediaStreams,
+  parseFfmpegProbeLog,
   type MediaProbeResult,
 } from '../../services/videoPlayerEngine';
 import { findCueTrackIndex, parseCue, type CueTrack } from '../../utils/playlistFormats';
@@ -685,6 +689,11 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       () => (isVideo ? matchSubtitlesForVideo(entry.name, subtitleSiblings) : []),
       [entry.name, isVideo, subtitleSiblings]
     );
+    // By content: a folder refresh hands over a new list with the same files,
+    // which must not undo the subtitle that was picked.
+    const subtitleOptionsKey = subtitleOptions
+      .map((o) => `${o.entry.path}:${o.entry.size}:${o.entry.lastModified}`)
+      .join('|');
     const [secondaryCues, setSecondaryCues] = useState<SubtitleCue[]>([]);
     const [secondaryLabel, setSecondaryLabel] = useState<string | null>(null);
 
@@ -731,13 +740,15 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         cancelled = true;
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [entry.name, isVideo, subtitleOptions]);
+    }, [entry.name, isVideo, subtitleOptionsKey]);
 
     // Tracks inside the file (audio languages, subtitles, chapters) via FFmpeg.
     const [embeddedProbe, setEmbeddedProbe] = useState<MediaProbeResult | null>(null);
     const [probeState, setProbeState] = useState<'idle' | 'loading' | 'error'>('idle');
     const [activeAudioStream, setActiveAudioStream] = useState(0);
     const audioSwitchSeekRef = useRef<number | null>(null);
+    const liveResumeRef = useRef<number | null>(null);
+    const pausedSwitchRef = useRef(false);
     const probeForPathRef = useRef<string | null>(null);
     const runProbe = useCallback(async () => {
       if (!isVideo) return null;
@@ -745,9 +756,12 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       probeForPathRef.current = forPath;
       setProbeState('loading');
       try {
+        // The installed app asks its own FFmpeg; the browser one is downloaded from the internet.
+        const log = await fetchNativeVideoLog(entry);
         // Always read this entry's own file: the shared ref may still hold the previous video.
-        const file = await readEntryFile(entry);
-        const res = await probeMediaStreams(file);
+        const res = log
+          ? parseFfmpegProbeLog(log.split('\n'))
+          : await probeMediaStreams(await readEntryFile(entry));
         if (probeForPathRef.current !== forPath) return null;
         setEmbeddedProbe(res);
         setProbeState('idle');
@@ -1109,6 +1123,8 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           wasmStrategy?: 'auto' | 'remux-first' | 'force-transcode';
           allowRemux?: boolean;
           audioStreamIndex?: number;
+          /** Picking another sound track: the installed app's FFmpeg can do it. */
+          audioSwitch?: boolean;
           /** Only the sound is missing: keep these video codecs as they are. */
           playable?: string[];
           stage?: string;
@@ -1177,8 +1193,11 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
             }
           }
 
-          // Tier 2: Try fast native FFmpeg server route when available and not skipped
-          if (!opts?.skipServer && !opts?.audioStreamIndex) {
+          // Tier 2: Try fast native FFmpeg server route when available and not skipped.
+          // In the installed app it also changes the sound track, without the
+          // browser converter (which is downloaded from the internet).
+          const nativePath = await nativePathOfHandle(entry.handle);
+          if ((opts?.audioSwitch && nativePath) || (!opts?.skipServer && !opts?.audioStreamIndex)) {
             try {
               setDecodeProgress({
                 pct: 14,
@@ -1188,7 +1207,12 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                 file,
                 entry.name,
                 controller.signal,
-                opts?.playable
+                opts?.playable,
+                nativePath,
+                opts?.audioStreamIndex,
+                // Another sound track goes on from the same point, which a
+                // file still being converted cannot do.
+                !opts?.audioSwitch
               );
               if (controller.signal.aborted) {
                 releaseUniversalVideoStream(result.sessionId);
@@ -1275,6 +1299,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         setShowSubtitleMenu(false);
         void activateUniversalDecoder(undefined, {
           skipServer: true,
+          audioSwitch: true,
           wasmStrategy: 'remux-first',
           allowRemux: true,
           audioStreamIndex: index,
@@ -1289,8 +1314,9 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       async (index: number, codec: string, label: string, as: 'main' | 'secondary' = 'main') => {
         try {
           flashVideoOsd('Extraindo legenda do arquivo…');
-          const file = await readEntryFile(entry);
-          const vtt = await extractSubtitleStream(file, index, codec);
+          const vtt =
+            (await fetchNativeSubtitle(entry, index)) ??
+            (await extractSubtitleStream(await readEntryFile(entry), index, codec));
           const cues = parseSubtitleText(vtt, 'vtt');
           if (as === 'secondary') {
             setSecondaryCues(cues);
@@ -1468,6 +1494,31 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
       },
       [startVideoWithMode]
     );
+
+    // Conversion finished: reload the complete file, so that any point can be chosen.
+    useEffect(() => {
+      if (!universalStream?.live) return;
+      const stream = universalStream;
+      const timer = window.setInterval(() => {
+        void fetchUniversalVideoStatus(stream.sessionId).then((status) => {
+          if (!status?.done || universalSessionIdRef.current !== stream.sessionId) return;
+          window.clearInterval(timer);
+          if (status.failed) {
+            setUniversalError('A conversão parou no meio do vídeo.');
+            return;
+          }
+          const v = videoRef.current;
+          const at = v?.currentTime ?? 0;
+          const resume = liveResumeRef.current;
+          audioSwitchSeekRef.current = resume && resume > at + 5 && at < 60 ? resume : at;
+          pausedSwitchRef.current = Boolean(v?.paused);
+          initialSeekAppliedRef.current = true;
+          liveResumeRef.current = null;
+          setUniversalStream({ ...stream, live: false, streamUrl: `${stream.streamUrl}?complete=1` });
+        });
+      }, 1000);
+      return () => window.clearInterval(timer);
+    }, [universalStream]);
 
     // Dismiss decoder selector popover on outside click / Escape
     useEffect(() => {
@@ -4436,7 +4487,8 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   }}
                   onLoadedMetadata={(e) => {
                     const v = e.currentTarget;
-                    setDuration(v.duration || 0);
+                    // While converting the player does not know the length yet.
+                    setDuration((universalStream?.live ? universalStream.duration : v.duration) || 0);
                     setVideoDims({ w: v.videoWidth, h: v.videoHeight });
                     // Sound with a black screen and no error: a picture format
                     // this computer cannot decode (HEVC, Xvid...).
@@ -4455,7 +4507,11 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       v.currentTime = Math.min(audioSwitchSeekRef.current, Number.isFinite(v.duration) ? v.duration : audioSwitchSeekRef.current);
                       setCurrentTime(v.currentTime);
                       audioSwitchSeekRef.current = null;
-                      void v.play().catch(() => {});
+                      if (!pausedSwitchRef.current) void v.play().catch(() => {});
+                      pausedSwitchRef.current = false;
+                    } else if (universalStream?.live) {
+                      // Where to continue from, once any point can be chosen.
+                      liveResumeRef.current = initialSeekTime || mediaResumeRecord?.position || null;
                     } else if (!initialSeekAppliedRef.current) {
                       if (
                         initialSeekTime !== null &&
@@ -4502,6 +4558,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     if (
                       onSaveMediaResume &&
                       Number.isFinite(v.duration) &&
+                      !universalStream?.live &&
                       v.duration > 30
                     ) {
                       const now = Date.now();
@@ -5953,6 +6010,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                           ? ` / ${universalStream.acodec.toUpperCase()}`
                           : ''}
                         )
+                        {universalStream.live ? ' · convertendo, já pode assistir' : ''}
                       </span>
                     </>
                   )}
