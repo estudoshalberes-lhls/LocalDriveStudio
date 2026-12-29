@@ -1359,7 +1359,7 @@ export const NetworkHdView = memo(function NetworkHdView({
                           <span className="hidden sm:inline text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0 w-24 text-right">
                             {item.kind === 'directory' ? 'Pasta' : formatBytes(item.size)}
                           </span>
-                          <span className="hidden md:inline text-xs text-slate-400 dark:text-slate-500 tabular-nums whitespace-nowrap shrink-0 w-32 text-right">
+                          <span className="hidden md:inline text-xs text-slate-400 dark:text-slate-500 tabular-nums whitespace-nowrap shrink-0 w-44 text-right">
                             {formatDate(item.lastModified)}
                           </span>
 
@@ -1380,6 +1380,8 @@ export const NetworkHdView = memo(function NetworkHdView({
                                 <Download className="w-4 h-4" />
                               </a>
                             )}
+                            {/* Folders keep the download slot so the columns line up. */}
+                            {item.kind === 'directory' && <span className="w-7" aria-hidden="true" />}
                             {selectedShare?.writable && (
                               <>
                                 <button
