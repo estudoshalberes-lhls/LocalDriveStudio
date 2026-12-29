@@ -23,7 +23,7 @@ export function useToasts() {
       setToasts((prev) => [...prev.slice(-(MAX_VISIBLE_TOASTS - 1)), { ...toast, id }]);
       timersRef.current.set(
         id,
-        setTimeout(() => dismissToast(id), TOAST_TTL_MS)
+        setTimeout(() => dismissToast(id), toast.durationMs ?? TOAST_TTL_MS)
       );
     },
     [dismissToast]

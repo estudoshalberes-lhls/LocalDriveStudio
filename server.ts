@@ -16,6 +16,7 @@ import { registerLanTransfer } from './server/lanTransfer.ts';
 import { registerNetworkHdClient } from './server/networkHdClient.ts';
 import { registerRemoteAccess } from './server/remoteAccess.ts';
 import { registerSubtitles } from './server/subtitles.ts';
+import { buildPreviewArgs, parseFfmpegProbe } from './server/videoConversion.ts';
 import { registerWebHdRelay } from './server/webHdRelay.ts';
 import { localHostOriginGuard, loopbackOnly } from './server/localAccessGuard.ts';
 
@@ -378,10 +379,10 @@ function validateMagicBytes(buf: Buffer, ext: string): { ok: boolean; reason?: s
   return { ok: true };
 }
 
-async function checkCommand(candidates: string[], args: string[]): Promise<string | null> {
+async function checkCommand(candidates: string[], args: string[], timeout = 3000): Promise<string | null> {
   for (const bin of candidates) {
     try {
-      await execFileAsync(bin, args, { timeout: 3000 });
+      await execFileAsync(bin, args, { timeout });
       return bin;
     } catch {
       // Try next binary name
@@ -415,7 +416,8 @@ async function detectCapabilities(): Promise<{
   const [libreoffice, pandoc, ffmpeg] = await Promise.all([
     checkCommand(['soffice', 'libreoffice'], ['--version']),
     checkCommand(['pandoc'], ['--version']),
-    checkCommand(ffmpegCandidates, ['-version']),
+    // Longer: an antivirus may scan the bundled ffmpeg the first time it runs.
+    checkCommand(ffmpegCandidates, ['-version'], 15_000),
   ]);
 
   const result = {
@@ -1175,7 +1177,10 @@ const upload = multer({
   },
 });
 
-const MAX_VIDEO_PREVIEW_BYTES = 512 * 1024 * 1024;
+// The installed app converts the user's own files on their own disk, so whole
+// films are fine; a shared server keeps the small limits.
+const IS_DESKTOP_APP = process.env.LOCALDRIVE_DESKTOP === '1';
+const MAX_VIDEO_PREVIEW_BYTES = IS_DESKTOP_APP ? 16 * 1024 ** 3 : 512 * 1024 * 1024;
 const videoPreviewUpload = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, UPLOAD_TMP_ROOT),
@@ -1234,12 +1239,30 @@ interface VideoPreviewSession {
 
 const videoPreviewSessions = new Map<string, VideoPreviewSession>();
 
+/** A converted film is kept while it is being watched (each request renews it). */
+function keepVideoPreviewSession(id: string): ReturnType<typeof setTimeout> {
+  return setTimeout(() => disposeVideoPreviewSession(id), 3 * 60 * 60 * 1000);
+}
+
 function disposeVideoPreviewSession(id: string) {
   const session = videoPreviewSessions.get(id);
   if (!session) return;
   clearTimeout(session.cleanupTimer);
   videoPreviewSessions.delete(id);
   void fs.rm(session.mp4Path, { force: true }).catch(() => {});
+}
+
+/** Converted videos left behind when the program closed; films take gigabytes. */
+async function removeLeftoverVideoPreviews() {
+  const names = await fs.readdir(UPLOAD_TMP_ROOT).catch(() => [] as string[]);
+  for (const name of names.filter((n) => n.startsWith('vprev-'))) {
+    const full = path.join(UPLOAD_TMP_ROOT, name);
+    const st = await fs.stat(full).catch(() => null);
+    // Another copy of a shared server may still be using a recent one.
+    if (st && (IS_DESKTOP_APP || Date.now() - st.mtimeMs > 24 * 60 * 60 * 1000)) {
+      await fs.rm(full, { force: true }).catch(() => {});
+    }
+  }
 }
 
 async function pruneThumbCache() {
@@ -1266,6 +1289,7 @@ async function pruneThumbCache() {
 async function createApp() {
   const app = express();
   app.disable('x-powered-by');
+  await removeLeftoverVideoPreviews();
 
   // Security headers (iframe-safe: explicitly omit X-Frame-Options)
   app.use((_req, res, next) => {
@@ -1830,130 +1854,37 @@ async function createApp() {
         return;
       }
 
+      // Closing the video stops the conversion.
+      const abort = new AbortController();
+      res.on('close', () => {
+        if (!res.writableEnded) abort.abort();
+      });
+      if (res.destroyed) abort.abort();
       try {
-        let width = 0;
-        let height = 0;
-        let duration = 0;
-        let vcodec = 'desconhecido';
-        let acodec = 'nenhum';
-        let pixFmt = '';
+        // `ffmpeg -i` with no output "fails" after printing what is inside.
+        const info = await execFileAsync(bins.ffmpeg, ['-hide_banner', '-i', uploaded.path], { timeout: 30000 })
+          .then((r) => r.stderr)
+          .catch((e: { stderr?: string }) => e.stderr ?? '');
+        const probe = parseFfmpegProbe(info);
+        const { width, height, duration, vcodec, acodec } = probe;
+        const convert = (args: string[]) =>
+          execFileAsync(bins.ffmpeg as string, args, {
+            signal: abort.signal,
+            timeout: IS_DESKTOP_APP ? 0 : 180_000,
+            maxBuffer: 16 * 1024 * 1024,
+          });
 
+        const files = { input: uploaded.path, output: outPath };
+        const playable = String(req.body?.playable ?? '').split(',');
+        const plan = buildPreviewArgs(probe, { ...files, playable });
+        let mode = plan.mode;
         try {
-          const ffprobeBin = bins.ffmpeg.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1');
-          const { stdout } = await execFileAsync(
-            ffprobeBin,
-            [
-              '-v',
-              'quiet',
-              '-print_format',
-              'json',
-              '-show_format',
-              '-show_streams',
-              uploaded.path,
-            ],
-            { timeout: 15000 }
-          );
-          const parsed = JSON.parse(stdout) as {
-            format?: { duration?: string };
-            streams?: {
-              codec_type?: string;
-              codec_name?: string;
-              width?: number;
-              height?: number;
-              pix_fmt?: string;
-              duration?: string;
-            }[];
-          };
-          const vStream = parsed.streams?.find((s) => s.codec_type === 'video');
-          const aStream = parsed.streams?.find((s) => s.codec_type === 'audio');
-          if (vStream) {
-            width = Number(vStream.width) || 0;
-            height = Number(vStream.height) || 0;
-            vcodec = vStream.codec_name || 'desconhecido';
-            pixFmt = vStream.pix_fmt || '';
-          }
-          if (aStream) {
-            acodec = aStream.codec_name || 'desconhecido';
-          }
-          duration =
-            Number(parsed.format?.duration) || Number(vStream?.duration) || 0;
-        } catch {
-          // Proceed directly with transcode if ffprobe fails
-        }
-
-        const canFastRemux =
-          vcodec === 'h264' &&
-          (!pixFmt || pixFmt === 'yuv420p') &&
-          (acodec === 'aac' || acodec === 'mp3' || acodec === 'nenhum');
-
-        let mode: 'remux' | 'transcode' = 'transcode';
-        let remuxSucceeded = false;
-
-        if (canFastRemux) {
-          try {
-            await execFileAsync(
-              bins.ffmpeg,
-              [
-                '-y',
-                '-i',
-                uploaded.path,
-                '-map',
-                '0:v:0',
-                '-map',
-                '0:a:0?',
-                '-c:v',
-                'copy',
-                '-c:a',
-                'copy',
-                '-movflags',
-                '+faststart',
-                outPath,
-              ],
-              { timeout: 60000 }
-            );
-            remuxSucceeded = true;
-            mode = 'remux';
-          } catch {
-            remuxSucceeded = false;
-          }
-        }
-
-        if (!remuxSucceeded) {
-          await execFileAsync(
-            bins.ffmpeg,
-            [
-              '-y',
-              '-i',
-              uploaded.path,
-              '-map',
-              '0:v:0?',
-              '-map',
-              '0:a:0?',
-              '-vf',
-              'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-              '-c:v',
-              'libx264',
-              '-preset',
-              'ultrafast',
-              '-crf',
-              '23',
-              '-pix_fmt',
-              'yuv420p',
-              '-c:a',
-              'aac',
-              '-b:a',
-              '192k',
-              '-ar',
-              '44100',
-              '-ac',
-              '2',
-              '-movflags',
-              '+faststart',
-              outPath,
-            ],
-            { timeout: 180000 }
-          );
+          await convert(plan.args);
+        } catch (err) {
+          if (plan.mode !== 'remux' || abort.signal.aborted) throw err;
+          // Copying the picture did not work: convert everything.
           mode = 'transcode';
+          await convert(buildPreviewArgs({ ...probe, vcodec: '', acodec: '' }, files).args);
         }
 
         const st = await fs.stat(outPath);
@@ -1962,10 +1893,7 @@ async function createApp() {
           if (oldestKey) disposeVideoPreviewSession(oldestKey);
         }
 
-        const cleanupTimer = setTimeout(
-          () => disposeVideoPreviewSession(sessionId),
-          15 * 60 * 1000
-        );
+        const cleanupTimer = keepVideoPreviewSession(sessionId);
 
         videoPreviewSessions.set(sessionId, {
           id: sessionId,
@@ -2015,6 +1943,9 @@ async function createApp() {
       res.status(404).json({ error: 'Sessão de vídeo expirada ou removida.' });
       return;
     }
+
+    clearTimeout(session.cleanupTimer);
+    session.cleanupTimer = keepVideoPreviewSession(id);
 
     const total = session.sizeBytes;
     const range = req.headers.range;

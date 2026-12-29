@@ -425,7 +425,7 @@ describe('folderOrganizer', () => {
     );
     assert.equal(
       formatOrganizeModesLabel('type', ['type', 'date']),
-      'Tipo de Arquivo → Ano / Mês'
+      'Tipo de Arquivo → Data'
     );
     assert.equal(
       buildOrganizeExamplePath(['type', 'date'], {

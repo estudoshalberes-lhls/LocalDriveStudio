@@ -163,6 +163,8 @@ export interface ToastItem {
   title: string;
   description?: string;
   action?: ToastAction;
+  /** How long it stays on screen; default 5.5 s. */
+  durationMs?: number;
 }
 
 export interface FallbackTree {
@@ -494,7 +496,9 @@ export type DateFolderTemplate =
   | 'year-month'
   | 'year'
   | 'year-month-name'
-  | 'year-month-day';
+  | 'year-month-day'
+  | 'month'
+  | 'day';
 
 export type GroupByMode =
   | 'none'

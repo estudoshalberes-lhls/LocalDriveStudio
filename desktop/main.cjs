@@ -71,6 +71,15 @@ async function startServer() {
   process.env.PORT = String(port);
   process.env.LOCALDRIVE_DESKTOP = '1';
   process.env.LOCALDRIVE_USER_DATA = app.getPath('userData');
+  // The app carries its own FFmpeg, for videos the player cannot open.
+  try {
+    const bundled = require('ffmpeg-static');
+    if (bundled && !process.env.FFMPEG_PATH) {
+      process.env.FFMPEG_PATH = bundled.replace('app.asar', 'app.asar.unpacked');
+    }
+  } catch {
+    // Run from the sources: the system's FFmpeg is used, if any.
+  }
   // Login persistente do Google Drive: credenciais embutidas no build (se
   // houver) + segredo de sessão por instalação. Sem credenciais, nada muda.
   applyGoogleOAuthEnv({ appDir: __dirname, userDataDir: app.getPath('userData') });
@@ -756,6 +765,7 @@ for (const [channel, fn] of Object.entries(settingsHandlers)) {
 // overwrite and report a conflict instead.
 const { execFile } = require('node:child_process');
 const nativeFsGuard = require('./nativeFsGuard.cjs');
+const { copyFileWithProgress } = require('./copyProgress.cjs');
 
 function approvedNativePath(event, targetPath, options) {
   fromApp(event);
@@ -767,6 +777,9 @@ const conflictResult = (name) => ({
   conflict: true,
   error: `Já existe um item com esse nome: ${name}. Nada foi sobrescrito.`,
 });
+
+/** Large copies in progress: job id -> cancel requested. */
+const activeCopies = new Map();
 
 const nativeFsHandlers = {
   'ld:fs:list-dir': async (event, dirAbs) => {
@@ -785,7 +798,8 @@ const nativeFsHandlers = {
       isSymlink: approved.isSymlink,
     };
   },
-  'ld:fs:copy-file': async (event, srcAbs, destAbs) => {
+  // With a job id (large files) the copy reports progress and can be cancelled.
+  'ld:fs:copy-file': async (event, srcAbs, destAbs, jobId) => {
     const src = await approvedNativePath(event, srcAbs, { mustExist: true, allowRoot: false });
     const srcStat = await fs.promises.stat(src.path);
     if (!srcStat.isFile()) throw new Error('Só arquivos podem ser copiados por aqui.');
@@ -794,14 +808,32 @@ const nativeFsHandlers = {
     const parentReal = await nativeFsGuard.ensureApprovedDirectory(path.dirname(path.resolve(destAbs)), loadKnownFolders());
     const destFinal = path.join(parentReal, path.basename(dest.path));
     try {
-      // COPYFILE_EXCL: never truncate an existing destination.
-      await fs.promises.copyFile(src.path, destFinal, fs.constants.COPYFILE_EXCL);
+      if (jobId) {
+        activeCopies.set(jobId, false);
+        try {
+          await copyFileWithProgress(src.path, destFinal, {
+            onDelta: (delta) => {
+              if (!event.sender.isDestroyed()) event.sender.send('ld:fs:copy-progress', { id: jobId, delta });
+            },
+            isCancelled: () => activeCopies.get(jobId) === true,
+          });
+        } finally {
+          activeCopies.delete(jobId);
+        }
+      } else {
+        // COPYFILE_EXCL: never truncate an existing destination.
+        await fs.promises.copyFile(src.path, destFinal, fs.constants.COPYFILE_EXCL);
+      }
     } catch (err) {
       if (err && err.code === 'EEXIST') return { ...conflictResult(path.basename(destFinal)), size: 0, lastModified: 0 };
       throw err;
     }
     const st = await fs.promises.stat(destFinal);
     return { ok: true, size: st.size, lastModified: Math.round(st.mtimeMs) };
+  },
+  'ld:fs:copy-cancel': async (event, jobId) => {
+    fromApp(event);
+    if (activeCopies.has(jobId)) activeCopies.set(jobId, true);
   },
   'ld:fs:mkdir': async (event, dirAbs) => {
     fromApp(event);
@@ -838,7 +870,8 @@ const nativeFsHandlers = {
     }
     return { ok: true };
   },
-  'ld:fs:extract-archive': async (event, archiveAbs, destAbs) => {
+  'ld:fs:extract-archive': async (event, archiveAbs, destAbs, password) => {
+    const pw = typeof password === 'string' ? password.slice(0, 256) : '';
     const srcApproved = await approvedNativePath(event, archiveAbs, { mustExist: true, allowRoot: false });
     const src = srcApproved.path;
     const srcStat = await fs.promises.stat(src);
@@ -854,7 +887,7 @@ const nativeFsHandlers = {
       new Promise((resolve, reject) => {
         execFile(cmd, args, { windowsHide: true, timeout, maxBuffer }, (err, stdout, stderr) => {
           if (err) {
-            const failure = new Error((stderr && stderr.trim()) || err.message);
+            const failure = new Error(nativeFsGuard.redactPassword((stderr && stderr.trim()) || err.message, pw));
             failure.code = err.code;
             reject(failure);
           } else resolve(stdout || '');
@@ -868,32 +901,34 @@ const nativeFsHandlers = {
     // goes to a fresh temporary folder inside the destination — the '-y' /
     // '-o+' overwrite flags can only affect that empty folder — and the
     // result is validated and moved without overwriting anything.
+    const tarArgs = (tmp) => nativeFsGuard.archiveToolArgs('tar', src, tmp, pw);
     const tarTool = {
       name: 'tar',
       list: async () => {
-        const entries = nativeFsGuard.parseTarList(await runTool('tar', ['-tf', src], listOpts));
-        const verbose = nativeFsGuard.parseTarVerbose(await runTool('tar', ['-tvf', src], listOpts));
+        const entries = nativeFsGuard.parseTarList(await runTool('tar', tarArgs().list, listOpts));
+        const verbose = nativeFsGuard.parseTarVerbose(await runTool('tar', tarArgs().listVerbose, listOpts));
         return { entries, hasLink: verbose.hasLink, unreadable: verbose.count !== entries.length };
       },
-      extract: (tmp) => runTool('tar', ['-xf', src, '-C', tmp]),
+      extract: (tmp) => runTool('tar', tarArgs(tmp).extract),
     };
     const sevenZipTool = (cmd) => ({
       name: '7z',
-      list: async () => nativeFsGuard.parse7zList(await runTool(cmd, ['l', '-slt', '-y', src], listOpts)),
-      extract: (tmp) => runTool(cmd, ['x', src, `-o${tmp}`, '-y', '-bso0', '-bsp0']),
+      list: async () => nativeFsGuard.parse7zList(await runTool(cmd, nativeFsGuard.archiveToolArgs('7z', src, '', pw).list, listOpts)),
+      extract: (tmp) => runTool(cmd, nativeFsGuard.archiveToolArgs('7z', src, tmp, pw).extract),
     });
     const unrarTool = (cmd) => ({
       name: 'UnRAR',
       list: async () => {
+        const args = nativeFsGuard.archiveToolArgs('unrar', src, '', pw);
         try {
-          const technical = nativeFsGuard.parseUnrarTechnical(await runTool(cmd, ['lt', '-y', '-p-', src], listOpts));
+          const technical = nativeFsGuard.parseUnrarTechnical(await runTool(cmd, args.listTechnical, listOpts));
           if (technical.entries.length) return technical;
         } catch (err) {
           if (err && err.code === 'ENOENT') throw err;
         }
-        return { entries: nativeFsGuard.parseUnrarList(await runTool(cmd, ['lb', '-y', '-p-', src], listOpts)), hasLink: false };
+        return { entries: nativeFsGuard.parseUnrarList(await runTool(cmd, args.list, listOpts)), hasLink: false };
       },
-      extract: (tmp) => runTool(cmd, ['x', '-o+', '-idq', '-p-', src, tmp + path.sep]),
+      extract: (tmp) => runTool(cmd, nativeFsGuard.archiveToolArgs('unrar', src, tmp, pw).extract),
     });
 
     const sevenZipCandidates =
@@ -924,6 +959,7 @@ const nativeFsHandlers = {
         listing = await tool.list();
       } catch (err) {
         lastErr = err; // tool missing or cannot read this format: try the next
+        if (nativeFsGuard.isPasswordError(err.message)) break;
         continue;
       }
       // A listing we could read but must refuse: abort instead of letting
@@ -945,6 +981,7 @@ const nativeFsHandlers = {
       } catch (err) {
         await cleanupTemp(tmp); // never retry the next tool over a partial extraction
         lastErr = err;
+        if (nativeFsGuard.isPasswordError(err.message)) break;
         continue;
       }
       let tree;
@@ -977,6 +1014,7 @@ const nativeFsHandlers = {
     const rawError = lastErr instanceof Error ? lastErr.message : '';
     return {
       ok: false,
+      needsPassword: nativeFsGuard.isPasswordError(rawError),
       error:
         nativeFsGuard.describeArchiveError(rawError, src) ||
         rawError ||

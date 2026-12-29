@@ -26,6 +26,8 @@ interface TaskCenterProps {
   onAutoArchiveFinished?: () => void;
   verifyIntegrityEnabled?: boolean;
   onToggleVerifyIntegrity?: () => void;
+  oneFileAtATime?: boolean;
+  onToggleOneFileAtATime?: () => void;
   autoCloseDelayMs?: number;
   bottomOffsetClass?: string;
 }
@@ -52,6 +54,8 @@ export function TaskCenter({
   onAutoArchiveFinished,
   verifyIntegrityEnabled = false,
   onToggleVerifyIntegrity,
+  oneFileAtATime = false,
+  onToggleOneFileAtATime,
   autoCloseDelayMs = 1800,
   bottomOffsetClass = 'bottom-4',
 }: TaskCenterProps) {
@@ -146,6 +150,21 @@ export function TaskCenter({
         </button>
 
         <div className="flex items-center gap-1 shrink-0">
+          {onToggleOneFileAtATime && (
+            <button
+              type="button"
+              onClick={onToggleOneFileAtATime}
+              className={`px-1.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+                oneFileAtATime
+                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                  : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-700'
+              }`}
+              title="Copiar um arquivo por vez: mais rápido em HD externo e pen drive (vale para as próximas cópias)"
+              aria-pressed={oneFileAtATime}
+            >
+              1 por vez
+            </button>
+          )}
           {onToggleVerifyIntegrity && (
             <button
               type="button"

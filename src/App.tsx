@@ -1,6 +1,8 @@
-import { getDesktopSettingsApi, getUpdateApi, isDesktopApp, nativeExtractArchiveToFolder, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
+import { getDesktopSettingsApi, getUpdateApi, isDesktopApp, nativeExtractArchiveToFolder, nativeFolderMetadata, copyWithNativeFs, moveFolderWithNativeFs, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
 import { requestOpenCard, useOrganizerReminders } from './services/organizerBackground';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SelectionDetailsPanel } from './components/SelectionDetailsPanel';
+import { ErrorBoundary, SafeSuspense } from './components/ErrorBoundary';
 import {
   CalendarDays,
   Cloud,
@@ -38,6 +40,7 @@ import { FileTypeIcon } from './components/FileTypeIcon';
 import { BrandMark } from './components/BrandMark';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { lazyNamed, PanelLoadingFallback } from './utils/lazyComponent';
+import { preloadEditorsWhenIdle } from './utils/preloadEditors';
 import type { BatchImageOptions } from './components/BatchImageModal';
 import {
   loadCustomShortcuts,
@@ -61,6 +64,7 @@ import {
   CreateFoldersDialog,
   FolderPickerDialog,
   NamePromptDialog,
+  PasswordPromptDialog,
   type FolderPickerExternalTarget,
 } from './components/Dialogs';
 import {
@@ -142,6 +146,8 @@ import {
   invalidateDirectoryCache,
   isFileSystemAccessSupported,
   listDirectoryEntries,
+  setNativeFileCopier,
+  setNativeDirectoryMover,
   listTrashEntries,
   moveEntryToTrash,
   moveOrCopyEntryBetweenRoots,
@@ -193,6 +199,8 @@ import {
 import {
   captureExternalDropPayload,
   resolveExternalDropPayload,
+  waitForHeldDrops,
+  type HeldEmptyDrop,
   type CapturedExternalDrop,
 } from './utils/externalDrop';
 import {
@@ -313,7 +321,7 @@ import type {
 } from './components/FolderOrganizerModal';
 import type { SyncDiffEntry } from './components/FolderSyncModal';
 import { buildSearchRegex } from './utils/searchRegex';
-import { tabsAfterLeavingViewer, upsertEditorTab } from './utils/editorTabs';
+import { tabsAfterLeavingViewer, tabsAfterStepping, upsertEditorTab } from './utils/editorTabs';
 import { isDossierCompatibleEntry } from './utils/dossier';
 import {
   collectFolderPaths,
@@ -331,6 +339,7 @@ import {
   createTransferProgressTracker,
   DirectoryNameReservation,
   runAdaptiveTransferPool,
+  setOneFileAtATime,
   TransferPauseController,
 } from './services/transferEngine';
 import {
@@ -561,7 +570,7 @@ function AppContent({
     applyAppearancePrefs(appearancePrefs);
     saveAppearancePrefs(appearancePrefs);
   }, [appearancePrefs]);
-  const [viewMode, setViewMode] = useState<ViewMode>('grid');
+  const [viewMode, setViewMode] = useState<ViewMode>('list');
   const [density, setDensity] = useState<ListDensity>('comfortable');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   // Full-width bar slots (mockup structure): the explorer portals its tab,
@@ -743,6 +752,25 @@ function AppContent({
       }
       return next;
     });
+  }, []);
+  const [oneFileAtATimeOn, setOneFileAtATimeOn] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('ld_one_file_at_a_time') === '1';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    setOneFileAtATime(oneFileAtATimeOn);
+    try {
+      window.localStorage.setItem('ld_one_file_at_a_time', oneFileAtATimeOn ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [oneFileAtATimeOn]);
+  useEffect(() => {
+    setNativeFileCopier(isDesktopApp() ? copyWithNativeFs : null);
+    setNativeDirectoryMover(isDesktopApp() ? moveFolderWithNativeFs : null);
   }, []);
   const taskThrottleMapRef = useRef<Map<string, number>>(new Map());
   const [openHistoryOnMount, setOpenHistoryOnMount] = useState(false);
@@ -1385,6 +1413,11 @@ function AppContent({
   } | null>(null);
   const [driveSaveBusy, setDriveSaveBusy] = useState(false);
 
+  // Once a folder is open, get the viewers ready so the first file opens quickly.
+  useEffect(() => {
+    if (currentEntries.length > 0) preloadEditorsWhenIdle();
+  }, [currentEntries.length]);
+
   // Organizer reminders (also while another screen is open or the app is in the tray).
   const openOrganizerCard = useCallback((cardId?: string) => {
     setActiveSection('organizer');
@@ -1890,6 +1923,7 @@ function AppContent({
 
         const list = await listDirectoryEntries(dirHandle, targetPath, {
           signal: ac.signal,
+          nativeMetadata: nativeFolderMetadata(activeHandle, targetPath),
           onPreliminaryEntries: cached
             ? undefined
             : (prelimEntries) => {
@@ -1943,7 +1977,10 @@ function AppContent({
       const seq = ++indexSeqRef.current;
       setIndexingTree(true);
       try {
-        const all = await indexDirectoryRecursive(handle);
+        const all = await indexDirectoryRecursive(handle, {
+          metadataFor: isDesktopApp() ? (dirPath) => nativeFolderMetadata(handle, dirPath) : undefined,
+          shouldStop: () => seq !== indexSeqRef.current,
+        });
         if (seq !== indexSeqRef.current) return;
         setIndexedEntries(all);
         if (workspaceKeyRef.current && workspaceKeyRef.current !== 'default') {
@@ -2030,13 +2067,13 @@ function AppContent({
         window.localStorage.setItem('localdrive:layout-mockup:v2', '1');
         window.localStorage.setItem('localdrive:explorer-zoom-level:v1', '3');
         setTheme('dark');
-        setViewMode('grid');
+        setViewMode('list');
         setSidebarCollapsed(false);
         setDetailsOpen(true);
         void savePreferences({
           ...prefs,
           theme: 'dark',
-          viewMode: 'grid',
+          viewMode: 'list',
           sidebarCollapsed: false,
         });
       } else {
@@ -3345,45 +3382,129 @@ function AppContent({
     ]
   );
 
+  // Dropped items that arrived empty: wait for the archive tool (it may be
+  // asking for a password) instead of writing 0-byte files.
+  const rootAtDropRef = useRef(rootHandle);
+  rootAtDropRef.current = rootHandle;
+
+  const followHeldDrops = useCallback(
+    async (
+      held: HeldEmptyDrop[],
+      importRecovered: (files: File[], folderFiles: File[]) => Promise<void>
+    ) => {
+      if (held.length === 0) return;
+      const rootAtDrop = rootAtDropRef.current;
+      const label = held.length === 1 ? `"${held[0].name}"` : `${held.length} arquivos`;
+      const creatable = held.filter((h) => h.emptyFile);
+      const giveUp = new AbortController();
+
+      const importSplit = async (items: { file: File; relativePath?: string }[]) => {
+        if (rootAtDropRef.current !== rootAtDrop) {
+          addToast({
+            type: 'warning',
+            title: 'A pasta aberta mudou',
+            description: `Solte ${label} de novo: nada foi gravado.`,
+          });
+          return;
+        }
+        await importRecovered(
+          items.filter((i) => !i.relativePath).map((i) => i.file),
+          items.filter((i) => i.relativePath).map((i) => i.file)
+        );
+      };
+
+      const createAction =
+        creatable.length > 0
+          ? {
+              label: 'Criar vazio assim mesmo',
+              onClick: () => {
+                giveUp.abort();
+                void importSplit(
+                  creatable.map((h) => ({ file: h.emptyFile as File, relativePath: h.relativePath }))
+                );
+              },
+            }
+          : undefined;
+
+      const warnEmpty = (description: string) =>
+        addToast({
+          type: 'warning',
+          title: `${label} ${held.length === 1 ? 'chegou vazio' : 'chegaram vazios'}`,
+          description,
+          action: createAction,
+          durationMs: 20_000,
+        });
+
+      if (!held.some((h) => h.canReread)) {
+        warnEmpty('Nada foi gravado. Extraia o conteúdo para uma pasta antes de arrastar.');
+        return;
+      }
+
+      const { taskId, signal } = createTask(`Aguardando o conteúdo de ${label}`, true);
+      signal.addEventListener('abort', () => giveUp.abort());
+      updateTask(taskId, {
+        detail: 'Se o WinRAR ou o 7-Zip pedir a senha, digite-a.',
+      });
+      warnEmpty(
+        'Ainda sem conteúdo. Se o WinRAR ou o 7-Zip pedir a senha, digite-a: o programa espera até 90 segundos.'
+      );
+
+      const { recovered, stillEmpty } = await waitForHeldDrops(held, { signal: giveUp.signal });
+      if (giveUp.signal.aborted) {
+        updateTask(taskId, { status: 'cancelled', detail: 'Espera encerrada.' });
+        return;
+      }
+      if (recovered.length > 0) await importSplit(recovered);
+      if (stillEmpty.length === 0) {
+        updateTask(taskId, { status: 'done', progress: 100, detail: 'Conteúdo recebido.' });
+        return;
+      }
+      updateTask(taskId, {
+        status: 'error',
+        detail: `${stillEmpty.length} continuou sem conteúdo; nada foi gravado para ele.`,
+      });
+      warnEmpty(
+        'O compactador não entregou o conteúdo. Para arquivo com senha, abra o .zip/.rar dentro do programa e use "Extrair com senha".'
+      );
+    },
+    [addToast, createTask, updateTask]
+  );
+
   // Resolve and import external OS drag-and-drop payloads (supports WinRAR/7-Zip delayed
   // extraction, local %TEMP% recovery, dragged folders, and prevents silent 0-byte ghost files)
   const handleImportExternalDrop = useCallback(
     async (payload: CapturedExternalDrop, targetDirPathOverride?: string) => {
       if (payload.items.length === 0) return;
+      // Fixed now: the user may browse elsewhere while we wait for content.
+      const destPath = targetDirPathOverride ?? currentPath;
 
       const resolved = await resolveExternalDropPayload(payload, {
         recoverTempFile: recoverExternalTempFile,
       });
 
       if (resolved.files.length > 0) {
-        await handleImportExternalFiles(resolved.files, targetDirPathOverride);
+        await importHandlersRef.current.files(resolved.files, destPath);
       }
 
       if (resolved.folderFiles.length > 0) {
-        await handleImportExternalFolder(
-          resolved.folderFiles,
-          targetDirPathOverride
-        );
+        await importHandlersRef.current.folder(resolved.folderFiles, destPath);
       }
 
-      if (resolved.emptyArchiveDrops.length > 0) {
-        const preview = resolved.emptyArchiveDrops.slice(0, 3).join(', ');
-        const extra =
-          resolved.emptyArchiveDrops.length > 3
-            ? ` (+${resolved.emptyArchiveDrops.length - 3})`
-            : '';
-        addToast({
-          type: 'warning',
-          title:
-            resolved.emptyArchiveDrops.length === 1
-              ? 'Arquivo sem conteúdo bloqueado (WinRAR / compactador)'
-              : `${resolved.emptyArchiveDrops.length} arquivos sem conteúdo bloqueados`,
-          description: `O navegador recebeu "${preview}${extra}" com 0 bytes (limitação ao arrastar direto do WinRAR/7-Zip). Extraia o arquivo para uma pasta do computador antes de arrastar ou use "Carregar arquivos".`,
-        });
-      }
+      await followHeldDrops(resolved.held, async (files, folderFiles) => {
+        if (files.length > 0) await importHandlersRef.current.files(files, destPath);
+        if (folderFiles.length > 0) await importHandlersRef.current.folder(folderFiles, destPath);
+      });
     },
-    [addToast, handleImportExternalFiles, handleImportExternalFolder]
+    [currentPath, followHeldDrops]
   );
+  const importHandlersRef = useRef({
+    files: handleImportExternalFiles,
+    folder: handleImportExternalFolder,
+  });
+  importHandlersRef.current = {
+    files: handleImportExternalFiles,
+    folder: handleImportExternalFolder,
+  };
 
   // Open folder or file
   const handleOpenEntry = useCallback(
@@ -4883,6 +5004,13 @@ function AppContent({
     },
     [displayedEntries]
   );
+
+  const handleSelectOnly = useCallback((entry: LocalEntry) => {
+    lastSelectedPathRef.current = entry.path;
+    setSelectedPaths((prev) =>
+      prev.size === 1 && prev.has(entry.path) ? prev : new Set([entry.path])
+    );
+  }, []);
 
   const handleToggleSelectAll = useCallback(() => {
     setSelectedPaths((prev) => {
@@ -6637,6 +6765,50 @@ function AppContent({
     ]
   );
 
+  // Desktop extraction with 7-Zip / UnRAR / tar; asks for the password when needed.
+  const [passwordRequest, setPasswordRequest] = useState<{ entry: LocalEntry; wrong: boolean } | null>(null);
+  const extractArchiveNative = useCallback(
+    async (archiveEntry: LocalEntry, password?: string) => {
+      if (!rootHandle) return;
+      const baseName = archiveEntry.name.replace(/\.(tar\.gz|tgz|zip|rar|7z|tar|gz)$/i, '');
+      const destRel = archiveEntry.parentPath ? `${archiveEntry.parentPath}/${baseName}` : baseName;
+      const { taskId } = createTask(`Extraindo ${archiveEntry.name} (nativo)`, false);
+      try {
+        const res = await nativeExtractArchiveToFolder(rootHandle, archiveEntry.path, destRel, password);
+        if (res.needsPassword) {
+          updateTask(taskId, {
+            status: 'cancelled',
+            detail: password ? 'Senha incorreta.' : 'Aguardando a senha.',
+          });
+          setPasswordRequest({ entry: archiveEntry, wrong: Boolean(password) });
+          return;
+        }
+        if (!res.ok) {
+          updateTask(taskId, { status: 'error', detail: res.error || 'Falha na extração nativa.' });
+          addToast({
+            type: 'error',
+            title: 'Falha ao extrair no Desktop',
+            description: res.error || 'Instale 7-Zip ou WinRAR para descompactar este formato.',
+          });
+          return;
+        }
+        await loadDirectoryContents(currentPath);
+        void refreshRecursiveIndex(rootHandle);
+        updateTask(taskId, { status: 'done', progress: 100, detail: `Extraído em "${baseName}"` });
+        addToast({
+          type: 'success',
+          title: 'Arquivo extraído com sucesso',
+          description: `Conteúdo salvo na pasta "${baseName}".`,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao extrair arquivo.';
+        updateTask(taskId, { status: 'error', detail: msg });
+        addToast({ type: 'error', title: 'Erro ao extrair arquivo', description: msg });
+      }
+    },
+    [addToast, createTask, currentPath, loadDirectoryContents, refreshRecursiveIndex, rootHandle, updateTask]
+  );
+
   const handleExtractZipEntry = useCallback(
     async (entry: LocalEntry) => {
       try {
@@ -6651,6 +6823,18 @@ function AppContent({
         }
         await handleExtractZipFiles(entry.name, items, entry.parentPath);
       } catch (err) {
+        if (err instanceof Error && /encrypted/i.test(err.message)) {
+          if (isDesktopApp() && rootHandle) {
+            await extractArchiveNative(entry);
+          } else {
+            addToast({
+              type: 'warning',
+              title: 'ZIP protegido por senha',
+              description: 'A extração com senha funciona no aplicativo instalado (com 7-Zip ou WinRAR).',
+            });
+          }
+          return;
+        }
         addToast({
           type: 'error',
           title: 'Não foi possível ler o arquivo ZIP',
@@ -6659,7 +6843,7 @@ function AppContent({
         });
       }
     },
-    [addToast, handleExtractZipFiles]
+    [addToast, extractArchiveNative, handleExtractZipFiles, rootHandle]
   );
 
   // Client-side offline conversion first, with server streaming fallback
@@ -7040,13 +7224,19 @@ function AppContent({
           visited.add(cur);
           try {
             const dirHandle = await resolveDirectoryByPath(root, cur);
+            // Windows/macOS leave hidden files behind; with only those the folder looks empty.
             let isEmpty = true;
-            for await (const _entry of dirHandle.values()) {
-              void _entry;
+            const junk: string[] = [];
+            for await (const entry of dirHandle.values()) {
+              if (entry.kind === 'file' && /^(thumbs\.db|desktop\.ini|\.ds_store)$/i.test(entry.name)) {
+                junk.push(entry.name);
+                continue;
+              }
               isEmpty = false;
               break;
             }
             if (!isEmpty) break;
+            for (const name of junk) await dirHandle.removeEntry(name);
             const segs = cur.split('/');
             const leaf = segs.pop()!;
             const parentPath = segs.join('/');
@@ -7102,6 +7292,8 @@ function AppContent({
       const movedUndoItems: { entry: LocalEntry; originalParentPath: string }[] = [];
       const historyMoves: OrganizeHistoryMove[] = [];
       const touchedSourceParents = new Set<string>();
+      /** Destination folders created by this run (removed again if nothing lands in them). */
+      const createdTargets = new Set<string>();
 
       try {
         const perm = await requestHandlePermission(rootHandle, 'readwrite');
@@ -7137,10 +7329,14 @@ function AppContent({
           if (!isFlattenRoot && segments.length === 0) continue;
 
           let targetDirHandle = baseDirHandle;
+          let walked = currentPath;
           for (const seg of segments) {
+            walked = walked ? `${walked}/${seg}` : seg;
+            const existed = await targetDirHandle.getDirectoryHandle(seg).then(() => true, () => false);
             targetDirHandle = await targetDirHandle.getDirectoryHandle(seg, {
               create: true,
             });
+            if (!existed) createdTargets.add(walked);
           }
           const targetDirPath = isFlattenRoot
             ? currentPath
@@ -7301,6 +7497,18 @@ function AppContent({
           );
         }
 
+        if (!signal.aborted && !isCopy && options.removeEmptyFolders && options.sweepEmptySubfolders) {
+          // "Pasta + subpastas": folders that were empty before the run go away too.
+          const walk = async (dir: ExtendedFileSystemDirectoryHandle, path: string) => {
+            for await (const child of dir.values()) {
+              if (child.kind !== 'directory' || child.name.startsWith('.')) continue;
+              const childPath = path ? `${path}/${child.name}` : child.name;
+              touchedSourceParents.add(childPath);
+              await walk(child as ExtendedFileSystemDirectoryHandle, childPath);
+            }
+          };
+          await walk(baseDirHandle, currentPath);
+        }
         if (
           !signal.aborted &&
           !isCopy &&
@@ -7312,6 +7520,10 @@ function AppContent({
             touchedSourceParents,
             currentPath
           );
+        }
+        // Folders made for files that ended up skipped or failed stay empty: undo them.
+        if (createdTargets.size > 0) {
+          await pruneEmptyDirectories(rootHandle, createdTargets, currentPath);
         }
       } catch (err) {
         if (!(err instanceof DOMException && err.name === 'AbortError')) {
@@ -10927,12 +11139,23 @@ function AppContent({
     [activeWorkspaceId, addToast, gdrive, workspaces]
   );
 
+  const splitDropRef = useRef<
+    | ((
+        captured: CapturedExternalDrop,
+        targetDirPath: string,
+        targetRootHandle: ExtendedFileSystemDirectoryHandle | null,
+        targetWorkspaceId: string | null,
+        prepared?: { files: File[]; folderFiles: File[] }
+      ) => Promise<void>)
+    | null
+  >(null);
   const handleImportExternalDropToSplitPane = useCallback(
     async (
       captured: CapturedExternalDrop,
       targetDirPath: string,
       targetRootHandle: ExtendedFileSystemDirectoryHandle | null,
-      targetWorkspaceId: string | null
+      targetWorkspaceId: string | null,
+      prepared?: { files: File[]; folderFiles: File[] }
     ) => {
       const destHandle = targetRootHandle ?? rootHandleRef.current;
       if (!destHandle) {
@@ -10945,25 +11168,17 @@ function AppContent({
       const perm = await requestHandlePermission(destHandle, 'readwrite');
       if (perm !== 'granted') return;
 
-      const resolved = await resolveExternalDropPayload(captured, {
-        recoverTempFile: recoverExternalTempFile,
-      });
-
-      if (resolved.emptyArchiveDrops.length > 0) {
-        const preview = resolved.emptyArchiveDrops.slice(0, 3).join(', ');
-        const extra =
-          resolved.emptyArchiveDrops.length > 3
-            ? ` (+${resolved.emptyArchiveDrops.length - 3})`
-            : '';
-        addToast({
-          type: 'warning',
-          title:
-            resolved.emptyArchiveDrops.length === 1
-              ? 'Arquivo sem conteúdo bloqueado (WinRAR / compactador)'
-              : `${resolved.emptyArchiveDrops.length} arquivos sem conteúdo bloqueados`,
-          description: `O navegador recebeu "${preview}${extra}" com 0 bytes (limitação ao arrastar direto do WinRAR/7-Zip). Extraia o arquivo para uma pasta antes de arrastar ou use "Carregar arquivos".`,
+      const resolved = prepared
+        ? { ...prepared, held: [] }
+        : await resolveExternalDropPayload(captured, {
+            recoverTempFile: recoverExternalTempFile,
+          });
+      void followHeldDrops(resolved.held, async (files, folderFiles) => {
+        await splitDropRef.current?.(captured, targetDirPath, targetRootHandle, targetWorkspaceId, {
+          files,
+          folderFiles,
         });
-      }
+      });
 
       const totalFilesToImport =
         resolved.files.length + resolved.folderFiles.length;
@@ -11163,11 +11378,13 @@ function AppContent({
       activeWorkspaceId,
       addToast,
       createTask,
+      followHeldDrops,
       rootName,
       updateTask,
       updateTaskThrottled,
     ]
   );
+  splitDropRef.current = handleImportExternalDropToSplitPane;
 
   const handleSwapSplitSides = useCallback(() => {
     if (activeSection === 'google-drive') {
@@ -11901,6 +12118,12 @@ function AppContent({
       const target = displayedEntries[nextIdx];
       if (target) {
         setFocusedEntryPath(target.path);
+        // Keep the list's selection on the item the panel shows.
+        setSelectedPaths((prev) =>
+          prev.size === 1 && focusedEntryPath && prev.has(focusedEntryPath)
+            ? new Set([target.path])
+            : prev
+        );
       }
     },
     [displayedEntries, focusedEntryPath]
@@ -13553,7 +13776,7 @@ function AppContent({
         ? await requestHandlePermission(dirHandle, 'read')
         : await checkHandlePermission(dirHandle, 'read');
       if (perm !== 'granted') return false;
-      const indexed = await indexDirectoryRecursive(dirHandle, 8, 8000);
+      const indexed = await indexDirectoryRecursive(dirHandle, { maxDepth: 8, maxEntries: 8000 });
       if (kind === 'video') {
         const videos = indexed
           .filter((item) => item.kind === 'file' && isVideoExtension(item.extension))
@@ -13909,7 +14132,7 @@ function AppContent({
         ? await requestHandlePermission(dirHandle, 'read')
         : await checkHandlePermission(dirHandle, 'read');
       if (perm !== 'granted') return false;
-      const indexed = await indexDirectoryRecursive(dirHandle, 8, 8000);
+      const indexed = await indexDirectoryRecursive(dirHandle, { maxDepth: 8, maxEntries: 8000 });
       const photos = indexed
         .filter((item) => item.kind === 'file' && isImageExtension(item.extension))
         .sort((a, b) => b.lastModified - a.lastModified);
@@ -14976,16 +15199,10 @@ function AppContent({
           <PanelLeft className="w-4 h-4" />
         </button>
       </div>
-      {/* Bar (b): commands + search (explorer) or the section top bar. */}
-      {showExplorerBars ? (
-        <div ref={setCommandsSlot} className="shrink-0 relative z-30" />
-      ) : (
-        !isExplorerSection && renderTopBar('bar')
-      )}
-      {/* Bar (c): back/forward/up + path, with the details header aligned
+      {/* Bar (b): back/forward/up + path, with the details header aligned
           on the right when the panel is open (mockup). */}
       {showExplorerBars && (
-        <div className="flex items-stretch min-w-0 shrink-0 relative z-20">
+        <div className="ld-row-address flex items-stretch min-w-0 shrink-0 relative z-30">
           <div ref={setAddressSlot} className="flex-1 min-w-0" />
           {showDetailsHeaderSlot && (
             <div
@@ -15159,6 +15376,14 @@ function AppContent({
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        {/* Bar (c): commands + search (explorer) or the section top bar. */}
+        <div className="flex items-stretch shrink-0 min-w-0">
+        <div className="flex-1 min-w-0 flex flex-col">
+        {showExplorerBars ? (
+          <div ref={setCommandsSlot} className="ld-row-commands shrink-0 relative z-20" />
+        ) : (
+          !isExplorerSection && renderTopBar('bar')
+        )}
 
         {/* Persistent Open File Tabs Strip in Main Explorer (always visible when any file tab is open) */}
         {openEditorTabs.length > 0 && (
@@ -15266,6 +15491,16 @@ function AppContent({
             )}
           </div>
         )}
+        </div>
+        {showDetailsHeaderSlot && (
+          // The details column runs from its title to the bottom: the bars
+          // above the file list stop where it starts.
+          <div
+            aria-hidden="true"
+            className="ld-details-header-slot ld-details-panel shrink-0 border-l border-slate-200/75 dark:border-white/[0.07] ld-glass-panel-right"
+          />
+        )}
+        </div>
 
         <div className="flex-1 flex flex-col lg:flex-row min-w-0 min-h-0 overflow-hidden">
           {activeSection === 'dashboard' ? (
@@ -15307,7 +15542,7 @@ function AppContent({
             />
           ) : activeSection === 'google-drive' ? (
             <>
-              <Suspense fallback={null}>
+              <SafeSuspense>
                 <GoogleDriveView
                   onNotify={addToast}
                   canSaveToLocalHd={permissionMode === 'granted' && Boolean(rootHandle)}
@@ -15445,10 +15680,10 @@ function AppContent({
                     );
                   }}
                 />
-              </Suspense>
+              </SafeSuspense>
 
               {splitViewOpen && (
-                <Suspense fallback={null}>
+                <SafeSuspense>
                   <SplitPaneExplorer
                     source={splitPaneSource}
                     onChangeSource={setSplitPaneSource}
@@ -15541,7 +15776,7 @@ function AppContent({
                     onNotify={addToast}
                     onClose={() => setSplitViewOpen(false)}
                   />
-                </Suspense>
+                </SafeSuspense>
               )}
             </>
           ) : activeSection === 'network-hd' ? (
@@ -15567,9 +15802,9 @@ function AppContent({
               onConsumedInitialWebPairCode={() => setPendingWebHdPairCode(null)}
             />
           ) : activeSection === 'organizer' ? (
-            <Suspense fallback={null}>
+            <SafeSuspense>
               <OrganizerView onNotify={addToast} />
-            </Suspense>
+            </SafeSuspense>
           ) : activeSection === 'notes' ? (
             <StudyKeepBoard
               rootName={rootName}
@@ -15593,6 +15828,7 @@ function AppContent({
             />
           ) : (
             <>
+              <ErrorBoundary resetKey={currentPath}>
               <FileExplorer
                 workspaceKey={workspaceKey}
                 rootName={rootName}
@@ -15638,6 +15874,7 @@ function AppContent({
                 exportingZip={exportingZip}
                 canCompareSelected={Boolean(comparablePair)}
                 onToggleSelectEntry={handleToggleSelectEntry}
+                onSelectOnly={handleSelectOnly}
                 onToggleSelectAll={handleToggleSelectAll}
                 onClearSelection={handleClearSelection}
                 onBatchDownloadZip={handleBatchDownloadZipStable}
@@ -15862,10 +16099,11 @@ function AppContent({
                   void handleSendEntriesToGoogleDrive(entries)
                 }
               />
+              </ErrorBoundary>
 
               {/* Secondary Split View Folder Pane (supports independent browsing of HD Local OR Google Drive) */}
               {splitViewOpen && (
-                <Suspense fallback={null}>
+                <SafeSuspense>
                   <SplitPaneExplorer
                     source={splitPaneSource}
                     onChangeSource={setSplitPaneSource}
@@ -15958,11 +16196,27 @@ function AppContent({
                     onNotify={addToast}
                     onClose={() => setSplitViewOpen(false)}
                   />
-                </Suspense>
+                </SafeSuspense>
               )}
 
               {/* Right Quick Preview, Tags, Notes & Metadata Details Panel */}
-              {detailsOpen && detailsEntry && (
+              {detailsOpen && selectedEntries.length >= 2 && (
+                <SelectionDetailsPanel
+                  entries={selectedEntries}
+                  headerSlot={isLgViewport ? detailsHeaderSlot : null}
+                  overlayOnMobile={mobileDetailsOverlay}
+                  canMutate={permissionMode === 'granted'}
+                  zipping={exportingZip}
+                  onClose={() => { setMobileDetailsOverlay(false); setDetailsOpen(false); }}
+                  onShare={() => setLanTransfer({ mode: 'send', entries: selectedEntries })}
+                  onDownloadZip={handleBatchDownloadZipStable}
+                  onMoveCopy={handleOpenBatchMove}
+                  onFavorite={handleBatchFavoriteStable}
+                  onDelete={handleOpenBatchDelete}
+                  onClear={handleClearSelection}
+                />
+              )}
+              {detailsOpen && detailsEntry && selectedEntries.length < 2 && (
                 <DetailsPanel
                   headerSlot={isLgViewport ? detailsHeaderSlot : null}
                   entry={detailsEntry}
@@ -16125,6 +16379,11 @@ function AppContent({
             setOpenHistoryOnMount(false);
             void handleOpenEntry(next, opts);
           }}
+          onStepEntry={(next) => {
+            setOpenHistoryOnMount(false);
+            setOpenEditorTabs((prev) => tabsAfterStepping(prev, openEntry, next));
+            void handleOpenEntry(next);
+          }}
           workspaceKey={workspaceKey}
           permissionMode={permissionMode}
           onRequestMoveEntry={(entry) => setSingleMoveEntry(entry)}
@@ -16148,63 +16407,7 @@ function AppContent({
             handleExtractZipFiles(archiveName, items, openEntry.parentPath)
           }
           onNativeExtractArchive={
-            isDesktopApp() && rootHandle
-              ? async (archiveEntry) => {
-                  const baseName = archiveEntry.name.replace(
-                    /\.(tar\.gz|tgz|zip|rar|7z|tar|gz)$/i,
-                    ''
-                  );
-                  const destRel = archiveEntry.parentPath
-                    ? `${archiveEntry.parentPath}/${baseName}`
-                    : baseName;
-                  const { taskId } = createTask(
-                    `Extraindo ${archiveEntry.name} (nativo)`,
-                    false
-                  );
-                  try {
-                    const res = await nativeExtractArchiveToFolder(
-                      rootHandle,
-                      archiveEntry.path,
-                      destRel
-                    );
-                    if (!res.ok) {
-                      updateTask(taskId, {
-                        status: 'error',
-                        detail: res.error || 'Falha na extração nativa.',
-                      });
-                      addToast({
-                        type: 'error',
-                        title: 'Falha ao extrair no Desktop',
-                        description:
-                          res.error ||
-                          'Instale 7-Zip ou WinRAR para descompactar este formato.',
-                      });
-                      return;
-                    }
-                    await loadDirectoryContents(currentPath);
-                    void refreshRecursiveIndex(rootHandle);
-                    updateTask(taskId, {
-                      status: 'done',
-                      progress: 100,
-                      detail: `Extraído em "${baseName}"`,
-                    });
-                    addToast({
-                      type: 'success',
-                      title: 'Arquivo extraído com sucesso',
-                      description: `Conteúdo salvo na pasta "${baseName}".`,
-                    });
-                  } catch (err) {
-                    const msg =
-                      err instanceof Error ? err.message : 'Erro ao extrair arquivo.';
-                    updateTask(taskId, { status: 'error', detail: msg });
-                    addToast({
-                      type: 'error',
-                      title: 'Erro ao extrair arquivo',
-                      description: msg,
-                    });
-                  }
-                }
-              : undefined
+            isDesktopApp() && rootHandle ? (archiveEntry) => extractArchiveNative(archiveEntry) : undefined
           }
           onNotify={addToast}
           autoPlayNextVideo={autoPlayNextVideo}
@@ -16697,7 +16900,7 @@ function AppContent({
 
       {/* Storage Analyzer & Duplicate Detector Modal */}
       {storageAnalyzerOpen && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <StorageAnalyzerModal
             entries={indexedEntries.length > 0 ? indexedEntries : currentEntries}
             workspaceKey={workspaceKey}
@@ -16726,7 +16929,7 @@ function AppContent({
             }}
             onDeleteEntries={handleDeleteArbitraryEntries}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* AES-256-GCM Local Vault Encrypt / Decrypt Modal */}
@@ -16750,18 +16953,18 @@ function AppContent({
 
       {/* Side-by-Side 2-File Diff Compare Modal */}
       {compareEntries && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <FileCompareModal
             leftEntry={compareEntries[0]}
             rightEntry={compareEntries[1]}
             onClose={() => setCompareEntries(null)}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Automatic Folder Organizer Modal */}
       {folderOrganizerOpen && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <FolderOrganizerModal
             workspaceKey={workspaceKey}
             currentFolderPath={currentPath}
@@ -16774,12 +16977,12 @@ function AppContent({
             onRevertHistoryRecord={handleRevertOrganizeHistory}
             onWatchedRulesChanged={setWatchedRules}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Batch PDF Operations Modal */}
       {batchPdfEntries.length > 0 && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <BatchPdfModal
             entries={batchPdfEntries}
             currentFolderLabel={currentPath || rootName || 'Raiz'}
@@ -16795,12 +16998,12 @@ function AppContent({
             }}
             onNotify={addToast}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Batch Audio / MP3 ID3 Tag Editor Modal */}
       {batchAudioEntries.length > 0 && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <BatchAudioTagsModal
             entries={batchAudioEntries}
             canWriteDirect={permissionMode === 'granted'}
@@ -16817,12 +17020,12 @@ function AppContent({
             }}
             onNotify={addToast}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Pro Photo Gallery Lightbox Modal (EXIF, GPS, Before/After, Triage) */}
       {photoGalleryState && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <PhotoGalleryLightboxModal
             workspaceKey={workspaceKey}
             images={photoGalleryState.images}
@@ -16839,12 +17042,12 @@ function AppContent({
             }}
             onNotify={addToast}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Privacy & Metadata Sanitizer Modal */}
       {privacySanitizerEntries.length > 0 && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <PrivacySanitizerModal
             entries={privacySanitizerEntries}
             canWriteDirect={permissionMode === 'granted'}
@@ -16870,12 +17073,12 @@ function AppContent({
             }}
             onNotify={addToast}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Batch Macro Workflow Modal */}
       {batchMacroEntries.length > 0 && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <BatchMacroModal
             entries={batchMacroEntries}
             tags={customTags}
@@ -16883,12 +17086,12 @@ function AppContent({
             onClose={() => setBatchMacroEntries([])}
             onRun={handleRunBatchMacro}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* SHA-256 Integrity Checker Modal */}
       {integrityModalEntries && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <IntegrityCheckerModal
             targetEntries={integrityModalEntries}
             allWorkspaceEntries={
@@ -16900,12 +17103,12 @@ function AppContent({
               handleSaveCompanionFile(fileName, data, mimeType, currentPath)
             }
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Local Incremental Folder Sync Modal */}
       {folderSyncOpen && rootHandle && rootName && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <FolderSyncModal
             rootHandle={rootHandle}
             rootName={rootName}
@@ -16913,12 +17116,12 @@ function AppContent({
             onClose={() => setFolderSyncOpen(false)}
             onExecuteSync={handleExecuteFolderSync}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Multi-file Regex Find & Replace Modal */}
       {batchFindReplaceOpen && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <BatchFindReplaceModal
             entries={
               indexedEntries.length > 0 ? indexedEntries : currentEntries
@@ -16927,12 +17130,12 @@ function AppContent({
             onClose={() => setBatchFindReplaceOpen(false)}
             onExecuteReplace={handleExecuteBatchReplace}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Mixed PDF Dossier Builder Modal */}
       {pdfDossierEntries !== null && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <PdfDossierModal
             initialEntries={pdfDossierEntries}
             allWorkspaceEntries={
@@ -16948,12 +17151,12 @@ function AppContent({
               )
             }
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Local Offline OCR Modal */}
       {ocrTargetEntry !== undefined && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <OcrModal
             initialEntry={ocrTargetEntry}
             candidateEntries={
@@ -16972,12 +17175,12 @@ function AppContent({
             }
             onNotify={addToast}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Vector SVG Whiteboard Modal */}
       {whiteboardOpen && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <VectorWhiteboardModal
             currentFolderLabel={currentPath || rootName || 'Raiz'}
             canWriteDirect={permissionMode === 'granted'}
@@ -16986,12 +17189,12 @@ function AppContent({
               handleSaveCompanionFile(fileName, data, mimeType, currentPath)
             }
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Calendar & Timeline ("Achar pelo Dia em que Editei") */}
       {calendarOpen && rootName && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <CalendarTimelineModal
             rootName={rootName}
             entries={indexedEntries.length > 0 ? indexedEntries : currentEntries}
@@ -17007,12 +17210,12 @@ function AppContent({
             }}
             onDeleteEntry={handleDeleteEntryRequest}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Infinite Visual Project Canvas (Mesa Infinita Visual) */}
       {spatialBoardOpen && rootName && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <SpatialCanvasModal
             workspaceKey={workspaceKey}
             rootName={rootName}
@@ -17027,12 +17230,12 @@ function AppContent({
             }}
             onDeleteEntry={handleDeleteEntryRequest}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Visual Disk Space Mapper (Treemap Interativo por Tamanho) */}
       {diskTreemapOpen && rootName && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <DiskTreemapModal
             rootName={rootName}
             initialScopePath={currentPath}
@@ -17046,7 +17249,7 @@ function AppContent({
             }}
             onDeleteEntry={handleDeleteEntryRequest}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Create New Folder(s) Dialog */}
@@ -17062,6 +17265,20 @@ function AppContent({
       )}
 
       {/* Create New Project Dialog */}
+      {passwordRequest && (
+        <PasswordPromptDialog
+          key={`${passwordRequest.entry.path}:${passwordRequest.wrong}`}
+          fileName={passwordRequest.entry.name}
+          wrong={passwordRequest.wrong}
+          onConfirm={(password) => {
+            const { entry } = passwordRequest;
+            setPasswordRequest(null);
+            void extractArchiveNative(entry, password);
+          }}
+          onCancel={() => setPasswordRequest(null)}
+        />
+      )}
+
       {creatingProject && (
         <NamePromptDialog
           title="Novo projeto estruturado no HD"
@@ -17598,6 +17815,8 @@ function AppContent({
           onAutoArchiveFinished={handleClearFinishedTasks}
           verifyIntegrityEnabled={verifyTransfersIntegrity}
           onToggleVerifyIntegrity={handleToggleVerifyIntegrity}
+          oneFileAtATime={oneFileAtATimeOn}
+          onToggleOneFileAtATime={() => setOneFileAtATimeOn((on) => !on)}
           bottomOffsetClass="inline"
         />
       </div>

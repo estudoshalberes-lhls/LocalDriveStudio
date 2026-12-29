@@ -1,0 +1,109 @@
+/*
+ * Look inspired by rustyfiles (MIT): neutral graphite window, flat sidebar with
+ * pill selection, pill tabs and address bar, icon-only command bar and the file
+ * list on a framed card. Only presentation: every control stays where the code
+ * puts it, with the same accessible name.
+ */
+:root {
+  --rf-window: #f3f3f3;
+  --rf-card: #ffffff;
+  --rf-field: #ffffff;
+  --rf-line: rgb(0 0 0 / 0.09);
+  --rf-hover: rgb(0 0 0 / 0.05);
+}
+html.dark {
+  --rf-window: #121212;
+  --rf-card: #191919;
+  --rf-field: #1e1e1e;
+  --rf-line: rgb(255 255 255 / 0.09);
+  --rf-hover: rgb(255 255 255 / 0.07);
+  --color-slate-950: #0f0f0f;
+  --color-slate-900: #171717;
+  --color-slate-800: #222222;
+  --color-slate-700: #2e2e2e;
+  --color-slate-600: #444444;
+  --color-slate-500: #959595;
+  --color-slate-400: #ababab;
+  --color-slate-300: #d0d0d0;
+  --color-slate-200: #e4e4e4;
+  --color-slate-100: #efefef;
+  --color-slate-50: #f8f8f8;
+}
+
+/* One continuous window surface */
+html body, html .ld-app-backdrop,
+html.dark body, html.dark .ld-app-backdrop { background: var(--rf-window); }
+html .ld-tab-strip, html.dark .ld-tab-strip,
+html .ld-row-address .ld-glass-strip, html.dark .ld-row-address .ld-glass-strip,
+html .ld-glass-sidebar, html.dark .ld-glass-sidebar {
+  background: var(--rf-window);
+  border-color: transparent;
+  backdrop-filter: none;
+}
+html .ld-row-address .ld-glass-panel-right,
+html.dark .ld-row-address .ld-glass-panel-right { background: var(--rf-window); border-color: var(--rf-line); }
+html .ld-row-commands .ld-bar-commands, html.dark .ld-row-commands .ld-bar-commands {
+  background: var(--rf-card);
+  border: 1px solid var(--rf-line);
+  border-radius: 10px 10px 0 0;
+  margin: 2px 8px 0;
+  backdrop-filter: none;
+}
+html .ld-glass-main, html.dark .ld-glass-main {
+  background: var(--rf-card);
+  border: 1px solid var(--rf-line);
+  border-top: 0;
+  border-radius: 0 0 10px 10px;
+  margin: 0 8px 6px;
+}
+html .ld-glass-panel-right.ld-details-panel, html.dark .ld-glass-panel-right.ld-details-panel {
+  background: var(--rf-card);
+  border-color: var(--rf-line);
+}
+
+/* Pill address bar */
+html .ld-address-bar, html.dark .ld-address-bar {
+  background: var(--rf-field);
+  border: 1px solid var(--rf-line);
+  border-radius: 999px;
+}
+
+/* Rounded tabs */
+.ld-bar-tabs .ld-tab-active, html.dark .ld-bar-tabs .ld-tab-active {
+  background: var(--rf-field);
+  border: 1px solid var(--rf-line);
+  border-radius: 10px 10px 0 0;
+  box-shadow: none;
+}
+
+/* Flat sidebar, selected item as a bordered pill */
+html .ld-sidebar-mockup, html.dark .ld-sidebar-mockup { border-right: 0; }
+html .ld-sidebar-mockup .ld-nav-item { border-radius: 999px; border: 1px solid transparent; }
+html .ld-sidebar-mockup .ld-nav-item:hover { background: var(--rf-hover); }
+html .ld-sidebar-mockup .ld-nav-item-active,
+html.dark .ld-sidebar-mockup .ld-nav-item-active {
+  background: var(--rf-hover);
+  border-color: var(--rf-line);
+  box-shadow: none;
+}
+
+/* Command bar: icons only (the text stays for screen readers and as tooltip) */
+.ld-bar-commands > button > span:not(.sr-only),
+.ld-bar-commands > details > summary > span:not(.sr-only),
+.ld-bar-commands button[aria-haspopup='menu'] > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.ld-bar-commands > button:first-of-type > span {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip-path: none;
+}
+.ld-bar-commands > button, .ld-bar-commands > details > summary,
+.ld-bar-commands button[aria-haspopup='menu'] { min-width: 2.1rem; padding-inline: 0.45rem; }

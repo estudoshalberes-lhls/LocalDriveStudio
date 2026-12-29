@@ -1,14 +1,19 @@
-import { describe, it } from 'node:test';
+import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createFolderInDirectory,
   entryExistsInDirectory,
   getCachedDirectoryEntries,
   importExternalFilesToDirectory,
+  indexDirectoryRecursive,
   invalidateDirectoryCache,
   listDirectoryEntries,
   moveOrCopyEntryToDirectory,
+  moveEntryToTrash,
   renameEntryInDirectory,
+  restoreTrashEntry,
+  setNativeDirectoryMover,
+  setNativeFileCopier,
   setCachedDirectoryEntries,
 } from '../src/services/fileSystem';
 import type {
@@ -31,7 +36,8 @@ interface MemDirNode {
 
 type MemNode = MemFileNode | MemDirNode;
 
-function createMemoryFsRoot(rootName = 'TestRoot'): {
+/** `folderMove: false` behaves like Chromium on a real disk: folders have no move(). */
+function createMemoryFsRoot(rootName = 'TestRoot', { folderMove = true } = {}): {
   rootHandle: ExtendedFileSystemDirectoryHandle;
   rootNode: MemDirNode;
 } {
@@ -217,6 +223,7 @@ function createMemoryFsRoot(rootName = 'TestRoot'): {
         }
       },
     };
+    if (!folderMove) delete (handle as { move?: unknown }).move;
     return handle as ExtendedFileSystemDirectoryHandle;
   }
 
@@ -590,3 +597,187 @@ describe('fileSystem operations on handles', () => {
   });
 });
 
+
+/** Stands for the installed app moving a whole folder with the operating system. */
+function fakeSystemFolderMover(rootNode: MemDirNode) {
+  const moved: string[] = [];
+  const parentOf = (target: MemNode, dir: MemDirNode): MemDirNode | null => {
+    for (const child of dir.children.values()) {
+      if (child === target) return dir;
+      const found = child.kind === 'directory' ? parentOf(target, child) : null;
+      if (found) return found;
+    }
+    return null;
+  };
+  setNativeDirectoryMover(async (source, targetParent, name) => {
+    const node = (source as unknown as { __node: MemDirNode }).__node;
+    const dest = (targetParent as unknown as { __node: MemDirNode }).__node;
+    parentOf(node, rootNode)!.children.delete(node.name);
+    node.name = name;
+    dest.children.set(name, node);
+    moved.push(name);
+    return true;
+  });
+  return moved;
+}
+
+describe('pastas no app instalado (o navegador não move pastas)', () => {
+  async function seed() {
+    const fs = createMemoryFsRoot('HD', { folderMove: false });
+    await createFolderInDirectory(fs.rootHandle, '', 'Fotos');
+    await createFolderInDirectory(fs.rootHandle, '', 'Arquivo');
+    const dir = await fs.rootHandle.getDirectoryHandle('Fotos');
+    const writable = await (await dir.getFileHandle('praia.jpg', { create: true })).createWritable();
+    await writable.write('JPG');
+    await writable.close();
+    const original = fs.rootNode.children.get('Fotos')!;
+    const entry = (await listDirectoryEntries(fs.rootHandle, '')).find((e) => e.name === 'Fotos')!;
+    return { ...fs, original, entry };
+  }
+  const nodeAt = (root: MemDirNode, path: string): MemNode | undefined =>
+    path.split('/').reduce<MemNode | undefined>((node, part) => (node?.kind === 'directory' ? node.children.get(part) : undefined), root);
+
+  afterEach(() => setNativeDirectoryMover(null));
+
+  it('renomeia a pasta de uma vez', async () => {
+    const { rootHandle, rootNode, original, entry } = await seed();
+    fakeSystemFolderMover(rootNode);
+    const renamed = await renameEntryInDirectory(rootHandle, entry, 'Viagem');
+    assert.equal(renamed.path, 'Viagem');
+    assert.equal(nodeAt(rootNode, 'Viagem'), original);
+  });
+
+  it('troca só maiúsculas no nome da pasta', async () => {
+    const { rootHandle, rootNode, original, entry } = await seed();
+    fakeSystemFolderMover(rootNode);
+    await renameEntryInDirectory(rootHandle, entry, 'fotos');
+    assert.equal(nodeAt(rootNode, 'fotos'), original);
+    assert.equal(nodeAt(rootNode, 'Fotos'), undefined);
+  });
+
+  it('move a pasta sem copiar os arquivos', async () => {
+    const { rootHandle, rootNode, original, entry } = await seed();
+    fakeSystemFolderMover(rootNode);
+    const result = await moveOrCopyEntryToDirectory(rootHandle, entry, 'Arquivo', 'move');
+    assert.equal(result.path, 'Arquivo/Fotos');
+    assert.equal(nodeAt(rootNode, 'Arquivo/Fotos'), original);
+    assert.equal(nodeAt(rootNode, 'Fotos'), undefined);
+  });
+
+  it('manda a pasta para a lixeira e restaura sem copiar', async () => {
+    const { rootHandle, rootNode, original, entry } = await seed();
+    fakeSystemFolderMover(rootNode);
+    const meta = await moveEntryToTrash(rootHandle, entry);
+    assert.equal(nodeAt(rootNode, `.localdrive_trash/${meta.id}/Fotos`), original);
+    assert.equal(nodeAt(rootNode, 'Fotos'), undefined);
+    await restoreTrashEntry(rootHandle, meta);
+    assert.equal(nodeAt(rootNode, 'Fotos'), original);
+  });
+
+  it('continua pelo caminho antigo quando o sistema não consegue mover', async () => {
+    const { rootHandle, rootNode, original, entry } = await seed();
+    setNativeDirectoryMover(async () => false);
+    await moveEntryToTrash(rootHandle, entry);
+    assert.equal(nodeAt(rootNode, 'Fotos'), undefined);
+    assert.notEqual(nodeAt(rootNode, '.localdrive_trash'), original);
+  });
+});
+
+describe('índice da busca em um HD grande', () => {
+  async function hd() {
+    const { rootHandle } = createMemoryFsRoot('HD');
+    const many = await rootHandle.getDirectoryHandle('Fotos', { create: true });
+    for (let i = 0; i < 3500; i++) await many.getFileHandle(`f${i}.jpg`, { create: true });
+    let dir = rootHandle;
+    for (const name of ['1', '2', '3', '4', '5', '6', '7', '8']) dir = await dir.getDirectoryHandle(name, { create: true });
+    await dir.getFileHandle('no-fundo.txt', { create: true });
+    return rootHandle;
+  }
+
+  it('passa de 3.000 itens e de 5 níveis de pastas', async () => {
+    const all = await indexDirectoryRecursive(await hd());
+    assert.equal(all.filter((e) => e.parentPath === 'Fotos').length, 3500);
+    assert.ok(all.some((e) => e.name === 'no-fundo.txt'));
+  });
+
+  it('usa a leitura do sistema, uma vez por pasta, quando existe', async () => {
+    const asked: string[] = [];
+    const all = await indexDirectoryRecursive(await hd(), {
+      metadataFor: async (dirPath) => {
+        asked.push(dirPath);
+        return dirPath === 'Fotos' ? new Map([['f0.jpg', { size: 123, lastModified: 456 }]]) : null;
+      },
+    });
+    const first = all.find((e) => e.path === 'Fotos/f0.jpg')!;
+    assert.deepEqual([first.size, first.lastModified], [123, 456]);
+    assert.equal(asked.filter((p) => p === 'Fotos').length, 1);
+  });
+
+  it('guarda o que está mais perto da raiz quando o limite é atingido', async () => {
+    const root = await hd();
+    await root.getFileHandle('na-raiz.txt', { create: true });
+    const some = await indexDirectoryRecursive(root, { maxEntries: 20 });
+    assert.equal(some.length, 20);
+    assert.ok(some.some((e) => e.path === 'na-raiz.txt'));
+    assert.ok(some.some((e) => e.path === '1/2'));
+  });
+});
+
+describe('arquivo grande copiado pelo sistema (app instalado)', () => {
+  const SIZE = 17 * 1024 * 1024;
+  async function seed() {
+    const { rootHandle } = createMemoryFsRoot('HD');
+    await createFolderInDirectory(rootHandle, '', 'Destino');
+    const writable = await (await rootHandle.getFileHandle('filme.mkv', { create: true })).createWritable();
+    await writable.write(new Uint8Array(SIZE));
+    await writable.close();
+    const entry = (await listDirectoryEntries(rootHandle, '')).find((e) => e.name === 'filme.mkv')!;
+    const dest = await rootHandle.getDirectoryHandle('Destino');
+    return { rootHandle, entry, dest };
+  }
+  const writeCopy = async (dir: ExtendedFileSystemDirectoryHandle, name: string) => {
+    const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
+    await writable.write(new Uint8Array(SIZE));
+    await writable.close();
+  };
+  afterEach(() => setNativeFileCopier(null));
+
+  it('usa o sistema e mostra o andamento', async () => {
+    const { rootHandle, entry, dest } = await seed();
+    setNativeFileCopier(async (_source, targetDir, name, options) => {
+      options?.onProgress?.(SIZE / 2);
+      await writeCopy(targetDir, name);
+      options?.onProgress?.(SIZE / 2);
+      return true;
+    });
+    const steps: number[] = [];
+    await moveOrCopyEntryToDirectory(rootHandle, entry, 'Destino', 'copy', { onBytesDelta: (n) => steps.push(n) });
+    assert.deepEqual(steps, [SIZE / 2, SIZE / 2]);
+    assert.equal((await (await dest.getFileHandle('filme.mkv')).getFile()).size, SIZE);
+  });
+
+  it('cancelar não volta a copiar pelo outro caminho', async () => {
+    const { rootHandle, entry, dest } = await seed();
+    const controller = new AbortController();
+    setNativeFileCopier(async () => {
+      controller.abort();
+      return false;
+    });
+    await assert.rejects(
+      moveOrCopyEntryToDirectory(rootHandle, entry, 'Destino', 'copy', { signal: controller.signal }),
+      { name: 'AbortError' }
+    );
+    assert.equal(await entryExistsInDirectory(dest, 'filme.mkv'), false);
+  });
+
+  it('se o sistema falha no meio, a contagem não soma duas vezes', async () => {
+    const { rootHandle, entry } = await seed();
+    setNativeFileCopier(async (_source, _dir, _name, options) => {
+      options?.onProgress?.(1024);
+      return false;
+    });
+    let total = 0;
+    await moveOrCopyEntryToDirectory(rootHandle, entry, 'Destino', 'copy', { onBytesDelta: (n) => (total += n) });
+    assert.equal(total, SIZE);
+  });
+});

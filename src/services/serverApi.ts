@@ -210,10 +210,13 @@ export interface UniversalVideoStreamResult {
 export async function requestUniversalVideoStream(
   file: Blob,
   fileName: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  /** Video codecs the player shows, so that only the sound gets converted. */
+  playable: string[] = []
 ): Promise<UniversalVideoStreamResult> {
   const apiBase = getMediaApiBaseUrl();
   const formData = new FormData();
+  if (playable.length > 0) formData.append('playable', playable.join(','));
   formData.append('file', file, fileName);
 
   const res = await fetch(`${apiBase}/api/media/video-preview`, {

@@ -512,6 +512,8 @@ async function buildEntryFromHandle(
   options?: {
     skipMagicSniff?: boolean;
     timeoutMs?: number;
+    /** Size and date already read by the system: the file is not opened. */
+    known?: { size: number; lastModified: number };
   }
 ): Promise<LocalEntry> {
   const path = parentPath ? `${parentPath}/${handle.name}` : handle.name;
@@ -539,7 +541,9 @@ async function buildEntryFromHandle(
   let resolvedCategory = category;
   let resolvedEditorKind = editorKind;
   let mimeType = guessMimeType(handle.name);
-  try {
+  if (options?.known) {
+    ({ size, lastModified } = options.known);
+  } else try {
     const file = await readFileWithTimeout(handle, options?.timeoutMs ?? 800);
     size = file.size;
     lastModified = file.lastModified;
@@ -593,7 +597,14 @@ export interface ListDirectoryOptions {
    * and optionally emits intermediate hydrated snapshots so the UI stays instant & responsive.
    */
   onPreliminaryEntries?: (entries: LocalEntry[]) => void;
+  /**
+   * Size and date of the folder's files read in a single call (installed app).
+   * Files not found there are read one by one as usual.
+   */
+  nativeMetadata?: Promise<NativeFileMetadata | null>;
 }
+
+export type NativeFileMetadata = Map<string, { size: number; lastModified: number }>;
 
 const PROGRESSIVE_LIST_THRESHOLD = 60;
 const LIST_METADATA_CONCURRENCY = 24;
@@ -638,159 +649,130 @@ export async function listDirectoryEntries(
     Boolean(options?.onPreliminaryEntries) &&
     fileHandles.length > PROGRESSIVE_LIST_THRESHOLD;
 
+  const hydratedFiles = fileHandles.map((fh) =>
+    buildPreliminaryEntryFromHandle(fh, currentPath)
+  );
   if (useProgressive) {
-    const hydratedFiles = fileHandles.map((fh) =>
-      buildPreliminaryEntryFromHandle(fh, currentPath)
-    );
     options!.onPreliminaryEntries!([...folders, ...hydratedFiles]);
-
-    let completedSinceEmit = 0;
-    const emitBatchSize = Math.max(80, Math.floor(fileHandles.length / 4));
-
-    await runConcurrentPool(
-      fileHandles,
-      LIST_METADATA_CONCURRENCY,
-      async (fh, idx) => {
-        if (signal?.aborted) return;
-        const full = await buildEntryFromHandle(fh, currentPath, {
-          skipMagicSniff: options?.skipMagicSniff,
-          timeoutMs: 800,
-        });
-        hydratedFiles[idx] = full;
-        completedSinceEmit += 1;
-        if (
-          !signal?.aborted &&
-          completedSinceEmit >= emitBatchSize &&
-          idx < fileHandles.length - 1
-        ) {
-          completedSinceEmit = 0;
-          options!.onPreliminaryEntries!([...folders, ...hydratedFiles]);
-        }
-      },
-      signal
-    );
-
-    if (signal?.aborted) {
-      return [];
-    }
-    return [...folders, ...hydratedFiles];
   }
 
-  const results = await runConcurrentPool(
-    fileHandles,
+  // Files already described by the single native call skip `getFile()`.
+  const metadata = options?.nativeMetadata
+    ? await options.nativeMetadata.catch(() => null)
+    : null;
+  if (signal?.aborted) {
+    return [];
+  }
+  const pending: number[] = [];
+  hydratedFiles.forEach((entry, index) => {
+    const known = metadata?.get(entry.name);
+    // Extensionless files still need their first bytes to be identified.
+    if (known && entry.extension) {
+      hydratedFiles[index] = { ...entry, size: known.size, lastModified: known.lastModified };
+    } else {
+      pending.push(index);
+    }
+  });
+
+  let completedSinceEmit = 0;
+  const emitBatchSize = Math.max(80, Math.floor(pending.length / 4));
+  await runConcurrentPool(
+    pending,
     LIST_METADATA_CONCURRENCY,
-    (fh) =>
-      buildEntryFromHandle(fh, currentPath, {
+    async (index, position) => {
+      if (signal?.aborted) return;
+      hydratedFiles[index] = await buildEntryFromHandle(fileHandles[index], currentPath, {
         skipMagicSniff: options?.skipMagicSniff,
         timeoutMs: 800,
-      }),
+      });
+      completedSinceEmit += 1;
+      if (
+        useProgressive &&
+        !signal?.aborted &&
+        completedSinceEmit >= emitBatchSize &&
+        position < pending.length - 1
+      ) {
+        completedSinceEmit = 0;
+        options!.onPreliminaryEntries!([...folders, ...hydratedFiles]);
+      }
+    },
     signal
   );
 
   if (signal?.aborted) {
     return [];
   }
-
-  const entries: LocalEntry[] = [...folders];
-  for (const res of results) {
-    if (res && res.status === 'fulfilled') {
-      entries.push(res.value);
-    }
-  }
-
-  return entries;
+  return [...folders, ...hydratedFiles];
 }
 
+export interface IndexOptions {
+  maxDepth?: number;
+  maxEntries?: number;
+  /** Installed app: size and date of every file of a folder in one call. */
+  metadataFor?: (dirPath: string) => Promise<NativeFileMetadata | null>;
+  /** Lets a newer index make this one give up. */
+  shouldStop?: () => boolean;
+}
+
+/**
+ * Index of the connected folder, used by the search. Goes level by level, so
+ * that a disk larger than the limit keeps what is closest to the root.
+ */
 export async function indexDirectoryRecursive(
   rootHandle: ExtendedFileSystemDirectoryHandle,
-  maxDepth = 5,
-  maxEntries = 3000
+  { maxDepth = 12, maxEntries = 50_000, metadataFor, shouldStop }: IndexOptions = {}
 ): Promise<LocalEntry[]> {
   const collected: LocalEntry[] = [];
+  type Folder = { handle: ExtendedFileSystemDirectoryHandle; path: string };
+  let level: Folder[] = [{ handle: rootHandle, path: '' }];
 
-  async function walk(
-    dirHandle: ExtendedFileSystemDirectoryHandle,
-    parentPath: string,
-    depth: number
-  ): Promise<void> {
-    if (depth > maxDepth || collected.length >= maxEntries) return;
-    try {
-      const subDirs: {
-        handle: ExtendedFileSystemDirectoryHandle;
-        path: string;
-      }[] = [];
-      const fileHandles: ExtendedFileSystemFileHandle[] = [];
+  for (let depth = 0; depth <= maxDepth && level.length > 0; depth += 1) {
+    const next: Folder[] = [];
+    const files: Array<{ handle: ExtendedFileSystemFileHandle; parentPath: string }> = [];
 
-      for await (const rawHandle of dirHandle.values()) {
-        if (collected.length + fileHandles.length >= maxEntries) {
-          break;
-        }
-        const handle = rawHandle as
-          | ExtendedFileSystemFileHandle
-          | ExtendedFileSystemDirectoryHandle;
-        const lowerName = handle.name.toLowerCase();
-        if (isIgnoredSystemEntry(lowerName)) {
-          continue;
-        }
-        if (handle.kind === 'directory') {
-          if (IGNORED_RECURSIVE_DIRS.has(lowerName)) {
+    await runConcurrentPool(level, 8, async (folder) => {
+      if (collected.length >= maxEntries || shouldStop?.()) return;
+      try {
+        for await (const rawHandle of folder.handle.values()) {
+          const handle = rawHandle as ExtendedFileSystemFileHandle | ExtendedFileSystemDirectoryHandle;
+          const lowerName = handle.name.toLowerCase();
+          if (isIgnoredSystemEntry(lowerName)) continue;
+          if (handle.kind !== 'directory') {
+            files.push({ handle: handle as ExtendedFileSystemFileHandle, parentPath: folder.path });
+            if (files.length >= maxEntries) break;
             continue;
           }
-          const dirPath = parentPath ? `${parentPath}/${handle.name}` : handle.name;
-          collected.push({
-            path: dirPath,
-            parentPath,
-            name: handle.name,
-            kind: 'directory',
-            extension: '',
-            category: 'folder',
-            editorKind: 'unsupported',
-            size: 0,
-            lastModified: 0,
-            mimeType: '',
-            handle,
-          });
-          if (depth < maxDepth) {
-            subDirs.push({
-              handle: handle as ExtendedFileSystemDirectoryHandle,
-              path: dirPath,
-            });
-          }
-        } else {
-          fileHandles.push(handle as ExtendedFileSystemFileHandle);
+          if (IGNORED_RECURSIVE_DIRS.has(lowerName) || collected.length >= maxEntries) continue;
+          const dirPath = folder.path ? `${folder.path}/${handle.name}` : handle.name;
+          collected.push(await buildEntryFromHandle(handle, folder.path));
+          next.push({ handle: handle as ExtendedFileSystemDirectoryHandle, path: dirPath });
         }
+      } catch {
+        // Skip unreadable subdirectories gracefully
       }
+    });
 
-      if (fileHandles.length > 0 && collected.length < maxEntries) {
-        const remaining = maxEntries - collected.length;
-        const targetFiles = fileHandles.slice(0, remaining);
-        const results = await runConcurrentPool(
-          targetFiles,
-          20,
-          (fh) =>
-            buildEntryFromHandle(fh, parentPath, {
-              skipMagicSniff: true,
-              timeoutMs: 600,
-            })
-        );
-        for (const res of results) {
-          if (res.status === 'fulfilled' && collected.length < maxEntries) {
-            collected.push(res.value);
-          }
-        }
+    const wanted = files.slice(0, Math.max(0, maxEntries - collected.length));
+    const metadata = new Map<string, Promise<NativeFileMetadata | null>>();
+    const results = await runConcurrentPool(wanted, 20, async ({ handle, parentPath }) => {
+      if (shouldStop?.()) throw new DOMException('Índice substituído.', 'AbortError');
+      let folder = metadata.get(parentPath);
+      if (!folder) {
+        folder = metadataFor ? metadataFor(parentPath).catch(() => null) : Promise.resolve(null);
+        metadata.set(parentPath, folder);
       }
-
-      if (subDirs.length > 0 && collected.length < maxEntries) {
-        await runConcurrentPool(subDirs, 8, (sub) =>
-          walk(sub.handle, sub.path, depth + 1)
-        );
-      }
-    } catch {
-      // Skip unreadable subdirectories gracefully
+      return buildEntryFromHandle(handle, parentPath, {
+        skipMagicSniff: true,
+        timeoutMs: 600,
+        known: (await folder)?.get(handle.name),
+      });
+    });
+    for (const res of results) {
+      if (res.status === 'fulfilled') collected.push(res.value);
     }
+    level = collected.length >= maxEntries || shouldStop?.() ? [] : next;
   }
 
-  await walk(rootHandle, '', 0);
   return collected;
 }
 
@@ -1357,6 +1339,10 @@ export async function renameEntryInDirectory(
     return await buildEntryFromHandle(liveHandle, entry.parentPath);
   }
 
+  // Chromium has no move() for folders on a real disk.
+  const renamedFolder = await renameFolderWithSystem(liveHandle, parentDirHandle, newName);
+  if (renamedFolder) return await buildEntryFromHandle(renamedFolder, entry.parentPath);
+
   // Fallback rename for files when FileSystemHandle.move() is unavailable
   if (entry.kind === 'file') {
     const oldFile = await (liveHandle as ExtendedFileSystemFileHandle).getFile();
@@ -1693,6 +1679,67 @@ async function writeBlobVerifiedToDirectory(
   }
 }
 
+/** Copies one file through the operating system; false when it could not. */
+export type NativeFileCopier = (
+  source: ExtendedFileSystemFileHandle,
+  targetDir: ExtendedFileSystemDirectoryHandle,
+  targetName: string,
+  options?: { onProgress?: (delta: number) => void; signal?: AbortSignal }
+) => Promise<boolean>;
+
+/** Above this the system copy goes in pieces, to report progress and be cancellable. */
+const NATIVE_COPY_PROGRESS_BYTES = 16 * 1024 * 1024;
+let nativeFileCopier: NativeFileCopier | null = null;
+
+export function setNativeFileCopier(copier: NativeFileCopier | null): void {
+  nativeFileCopier = copier;
+}
+
+/** Moves or renames a whole folder through the operating system; false when it could not. */
+export type NativeDirectoryMover = (
+  source: ExtendedFileSystemDirectoryHandle,
+  targetParentDir: ExtendedFileSystemDirectoryHandle,
+  targetName: string
+) => Promise<boolean>;
+let nativeDirectoryMover: NativeDirectoryMover | null = null;
+
+export function setNativeDirectoryMover(mover: NativeDirectoryMover | null): void {
+  nativeDirectoryMover = mover;
+}
+
+/** The folder at its new place, or null when the system could not move it. */
+async function moveFolderWithSystem(
+  source: ExtendedFileSystemFileHandle | ExtendedFileSystemDirectoryHandle,
+  targetParentDir: ExtendedFileSystemDirectoryHandle,
+  targetName: string
+): Promise<ExtendedFileSystemDirectoryHandle | null> {
+  if (source.kind !== 'directory' || !nativeDirectoryMover) return null;
+  const done = await nativeDirectoryMover(
+    source as ExtendedFileSystemDirectoryHandle,
+    targetParentDir,
+    targetName
+  ).catch(() => false);
+  return done ? await targetParentDir.getDirectoryHandle(targetName) : null;
+}
+
+/** Renames a folder; a change of letter case alone needs a name in between on Windows. */
+async function renameFolderWithSystem(
+  source: ExtendedFileSystemFileHandle | ExtendedFileSystemDirectoryHandle,
+  parentDir: ExtendedFileSystemDirectoryHandle,
+  newName: string
+): Promise<ExtendedFileSystemDirectoryHandle | null> {
+  const oldName = source.name;
+  if (oldName.toLowerCase() !== newName.toLowerCase()) {
+    return moveFolderWithSystem(source, parentDir, newName);
+  }
+  const between = `${oldName}.ld-renomeando-${Math.random().toString(36).slice(2, 7)}`;
+  const parked = await moveFolderWithSystem(source, parentDir, between);
+  if (!parked) return null;
+  const renamed = await moveFolderWithSystem(parked, parentDir, newName);
+  if (!renamed) await moveFolderWithSystem(parked, parentDir, oldName);
+  return renamed;
+}
+
 async function copyFileHandleToDirectory(
   sourceFileHandle: ExtendedFileSystemFileHandle,
   targetDir: ExtendedFileSystemDirectoryHandle,
@@ -1739,6 +1786,32 @@ async function copyFileHandleToDirectory(
 
     try {
       const file = await activeSourceHandle.getFile();
+      if (nativeFileCopier && attempt === 0) {
+        const large = file.size > NATIVE_COPY_PROGRESS_BYTES;
+        let reported = 0;
+        const done = await nativeFileCopier(activeSourceHandle, activeTargetDir, targetName, {
+          signal: options?.signal,
+          onProgress: large
+            ? (delta) => {
+                reported += delta;
+                options?.onBytesDelta?.(delta, targetName);
+              }
+            : undefined,
+        });
+        if (options?.signal?.aborted) {
+          throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
+        }
+        if (done) {
+          // Trust only what the browser can see in the destination folder.
+          const copied = await activeTargetDir.getFileHandle(targetName).catch(() => null);
+          if (copied && (await copied.getFile()).size === file.size) {
+            if (file.size > reported) options?.onBytesDelta?.(file.size - reported, targetName);
+            return copied;
+          }
+        }
+        // The browser path counts from the start again.
+        if (reported) options?.onBytesDelta?.(-reported, targetName);
+      }
       return await writeBlobVerifiedToDirectory(
         activeTargetDir,
         targetName,
@@ -2347,6 +2420,9 @@ export async function moveOrCopyEntryToDirectory(
     }
   }
 
+  const movedFolder = await moveFolderWithSystem(sourceHandle, targetDir, targetName);
+  if (movedFolder) return await buildEntryFromHandle(movedFolder, normalizedTarget);
+
   // Try native FileSystemHandle.move(destinationDir, newName) first (with retry on transient WinRAR/Defender locks)
   if (typeof sourceHandle.move === 'function') {
     const moveRetryDelays = [160, 360];
@@ -2627,6 +2703,9 @@ export async function moveOrCopyEntryBetweenRoots(
       );
     }
   }
+
+  const movedFolder = await moveFolderWithSystem(sourceHandle, targetDir, targetName);
+  if (movedFolder) return await buildEntryFromHandle(movedFolder, normalizedTarget);
 
   // Try instant native O(1) move first (succeeds when both workspaces live on the same volume!)
   if (typeof sourceHandle.move === 'function') {
@@ -3297,8 +3376,8 @@ export async function moveEntryToTrash(
   });
 
   try {
-    let moved = false;
-    if (typeof sourceHandle.move === 'function') {
+    let moved = Boolean(await moveFolderWithSystem(sourceHandle, containerDir, entry.name));
+    if (!moved && typeof sourceHandle.move === 'function') {
       try {
         await sourceHandle.move(containerDir, entry.name);
         if (entry.kind === 'file') {
@@ -3432,8 +3511,10 @@ export async function restoreTrashEntry(
     | ExtendedFileSystemFileHandle
     | ExtendedFileSystemDirectoryHandle;
 
-  let moved = false;
-  if (typeof storedHandle.move === 'function') {
+  const restoredFolder = await moveFolderWithSystem(storedHandle, targetParentDir, finalName);
+  let moved = Boolean(restoredFolder);
+  if (restoredFolder) restoredHandle = restoredFolder;
+  if (!moved && typeof storedHandle.move === 'function') {
     try {
       await storedHandle.move(targetParentDir, finalName);
       if (item.kind === 'file') {

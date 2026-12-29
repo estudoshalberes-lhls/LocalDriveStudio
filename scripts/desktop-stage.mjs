@@ -3,7 +3,7 @@
  *   main.cjs     Electron entry (from desktop/)
  *   server.mjs   server.ts bundled into one file (production mode)
  *   dist/        the built web app (run `vite build` first)
- *   node_modules only the native image library (sharp) for the target OS
+ *   node_modules sharp (images), the updater and FFmpeg (videos) for the target OS
  *
  * Usage: node scripts/desktop-stage.mjs [--platform=win32|darwin] [--arch=x64|arm64]
  */
@@ -48,6 +48,7 @@ await build({
 fs.cpSync(path.join(root, 'dist'), path.join(out, 'dist'), { recursive: true });
 fs.copyFileSync(path.join(root, 'desktop', 'main.cjs'), path.join(out, 'main.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'nativeFsGuard.cjs'), path.join(out, 'nativeFsGuard.cjs'));
+fs.copyFileSync(path.join(root, 'desktop', 'copyProgress.cjs'), path.join(out, 'copyProgress.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'googleOAuthConfig.cjs'), path.join(out, 'googleOAuthConfig.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'updatePolicy.cjs'), path.join(out, 'updatePolicy.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'trayPolicy.cjs'), path.join(out, 'trayPolicy.cjs'));
@@ -93,7 +94,12 @@ fs.writeFileSync(
       author: 'LocalDrive Studio',
       main: 'main.cjs',
       type: 'commonjs',
-      dependencies: { sharp: sharpVersion, 'electron-updater': rootPkg.devDependencies['electron-updater'] },
+      dependencies: {
+        sharp: sharpVersion,
+        'electron-updater': rootPkg.devDependencies['electron-updater'],
+        // GPL build of FFmpeg, run as a separate program; its licence ships next to it.
+        'ffmpeg-static': '5.3.0',
+      },
     },
     null,
     2
@@ -101,11 +107,21 @@ fs.writeFileSync(
 );
 
 // 4. sharp with the prebuilt binary for the target system.
-console.log(`Instalando sharp e o atualizador para ${platform}-${arch}...`);
+console.log(`Instalando sharp, FFmpeg e o atualizador para ${platform}-${arch}...`);
+// ffmpeg-static downloads the program for the system named here, not this one.
+const targetEnv = { ...process.env, npm_config_platform: platform, npm_config_arch: arch };
 execFileSync(
   process.platform === 'win32' ? 'npm.cmd' : 'npm',
   ['install', '--omit=dev', '--no-package-lock', '--no-audit', '--no-fund', `--os=${platform}`, `--cpu=${arch}`],
-  { cwd: out, stdio: 'inherit', shell: process.platform === 'win32' }
+  { cwd: out, stdio: 'inherit', shell: process.platform === 'win32', env: targetEnv }
 );
+// Run its download step directly too: some npm versions skip install scripts.
+execFileSync(process.execPath, ['install.js'], {
+  cwd: path.join(out, 'node_modules', 'ffmpeg-static'),
+  stdio: 'inherit',
+  env: targetEnv,
+});
+const ffmpeg = path.join(out, 'node_modules', 'ffmpeg-static', platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+if (!fs.existsSync(ffmpeg)) throw new Error(`FFmpeg não foi baixado: ${ffmpeg}`);
 
 console.log(`desktop-app/ pronto (versão ${version}, ${platform}-${arch}).`);

@@ -444,6 +444,12 @@ export function LanTransferModal({
             </div>
           )}
 
+          {phase.kind === 'ready' && mode === 'send' && skippedFolders > 0 && (
+            <p role="status" className="mt-4 text-sm text-amber-700 dark:text-amber-300">
+              {skippedFolders === 1 ? '1 pasta da seleção não foi enviada' : `${skippedFolders} pastas da seleção não foram enviadas`}: o envio por QR code leva só arquivos.
+            </p>
+          )}
+
           {phase.kind === 'ready' && mode === 'send' && sharedFiles.length > 0 && (
             <FileList
               title={sharedFiles.length === 1 ? '1 arquivo disponível' : `${sharedFiles.length} arquivos disponíveis`}

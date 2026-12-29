@@ -34,6 +34,8 @@ export interface OrganizeExecutionOptions {
   conflictMode: OrganizeConflictMode;
   baseSubfolder?: string;
   removeEmptyFolders?: boolean;
+  /** With removeEmptyFolders: also remove folders that were already empty below the current one. */
+  sweepEmptySubfolders?: boolean;
   keepCompanionsTogether?: boolean;
 }
 
@@ -425,7 +427,7 @@ export const MODE_LABELS: Record<OrganizeRuleMode, string> = {
   type: 'Tipo de Arquivo',
   category: 'Categoria Geral',
   extension: 'Por Extensão',
-  date: 'Ano / Mês',
+  date: 'Data',
   size: 'Por Tamanho',
   'media-video': 'Vídeos (Séries / Animes / Filmes)',
   'media-music': 'Músicas (Artista / Álbum)',
@@ -642,6 +644,9 @@ export function getDateFolderName(
   const month = String(monthNum + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   if (template === 'year') return year;
+  // One folder per month / per day, without nesting.
+  if (template === 'month') return `${year}-${month}`;
+  if (template === 'day') return `${day}-${month}-${year}`;
   if (template === 'year-month-name') {
     return `${year}/${PT_MONTH_NAMES[monthNum] ?? month}`;
   }
