@@ -135,6 +135,8 @@ export interface ResolvedExternalDrop {
   folderFiles: File[];
   /** Dropped file names that arrived with 0 bytes and could not be hydrated/recovered (e.g. WinRAR virtual drops). */
   emptyArchiveDrops: string[];
+  /** Arrivals still at 0 bytes, kept out of the disk until they have content. */
+  held: HeldEmptyDrop[];
   /** Number of files recovered via live handle retry or local temp recovery. */
   recoveredCount: number;
 }
@@ -762,7 +764,8 @@ async function collectFromDirectoryHandle(
   prefixPath: string,
   options: ResolveExternalDropOptions,
   outFiles: File[],
-  emptyArchiveDrops: string[],
+  held: HeldEmptyDrop[],
+  emptyFiles: Map<File, DropSources>,
   counter: { recovered: number }
 ): Promise<void> {
   const iterable = dirHandle as FileSystemDirectoryHandle & {
@@ -798,16 +801,15 @@ async function collectFromDirectoryHandle(
   if (childFiles.length > 0) {
     await runConcurrentPool(childFiles, 8, async (child) => {
       const relPath = prefixPath ? `${prefixPath}/${child.name}` : child.name;
-      const res = await resolveSingleFileSource(
-        {
-          fileHandle: child as FileSystemFileHandle,
-          relativePath: relPath,
-        },
-        options
-      );
+      const sources: DropSources = { fileHandle: child as FileSystemFileHandle, relativePath: relPath };
+      const res = await resolveSingleFileSource(sources, options);
       if (res.recovered) counter.recovered += 1;
-      if (res.file) outFiles.push(res.file);
-      else if (res.emptyName) emptyArchiveDrops.push(relPath);
+      if (res.file) {
+        outFiles.push(res.file);
+        if (res.file.size === 0) emptyFiles.set(res.file, sources);
+      } else if (res.emptyName) {
+        held.push(holdDrop(sources, res.emptyName, null, options));
+      }
     });
   }
 
@@ -819,7 +821,8 @@ async function collectFromDirectoryHandle(
         relPath,
         options,
         outFiles,
-        emptyArchiveDrops,
+        held,
+        emptyFiles,
         counter
       );
     });
@@ -831,7 +834,8 @@ async function collectFromWebkitDirectoryEntry(
   prefixPath: string,
   options: ResolveExternalDropOptions,
   outFiles: File[],
-  emptyArchiveDrops: string[],
+  held: HeldEmptyDrop[],
+  emptyFiles: Map<File, DropSources>,
   counter: { recovered: number }
 ): Promise<void> {
   let children = await readAllWebkitDirectoryEntries(dirEntry);
@@ -853,16 +857,15 @@ async function collectFromWebkitDirectoryEntry(
   if (childFiles.length > 0) {
     await runConcurrentPool(childFiles, 8, async (child) => {
       const relPath = prefixPath ? `${prefixPath}/${child.name}` : child.name;
-      const res = await resolveSingleFileSource(
-        {
-          webkitEntry: child,
-          relativePath: relPath,
-        },
-        options
-      );
+      const sources: DropSources = { webkitEntry: child, relativePath: relPath };
+      const res = await resolveSingleFileSource(sources, options);
       if (res.recovered) counter.recovered += 1;
-      if (res.file) outFiles.push(res.file);
-      else if (res.emptyName) emptyArchiveDrops.push(relPath);
+      if (res.file) {
+        outFiles.push(res.file);
+        if (res.file.size === 0) emptyFiles.set(res.file, sources);
+      } else if (res.emptyName) {
+        held.push(holdDrop(sources, res.emptyName, null, options));
+      }
     });
   }
 
@@ -874,11 +877,89 @@ async function collectFromWebkitDirectoryEntry(
         relPath,
         options,
         outFiles,
-        emptyArchiveDrops,
+        held,
+        emptyFiles,
         counter
       );
     });
   }
+}
+
+type DropSources = Parameters<typeof resolveSingleFileSource>[0];
+
+/**
+ * A dropped file that is still empty. With a password-protected archive the
+ * tool only asks for the password after the drop, so the content can show up
+ * long after the normal retries are over.
+ */
+export interface HeldEmptyDrop {
+  name: string;
+  relativePath?: string;
+  /** Set when an empty file may be legitimate (text, unknown type); null for formats that cannot be empty. */
+  emptyFile: File | null;
+  /** Reads the sources again; null while still empty. */
+  reread: () => Promise<File | null>;
+  canReread: boolean;
+}
+
+function holdDrop(
+  sources: DropSources,
+  name: string,
+  emptyFile: File | null,
+  options: ResolveExternalDropOptions
+): HeldEmptyDrop {
+  return {
+    name,
+    relativePath: sources.relativePath,
+    emptyFile,
+    canReread: Boolean(sources.fileHandle || sources.webkitEntry || (!emptyFile && options.recoverTempFile)),
+    reread: async () => {
+      let file = await readFreshFileFromSources(sources);
+      // The temp-folder search matches by name only: never use it for a file
+      // that may really be empty, it could bring someone else's content.
+      if ((!file || file.size === 0) && !emptyFile && options.recoverTempFile) {
+        file = await options.recoverTempFile(name).catch(() => null);
+      }
+      return file && file.size > 0 ? file : null;
+    },
+  };
+}
+
+/** Waits for held drops to receive their content (someone typing an archive password). */
+export async function waitForHeldDrops(
+  held: HeldEmptyDrop[],
+  options: { timeoutMs?: number; intervalMs?: number; signal?: AbortSignal } = {}
+): Promise<{ recovered: { file: File; relativePath?: string }[]; stillEmpty: HeldEmptyDrop[] }> {
+  const { timeoutMs = 90_000, intervalMs = 1000, signal } = options;
+  const recovered: { file: File; relativePath?: string }[] = [];
+  let pending = held.filter((h) => h.canReread);
+  const stillEmpty = held.filter((h) => !h.canReread);
+  const lastSize = new Map<HeldEmptyDrop, number>();
+  const deadline = Date.now() + timeoutMs;
+
+  while (pending.length > 0 && Date.now() < deadline && !signal?.aborted) {
+    await sleep(intervalMs);
+    const next: HeldEmptyDrop[] = [];
+    for (const item of pending) {
+      const file = await item.reread().catch(() => null);
+      // Same size twice in a row: the archive tool has finished writing.
+      if (file && lastSize.get(item) === file.size) {
+        const buf = file.size <= EAGER_BUFFER_MAX_BYTES ? await safeReadArrayBuffer(file) : null;
+        const stable = buf
+          ? makeInMemoryFile(buf, item.name, file.type, file.lastModified, item.relativePath)
+          : item.relativePath
+            ? attachRelativePath(file, item.relativePath)
+            : file;
+        recovered.push({ file: stable, relativePath: item.relativePath });
+        continue;
+      }
+      if (file) lastSize.set(item, file.size);
+      next.push(item);
+    }
+    pending = next;
+  }
+
+  return { recovered, stillEmpty: [...stillEmpty, ...pending] };
 }
 
 /**
@@ -891,7 +972,8 @@ export async function resolveExternalDropPayload(
 ): Promise<ResolvedExternalDrop> {
   const files: File[] = [];
   const folderFiles: File[] = [];
-  const emptyArchiveDrops: string[] = [];
+  const held: HeldEmptyDrop[] = [];
+  const emptyFiles = new Map<File, DropSources>();
   const counter = { recovered: 0 };
 
   await runConcurrentPool(payload.items, 6, async (item) => {
@@ -903,7 +985,8 @@ export async function resolveExternalDropPayload(
         handle.name,
         options,
         folderFiles,
-        emptyArchiveDrops,
+        held,
+        emptyFiles,
         counter
       );
       return;
@@ -915,34 +998,48 @@ export async function resolveExternalDropPayload(
         item.webkitEntry.name,
         options,
         folderFiles,
-        emptyArchiveDrops,
+        held,
+        emptyFiles,
         counter
       );
       return;
     }
 
-    const res = await resolveSingleFileSource(
-      {
-        fileHandle:
-          handle?.kind === 'file' ? (handle as FileSystemFileHandle) : null,
-        webkitEntry: item.webkitEntry,
-        fallbackFile: item.fallbackFile,
-        eagerBufferPromise: item.eagerBufferPromise,
-      },
-      options
-    );
+    const sources: DropSources = {
+      fileHandle:
+        handle?.kind === 'file' ? (handle as FileSystemFileHandle) : null,
+      webkitEntry: item.webkitEntry,
+      fallbackFile: item.fallbackFile,
+      eagerBufferPromise: item.eagerBufferPromise,
+    };
+    const res = await resolveSingleFileSource(sources, options);
     if (res.recovered) counter.recovered += 1;
     if (res.file) {
       files.push(res.file);
+      if (res.file.size === 0) emptyFiles.set(res.file, sources);
     } else if (res.emptyName) {
-      emptyArchiveDrops.push(res.emptyName);
+      held.push(holdDrop(sources, res.emptyName, null, options));
     }
   });
+
+  // Empty files among files with content are real (__init__.py, .gitkeep).
+  // When *everything* arrived empty, it is most likely an archive that has not
+  // been extracted yet: hold it instead of writing ghost files.
+  if (![...files, ...folderFiles].some((f) => f.size > 0)) {
+    for (const list of [files, folderFiles]) {
+      for (const file of list.splice(0)) {
+        const sources = emptyFiles.get(file);
+        if (sources) held.push(holdDrop(sources, file.name, file, options));
+        else list.push(file);
+      }
+    }
+  }
 
   return {
     files,
     folderFiles,
-    emptyArchiveDrops,
+    emptyArchiveDrops: held.map((h) => h.relativePath ?? h.name),
+    held,
     recoveredCount: counter.recovered,
   };
 }

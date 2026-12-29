@@ -439,11 +439,47 @@ async function moveExtractedTree(tempDir, destDir, entries) {
  * truncated archive — instead of raw tool output. Returns null when the
  * failure is not recognisable (caller keeps the original message).
  */
+/** True when an extractor failed because the password is missing or wrong. */
+function isPasswordError(message) {
+  return /password|passphrase|encrypted|senha/i.test(String(message || ''));
+}
+
+/** Hides the password in text coming from an extractor (it can echo the command line). */
+function redactPassword(text, password) {
+  return password ? String(text || '').split(password).join('***') : String(text || '');
+}
+
+/**
+ * Command arguments per extractor. The password switch is always present, so a
+ * protected archive fails right away instead of waiting for typed input.
+ */
+function archiveToolArgs(tool, src, outDir, password = '') {
+  if (tool === '7z') {
+    return {
+      list: ['l', '-slt', '-y', `-p${password}`, src],
+      extract: ['x', src, `-o${outDir}`, '-y', '-bso0', '-bsp0', `-p${password}`],
+    };
+  }
+  if (tool === 'unrar') {
+    const pw = password ? `-p${password}` : '-p-';
+    return {
+      listTechnical: ['lt', '-y', pw, src],
+      list: ['lb', '-y', pw, src],
+      extract: ['x', '-o+', '-idq', pw, src, outDir + path.sep],
+    };
+  }
+  return {
+    list: ['-tf', src],
+    listVerbose: ['-tvf', src],
+    extract: [...(password ? ['--passphrase', password] : []), '-xf', src, '-C', outDir],
+  };
+}
+
 function describeArchiveError(message, fileName = '') {
   const text = String(message || '');
   const lower = text.toLowerCase();
-  if (/password|encrypted|wrong password|senha/.test(lower)) {
-    return 'Este arquivo compactado é protegido por senha. Extraia com o 7-Zip/WinRAR informando a senha, ou use uma cópia sem senha.';
+  if (isPasswordError(lower)) {
+    return 'Este arquivo compactado é protegido por senha, ou a senha informada está errada.';
   }
   if (/cannot find volume|missing volume|next volume|part\d+\.rar|volume.*not found/.test(lower) || (/\.part\d+\.rar$/i.test(fileName) && /cannot open|no such file|not found/.test(lower))) {
     return 'Falta uma parte deste RAR multipart. Mantenha todas as partes (.part1.rar, .part2.rar...) na mesma pasta, com os nomes originais, e extraia a partir da primeira.';
@@ -460,6 +496,9 @@ module.exports = {
   LIST_DIR_CONCURRENCY,
   LIST_DIR_LIMIT,
   archiveExtension,
+  archiveToolArgs,
+  isPasswordError,
+  redactPassword,
   ensureApprovedDirectory,
   findExtractConflicts,
   isInside,

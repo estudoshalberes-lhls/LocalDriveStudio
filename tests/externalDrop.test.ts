@@ -142,7 +142,7 @@ describe('externalDrop (WinRAR / archive drag-and-drop recovery)', () => {
     );
   });
 
-  it('still allows genuinely empty plain-text files from OS Explorer', async () => {
+  it('holds a lone empty text file so it is only created on request', async () => {
     const dt: DataTransferLike = {
       items: [
         {
@@ -163,10 +163,9 @@ describe('externalDrop (WinRAR / archive drag-and-drop recovery)', () => {
       recoverTempFile: async () => null,
     });
 
-    assert.equal(resolved.files.length, 1);
-    assert.equal(resolved.emptyArchiveDrops.length, 0);
-    assert.equal(resolved.files[0].name, 'notas.txt');
-    assert.equal(resolved.files[0].size, 0);
+    assert.equal(resolved.files.length, 0);
+    assert.equal(resolved.held.length, 1);
+    assert.equal(resolved.held[0].emptyFile?.name, 'notas.txt');
   });
 
   it('recursively collects dragged folders via FileSystemDirectoryHandle with webkitRelativePath', async () => {

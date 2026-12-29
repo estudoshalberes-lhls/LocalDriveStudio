@@ -34,8 +34,9 @@ export interface NativeFsApi {
   remove(targetAbs: string, recursive?: boolean): Promise<{ ok: boolean }>;
   extractArchive(
     archiveAbs: string,
-    destAbs: string
-  ): Promise<{ ok: boolean; tool?: string; error?: string; conflict?: boolean; conflicts?: string[] }>;
+    destAbs: string,
+    password?: string
+  ): Promise<{ ok: boolean; tool?: string; error?: string; needsPassword?: boolean; conflict?: boolean; conflicts?: string[] }>;
 }
 
 interface DesktopApi {
@@ -264,8 +265,9 @@ export function getNativeFsApi(): NativeFsApi | null {
 export async function nativeExtractArchiveToFolder(
   rootHandle: ExtendedFileSystemDirectoryHandle,
   archiveRelPath: string,
-  destRelFolder: string
-): Promise<{ ok: boolean; tool?: string; error?: string; conflict?: boolean; conflicts?: string[] }> {
+  destRelFolder: string,
+  password?: string
+): Promise<{ ok: boolean; tool?: string; error?: string; needsPassword?: boolean; conflict?: boolean; conflicts?: string[] }> {
   const nfs = getNativeFsApi();
   if (!nfs) {
     return { ok: false, error: 'Extração nativa disponível apenas no aplicativo desktop.' };
@@ -276,7 +278,7 @@ export async function nativeExtractArchiveToFolder(
   }
   const archiveAbs = joinAbsolute(rootAbs, archiveRelPath);
   const destAbs = joinAbsolute(rootAbs, destRelFolder);
-  return await nfs.extractArchive(archiveAbs, destAbs);
+  return await nfs.extractArchive(archiveAbs, destAbs, password);
 }
 
 /**

@@ -62,6 +62,7 @@ import {
   CreateFoldersDialog,
   FolderPickerDialog,
   NamePromptDialog,
+  PasswordPromptDialog,
   type FolderPickerExternalTarget,
 } from './components/Dialogs';
 import {
@@ -194,6 +195,8 @@ import {
 import {
   captureExternalDropPayload,
   resolveExternalDropPayload,
+  waitForHeldDrops,
+  type HeldEmptyDrop,
   type CapturedExternalDrop,
 } from './utils/externalDrop';
 import {
@@ -3351,45 +3354,129 @@ function AppContent({
     ]
   );
 
+  // Dropped items that arrived empty: wait for the archive tool (it may be
+  // asking for a password) instead of writing 0-byte files.
+  const rootAtDropRef = useRef(rootHandle);
+  rootAtDropRef.current = rootHandle;
+
+  const followHeldDrops = useCallback(
+    async (
+      held: HeldEmptyDrop[],
+      importRecovered: (files: File[], folderFiles: File[]) => Promise<void>
+    ) => {
+      if (held.length === 0) return;
+      const rootAtDrop = rootAtDropRef.current;
+      const label = held.length === 1 ? `"${held[0].name}"` : `${held.length} arquivos`;
+      const creatable = held.filter((h) => h.emptyFile);
+      const giveUp = new AbortController();
+
+      const importSplit = async (items: { file: File; relativePath?: string }[]) => {
+        if (rootAtDropRef.current !== rootAtDrop) {
+          addToast({
+            type: 'warning',
+            title: 'A pasta aberta mudou',
+            description: `Solte ${label} de novo: nada foi gravado.`,
+          });
+          return;
+        }
+        await importRecovered(
+          items.filter((i) => !i.relativePath).map((i) => i.file),
+          items.filter((i) => i.relativePath).map((i) => i.file)
+        );
+      };
+
+      const createAction =
+        creatable.length > 0
+          ? {
+              label: 'Criar vazio assim mesmo',
+              onClick: () => {
+                giveUp.abort();
+                void importSplit(
+                  creatable.map((h) => ({ file: h.emptyFile as File, relativePath: h.relativePath }))
+                );
+              },
+            }
+          : undefined;
+
+      const warnEmpty = (description: string) =>
+        addToast({
+          type: 'warning',
+          title: `${label} ${held.length === 1 ? 'chegou vazio' : 'chegaram vazios'}`,
+          description,
+          action: createAction,
+          durationMs: 20_000,
+        });
+
+      if (!held.some((h) => h.canReread)) {
+        warnEmpty('Nada foi gravado. Extraia o conteúdo para uma pasta antes de arrastar.');
+        return;
+      }
+
+      const { taskId, signal } = createTask(`Aguardando o conteúdo de ${label}`, true);
+      signal.addEventListener('abort', () => giveUp.abort());
+      updateTask(taskId, {
+        detail: 'Se o WinRAR ou o 7-Zip pedir a senha, digite-a.',
+      });
+      warnEmpty(
+        'Ainda sem conteúdo. Se o WinRAR ou o 7-Zip pedir a senha, digite-a: o programa espera até 90 segundos.'
+      );
+
+      const { recovered, stillEmpty } = await waitForHeldDrops(held, { signal: giveUp.signal });
+      if (giveUp.signal.aborted) {
+        updateTask(taskId, { status: 'cancelled', detail: 'Espera encerrada.' });
+        return;
+      }
+      if (recovered.length > 0) await importSplit(recovered);
+      if (stillEmpty.length === 0) {
+        updateTask(taskId, { status: 'done', progress: 100, detail: 'Conteúdo recebido.' });
+        return;
+      }
+      updateTask(taskId, {
+        status: 'error',
+        detail: `${stillEmpty.length} continuou sem conteúdo; nada foi gravado para ele.`,
+      });
+      warnEmpty(
+        'O compactador não entregou o conteúdo. Para arquivo com senha, abra o .zip/.rar dentro do programa e use "Extrair com senha".'
+      );
+    },
+    [addToast, createTask, updateTask]
+  );
+
   // Resolve and import external OS drag-and-drop payloads (supports WinRAR/7-Zip delayed
   // extraction, local %TEMP% recovery, dragged folders, and prevents silent 0-byte ghost files)
   const handleImportExternalDrop = useCallback(
     async (payload: CapturedExternalDrop, targetDirPathOverride?: string) => {
       if (payload.items.length === 0) return;
+      // Fixed now: the user may browse elsewhere while we wait for content.
+      const destPath = targetDirPathOverride ?? currentPath;
 
       const resolved = await resolveExternalDropPayload(payload, {
         recoverTempFile: recoverExternalTempFile,
       });
 
       if (resolved.files.length > 0) {
-        await handleImportExternalFiles(resolved.files, targetDirPathOverride);
+        await importHandlersRef.current.files(resolved.files, destPath);
       }
 
       if (resolved.folderFiles.length > 0) {
-        await handleImportExternalFolder(
-          resolved.folderFiles,
-          targetDirPathOverride
-        );
+        await importHandlersRef.current.folder(resolved.folderFiles, destPath);
       }
 
-      if (resolved.emptyArchiveDrops.length > 0) {
-        const preview = resolved.emptyArchiveDrops.slice(0, 3).join(', ');
-        const extra =
-          resolved.emptyArchiveDrops.length > 3
-            ? ` (+${resolved.emptyArchiveDrops.length - 3})`
-            : '';
-        addToast({
-          type: 'warning',
-          title:
-            resolved.emptyArchiveDrops.length === 1
-              ? 'Arquivo sem conteúdo bloqueado (WinRAR / compactador)'
-              : `${resolved.emptyArchiveDrops.length} arquivos sem conteúdo bloqueados`,
-          description: `O navegador recebeu "${preview}${extra}" com 0 bytes (limitação ao arrastar direto do WinRAR/7-Zip). Extraia o arquivo para uma pasta do computador antes de arrastar ou use "Carregar arquivos".`,
-        });
-      }
+      await followHeldDrops(resolved.held, async (files, folderFiles) => {
+        if (files.length > 0) await importHandlersRef.current.files(files, destPath);
+        if (folderFiles.length > 0) await importHandlersRef.current.folder(folderFiles, destPath);
+      });
     },
-    [addToast, handleImportExternalFiles, handleImportExternalFolder]
+    [currentPath, followHeldDrops]
   );
+  const importHandlersRef = useRef({
+    files: handleImportExternalFiles,
+    folder: handleImportExternalFolder,
+  });
+  importHandlersRef.current = {
+    files: handleImportExternalFiles,
+    folder: handleImportExternalFolder,
+  };
 
   // Open folder or file
   const handleOpenEntry = useCallback(
@@ -6643,6 +6730,50 @@ function AppContent({
     ]
   );
 
+  // Desktop extraction with 7-Zip / UnRAR / tar; asks for the password when needed.
+  const [passwordRequest, setPasswordRequest] = useState<{ entry: LocalEntry; wrong: boolean } | null>(null);
+  const extractArchiveNative = useCallback(
+    async (archiveEntry: LocalEntry, password?: string) => {
+      if (!rootHandle) return;
+      const baseName = archiveEntry.name.replace(/\.(tar\.gz|tgz|zip|rar|7z|tar|gz)$/i, '');
+      const destRel = archiveEntry.parentPath ? `${archiveEntry.parentPath}/${baseName}` : baseName;
+      const { taskId } = createTask(`Extraindo ${archiveEntry.name} (nativo)`, false);
+      try {
+        const res = await nativeExtractArchiveToFolder(rootHandle, archiveEntry.path, destRel, password);
+        if (res.needsPassword) {
+          updateTask(taskId, {
+            status: 'cancelled',
+            detail: password ? 'Senha incorreta.' : 'Aguardando a senha.',
+          });
+          setPasswordRequest({ entry: archiveEntry, wrong: Boolean(password) });
+          return;
+        }
+        if (!res.ok) {
+          updateTask(taskId, { status: 'error', detail: res.error || 'Falha na extração nativa.' });
+          addToast({
+            type: 'error',
+            title: 'Falha ao extrair no Desktop',
+            description: res.error || 'Instale 7-Zip ou WinRAR para descompactar este formato.',
+          });
+          return;
+        }
+        await loadDirectoryContents(currentPath);
+        void refreshRecursiveIndex(rootHandle);
+        updateTask(taskId, { status: 'done', progress: 100, detail: `Extraído em "${baseName}"` });
+        addToast({
+          type: 'success',
+          title: 'Arquivo extraído com sucesso',
+          description: `Conteúdo salvo na pasta "${baseName}".`,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erro ao extrair arquivo.';
+        updateTask(taskId, { status: 'error', detail: msg });
+        addToast({ type: 'error', title: 'Erro ao extrair arquivo', description: msg });
+      }
+    },
+    [addToast, createTask, currentPath, loadDirectoryContents, refreshRecursiveIndex, rootHandle, updateTask]
+  );
+
   const handleExtractZipEntry = useCallback(
     async (entry: LocalEntry) => {
       try {
@@ -6657,6 +6788,18 @@ function AppContent({
         }
         await handleExtractZipFiles(entry.name, items, entry.parentPath);
       } catch (err) {
+        if (err instanceof Error && /encrypted/i.test(err.message)) {
+          if (isDesktopApp() && rootHandle) {
+            await extractArchiveNative(entry);
+          } else {
+            addToast({
+              type: 'warning',
+              title: 'ZIP protegido por senha',
+              description: 'A extração com senha funciona no aplicativo instalado (com 7-Zip ou WinRAR).',
+            });
+          }
+          return;
+        }
         addToast({
           type: 'error',
           title: 'Não foi possível ler o arquivo ZIP',
@@ -6665,7 +6808,7 @@ function AppContent({
         });
       }
     },
-    [addToast, handleExtractZipFiles]
+    [addToast, extractArchiveNative, handleExtractZipFiles, rootHandle]
   );
 
   // Client-side offline conversion first, with server streaming fallback
@@ -10961,12 +11104,23 @@ function AppContent({
     [activeWorkspaceId, addToast, gdrive, workspaces]
   );
 
+  const splitDropRef = useRef<
+    | ((
+        captured: CapturedExternalDrop,
+        targetDirPath: string,
+        targetRootHandle: ExtendedFileSystemDirectoryHandle | null,
+        targetWorkspaceId: string | null,
+        prepared?: { files: File[]; folderFiles: File[] }
+      ) => Promise<void>)
+    | null
+  >(null);
   const handleImportExternalDropToSplitPane = useCallback(
     async (
       captured: CapturedExternalDrop,
       targetDirPath: string,
       targetRootHandle: ExtendedFileSystemDirectoryHandle | null,
-      targetWorkspaceId: string | null
+      targetWorkspaceId: string | null,
+      prepared?: { files: File[]; folderFiles: File[] }
     ) => {
       const destHandle = targetRootHandle ?? rootHandleRef.current;
       if (!destHandle) {
@@ -10979,25 +11133,17 @@ function AppContent({
       const perm = await requestHandlePermission(destHandle, 'readwrite');
       if (perm !== 'granted') return;
 
-      const resolved = await resolveExternalDropPayload(captured, {
-        recoverTempFile: recoverExternalTempFile,
-      });
-
-      if (resolved.emptyArchiveDrops.length > 0) {
-        const preview = resolved.emptyArchiveDrops.slice(0, 3).join(', ');
-        const extra =
-          resolved.emptyArchiveDrops.length > 3
-            ? ` (+${resolved.emptyArchiveDrops.length - 3})`
-            : '';
-        addToast({
-          type: 'warning',
-          title:
-            resolved.emptyArchiveDrops.length === 1
-              ? 'Arquivo sem conteúdo bloqueado (WinRAR / compactador)'
-              : `${resolved.emptyArchiveDrops.length} arquivos sem conteúdo bloqueados`,
-          description: `O navegador recebeu "${preview}${extra}" com 0 bytes (limitação ao arrastar direto do WinRAR/7-Zip). Extraia o arquivo para uma pasta antes de arrastar ou use "Carregar arquivos".`,
+      const resolved = prepared
+        ? { ...prepared, held: [] }
+        : await resolveExternalDropPayload(captured, {
+            recoverTempFile: recoverExternalTempFile,
+          });
+      void followHeldDrops(resolved.held, async (files, folderFiles) => {
+        await splitDropRef.current?.(captured, targetDirPath, targetRootHandle, targetWorkspaceId, {
+          files,
+          folderFiles,
         });
-      }
+      });
 
       const totalFilesToImport =
         resolved.files.length + resolved.folderFiles.length;
@@ -11197,11 +11343,13 @@ function AppContent({
       activeWorkspaceId,
       addToast,
       createTask,
+      followHeldDrops,
       rootName,
       updateTask,
       updateTaskThrottled,
     ]
   );
+  splitDropRef.current = handleImportExternalDropToSplitPane;
 
   const handleSwapSplitSides = useCallback(() => {
     if (activeSection === 'google-drive') {
@@ -16182,63 +16330,7 @@ function AppContent({
             handleExtractZipFiles(archiveName, items, openEntry.parentPath)
           }
           onNativeExtractArchive={
-            isDesktopApp() && rootHandle
-              ? async (archiveEntry) => {
-                  const baseName = archiveEntry.name.replace(
-                    /\.(tar\.gz|tgz|zip|rar|7z|tar|gz)$/i,
-                    ''
-                  );
-                  const destRel = archiveEntry.parentPath
-                    ? `${archiveEntry.parentPath}/${baseName}`
-                    : baseName;
-                  const { taskId } = createTask(
-                    `Extraindo ${archiveEntry.name} (nativo)`,
-                    false
-                  );
-                  try {
-                    const res = await nativeExtractArchiveToFolder(
-                      rootHandle,
-                      archiveEntry.path,
-                      destRel
-                    );
-                    if (!res.ok) {
-                      updateTask(taskId, {
-                        status: 'error',
-                        detail: res.error || 'Falha na extração nativa.',
-                      });
-                      addToast({
-                        type: 'error',
-                        title: 'Falha ao extrair no Desktop',
-                        description:
-                          res.error ||
-                          'Instale 7-Zip ou WinRAR para descompactar este formato.',
-                      });
-                      return;
-                    }
-                    await loadDirectoryContents(currentPath);
-                    void refreshRecursiveIndex(rootHandle);
-                    updateTask(taskId, {
-                      status: 'done',
-                      progress: 100,
-                      detail: `Extraído em "${baseName}"`,
-                    });
-                    addToast({
-                      type: 'success',
-                      title: 'Arquivo extraído com sucesso',
-                      description: `Conteúdo salvo na pasta "${baseName}".`,
-                    });
-                  } catch (err) {
-                    const msg =
-                      err instanceof Error ? err.message : 'Erro ao extrair arquivo.';
-                    updateTask(taskId, { status: 'error', detail: msg });
-                    addToast({
-                      type: 'error',
-                      title: 'Erro ao extrair arquivo',
-                      description: msg,
-                    });
-                  }
-                }
-              : undefined
+            isDesktopApp() && rootHandle ? (archiveEntry) => extractArchiveNative(archiveEntry) : undefined
           }
           onNotify={addToast}
           autoPlayNextVideo={autoPlayNextVideo}
@@ -17096,6 +17188,20 @@ function AppContent({
       )}
 
       {/* Create New Project Dialog */}
+      {passwordRequest && (
+        <PasswordPromptDialog
+          key={`${passwordRequest.entry.path}:${passwordRequest.wrong}`}
+          fileName={passwordRequest.entry.name}
+          wrong={passwordRequest.wrong}
+          onConfirm={(password) => {
+            const { entry } = passwordRequest;
+            setPasswordRequest(null);
+            void extractArchiveNative(entry, password);
+          }}
+          onCancel={() => setPasswordRequest(null)}
+        />
+      )}
+
       {creatingProject && (
         <NamePromptDialog
           title="Novo projeto estruturado no HD"

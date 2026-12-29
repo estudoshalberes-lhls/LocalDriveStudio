@@ -133,6 +133,87 @@ export function NamePromptDialog({
   );
 }
 
+export function PasswordPromptDialog({
+  fileName,
+  wrong,
+  onConfirm,
+  onCancel,
+}: {
+  fileName: string;
+  wrong: boolean;
+  onConfirm: (password: string) => void;
+  onCancel: () => void;
+}) {
+  const [value, setValue] = useState('');
+  const [show, setShow] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      onCancel();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onCancel]);
+
+  return (
+    <div
+      className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/55 backdrop-blur-xs ld-animate-backdrop p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Senha do arquivo compactado"
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (value) onConfirm(value);
+        }}
+        className="w-full max-w-md rounded-2xl border ld-glass-popover ld-animate-modal p-6"
+      >
+        <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+          Arquivo protegido por senha
+        </h3>
+        <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 break-all">{fileName}</p>
+        <input
+          type={show ? 'text' : 'password'}
+          autoFocus
+          autoComplete="off"
+          aria-label="Senha"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          className="mt-4 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+        />
+        <label className="mt-2 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+          <input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} />
+          Mostrar a senha
+        </label>
+        {wrong && (
+          <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">
+            Senha incorreta. Nada foi extraído.
+          </p>
+        )}
+        <div className="mt-6 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-4 py-2 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            disabled={!value}
+            className="px-4 py-2 text-xs font-medium rounded-lg ld-btn-primary disabled:opacity-60"
+          >
+            Extrair
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 interface ConfirmDeleteDialogProps {
   entryName: string;
   isFolder: boolean;

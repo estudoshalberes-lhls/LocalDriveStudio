@@ -838,7 +838,8 @@ const nativeFsHandlers = {
     }
     return { ok: true };
   },
-  'ld:fs:extract-archive': async (event, archiveAbs, destAbs) => {
+  'ld:fs:extract-archive': async (event, archiveAbs, destAbs, password) => {
+    const pw = typeof password === 'string' ? password.slice(0, 256) : '';
     const srcApproved = await approvedNativePath(event, archiveAbs, { mustExist: true, allowRoot: false });
     const src = srcApproved.path;
     const srcStat = await fs.promises.stat(src);
@@ -854,7 +855,7 @@ const nativeFsHandlers = {
       new Promise((resolve, reject) => {
         execFile(cmd, args, { windowsHide: true, timeout, maxBuffer }, (err, stdout, stderr) => {
           if (err) {
-            const failure = new Error((stderr && stderr.trim()) || err.message);
+            const failure = new Error(nativeFsGuard.redactPassword((stderr && stderr.trim()) || err.message, pw));
             failure.code = err.code;
             reject(failure);
           } else resolve(stdout || '');
@@ -868,32 +869,34 @@ const nativeFsHandlers = {
     // goes to a fresh temporary folder inside the destination — the '-y' /
     // '-o+' overwrite flags can only affect that empty folder — and the
     // result is validated and moved without overwriting anything.
+    const tarArgs = (tmp) => nativeFsGuard.archiveToolArgs('tar', src, tmp, pw);
     const tarTool = {
       name: 'tar',
       list: async () => {
-        const entries = nativeFsGuard.parseTarList(await runTool('tar', ['-tf', src], listOpts));
-        const verbose = nativeFsGuard.parseTarVerbose(await runTool('tar', ['-tvf', src], listOpts));
+        const entries = nativeFsGuard.parseTarList(await runTool('tar', tarArgs().list, listOpts));
+        const verbose = nativeFsGuard.parseTarVerbose(await runTool('tar', tarArgs().listVerbose, listOpts));
         return { entries, hasLink: verbose.hasLink, unreadable: verbose.count !== entries.length };
       },
-      extract: (tmp) => runTool('tar', ['-xf', src, '-C', tmp]),
+      extract: (tmp) => runTool('tar', tarArgs(tmp).extract),
     };
     const sevenZipTool = (cmd) => ({
       name: '7z',
-      list: async () => nativeFsGuard.parse7zList(await runTool(cmd, ['l', '-slt', '-y', src], listOpts)),
-      extract: (tmp) => runTool(cmd, ['x', src, `-o${tmp}`, '-y', '-bso0', '-bsp0']),
+      list: async () => nativeFsGuard.parse7zList(await runTool(cmd, nativeFsGuard.archiveToolArgs('7z', src, '', pw).list, listOpts)),
+      extract: (tmp) => runTool(cmd, nativeFsGuard.archiveToolArgs('7z', src, tmp, pw).extract),
     });
     const unrarTool = (cmd) => ({
       name: 'UnRAR',
       list: async () => {
+        const args = nativeFsGuard.archiveToolArgs('unrar', src, '', pw);
         try {
-          const technical = nativeFsGuard.parseUnrarTechnical(await runTool(cmd, ['lt', '-y', '-p-', src], listOpts));
+          const technical = nativeFsGuard.parseUnrarTechnical(await runTool(cmd, args.listTechnical, listOpts));
           if (technical.entries.length) return technical;
         } catch (err) {
           if (err && err.code === 'ENOENT') throw err;
         }
-        return { entries: nativeFsGuard.parseUnrarList(await runTool(cmd, ['lb', '-y', '-p-', src], listOpts)), hasLink: false };
+        return { entries: nativeFsGuard.parseUnrarList(await runTool(cmd, args.list, listOpts)), hasLink: false };
       },
-      extract: (tmp) => runTool(cmd, ['x', '-o+', '-idq', '-p-', src, tmp + path.sep]),
+      extract: (tmp) => runTool(cmd, nativeFsGuard.archiveToolArgs('unrar', src, tmp, pw).extract),
     });
 
     const sevenZipCandidates =
@@ -924,6 +927,7 @@ const nativeFsHandlers = {
         listing = await tool.list();
       } catch (err) {
         lastErr = err; // tool missing or cannot read this format: try the next
+        if (nativeFsGuard.isPasswordError(err.message)) break;
         continue;
       }
       // A listing we could read but must refuse: abort instead of letting
@@ -945,6 +949,7 @@ const nativeFsHandlers = {
       } catch (err) {
         await cleanupTemp(tmp); // never retry the next tool over a partial extraction
         lastErr = err;
+        if (nativeFsGuard.isPasswordError(err.message)) break;
         continue;
       }
       let tree;
@@ -977,6 +982,7 @@ const nativeFsHandlers = {
     const rawError = lastErr instanceof Error ? lastErr.message : '';
     return {
       ok: false,
+      needsPassword: nativeFsGuard.isPasswordError(rawError),
       error:
         nativeFsGuard.describeArchiveError(rawError, src) ||
         rawError ||

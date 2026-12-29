@@ -68,6 +68,7 @@ contextBridge.exposeInMainWorld('localDriveDesktop', {
     mkdir: (dirAbs) => ipcRenderer.invoke('ld:fs:mkdir', String(dirAbs)),
     rename: (oldAbs, newAbs) => ipcRenderer.invoke('ld:fs:rename', String(oldAbs), String(newAbs)),
     remove: (targetAbs, recursive) => ipcRenderer.invoke('ld:fs:remove', String(targetAbs), Boolean(recursive)),
-    extractArchive: (archiveAbs, destAbs) => ipcRenderer.invoke('ld:fs:extract-archive', String(archiveAbs), String(destAbs)),
+    extractArchive: (archiveAbs, destAbs, password) =>
+      ipcRenderer.invoke('ld:fs:extract-archive', String(archiveAbs), String(destAbs), password ? String(password) : ''),
   },
 });

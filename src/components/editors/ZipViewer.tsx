@@ -182,6 +182,7 @@ export function ZipViewer({
   const [savingZip, setSavingZip] = useState(false);
   const [zipDirty, setZipDirty] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [passwordProtected, setPasswordProtected] = useState(false);
 
   const zipRef = useRef<JSZip | null>(null);
   const addFileInputRef = useRef<HTMLInputElement>(null);
@@ -215,6 +216,7 @@ export function ZipViewer({
     setEditingText(false);
     setZipDirty(false);
     setArchiveNotice(null);
+    setPasswordProtected(false);
     zipRef.current = null;
 
     void (async () => {
@@ -262,7 +264,16 @@ export function ZipViewer({
           setAllEntries(mapInspectedEntries(inspected.entries));
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && err instanceof Error && /encrypted/i.test(err.message)) {
+          setArchiveFormat('zip');
+          setFormatLabel('ZIP com senha');
+          setCanExtractAllInBrowser(false);
+          setArchiveNotice(
+            'Este ZIP é protegido por senha, por isso o conteúdo não é listado aqui. Use “Extrair com senha” (aplicativo instalado, com 7-Zip ou WinRAR).'
+          );
+          setPasswordProtected(true);
+          setAllEntries([]);
+        } else if (!cancelled) {
           onError(
             err instanceof Error
               ? `Erro ao ler pacote compactado: ${err.message}`
@@ -771,7 +782,7 @@ export function ZipViewer({
               ) : (
                 <FolderOutput className="w-3.5 h-3.5" />
               )}
-              <span>Extrair no Desktop</span>
+              <span>{passwordProtected ? 'Extrair com senha' : 'Extrair no Desktop'}</span>
             </button>
           )}
         </div>
