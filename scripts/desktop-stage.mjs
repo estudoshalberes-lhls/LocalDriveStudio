@@ -57,6 +57,7 @@ fs.copyFileSync(path.join(root, 'desktop', 'updatePolicy.cjs'), path.join(out, '
 fs.copyFileSync(path.join(root, 'desktop', 'trayPolicy.cjs'), path.join(out, 'trayPolicy.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'videoPlayer.cjs'), path.join(out, 'videoPlayer.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'preload.cjs'), path.join(out, 'preload.cjs'));
+fs.copyFileSync(path.join(root, 'desktop', 'playerInput.cjs'), path.join(out, 'playerInput.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'icon.png'), path.join(out, 'icon.png'));
 
 // 2b. Google Drive OAuth credentials for the installed app, when the build

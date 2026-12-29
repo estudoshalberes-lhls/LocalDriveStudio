@@ -6,7 +6,7 @@
  * Chromium engine, so everything that works in Chrome — opening folders on
  * disk, saving in place, video, PDF, WebAssembly — works here too.
  */
-const { app, BaseWindow, BrowserWindow, Menu, Notification, Tray, nativeImage, dialog, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, nativeImage, dialog, ipcMain, session, shell } = require('electron');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
@@ -422,9 +422,10 @@ let playerHost = null;
 let stopFollowing = () => {};
 function openPlayerHost() {
   if (playerHost && !playerHost.isDestroyed()) return playerHost;
-  // Transparent and with no page: on Windows Chromium keeps a surface of its own
-  // above any child window, and an opaque one hides the video behind black.
-  const host = new BaseWindow({
+  // Transparent: on Windows Chromium keeps a surface of its own above any child
+  // window, and an opaque one hides the video behind black. Its empty page sits
+  // on top, seen through, and receives the mouse and keyboard for mpv.
+  const host = new BrowserWindow({
     parent: mainWindow,
     ...mainWindow.getContentBounds(),
     frame: false,
@@ -437,7 +438,10 @@ function openPlayerHost() {
     hasShadow: false,
     roundedCorners: false,
     transparent: true,
+    webPreferences: { preload: path.join(__dirname, 'playerInput.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  host.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  void host.loadURL('data:text/html,<!doctype html><title>Video</title><body style="margin:0;background:transparent;height:100vh">');
   const follow = () => {
     if (!host.isDestroyed() && !mainWindow.isDestroyed()) host.setBounds(mainWindow.getContentBounds());
   };
@@ -467,6 +471,12 @@ function closePlayerHost() {
     if (mainWindow.isVisible()) mainWindow.focus();
   }
 }
+ipcMain.on('ld:player:input', (event, input) => {
+  if (!playerHost || playerHost.isDestroyed() || event.sender !== playerHost.webContents) return;
+  const command = videoPlayer.inputCommand(input);
+  if (command) void player?.command(command);
+});
+
 /** The window's id as the system knows it (HWND on Windows, X11 id on Linux). */
 const nativeId = (win) => String(win.getNativeWindowHandle().readUInt32LE(0));
 

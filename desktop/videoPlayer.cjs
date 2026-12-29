@@ -11,6 +11,39 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
+const KEY_NAMES = {
+  Escape: 'ESC', ' ': 'SPACE', '#': 'SHARP', Enter: 'ENTER', Backspace: 'BS', Tab: 'TAB',
+  ArrowLeft: 'LEFT', ArrowRight: 'RIGHT', ArrowUp: 'UP', ArrowDown: 'DOWN',
+  PageUp: 'PGUP', PageDown: 'PGDWN', Home: 'HOME', End: 'END',
+};
+const BUTTONS = ['MBTN_LEFT', 'MBTN_MID', 'MBTN_RIGHT'];
+
+/**
+ * What the window over the video saw (mouse, wheel, key) as an mpv command, or
+ * null. Only input can come out of it, never a command of the page's choosing.
+ */
+function inputCommand(event) {
+  switch (event?.type) {
+    case 'move':
+      return Number.isFinite(event.x) && Number.isFinite(event.y) ? ['mouse', Math.round(event.x), Math.round(event.y)] : null;
+    case 'down':
+    case 'up':
+      return BUTTONS[event.button] ? [event.type === 'down' ? 'keydown' : 'keyup', BUTTONS[event.button]] : null;
+    case 'wheel':
+      return event.deltaY ? ['keypress', event.deltaY < 0 ? 'WHEEL_UP' : 'WHEEL_DOWN'] : null;
+    case 'key': {
+      const name = Object.hasOwn(KEY_NAMES, event.key) ? KEY_NAMES[event.key] : null;
+      const printable = typeof event.key === 'string' && [...event.key].length === 1;
+      if (!name && !printable) return null;
+      // Shift is already part of a printable character.
+      const mods = [event.ctrl && 'Ctrl', event.alt && 'Alt', event.shift && !printable && 'Shift'].filter(Boolean);
+      return ['keypress', [...mods, name ?? event.key].join('+')];
+    }
+    default:
+      return null;
+  }
+}
+
 /** Windows refuses command lines longer than 32 767 characters. */
 const COMMAND_LINE_BUDGET = 24_000;
 
@@ -213,4 +246,4 @@ function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = ()
   };
 }
 
-module.exports = { findMpv, playlistWindow, playerArgs, createVideoPlayer };
+module.exports = { inputCommand, findMpv, playlistWindow, playerArgs, createVideoPlayer };

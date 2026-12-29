@@ -90,10 +90,17 @@ const screenPixel = (x: number, y: number): number[] => {
   return [...execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'x11grab', '-video_size', '1x1', '-i', `${process.env.DISPLAY}+${x},${y}`, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])];
 };
 
-/** A key pressed on the real keyboard: it reaches whatever has the focus. */
-const realKey = (key: 'Escape') => {
+/** The real pointer, moved to one point of the screen. */
+const realMove = (x: number, y: number) => {
   if (process.platform === 'win32') {
-    execFileSync('powershell', ['-NoProfile', '-Command', `(New-Object -ComObject WScript.Shell).SendKeys('{ESC}')`]);
+    execFileSync('powershell', ['-NoProfile', '-Command', `Add-Type -Name M -Namespace W -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);'; [W.M]::SetCursorPos(${x}, ${y})`]);
+  } else execFileSync('xdotool', ['mousemove', String(x), String(y)]);
+};
+
+/** A key pressed on the real keyboard: it reaches whatever has the focus. */
+const realKey = (key: 'Escape' | 'Right') => {
+  if (process.platform === 'win32') {
+    execFileSync('powershell', ['-NoProfile', '-Command', `(New-Object -ComObject WScript.Shell).SendKeys('${key === 'Escape' ? '{ESC}' : '{RIGHT}'}')`]);
   } else execFileSync('xdotool', ['key', key]);
 };
 
@@ -109,7 +116,7 @@ const realClick = (x: number, y: number) => {
 };
 
 test('o vídeo aparece dentro da janela do programa e fecha com Esc', async () => {
-  const bounds = await program.app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().find((w) => !w.getParentWindow())!.getContentBounds());
+  const bounds = await program.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => !w.getParentWindow())!.getContentBounds());
   const centre = () => screenPixel(Math.round(bounds.x + bounds.width / 2), Math.round(bounds.y + bounds.height / 2));
   const red = () => {
     const [r, g, b] = centre();
@@ -119,14 +126,21 @@ test('o vídeo aparece dentro da janela do programa e fecha com Esc', async () =
   await playing('vermelho.mp4');
   await expect.poll(red, { timeout: 15_000 }).toBe('vermelho');
   // The video is part of the program's window, not a window of its own.
-  const host = await program.app.evaluate(({ BaseWindow }) => {
-    const child = BaseWindow.getAllWindows().find((w) => w.getParentWindow());
+  const host = await program.app.evaluate(({ BrowserWindow }) => {
+    const child = BrowserWindow.getAllWindows().find((w) => w.getParentWindow());
     return child ? child.getContentBounds() : null;
   });
   expect(host).toEqual(bounds);
   // Clicking the picture reaches the player: it must not fall through to the program behind.
   realClick(Math.round(bounds.x + bounds.width / 2), Math.round(bounds.y + bounds.height / 2));
   await expect.poll(() => get('pause'), { timeout: 8000 }).toBe(true);
+  // Moving the pointer reaches it too (that is what brings up its controls)...
+  realMove(bounds.x + 200, bounds.y + 150);
+  await expect.poll(() => get('mouse-pos'), { timeout: 8000 }).toMatchObject({ x: 200, y: 150 });
+  // ...and so do the keyboard's arrows.
+  const before = Number(await get('time-pos'));
+  realKey('Right');
+  await expect.poll(() => get('time-pos'), { timeout: 8000 }).toBeGreaterThan(before + 3);
   realKey('Escape');
   await expect.poll(() => get('filename')).toBeFalsy();
   await expect.poll(red).not.toBe('vermelho');
@@ -134,8 +148,8 @@ test('o vídeo aparece dentro da janela do programa e fecha com Esc', async () =
 
 test('minimizar pausa o vídeo; fechar o programa encerra, para não sobrar som escondido', async () => {
   const main = (action: 'minimize' | 'close' | 'show') =>
-    program.app.evaluate(({ BaseWindow }, what) => {
-      const window = BaseWindow.getAllWindows().find((w) => !w.getParentWindow())!;
+    program.app.evaluate(({ BrowserWindow }, what) => {
+      const window = BrowserWindow.getAllWindows().find((w) => !w.getParentWindow())!;
       if (what === 'show') {
         window.show();
         window.restore();

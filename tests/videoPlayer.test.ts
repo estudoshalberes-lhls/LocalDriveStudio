@@ -81,3 +81,21 @@ test('o mpv de verdade abre os arquivos, informa a posição e fecha', { skip: !
   assert.equal(instance.isOpen(), false);
   assert.ok(closed >= 1);
 });
+
+test('mouse e teclado da janela viram comandos do player', () => {
+  const cmd = player.inputCommand;
+  assert.deepEqual(cmd({ type: 'move', x: 640.4, y: 359.6 }), ['mouse', 640, 360]);
+  assert.deepEqual(cmd({ type: 'down', button: 0 }), ['keydown', 'MBTN_LEFT']);
+  assert.deepEqual(cmd({ type: 'up', button: 0 }), ['keyup', 'MBTN_LEFT']);
+  assert.deepEqual(cmd({ type: 'wheel', deltaY: -100 }), ['keypress', 'WHEEL_UP']);
+  assert.deepEqual(cmd({ type: 'wheel', deltaY: 100 }), ['keypress', 'WHEEL_DOWN']);
+  assert.deepEqual(cmd({ type: 'key', key: 'Escape' }), ['keypress', 'ESC']);
+  assert.deepEqual(cmd({ type: 'key', key: ' ' }), ['keypress', 'SPACE']);
+  assert.deepEqual(cmd({ type: 'key', key: 'ArrowRight', shift: true }), ['keypress', 'Shift+RIGHT']);
+  assert.deepEqual(cmd({ type: 'key', key: 'f' }), ['keypress', 'f']);
+  assert.deepEqual(cmd({ type: 'key', key: '#', shift: true }), ['keypress', 'SHARP']);
+  // Anything else is dropped: the page can only press keys, never send mpv commands.
+  for (const bad of [null, { type: 'run' }, { type: 'key', key: 'run cmd.exe' }, { type: 'down', button: 9 }, { type: 'move', x: 'a', y: 1 }]) {
+    assert.equal(cmd(bad), null, JSON.stringify(bad));
+  }
+});
