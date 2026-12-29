@@ -1,3 +1,9 @@
+import {
+  forgetHoverPreview,
+  getHoverPreview,
+  rememberHoverPreview,
+  type HoverPreviewMedia,
+} from '../services/hoverPreviewCache';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -1059,40 +1065,37 @@ function HoverMediaPreviewPortal({
   entry,
   kind,
   anchor,
+  workspaceKey,
 }: {
+  workspaceKey?: string;
   entry: LocalEntry;
   kind: 'image' | 'video';
   anchor: HoverPreviewAnchor;
 }) {
-  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  // Size and date are part of the key: a changed file is read again.
+  const cacheKey = `${workspaceKey ?? ''}|${entry.path}|${entry.size}|${entry.lastModified}`;
+  const [cached] = useState(() => getHoverPreview(cacheKey));
+  const [objectUrl, setObjectUrl] = useState<string | null>(cached?.url ?? null);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(cached?.dims ?? null);
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [totalDuration, setTotalDuration] = useState<number | null>(null);
+  const [totalDuration, setTotalDuration] = useState<number | null>(cached?.duration ?? null);
   const videoRef = useRef<HTMLVideoElement>(null);
 
   const requiresUniversalDecode =
     kind === 'video' && isTranscodeRecommendedVideoExtension(entry.extension);
 
   useEffect(() => {
+    if (requiresUniversalDecode || cached) return;
     let cancelled = false;
-    let createdUrl: string | null = null;
-    setObjectUrl(null);
-    setLoadFailed(false);
-    setDims(null);
-    setElapsedSec(0);
-    setTotalDuration(null);
-
-    if (requiresUniversalDecode) {
-      return;
-    }
 
     async function loadMedia() {
       try {
         const file = await readEntryFile(entry);
         if (cancelled) return;
-        createdUrl = URL.createObjectURL(file);
-        setObjectUrl(createdUrl);
+        const url = URL.createObjectURL(file);
+        rememberHoverPreview(cacheKey, { url });
+        setObjectUrl(url);
       } catch {
         if (!cancelled) setLoadFailed(true);
       }
@@ -1101,11 +1104,25 @@ function HoverMediaPreviewPortal({
 
     return () => {
       cancelled = true;
-      if (createdUrl) {
-        URL.revokeObjectURL(createdUrl);
-      }
     };
-  }, [entry, requiresUniversalDecode]);
+  }, [cacheKey, cached, entry, requiresUniversalDecode]);
+
+  const keep = (patch: Partial<HoverPreviewMedia>) => {
+    const hit = getHoverPreview(cacheKey);
+    if (hit) rememberHoverPreview(cacheKey, { ...hit, ...patch });
+  };
+  const fail = () => {
+    forgetHoverPreview(cacheKey);
+    setLoadFailed(true);
+  };
+  const keepPoster = (video: HTMLVideoElement) => {
+    if (getHoverPreview(cacheKey)?.poster || !video.videoWidth) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = 360;
+    canvas.height = Math.round((360 * video.videoHeight) / video.videoWidth);
+    canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height);
+    keep({ poster: canvas.toDataURL('image/jpeg', 0.7) });
+  };
 
   if (typeof document === 'undefined') return null;
 
@@ -1149,10 +1166,12 @@ function HoverMediaPreviewPortal({
             onLoad={(e) => {
               const img = e.currentTarget;
               if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                setDims({ w: img.naturalWidth, h: img.naturalHeight });
+                const size = { w: img.naturalWidth, h: img.naturalHeight };
+                setDims(size);
+                keep({ dims: size });
               }
             }}
-            onError={() => setLoadFailed(true)}
+            onError={fail}
             className="max-w-full max-h-[256px] w-auto h-auto object-contain"
           />
         ) : (
@@ -1163,13 +1182,18 @@ function HoverMediaPreviewPortal({
             autoPlay
             playsInline
             preload="metadata"
+            poster={cached?.poster}
+            onLoadedData={(e) => keepPoster(e.currentTarget)}
             onLoadedMetadata={(e) => {
               const v = e.currentTarget;
               if (v.videoWidth > 0 && v.videoHeight > 0) {
-                setDims({ w: v.videoWidth, h: v.videoHeight });
+                const size = { w: v.videoWidth, h: v.videoHeight };
+                setDims(size);
+                keep({ dims: size });
               }
               if (Number.isFinite(v.duration) && v.duration > 0) {
                 setTotalDuration(v.duration);
+                keep({ duration: v.duration });
               }
               v.currentTime = 0;
               void v.play().catch(() => {});
@@ -1190,7 +1214,7 @@ function HoverMediaPreviewPortal({
               setElapsedSec(0);
               void v.play().catch(() => {});
             }}
-            onError={() => setLoadFailed(true)}
+            onError={fail}
             className="max-w-full max-h-[256px] w-full object-contain"
           />
         )}
@@ -1451,6 +1475,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         entry={entry}
         kind={isVidFile ? 'video' : 'image'}
         anchor={hoverAnchor}
+        workspaceKey={workspaceKey}
       />
     ) : null;
 
