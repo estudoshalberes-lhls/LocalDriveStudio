@@ -1,6 +1,8 @@
 import { getDesktopSettingsApi, getUpdateApi, isDesktopApp, nativeExtractArchiveToFolder, nativeFolderMetadata, copyWithNativeFs, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
 import { requestOpenCard, useOrganizerReminders } from './services/organizerBackground';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SelectionDetailsPanel } from './components/SelectionDetailsPanel';
+import { ErrorBoundary, SafeSuspense } from './components/ErrorBoundary';
 import {
   CalendarDays,
   Cloud,
@@ -4997,6 +4999,13 @@ function AppContent({
     },
     [displayedEntries]
   );
+
+  const handleSelectOnly = useCallback((entry: LocalEntry) => {
+    lastSelectedPathRef.current = entry.path;
+    setSelectedPaths((prev) =>
+      prev.size === 1 && prev.has(entry.path) ? prev : new Set([entry.path])
+    );
+  }, []);
 
   const handleToggleSelectAll = useCallback(() => {
     setSelectedPaths((prev) => {
@@ -12104,6 +12113,12 @@ function AppContent({
       const target = displayedEntries[nextIdx];
       if (target) {
         setFocusedEntryPath(target.path);
+        // Keep the list's selection on the item the panel shows.
+        setSelectedPaths((prev) =>
+          prev.size === 1 && focusedEntryPath && prev.has(focusedEntryPath)
+            ? new Set([target.path])
+            : prev
+        );
       }
     },
     [displayedEntries, focusedEntryPath]
@@ -15357,6 +15372,8 @@ function AppContent({
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0">
         {/* Bar (c): commands + search (explorer) or the section top bar. */}
+        <div className="flex items-stretch shrink-0 min-w-0">
+        <div className="flex-1 min-w-0 flex flex-col">
         {showExplorerBars ? (
           <div ref={setCommandsSlot} className="ld-row-commands shrink-0 relative z-20" />
         ) : (
@@ -15469,6 +15486,16 @@ function AppContent({
             )}
           </div>
         )}
+        </div>
+        {showDetailsHeaderSlot && (
+          // The details column runs from its title to the bottom: the bars
+          // above the file list stop where it starts.
+          <div
+            aria-hidden="true"
+            className="ld-details-header-slot ld-details-panel shrink-0 border-l border-slate-200/75 dark:border-white/[0.07] ld-glass-panel-right"
+          />
+        )}
+        </div>
 
         <div className="flex-1 flex flex-col lg:flex-row min-w-0 min-h-0 overflow-hidden">
           {activeSection === 'dashboard' ? (
@@ -15510,7 +15537,7 @@ function AppContent({
             />
           ) : activeSection === 'google-drive' ? (
             <>
-              <Suspense fallback={null}>
+              <SafeSuspense>
                 <GoogleDriveView
                   onNotify={addToast}
                   canSaveToLocalHd={permissionMode === 'granted' && Boolean(rootHandle)}
@@ -15648,10 +15675,10 @@ function AppContent({
                     );
                   }}
                 />
-              </Suspense>
+              </SafeSuspense>
 
               {splitViewOpen && (
-                <Suspense fallback={null}>
+                <SafeSuspense>
                   <SplitPaneExplorer
                     source={splitPaneSource}
                     onChangeSource={setSplitPaneSource}
@@ -15744,7 +15771,7 @@ function AppContent({
                     onNotify={addToast}
                     onClose={() => setSplitViewOpen(false)}
                   />
-                </Suspense>
+                </SafeSuspense>
               )}
             </>
           ) : activeSection === 'network-hd' ? (
@@ -15770,9 +15797,9 @@ function AppContent({
               onConsumedInitialWebPairCode={() => setPendingWebHdPairCode(null)}
             />
           ) : activeSection === 'organizer' ? (
-            <Suspense fallback={null}>
+            <SafeSuspense>
               <OrganizerView onNotify={addToast} />
-            </Suspense>
+            </SafeSuspense>
           ) : activeSection === 'notes' ? (
             <StudyKeepBoard
               rootName={rootName}
@@ -15796,6 +15823,7 @@ function AppContent({
             />
           ) : (
             <>
+              <ErrorBoundary resetKey={currentPath}>
               <FileExplorer
                 workspaceKey={workspaceKey}
                 rootName={rootName}
@@ -15841,6 +15869,7 @@ function AppContent({
                 exportingZip={exportingZip}
                 canCompareSelected={Boolean(comparablePair)}
                 onToggleSelectEntry={handleToggleSelectEntry}
+                onSelectOnly={handleSelectOnly}
                 onToggleSelectAll={handleToggleSelectAll}
                 onClearSelection={handleClearSelection}
                 onBatchDownloadZip={handleBatchDownloadZipStable}
@@ -16065,10 +16094,11 @@ function AppContent({
                   void handleSendEntriesToGoogleDrive(entries)
                 }
               />
+              </ErrorBoundary>
 
               {/* Secondary Split View Folder Pane (supports independent browsing of HD Local OR Google Drive) */}
               {splitViewOpen && (
-                <Suspense fallback={null}>
+                <SafeSuspense>
                   <SplitPaneExplorer
                     source={splitPaneSource}
                     onChangeSource={setSplitPaneSource}
@@ -16161,11 +16191,27 @@ function AppContent({
                     onNotify={addToast}
                     onClose={() => setSplitViewOpen(false)}
                   />
-                </Suspense>
+                </SafeSuspense>
               )}
 
               {/* Right Quick Preview, Tags, Notes & Metadata Details Panel */}
-              {detailsOpen && detailsEntry && (
+              {detailsOpen && selectedEntries.length >= 2 && (
+                <SelectionDetailsPanel
+                  entries={selectedEntries}
+                  headerSlot={isLgViewport ? detailsHeaderSlot : null}
+                  overlayOnMobile={mobileDetailsOverlay}
+                  canMutate={permissionMode === 'granted'}
+                  zipping={exportingZip}
+                  onClose={() => { setMobileDetailsOverlay(false); setDetailsOpen(false); }}
+                  onShare={() => setLanTransfer({ mode: 'send', entries: selectedEntries })}
+                  onDownloadZip={handleBatchDownloadZipStable}
+                  onMoveCopy={handleOpenBatchMove}
+                  onFavorite={handleBatchFavoriteStable}
+                  onDelete={handleOpenBatchDelete}
+                  onClear={handleClearSelection}
+                />
+              )}
+              {detailsOpen && detailsEntry && selectedEntries.length < 2 && (
                 <DetailsPanel
                   headerSlot={isLgViewport ? detailsHeaderSlot : null}
                   entry={detailsEntry}
@@ -16844,7 +16890,7 @@ function AppContent({
 
       {/* Storage Analyzer & Duplicate Detector Modal */}
       {storageAnalyzerOpen && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <StorageAnalyzerModal
             entries={indexedEntries.length > 0 ? indexedEntries : currentEntries}
             workspaceKey={workspaceKey}
@@ -16873,7 +16919,7 @@ function AppContent({
             }}
             onDeleteEntries={handleDeleteArbitraryEntries}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* AES-256-GCM Local Vault Encrypt / Decrypt Modal */}
@@ -16897,18 +16943,18 @@ function AppContent({
 
       {/* Side-by-Side 2-File Diff Compare Modal */}
       {compareEntries && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <FileCompareModal
             leftEntry={compareEntries[0]}
             rightEntry={compareEntries[1]}
             onClose={() => setCompareEntries(null)}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Automatic Folder Organizer Modal */}
       {folderOrganizerOpen && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <FolderOrganizerModal
             workspaceKey={workspaceKey}
             currentFolderPath={currentPath}
@@ -16921,12 +16967,12 @@ function AppContent({
             onRevertHistoryRecord={handleRevertOrganizeHistory}
             onWatchedRulesChanged={setWatchedRules}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Batch PDF Operations Modal */}
       {batchPdfEntries.length > 0 && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <BatchPdfModal
             entries={batchPdfEntries}
             currentFolderLabel={currentPath || rootName || 'Raiz'}
@@ -16942,12 +16988,12 @@ function AppContent({
             }}
             onNotify={addToast}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Batch Audio / MP3 ID3 Tag Editor Modal */}
       {batchAudioEntries.length > 0 && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <BatchAudioTagsModal
             entries={batchAudioEntries}
             canWriteDirect={permissionMode === 'granted'}
@@ -16964,12 +17010,12 @@ function AppContent({
             }}
             onNotify={addToast}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Pro Photo Gallery Lightbox Modal (EXIF, GPS, Before/After, Triage) */}
       {photoGalleryState && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <PhotoGalleryLightboxModal
             workspaceKey={workspaceKey}
             images={photoGalleryState.images}
@@ -16986,12 +17032,12 @@ function AppContent({
             }}
             onNotify={addToast}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Privacy & Metadata Sanitizer Modal */}
       {privacySanitizerEntries.length > 0 && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <PrivacySanitizerModal
             entries={privacySanitizerEntries}
             canWriteDirect={permissionMode === 'granted'}
@@ -17017,12 +17063,12 @@ function AppContent({
             }}
             onNotify={addToast}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Batch Macro Workflow Modal */}
       {batchMacroEntries.length > 0 && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <BatchMacroModal
             entries={batchMacroEntries}
             tags={customTags}
@@ -17030,12 +17076,12 @@ function AppContent({
             onClose={() => setBatchMacroEntries([])}
             onRun={handleRunBatchMacro}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* SHA-256 Integrity Checker Modal */}
       {integrityModalEntries && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <IntegrityCheckerModal
             targetEntries={integrityModalEntries}
             allWorkspaceEntries={
@@ -17047,12 +17093,12 @@ function AppContent({
               handleSaveCompanionFile(fileName, data, mimeType, currentPath)
             }
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Local Incremental Folder Sync Modal */}
       {folderSyncOpen && rootHandle && rootName && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <FolderSyncModal
             rootHandle={rootHandle}
             rootName={rootName}
@@ -17060,12 +17106,12 @@ function AppContent({
             onClose={() => setFolderSyncOpen(false)}
             onExecuteSync={handleExecuteFolderSync}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Multi-file Regex Find & Replace Modal */}
       {batchFindReplaceOpen && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <BatchFindReplaceModal
             entries={
               indexedEntries.length > 0 ? indexedEntries : currentEntries
@@ -17074,12 +17120,12 @@ function AppContent({
             onClose={() => setBatchFindReplaceOpen(false)}
             onExecuteReplace={handleExecuteBatchReplace}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Mixed PDF Dossier Builder Modal */}
       {pdfDossierEntries !== null && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <PdfDossierModal
             initialEntries={pdfDossierEntries}
             allWorkspaceEntries={
@@ -17095,12 +17141,12 @@ function AppContent({
               )
             }
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Local Offline OCR Modal */}
       {ocrTargetEntry !== undefined && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <OcrModal
             initialEntry={ocrTargetEntry}
             candidateEntries={
@@ -17119,12 +17165,12 @@ function AppContent({
             }
             onNotify={addToast}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Vector SVG Whiteboard Modal */}
       {whiteboardOpen && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <VectorWhiteboardModal
             currentFolderLabel={currentPath || rootName || 'Raiz'}
             canWriteDirect={permissionMode === 'granted'}
@@ -17133,12 +17179,12 @@ function AppContent({
               handleSaveCompanionFile(fileName, data, mimeType, currentPath)
             }
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Calendar & Timeline ("Achar pelo Dia em que Editei") */}
       {calendarOpen && rootName && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <CalendarTimelineModal
             rootName={rootName}
             entries={indexedEntries.length > 0 ? indexedEntries : currentEntries}
@@ -17154,12 +17200,12 @@ function AppContent({
             }}
             onDeleteEntry={handleDeleteEntryRequest}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Infinite Visual Project Canvas (Mesa Infinita Visual) */}
       {spatialBoardOpen && rootName && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <SpatialCanvasModal
             workspaceKey={workspaceKey}
             rootName={rootName}
@@ -17174,12 +17220,12 @@ function AppContent({
             }}
             onDeleteEntry={handleDeleteEntryRequest}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Visual Disk Space Mapper (Treemap Interativo por Tamanho) */}
       {diskTreemapOpen && rootName && (
-        <Suspense fallback={null}>
+        <SafeSuspense>
           <DiskTreemapModal
             rootName={rootName}
             initialScopePath={currentPath}
@@ -17193,7 +17239,7 @@ function AppContent({
             }}
             onDeleteEntry={handleDeleteEntryRequest}
           />
-        </Suspense>
+        </SafeSuspense>
       )}
 
       {/* Create New Folder(s) Dialog */}

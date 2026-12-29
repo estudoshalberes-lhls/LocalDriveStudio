@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import { lazy, Suspense } from 'react';
 import App from './App.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 
 // Phone opened from "Acesso pelo celular": a light app of its own.
 const RemoteApp = lazy(() => import('./remote/RemoteApp').then((m) => ({ default: m.RemoteApp })));
@@ -31,11 +32,13 @@ if (import.meta.env.PROD) {
 }
 
 createRoot(document.getElementById('root')!).render(
-  isRemote ? (
-    <Suspense fallback={null}>
-      <RemoteApp />
-    </Suspense>
-  ) : (
-    <App />
-  )
+  <ErrorBoundary screen>
+    {isRemote ? (
+      <Suspense fallback={null}>
+        <RemoteApp />
+      </Suspense>
+    ) : (
+      <App />
+    )}
+  </ErrorBoundary>
 );

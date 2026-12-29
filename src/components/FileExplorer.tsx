@@ -306,6 +306,8 @@ export interface FileExplorerProps {
   onOpenStorageAnalyzer?: () => void;
   // Marquee drag selection & Local Trash actions
   onMarqueeSelectPaths?: (paths: string[], additive: boolean) => void;
+  /** Plain mouse click in two-click mode: this item becomes the selection. */
+  onSelectOnly?: (entry: LocalEntry) => void;
   trashItems?: TrashItemMeta[];
   onRestoreTrashItem?: (item: TrashItemMeta) => void;
   onPermanentDeleteTrashItem?: (item: TrashItemMeta) => void;
@@ -939,6 +941,7 @@ export const FileExplorer = memo(function FileExplorer({
   onZipEntry,
   onOpenStorageAnalyzer,
   onMarqueeSelectPaths,
+  onSelectOnly,
   trashItems = [],
   onRestoreTrashItem,
   onPermanentDeleteTrashItem,
@@ -2203,7 +2206,8 @@ export const FileExplorer = memo(function FileExplorer({
       // mouse click as highlight-only in two-click mode.
       onFocusEntry(entry);
       const pointerType = (e.nativeEvent as PointerEvent).pointerType;
-      // Two-click mode: a single mouse click only highlights the item.
+      // Two-click mode: a single mouse click only selects the item, as in
+      // Windows Explorer.
       // Mobile layout (<1024px, bottom-nav UI) always opens on one
       // tap/click: pointer classification there is unreliable (touch
       // laptops, emulated devices and some headless browsers report a
@@ -2211,10 +2215,13 @@ export const FileExplorer = memo(function FileExplorer({
       // highlight-only left the folder unopenable by tapping it.
       const finePointer = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches;
       const smallViewport = typeof window !== 'undefined' && window.innerWidth < 1024;
-      if (openModeRef.current === 'double' && finePointer && !smallViewport && pointerType !== 'touch' && pointerType !== 'pen') return;
+      if (openModeRef.current === 'double' && finePointer && !smallViewport && pointerType !== 'touch' && pointerType !== 'pen') {
+        onSelectOnly?.(entry);
+        return;
+      }
       handleOpenEntryInternal(entry);
     },
-    [handleOpenEntryInternal, onFocusEntry, onToggleSelectEntry]
+    [handleOpenEntryInternal, onFocusEntry, onSelectOnly, onToggleSelectEntry]
   );
 
   const handleOpenMenu = useCallback(
@@ -5044,7 +5051,7 @@ export const FileExplorer = memo(function FileExplorer({
         <div
           role="toolbar"
           aria-label="Barra de comandos"
-          className="ld-bar-commands flex items-center gap-0.5 px-3 sm:px-4 py-1 border-b border-slate-200/70 dark:border-white/[0.06] ld-glass-strip shrink-0 min-w-0"
+          className="ld-bar-commands flex sm:flex-wrap items-center gap-0.5 gap-y-1 px-3 sm:px-4 py-1 border-b border-slate-200/70 dark:border-white/[0.06] ld-glass-strip shrink-0 min-w-0"
         >
           {(() => {
             const selected = entries.filter((e) => selectedPaths.has(e.path));
@@ -5158,7 +5165,7 @@ export const FileExplorer = memo(function FileExplorer({
             );
           })()}
           {commandBarExtra && (
-            <div className="ml-auto flex items-center shrink-0 pl-3">{commandBarExtra}</div>
+            <div className="ml-auto flex items-center justify-end pl-3 shrink-0 sm:shrink sm:flex-1 sm:min-w-[260px] sm:[&>*]:min-w-0">{commandBarExtra}</div>
           )}
         </div>
         ),
@@ -5905,7 +5912,7 @@ export const FileExplorer = memo(function FileExplorer({
               </div>
             )}
             {/* Sticky clickable sortable column header aligned with virtualized rows */}
-            <div className="flex items-center h-7 bg-[#f4f5f8] dark:bg-[#15171d] border-b border-slate-200/90 dark:border-white/[0.08] text-[11.5px] font-medium text-slate-500 dark:text-slate-400 shrink-0 select-none">
+            <div className="@container flex items-center h-7 bg-[#f4f5f8] dark:bg-[#15171d] border-b border-slate-200/90 dark:border-white/[0.08] text-[11.5px] font-medium text-slate-500 dark:text-slate-400 shrink-0 select-none">
               <div className="pl-2 pr-1 w-9 shrink-0">
                 <button
                   type="button"
@@ -5952,7 +5959,7 @@ export const FileExplorer = memo(function FileExplorer({
                     ))}
                 </button>
               </div>
-              <div className="w-36 px-3 hidden md:block shrink-0">
+              <div className="w-36 px-3 hidden @4xl:block shrink-0">
                 <button
                   type="button"
                   onClick={() => onColumnSort('category')}
@@ -5971,7 +5978,7 @@ export const FileExplorer = memo(function FileExplorer({
                     ))}
                 </button>
               </div>
-              <div className="w-40 px-3 hidden sm:block shrink-0">
+              <div className="w-40 px-3 hidden @2xl:block shrink-0">
                 <button
                   type="button"
                   onClick={() => onColumnSort('lastModified')}
@@ -5990,7 +5997,7 @@ export const FileExplorer = memo(function FileExplorer({
                     ))}
                 </button>
               </div>
-              <div className="w-24 px-3 text-right hidden sm:block shrink-0">
+              <div className="w-24 px-3 text-right hidden @md:block shrink-0">
                 <button
                   type="button"
                   onClick={() => onColumnSort('size')}
@@ -6009,7 +6016,7 @@ export const FileExplorer = memo(function FileExplorer({
                   <span>Tamanho</span>
                 </button>
               </div>
-              <div className="pl-2 pr-1 w-28 text-right shrink-0 flex items-center justify-end gap-1.5">
+              <div className="pl-2 pr-1 w-auto @md:w-28 text-right shrink-0 flex items-center justify-end gap-1.5">
                 {canMutate && entries.length > 0 && onMoveAllCurrentEntries && (
                   <button
                     type="button"

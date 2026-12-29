@@ -1557,7 +1557,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           onContextMenu(e, entry);
         }}
         onDoubleClick={() => onOpenEntry(entry)}
-        className={`group flex items-center h-full w-full border-b border-slate-200/60 dark:border-white/[0.05] cursor-pointer ld-row-base select-none rounded-lg ${
+        className={`@container group flex items-center h-full w-full border-b border-slate-200/60 dark:border-white/[0.05] cursor-pointer ld-row-base select-none rounded-lg ${
           isDropTarget
             ? 'bg-blue-50/90 dark:bg-blue-950/70 ring-2 ring-inset ring-blue-500'
             : isSelected
@@ -1594,7 +1594,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         </div>
 
         {/* Name + Icon + Tags + Snippet */}
-        <div className="flex-1 min-w-0 pl-1.5 pr-4 flex items-center gap-2.5">
+        <div className="flex-1 min-w-0 pl-1.5 pr-1 @md:pr-4 flex items-center gap-2.5">
           {isTransferring ? (
             <div className={`${listIconTileClass} flex items-center justify-center shrink-0`}>
               <Loader2
@@ -1729,25 +1729,25 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           {!isSelected && (
             <div
               data-marquee-blank=""
-              className="flex-1 self-stretch min-w-[24px]"
+              className="hidden @md:block flex-1 self-stretch min-w-[24px]"
               aria-hidden="true"
             />
           )}
         </div>
 
         {/* Category */}
-        <div className="w-36 px-3 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap truncate hidden md:block shrink-0">
+        <div className="w-36 px-3 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap truncate hidden @4xl:block shrink-0">
           {categoryLabel}
         </div>
 
         {/* Last Modified */}
-        <div className="w-40 px-3 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums hidden sm:block shrink-0">
+        <div className="w-40 px-3 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap tabular-nums hidden @2xl:block shrink-0">
           {formattedDate}
         </div>
 
         {/* Size */}
         <div
-          className="w-24 px-3 text-xs text-slate-500 dark:text-slate-400 text-right whitespace-nowrap tabular-nums hidden sm:flex flex-col items-end justify-center shrink-0"
+          className="w-24 px-3 text-xs text-slate-500 dark:text-slate-400 text-right whitespace-nowrap tabular-nums hidden @md:flex flex-col items-end justify-center shrink-0"
           title={
             isDirectory && folderSizeInfo
               ? `${formatBytes(folderSizeInfo.bytes)} · ${formatFolderItemCount(folderSizeInfo)}`
@@ -1766,7 +1766,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         </div>
 
         {/* Actions */}
-        <div className="pl-2 pr-1 w-28 shrink-0">
+        <div className="pl-1 @md:pl-2 pr-1 w-auto @md:w-28 shrink-0">
           <div className="flex items-center justify-end gap-0.5">
             <button
               type="button"
@@ -1774,7 +1774,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
                 e.stopPropagation();
                 onFocusEntry(entry, true);
               }}
-              className={`${isCompact ? 'p-1' : 'p-1.5'} rounded-md text-slate-300 dark:text-slate-600 opacity-0 group-hover:opacity-100 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors`}
+              className={`${isCompact ? 'p-1' : 'p-1.5'} hidden @md:inline-flex rounded-md text-slate-300 dark:text-slate-600 opacity-0 group-hover:opacity-100 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors`}
               title="Prévia rápida e detalhes"
               aria-label={`Ver detalhes de ${entry.name}`}
             >
@@ -1790,7 +1790,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
                 className={`${isCompact ? 'p-1' : 'p-1.5'} rounded-md transition-colors ${
                   isFavorite
                     ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/50'
-                    : 'text-slate-300 dark:text-slate-600 opacity-0 group-hover:opacity-100 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    : 'hidden @md:inline-flex text-slate-300 dark:text-slate-600 opacity-0 group-hover:opacity-100 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
                 title={
                   isFavorite

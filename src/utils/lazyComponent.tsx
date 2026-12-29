@@ -1,3 +1,4 @@
+import { closeHandlerOf, ErrorBoundary } from '../components/ErrorBoundary';
 import { lazy, Suspense, type ComponentType, type ReactNode } from 'react';
 
 /**
@@ -16,10 +17,12 @@ export function lazyNamed<
   });
   function LazyNamed(props: P) {
     return (
-      <Suspense fallback={fallback}>
-        {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
-        <Lazy {...(props as any)} />
-      </Suspense>
+      <ErrorBoundary onClose={closeHandlerOf(props)}>
+        <Suspense fallback={fallback}>
+          {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+          <Lazy {...(props as any)} />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
   LazyNamed.displayName = `Lazy(${name})`;
