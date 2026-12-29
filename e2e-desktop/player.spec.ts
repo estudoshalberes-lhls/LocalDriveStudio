@@ -98,7 +98,7 @@ const realKey = (key: 'Escape') => {
 };
 
 test('o vídeo aparece dentro da janela do programa e fecha com Esc', async () => {
-  const bounds = await program.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => !w.getParentWindow())!.getContentBounds());
+  const bounds = await program.app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().find((w) => !w.getParentWindow())!.getContentBounds());
   const centre = () => screenPixel(Math.round(bounds.x + bounds.width / 2), Math.round(bounds.y + bounds.height / 2));
   const red = () => {
     const [r, g, b] = centre();
@@ -108,8 +108,8 @@ test('o vídeo aparece dentro da janela do programa e fecha com Esc', async () =
   await playing('vermelho.mp4');
   await expect.poll(red, { timeout: 15_000 }).toBe('vermelho');
   // The video is part of the program's window, not a window of its own.
-  const host = await program.app.evaluate(({ BrowserWindow }) => {
-    const child = BrowserWindow.getAllWindows().find((w) => w.getParentWindow());
+  const host = await program.app.evaluate(({ BaseWindow }) => {
+    const child = BaseWindow.getAllWindows().find((w) => w.getParentWindow());
     return child ? child.getContentBounds() : null;
   });
   expect(host).toEqual(bounds);
@@ -120,8 +120,8 @@ test('o vídeo aparece dentro da janela do programa e fecha com Esc', async () =
 
 test('minimizar pausa o vídeo; fechar o programa encerra, para não sobrar som escondido', async () => {
   const main = (action: 'minimize' | 'close' | 'show') =>
-    program.app.evaluate(({ BrowserWindow }, what) => {
-      const window = BrowserWindow.getAllWindows().find((w) => !w.getParentWindow())!;
+    program.app.evaluate(({ BaseWindow }, what) => {
+      const window = BaseWindow.getAllWindows().find((w) => !w.getParentWindow())!;
       if (what === 'show') {
         window.show();
         window.restore();

@@ -6,7 +6,7 @@
  * Chromium engine, so everything that works in Chrome — opening folders on
  * disk, saving in place, video, PDF, WebAssembly — works here too.
  */
-const { app, BrowserWindow, Menu, Notification, Tray, nativeImage, dialog, ipcMain, session, shell } = require('electron');
+const { app, BaseWindow, BrowserWindow, Menu, Notification, Tray, nativeImage, dialog, ipcMain, session, shell } = require('electron');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
@@ -422,7 +422,8 @@ let playerHost = null;
 let stopFollowing = () => {};
 function openPlayerHost() {
   if (playerHost && !playerHost.isDestroyed()) return playerHost;
-  const host = new BrowserWindow({
+  // A bare window: one with a page would paint the page over the video on Windows.
+  const host = new BaseWindow({
     parent: mainWindow,
     ...mainWindow.getContentBounds(),
     frame: false,
