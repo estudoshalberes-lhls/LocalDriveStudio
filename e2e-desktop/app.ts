@@ -58,6 +58,7 @@ export async function launch(profile: string, knownFolders: string[] | null): Pr
   const child = app.process();
   const output: string[] = [];
   child.stderr?.on('data', (data) => output.push(String(data)));
+  child.stdout?.on('data', (data) => output.push(String(data)));
   const started = Date.now();
   let win: Page;
   try {
@@ -65,8 +66,23 @@ export async function launch(profile: string, knownFolders: string[] | null): Pr
   } catch (error) {
     // Asking the main process fails too when a modal error box is blocking it.
     const state = await Promise.race([
-      app.evaluate(({ app: a, BrowserWindow }) => ({ ready: a.isReady(), windows: BrowserWindow.getAllWindows().length, lock: a.hasSingleInstanceLock() })),
-      new Promise((resolve) => setTimeout(() => resolve('processo principal não responde'), 8000)),
+      // What the person would see: asked to the program itself.
+      app.evaluate(async ({ app: a, BrowserWindow }) => {
+        const within = (p: Promise<unknown>) => Promise.race([p, new Promise((r) => setTimeout(() => r('sem resposta'), 5000))]).catch((e) => String(e));
+        const w = BrowserWindow.getAllWindows()[0];
+        const url = w?.webContents.getURL() ?? '';
+        return {
+          ready: a.isReady(),
+          windows: BrowserWindow.getAllWindows().length,
+          lock: a.hasSingleInstanceLock(),
+          url,
+          loading: w?.webContents.isLoading(),
+          visible: w?.isVisible(),
+          screen: await within(w ? w.webContents.executeJavaScript('document.body.innerText.slice(0, 200)') : Promise.resolve('')),
+          server: await within(url ? fetch(url).then((r) => r.status) : Promise.resolve('sem endereço')),
+        };
+      }),
+      new Promise((resolve) => setTimeout(() => resolve('processo principal não responde'), 20_000)),
     ]).catch((e: Error) => e.message);
     console.log('SEM JANELA', JSON.stringify({ state, exitCode: child.exitCode, output: output.join('').slice(-1500) }));
     child.kill();
