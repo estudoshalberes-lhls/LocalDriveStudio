@@ -5,6 +5,7 @@ import {
   entryExistsInDirectory,
   getCachedDirectoryEntries,
   importExternalFilesToDirectory,
+  indexDirectoryRecursive,
   invalidateDirectoryCache,
   listDirectoryEntries,
   moveOrCopyEntryToDirectory,
@@ -678,5 +679,45 @@ describe('pastas no app instalado (o navegador não move pastas)', () => {
     await moveEntryToTrash(rootHandle, entry);
     assert.equal(nodeAt(rootNode, 'Fotos'), undefined);
     assert.notEqual(nodeAt(rootNode, '.localdrive_trash'), original);
+  });
+});
+
+describe('índice da busca em um HD grande', () => {
+  async function hd() {
+    const { rootHandle } = createMemoryFsRoot('HD');
+    const many = await rootHandle.getDirectoryHandle('Fotos', { create: true });
+    for (let i = 0; i < 3500; i++) await many.getFileHandle(`f${i}.jpg`, { create: true });
+    let dir = rootHandle;
+    for (const name of ['1', '2', '3', '4', '5', '6', '7', '8']) dir = await dir.getDirectoryHandle(name, { create: true });
+    await dir.getFileHandle('no-fundo.txt', { create: true });
+    return rootHandle;
+  }
+
+  it('passa de 3.000 itens e de 5 níveis de pastas', async () => {
+    const all = await indexDirectoryRecursive(await hd());
+    assert.equal(all.filter((e) => e.parentPath === 'Fotos').length, 3500);
+    assert.ok(all.some((e) => e.name === 'no-fundo.txt'));
+  });
+
+  it('usa a leitura do sistema, uma vez por pasta, quando existe', async () => {
+    const asked: string[] = [];
+    const all = await indexDirectoryRecursive(await hd(), {
+      metadataFor: async (dirPath) => {
+        asked.push(dirPath);
+        return dirPath === 'Fotos' ? new Map([['f0.jpg', { size: 123, lastModified: 456 }]]) : null;
+      },
+    });
+    const first = all.find((e) => e.path === 'Fotos/f0.jpg')!;
+    assert.deepEqual([first.size, first.lastModified], [123, 456]);
+    assert.equal(asked.filter((p) => p === 'Fotos').length, 1);
+  });
+
+  it('guarda o que está mais perto da raiz quando o limite é atingido', async () => {
+    const root = await hd();
+    await root.getFileHandle('na-raiz.txt', { create: true });
+    const some = await indexDirectoryRecursive(root, { maxEntries: 20 });
+    assert.equal(some.length, 20);
+    assert.ok(some.some((e) => e.path === 'na-raiz.txt'));
+    assert.ok(some.some((e) => e.path === '1/2'));
   });
 });

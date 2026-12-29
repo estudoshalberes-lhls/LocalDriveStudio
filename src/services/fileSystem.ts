@@ -512,6 +512,8 @@ async function buildEntryFromHandle(
   options?: {
     skipMagicSniff?: boolean;
     timeoutMs?: number;
+    /** Size and date already read by the system: the file is not opened. */
+    known?: { size: number; lastModified: number };
   }
 ): Promise<LocalEntry> {
   const path = parentPath ? `${parentPath}/${handle.name}` : handle.name;
@@ -539,7 +541,9 @@ async function buildEntryFromHandle(
   let resolvedCategory = category;
   let resolvedEditorKind = editorKind;
   let mimeType = guessMimeType(handle.name);
-  try {
+  if (options?.known) {
+    ({ size, lastModified } = options.known);
+  } else try {
     const file = await readFileWithTimeout(handle, options?.timeoutMs ?? 800);
     size = file.size;
     lastModified = file.lastModified;
@@ -701,96 +705,74 @@ export async function listDirectoryEntries(
   return [...folders, ...hydratedFiles];
 }
 
+export interface IndexOptions {
+  maxDepth?: number;
+  maxEntries?: number;
+  /** Installed app: size and date of every file of a folder in one call. */
+  metadataFor?: (dirPath: string) => Promise<NativeFileMetadata | null>;
+  /** Lets a newer index make this one give up. */
+  shouldStop?: () => boolean;
+}
+
+/**
+ * Index of the connected folder, used by the search. Goes level by level, so
+ * that a disk larger than the limit keeps what is closest to the root.
+ */
 export async function indexDirectoryRecursive(
   rootHandle: ExtendedFileSystemDirectoryHandle,
-  maxDepth = 5,
-  maxEntries = 3000
+  { maxDepth = 12, maxEntries = 50_000, metadataFor, shouldStop }: IndexOptions = {}
 ): Promise<LocalEntry[]> {
   const collected: LocalEntry[] = [];
+  type Folder = { handle: ExtendedFileSystemDirectoryHandle; path: string };
+  let level: Folder[] = [{ handle: rootHandle, path: '' }];
 
-  async function walk(
-    dirHandle: ExtendedFileSystemDirectoryHandle,
-    parentPath: string,
-    depth: number
-  ): Promise<void> {
-    if (depth > maxDepth || collected.length >= maxEntries) return;
-    try {
-      const subDirs: {
-        handle: ExtendedFileSystemDirectoryHandle;
-        path: string;
-      }[] = [];
-      const fileHandles: ExtendedFileSystemFileHandle[] = [];
+  for (let depth = 0; depth <= maxDepth && level.length > 0; depth += 1) {
+    const next: Folder[] = [];
+    const files: Array<{ handle: ExtendedFileSystemFileHandle; parentPath: string }> = [];
 
-      for await (const rawHandle of dirHandle.values()) {
-        if (collected.length + fileHandles.length >= maxEntries) {
-          break;
-        }
-        const handle = rawHandle as
-          | ExtendedFileSystemFileHandle
-          | ExtendedFileSystemDirectoryHandle;
-        const lowerName = handle.name.toLowerCase();
-        if (isIgnoredSystemEntry(lowerName)) {
-          continue;
-        }
-        if (handle.kind === 'directory') {
-          if (IGNORED_RECURSIVE_DIRS.has(lowerName)) {
+    await runConcurrentPool(level, 8, async (folder) => {
+      if (collected.length >= maxEntries || shouldStop?.()) return;
+      try {
+        for await (const rawHandle of folder.handle.values()) {
+          const handle = rawHandle as ExtendedFileSystemFileHandle | ExtendedFileSystemDirectoryHandle;
+          const lowerName = handle.name.toLowerCase();
+          if (isIgnoredSystemEntry(lowerName)) continue;
+          if (handle.kind !== 'directory') {
+            files.push({ handle: handle as ExtendedFileSystemFileHandle, parentPath: folder.path });
+            if (files.length >= maxEntries) break;
             continue;
           }
-          const dirPath = parentPath ? `${parentPath}/${handle.name}` : handle.name;
-          collected.push({
-            path: dirPath,
-            parentPath,
-            name: handle.name,
-            kind: 'directory',
-            extension: '',
-            category: 'folder',
-            editorKind: 'unsupported',
-            size: 0,
-            lastModified: 0,
-            mimeType: '',
-            handle,
-          });
-          if (depth < maxDepth) {
-            subDirs.push({
-              handle: handle as ExtendedFileSystemDirectoryHandle,
-              path: dirPath,
-            });
-          }
-        } else {
-          fileHandles.push(handle as ExtendedFileSystemFileHandle);
+          if (IGNORED_RECURSIVE_DIRS.has(lowerName) || collected.length >= maxEntries) continue;
+          const dirPath = folder.path ? `${folder.path}/${handle.name}` : handle.name;
+          collected.push(await buildEntryFromHandle(handle, folder.path));
+          next.push({ handle: handle as ExtendedFileSystemDirectoryHandle, path: dirPath });
         }
+      } catch {
+        // Skip unreadable subdirectories gracefully
       }
+    });
 
-      if (fileHandles.length > 0 && collected.length < maxEntries) {
-        const remaining = maxEntries - collected.length;
-        const targetFiles = fileHandles.slice(0, remaining);
-        const results = await runConcurrentPool(
-          targetFiles,
-          20,
-          (fh) =>
-            buildEntryFromHandle(fh, parentPath, {
-              skipMagicSniff: true,
-              timeoutMs: 600,
-            })
-        );
-        for (const res of results) {
-          if (res.status === 'fulfilled' && collected.length < maxEntries) {
-            collected.push(res.value);
-          }
-        }
+    const wanted = files.slice(0, Math.max(0, maxEntries - collected.length));
+    const metadata = new Map<string, Promise<NativeFileMetadata | null>>();
+    const results = await runConcurrentPool(wanted, 20, async ({ handle, parentPath }) => {
+      if (shouldStop?.()) throw new DOMException('Índice substituído.', 'AbortError');
+      let folder = metadata.get(parentPath);
+      if (!folder) {
+        folder = metadataFor ? metadataFor(parentPath).catch(() => null) : Promise.resolve(null);
+        metadata.set(parentPath, folder);
       }
-
-      if (subDirs.length > 0 && collected.length < maxEntries) {
-        await runConcurrentPool(subDirs, 8, (sub) =>
-          walk(sub.handle, sub.path, depth + 1)
-        );
-      }
-    } catch {
-      // Skip unreadable subdirectories gracefully
+      return buildEntryFromHandle(handle, parentPath, {
+        skipMagicSniff: true,
+        timeoutMs: 600,
+        known: (await folder)?.get(handle.name),
+      });
+    });
+    for (const res of results) {
+      if (res.status === 'fulfilled') collected.push(res.value);
     }
+    level = collected.length >= maxEntries || shouldStop?.() ? [] : next;
   }
 
-  await walk(rootHandle, '', 0);
   return collected;
 }
 

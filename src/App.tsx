@@ -1977,7 +1977,10 @@ function AppContent({
       const seq = ++indexSeqRef.current;
       setIndexingTree(true);
       try {
-        const all = await indexDirectoryRecursive(handle);
+        const all = await indexDirectoryRecursive(handle, {
+          metadataFor: isDesktopApp() ? (dirPath) => nativeFolderMetadata(handle, dirPath) : undefined,
+          shouldStop: () => seq !== indexSeqRef.current,
+        });
         if (seq !== indexSeqRef.current) return;
         setIndexedEntries(all);
         if (workspaceKeyRef.current && workspaceKeyRef.current !== 'default') {
@@ -13773,7 +13776,7 @@ function AppContent({
         ? await requestHandlePermission(dirHandle, 'read')
         : await checkHandlePermission(dirHandle, 'read');
       if (perm !== 'granted') return false;
-      const indexed = await indexDirectoryRecursive(dirHandle, 8, 8000);
+      const indexed = await indexDirectoryRecursive(dirHandle, { maxDepth: 8, maxEntries: 8000 });
       if (kind === 'video') {
         const videos = indexed
           .filter((item) => item.kind === 'file' && isVideoExtension(item.extension))
@@ -14129,7 +14132,7 @@ function AppContent({
         ? await requestHandlePermission(dirHandle, 'read')
         : await checkHandlePermission(dirHandle, 'read');
       if (perm !== 'granted') return false;
-      const indexed = await indexDirectoryRecursive(dirHandle, 8, 8000);
+      const indexed = await indexDirectoryRecursive(dirHandle, { maxDepth: 8, maxEntries: 8000 });
       const photos = indexed
         .filter((item) => item.kind === 'file' && isImageExtension(item.extension))
         .sort((a, b) => b.lastModified - a.lastModified);
