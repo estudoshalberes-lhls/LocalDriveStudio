@@ -1,4 +1,4 @@
-import { getDesktopSettingsApi, getUpdateApi, isDesktopApp, nativeExtractArchiveToFolder, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
+import { getDesktopSettingsApi, getUpdateApi, isDesktopApp, nativeExtractArchiveToFolder, nativeFolderMetadata, copyWithNativeFs, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
 import { requestOpenCard, useOrganizerReminders } from './services/organizerBackground';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -144,6 +144,7 @@ import {
   invalidateDirectoryCache,
   isFileSystemAccessSupported,
   listDirectoryEntries,
+  setNativeFileCopier,
   listTrashEntries,
   moveEntryToTrash,
   moveOrCopyEntryBetweenRoots,
@@ -335,6 +336,7 @@ import {
   createTransferProgressTracker,
   DirectoryNameReservation,
   runAdaptiveTransferPool,
+  setOneFileAtATime,
   TransferPauseController,
 } from './services/transferEngine';
 import {
@@ -747,6 +749,24 @@ function AppContent({
       }
       return next;
     });
+  }, []);
+  const [oneFileAtATimeOn, setOneFileAtATimeOn] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('ld_one_file_at_a_time') === '1';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    setOneFileAtATime(oneFileAtATimeOn);
+    try {
+      window.localStorage.setItem('ld_one_file_at_a_time', oneFileAtATimeOn ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [oneFileAtATimeOn]);
+  useEffect(() => {
+    setNativeFileCopier(isDesktopApp() ? copyWithNativeFs : null);
   }, []);
   const taskThrottleMapRef = useRef<Map<string, number>>(new Map());
   const [openHistoryOnMount, setOpenHistoryOnMount] = useState(false);
@@ -1899,6 +1919,7 @@ function AppContent({
 
         const list = await listDirectoryEntries(dirHandle, targetPath, {
           signal: ac.signal,
+          nativeMetadata: nativeFolderMetadata(activeHandle, targetPath),
           onPreliminaryEntries: cached
             ? undefined
             : (prelimEntries) => {
@@ -17738,6 +17759,8 @@ function AppContent({
           onAutoArchiveFinished={handleClearFinishedTasks}
           verifyIntegrityEnabled={verifyTransfersIntegrity}
           onToggleVerifyIntegrity={handleToggleVerifyIntegrity}
+          oneFileAtATime={oneFileAtATimeOn}
+          onToggleOneFileAtATime={() => setOneFileAtATimeOn((on) => !on)}
           bottomOffsetClass="inline"
         />
       </div>

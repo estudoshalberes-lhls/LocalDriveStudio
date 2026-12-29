@@ -593,7 +593,14 @@ export interface ListDirectoryOptions {
    * and optionally emits intermediate hydrated snapshots so the UI stays instant & responsive.
    */
   onPreliminaryEntries?: (entries: LocalEntry[]) => void;
+  /**
+   * Size and date of the folder's files read in a single call (installed app).
+   * Files not found there are read one by one as usual.
+   */
+  nativeMetadata?: Promise<NativeFileMetadata | null>;
 }
+
+export type NativeFileMetadata = Map<string, { size: number; lastModified: number }>;
 
 const PROGRESSIVE_LIST_THRESHOLD = 60;
 const LIST_METADATA_CONCURRENCY = 24;
@@ -638,67 +645,60 @@ export async function listDirectoryEntries(
     Boolean(options?.onPreliminaryEntries) &&
     fileHandles.length > PROGRESSIVE_LIST_THRESHOLD;
 
+  const hydratedFiles = fileHandles.map((fh) =>
+    buildPreliminaryEntryFromHandle(fh, currentPath)
+  );
   if (useProgressive) {
-    const hydratedFiles = fileHandles.map((fh) =>
-      buildPreliminaryEntryFromHandle(fh, currentPath)
-    );
     options!.onPreliminaryEntries!([...folders, ...hydratedFiles]);
-
-    let completedSinceEmit = 0;
-    const emitBatchSize = Math.max(80, Math.floor(fileHandles.length / 4));
-
-    await runConcurrentPool(
-      fileHandles,
-      LIST_METADATA_CONCURRENCY,
-      async (fh, idx) => {
-        if (signal?.aborted) return;
-        const full = await buildEntryFromHandle(fh, currentPath, {
-          skipMagicSniff: options?.skipMagicSniff,
-          timeoutMs: 800,
-        });
-        hydratedFiles[idx] = full;
-        completedSinceEmit += 1;
-        if (
-          !signal?.aborted &&
-          completedSinceEmit >= emitBatchSize &&
-          idx < fileHandles.length - 1
-        ) {
-          completedSinceEmit = 0;
-          options!.onPreliminaryEntries!([...folders, ...hydratedFiles]);
-        }
-      },
-      signal
-    );
-
-    if (signal?.aborted) {
-      return [];
-    }
-    return [...folders, ...hydratedFiles];
   }
 
-  const results = await runConcurrentPool(
-    fileHandles,
+  // Files already described by the single native call skip `getFile()`.
+  const metadata = options?.nativeMetadata
+    ? await options.nativeMetadata.catch(() => null)
+    : null;
+  if (signal?.aborted) {
+    return [];
+  }
+  const pending: number[] = [];
+  hydratedFiles.forEach((entry, index) => {
+    const known = metadata?.get(entry.name);
+    // Extensionless files still need their first bytes to be identified.
+    if (known && entry.extension) {
+      hydratedFiles[index] = { ...entry, size: known.size, lastModified: known.lastModified };
+    } else {
+      pending.push(index);
+    }
+  });
+
+  let completedSinceEmit = 0;
+  const emitBatchSize = Math.max(80, Math.floor(pending.length / 4));
+  await runConcurrentPool(
+    pending,
     LIST_METADATA_CONCURRENCY,
-    (fh) =>
-      buildEntryFromHandle(fh, currentPath, {
+    async (index, position) => {
+      if (signal?.aborted) return;
+      hydratedFiles[index] = await buildEntryFromHandle(fileHandles[index], currentPath, {
         skipMagicSniff: options?.skipMagicSniff,
         timeoutMs: 800,
-      }),
+      });
+      completedSinceEmit += 1;
+      if (
+        useProgressive &&
+        !signal?.aborted &&
+        completedSinceEmit >= emitBatchSize &&
+        position < pending.length - 1
+      ) {
+        completedSinceEmit = 0;
+        options!.onPreliminaryEntries!([...folders, ...hydratedFiles]);
+      }
+    },
     signal
   );
 
   if (signal?.aborted) {
     return [];
   }
-
-  const entries: LocalEntry[] = [...folders];
-  for (const res of results) {
-    if (res && res.status === 'fulfilled') {
-      entries.push(res.value);
-    }
-  }
-
-  return entries;
+  return [...folders, ...hydratedFiles];
 }
 
 export async function indexDirectoryRecursive(
@@ -1693,6 +1693,21 @@ async function writeBlobVerifiedToDirectory(
   }
 }
 
+/** Copies one file through the operating system; false when it could not. */
+export type NativeFileCopier = (
+  source: ExtendedFileSystemFileHandle,
+  targetDir: ExtendedFileSystemDirectoryHandle,
+  targetName: string
+) => Promise<boolean>;
+
+/** Above this the browser path is kept: it reports progress and can be paused. */
+const NATIVE_COPY_MAX_BYTES = 16 * 1024 * 1024;
+let nativeFileCopier: NativeFileCopier | null = null;
+
+export function setNativeFileCopier(copier: NativeFileCopier | null): void {
+  nativeFileCopier = copier;
+}
+
 async function copyFileHandleToDirectory(
   sourceFileHandle: ExtendedFileSystemFileHandle,
   targetDir: ExtendedFileSystemDirectoryHandle,
@@ -1739,6 +1754,19 @@ async function copyFileHandleToDirectory(
 
     try {
       const file = await activeSourceHandle.getFile();
+      if (
+        nativeFileCopier &&
+        attempt === 0 &&
+        file.size <= NATIVE_COPY_MAX_BYTES &&
+        (await nativeFileCopier(activeSourceHandle, activeTargetDir, targetName))
+      ) {
+        // Trust only what the browser can see in the destination folder.
+        const copied = await activeTargetDir.getFileHandle(targetName).catch(() => null);
+        if (copied && (await copied.getFile()).size === file.size) {
+          options?.onBytesDelta?.(file.size, targetName);
+          return copied;
+        }
+      }
       return await writeBlobVerifiedToDirectory(
         activeTargetDir,
         targetName,

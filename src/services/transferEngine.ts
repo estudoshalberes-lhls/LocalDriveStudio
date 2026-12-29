@@ -379,6 +379,16 @@ export function computeFileSlotWeight(bytes: number, maxSlots = 6): number {
  * Guarantees at least 1 item runs at all times, while allowing up to `maxSlots`
  * small files to execute in parallel without letting multiple multi-GB files thrash the disk.
  */
+let oneFileAtATime = false;
+
+/**
+ * Spinning disks and pen drives copy much faster one file at a time: parallel
+ * writes make the head jump and interleave on the single write queue.
+ */
+export function setOneFileAtATime(on: boolean): void {
+  oneFileAtATime = on;
+}
+
 export async function runAdaptiveTransferPool<T>(
   items: readonly T[],
   getItemBytes: (item: T) => number,
@@ -390,7 +400,7 @@ export async function runAdaptiveTransferPool<T>(
   }
 ): Promise<{ aborted: boolean }> {
   if (items.length === 0) return { aborted: false };
-  const maxSlots = Math.max(1, options?.maxSlots ?? 6);
+  const maxSlots = oneFileAtATime ? 1 : Math.max(1, options?.maxSlots ?? 6);
   const signal = options?.signal;
   const pauseController = options?.pauseController;
 

@@ -3,7 +3,7 @@
  * programs (Word, VLC, Photoshop…) and show them in Explorer / Finder.
  * In the browser none of this exists and `isDesktopApp()` is false.
  */
-import type { ExtendedFileSystemDirectoryHandle } from '../types/files';
+import type { ExtendedFileSystemDirectoryHandle, ExtendedFileSystemFileHandle } from '../types/files';
 
 export interface NativeDirEntry {
   name: string;
@@ -168,7 +168,10 @@ export async function getFolderAbsolutePath(
   const cached = rootPathCache.get(handle);
   if (cached) return cached;
   const found = await bridge.resolveFolder(handle.name, await sampleNames(handle), allowPrompt);
-  if (found) rootPathCache.set(handle, found);
+  if (found) {
+    rootPathCache.set(handle, found);
+    knownRoots.add(handle);
+  }
   return found;
 }
 
@@ -259,6 +262,30 @@ export function getNativeFsApi(): NativeFsApi | null {
 }
 
 /**
+ * Installed app: size and date of every file of a folder in one call, much
+ * cheaper than asking the browser file by file. Null when unavailable.
+ */
+export async function nativeFolderMetadata(
+  rootHandle: ExtendedFileSystemDirectoryHandle,
+  relDir: string
+): Promise<Map<string, { size: number; lastModified: number }> | null> {
+  const nfs = getNativeFsApi();
+  if (!nfs) return null;
+  try {
+    const rootAbs = await getFolderAbsolutePath(rootHandle, false);
+    if (!rootAbs) return null;
+    const items = await nfs.listDir(joinAbsolute(rootAbs, relDir));
+    return new Map(
+      items
+        .filter((i) => i.kind === 'file' && !i.isSymlink)
+        .map((i) => [i.name, { size: i.size, lastModified: i.lastModified }])
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
  * In the installed desktop app, extracts `.rar`, `.7z`, `.tar`, `.tar.gz`, `.zip`
  * directly on disk using native system tools (7-Zip / UnRAR / tar).
  */
@@ -281,36 +308,65 @@ export async function nativeExtractArchiveToFolder(
   return await nfs.extractArchive(archiveAbs, destAbs, password);
 }
 
+/** Connected folders whose path on disk is known; filled by getFolderAbsolutePath. */
+const knownRoots = new Set<ExtendedFileSystemDirectoryHandle>();
+const provenRoots = new WeakMap<object, Promise<string>>();
+
 /**
- * In the installed desktop app, attempts a zero-overhead OS-level file copy inside
- * connected folders (bypasses browser Mojo IPC and Safe Browsing stalls).
- * Returns null if unavailable so the caller seamlessly falls back to `writeBlobFast`.
- * The native copy never overwrites: when the destination already exists it
- * reports a conflict and this returns null too, so the caller's fallback
- * decides what to do with the existing file (the native path itself will
- * not truncate it).
+ * Path of a connected folder, proven by writing a marker through the browser and
+ * finding it on disk. Two folders with the same name (a backup) must never be
+ * mistaken for each other when writing.
  */
-export async function tryNativeCopyFile(
-  sourceRoot: ExtendedFileSystemDirectoryHandle,
-  sourceRelPath: string,
-  destRoot: ExtendedFileSystemDirectoryHandle,
-  destRelPath: string
-): Promise<{ size: number; lastModified: number } | null> {
-  const nfs = getNativeFsApi();
-  if (!nfs) return null;
-  try {
-    const [srcRootAbs, destRootAbs] = await Promise.all([
-      getFolderAbsolutePath(sourceRoot, false),
-      getFolderAbsolutePath(destRoot, false),
-    ]);
-    if (!srcRootAbs || !destRootAbs) return null;
-    const res = await nfs.copyFile(
-      joinAbsolute(srcRootAbs, sourceRelPath),
-      joinAbsolute(destRootAbs, destRelPath)
-    );
-    return res.ok ? { size: res.size, lastModified: res.lastModified } : null;
-  } catch {
-    return null;
+function provenRootPath(root: ExtendedFileSystemDirectoryHandle): Promise<string> {
+  let proven = provenRoots.get(root);
+  if (!proven) {
+    proven = (async () => {
+      const nfs = getNativeFsApi();
+      const abs = await getFolderAbsolutePath(root, false);
+      if (!nfs || !abs) return '';
+      const marker = `.ld-probe-${Math.random().toString(36).slice(2, 10)}`;
+      await root.getFileHandle(marker, { create: true });
+      try {
+        await nfs.stat(joinAbsolute(abs, marker));
+        return abs;
+      } finally {
+        await root.removeEntry(marker).catch(() => {});
+      }
+    })().catch(() => '');
+    provenRoots.set(root, proven);
   }
+  return proven;
 }
 
+async function pathInKnownRoot(
+  handle: ExtendedFileSystemDirectoryHandle | ExtendedFileSystemFileHandle
+): Promise<string> {
+  for (const root of knownRoots) {
+    const parts = await root.resolve(handle).catch(() => null);
+    if (!parts) continue;
+    const abs = await provenRootPath(root);
+    if (abs) return joinAbsolute(abs, parts.join('/'));
+  }
+  return '';
+}
+
+/**
+ * Installed app: copies a file with the operating system, far cheaper than
+ * streaming it through the browser. Never overwrites. False means "use the
+ * browser path instead".
+ */
+export async function copyWithNativeFs(
+  source: ExtendedFileSystemFileHandle,
+  targetDir: ExtendedFileSystemDirectoryHandle,
+  targetName: string
+): Promise<boolean> {
+  const nfs = getNativeFsApi();
+  if (!nfs) return false;
+  try {
+    const [from, toDir] = await Promise.all([pathInKnownRoot(source), pathInKnownRoot(targetDir)]);
+    if (!from || !toDir) return false;
+    return (await nfs.copyFile(from, joinAbsolute(toDir, targetName))).ok;
+  } catch {
+    return false;
+  }
+}
