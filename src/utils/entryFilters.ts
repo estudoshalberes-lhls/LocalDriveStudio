@@ -178,7 +178,7 @@ export interface DisplayedEntriesInput {
   contentHitMap: Map<string, ContentSearchHit>;
   currentEntries: LocalEntry[];
   indexedEntries: LocalEntry[];
-  indexedByPath: Map<string, LocalEntry>;
+  indexedByPath: Pick<Map<string, LocalEntry>, 'get'>;
   customTags: FileTag[];
   favorites: string[];
   recents: RecentFileMeta[];

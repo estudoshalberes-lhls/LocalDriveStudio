@@ -4901,27 +4901,33 @@ function AppContent({
     return map;
   }, [contentHits]);
 
+  // These run over the whole index (up to 50 thousand items): keep them tied to
+  // it, not to the folder on screen, which changes on every navigation.
+  const searchPool = indexedEntries.length > 0 ? indexedEntries : currentEntries;
+  const indexMap = useMemo(() => new Map(indexedEntries.map((e) => [e.path, e])), [indexedEntries]);
   const indexedByPath = useMemo(() => {
-    const map = new Map<string, LocalEntry>();
-    for (const item of indexedEntries) {
-      map.set(item.path, item);
-    }
-    for (const item of currentEntries) {
-      map.set(item.path, item);
-    }
-    return map;
-  }, [currentEntries, indexedEntries]);
+    const current = new Map(currentEntries.map((e) => [e.path, e]));
+    return {
+      get: (path: string) => current.get(path) ?? indexMap.get(path),
+      has: (path: string) => current.has(path) || indexMap.has(path),
+    };
+  }, [currentEntries, indexMap]);
 
   // All folder paths for batch move/copy picker & HD subfolder tree (merged live from indexed + current dir)
+  const indexedFolderPaths = useMemo(() => collectFolderPaths(indexedEntries), [indexedEntries]);
+  const indexedFolderSet = useMemo(() => new Set(indexedFolderPaths), [indexedFolderPaths]);
   const allFolderPaths = useMemo(
-    () => collectFolderPaths(indexedEntries, currentEntries),
-    [currentEntries, indexedEntries]
+    () =>
+      currentEntries.every((e) => e.kind !== 'directory' || indexedFolderSet.has(e.path))
+        ? indexedFolderPaths
+        : collectFolderPaths(indexedEntries, currentEntries),
+    [currentEntries, indexedEntries, indexedFolderPaths, indexedFolderSet]
   );
 
   // Compute live counts for sidebar categories
   const categoryCounts = useMemo<Record<FilterCategory, number>>(
-    () => computeCategoryCounts(indexedEntries.length > 0 ? indexedEntries : currentEntries),
-    [currentEntries, indexedEntries]
+    () => computeCategoryCounts(searchPool),
+    [searchPool]
   );
 
   const hasAdvancedFilters = useMemo(
@@ -13666,20 +13672,18 @@ function AppContent({
   );
 
   const allWorkspaceAudioEntries = useMemo(() => {
-    const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
-    return source
+    return searchPool
       .filter((item) => item.kind === 'file' && isAudioExtension(item.extension))
       .sort((a, b) =>
         a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
       );
-  }, [currentEntries, indexedEntries]);
+  }, [searchPool]);
 
   const workspacePlaylistFiles = useMemo(() => {
-    const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
-    return source.filter(
+    return searchPool.filter(
       (item) => item.kind === 'file' && ['m3u', 'm3u8'].includes(item.extension.toLowerCase())
     );
-  }, [currentEntries, indexedEntries]);
+  }, [searchPool]);
 
   const watchedVideos = useWatchedVideos(workspaceKey);
   const videoProgressByPath = useMemo(() => {
@@ -13695,13 +13699,12 @@ function AppContent({
   }, [mediaResumeMap, watchedVideos]);
 
   const allWorkspaceVideoEntries = useMemo(() => {
-    const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
-    return source
+    return searchPool
       .filter((item) => item.kind === 'file' && isVideoExtension(item.extension))
       .sort((a, b) =>
         a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
       );
-  }, [currentEntries, indexedEntries]);
+  }, [searchPool]);
 
   // Fixed / Pinned folders for Video & Music libraries (avoids reading the entire HD)
   const [pinnedVideoFolder, setPinnedVideoFolder] = useState<string>(() =>
@@ -14073,15 +14076,8 @@ function AppContent({
   const scopedVideoCompanionFiles = useMemo(() => {
     if (linkedDriveVideoScope) return linkedDriveVideoScope.allFiles;
     if (dedicatedVideoScope) return dedicatedVideoScope.allFiles;
-    const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
-    return filterEntriesByPinnedFolder(source, pinnedVideoFolder);
-  }, [
-    currentEntries,
-    dedicatedVideoScope,
-    indexedEntries,
-    linkedDriveVideoScope,
-    pinnedVideoFolder,
-  ]);
+    return filterEntriesByPinnedFolder(searchPool, pinnedVideoFolder);
+  }, [dedicatedVideoScope, linkedDriveVideoScope, pinnedVideoFolder, searchPool]);
 
   const scopedMusicEntries = useMemo(() => {
     if (linkedDriveMusicScope) return linkedDriveMusicScope.entries;
@@ -14178,11 +14174,10 @@ function AppContent({
   ]);
 
   const allWorkspacePhotoEntries = useMemo(() => {
-    const source = indexedEntries.length > 0 ? indexedEntries : currentEntries;
-    return source
+    return searchPool
       .filter((item) => item.kind === 'file' && isImageExtension(item.extension))
       .sort((a, b) => b.lastModified - a.lastModified);
-  }, [currentEntries, indexedEntries]);
+  }, [searchPool]);
 
   const scopedPhotoEntries = useMemo(() => {
     if (linkedDrivePhotoScope) return linkedDrivePhotoScope.entries;

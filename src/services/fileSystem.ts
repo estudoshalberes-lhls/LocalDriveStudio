@@ -233,10 +233,23 @@ export function patchIndexedEntriesForDirectory(
   freshDirEntries: readonly LocalEntry[]
 ): LocalEntry[] {
   const normDir = normalizeCachePath(dirPath);
-  const freshChildPaths = new Set<string>();
+  // Unchanged folder: same array, so that nothing built over the index runs again.
+  const fresh = new Map(freshDirEntries.map((entry) => [entry.path, entry]));
+  let matching = 0;
+  let changed = false;
+  for (const entry of prevIndexed) {
+    if (normalizeCachePath(entry.parentPath) !== normDir) continue;
+    const now = fresh.get(entry.path);
+    if (!now || now.kind !== entry.kind || now.size !== entry.size || now.lastModified !== entry.lastModified) {
+      changed = true;
+      break;
+    }
+    matching += 1;
+  }
+  if (!changed && matching === fresh.size) return prevIndexed as LocalEntry[];
+
   const freshSubdirPaths = new Set<string>();
   for (const entry of freshDirEntries) {
-    freshChildPaths.add(entry.path);
     if (entry.kind === 'directory') {
       freshSubdirPaths.add(entry.path);
     }
