@@ -4622,6 +4622,17 @@ function AppContent({
 
       setSelectedPaths(new Set());
       if (rootHandle) {
+        // The other columns read from the index: bring the folders involved up to
+        // date now, without waiting for the whole index to be rebuilt.
+        for (const dir of new Set([normalizedDestPath, ...entriesToProcess.map((e) => e.parentPath)])) {
+          try {
+            const list = await listDirectoryEntries(await resolveDirectoryByPath(rootHandle, dir), dir);
+            invalidateDirectoryCache(rootHandle, dir);
+            setIndexedEntries((prev) => (prev.length > 0 ? patchIndexedEntriesForDirectory(prev, dir, list) : prev));
+          } catch {
+            // Gone or unreadable: the rebuild below covers it.
+          }
+        }
         await loadDirectoryContents(currentPath);
         void refreshRecursiveIndex(rootHandle);
       }

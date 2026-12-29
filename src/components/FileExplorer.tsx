@@ -5841,6 +5841,12 @@ export const FileExplorer = memo(function FileExplorer({
             onDeleteEntry={onDeleteEntry}
             onContextMenuEntry={handleItemContextMenu}
             onBrowseZipEntry={(entry) => void handleBrowseZipEntry(entry)}
+            dropTargetPath={dropTarget?.path ?? null}
+            onDragStart={handleDragStart}
+            onDragEnd={handleDragEnd}
+            onTargetDragOver={handleTargetDragOver}
+            onTargetDragLeave={handleTargetDragLeave}
+            onTargetDrop={handleTargetDrop}
           />
         ) : viewMode === 'list' ? (
           /* VIRTUALIZED LIST VIEW */
