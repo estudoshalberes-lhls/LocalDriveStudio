@@ -97,6 +97,17 @@ const realKey = (key: 'Escape') => {
   } else execFileSync('xdotool', ['key', key]);
 };
 
+/** A real left click at one point of the screen. */
+const realClick = (x: number, y: number) => {
+  if (process.platform === 'win32') {
+    execFileSync('powershell', [
+      '-NoProfile',
+      '-Command',
+      `Add-Type -Name M -Namespace W -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, System.UIntPtr e);'; [W.M]::SetCursorPos(${x}, ${y}); Start-Sleep -Milliseconds 300; [W.M]::mouse_event(2,0,0,0,[System.UIntPtr]::Zero); [W.M]::mouse_event(4,0,0,0,[System.UIntPtr]::Zero)`,
+    ]);
+  } else execFileSync('xdotool', ['mousemove', String(x), String(y), 'click', '1']);
+};
+
 test('o vídeo aparece dentro da janela do programa e fecha com Esc', async () => {
   const bounds = await program.app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().find((w) => !w.getParentWindow())!.getContentBounds());
   const centre = () => screenPixel(Math.round(bounds.x + bounds.width / 2), Math.round(bounds.y + bounds.height / 2));
@@ -113,6 +124,9 @@ test('o vídeo aparece dentro da janela do programa e fecha com Esc', async () =
     return child ? child.getContentBounds() : null;
   });
   expect(host).toEqual(bounds);
+  // Clicking the picture reaches the player: it must not fall through to the program behind.
+  realClick(Math.round(bounds.x + bounds.width / 2), Math.round(bounds.y + bounds.height / 2));
+  await expect.poll(() => get('pause'), { timeout: 8000 }).toBe(true);
   realKey('Escape');
   await expect.poll(() => get('filename')).toBeFalsy();
   await expect.poll(red).not.toBe('vermelho');

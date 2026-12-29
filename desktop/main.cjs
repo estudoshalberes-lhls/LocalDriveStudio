@@ -422,7 +422,8 @@ let playerHost = null;
 let stopFollowing = () => {};
 function openPlayerHost() {
   if (playerHost && !playerHost.isDestroyed()) return playerHost;
-  // A bare window: one with a page would paint the page over the video on Windows.
+  // Transparent and with no page: on Windows Chromium keeps a surface of its own
+  // above any child window, and an opaque one hides the video behind black.
   const host = new BaseWindow({
     parent: mainWindow,
     ...mainWindow.getContentBounds(),
@@ -435,7 +436,7 @@ function openPlayerHost() {
     skipTaskbar: true,
     hasShadow: false,
     roundedCorners: false,
-    backgroundColor: '#000000',
+    transparent: true,
   });
   const follow = () => {
     if (!host.isDestroyed() && !mainWindow.isDestroyed()) host.setBounds(mainWindow.getContentBounds());
