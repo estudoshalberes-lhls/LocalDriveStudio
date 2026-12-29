@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Search, X } from 'lucide-react';
 import { getDesktopSettingsApi, type DesktopSettings } from '../services/desktopBridge';
+import { nativePlayerAvailable, nativePlayerEnabled, setNativePlayerEnabled } from '../services/nativePlayer';
 
 export type ToolsHubCategory =
   | 'Organizar'
@@ -154,10 +155,32 @@ function DesktopTraySettings() {
     if (api) void api.settings().then(setDs).catch(() => setDs(null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  const [hasPlayer, setHasPlayer] = useState(false);
+  const [usePlayer, setUsePlayer] = useState(nativePlayerEnabled);
+  useEffect(() => {
+    void nativePlayerAvailable().then(setHasPlayer);
+  }, []);
   if (!api || !ds) return null;
   return (
     <fieldset className="mb-6 space-y-2 rounded-xl border border-slate-200/70 dark:border-white/[0.08] px-4 py-3">
       <legend className="px-1 text-sm font-semibold text-slate-900 dark:text-slate-100">Bandeja e inicialização</legend>
+      {hasPlayer && (
+        <label className="flex items-start gap-2 text-sm text-slate-700 dark:text-slate-200">
+          <input
+            type="checkbox"
+            checked={usePlayer}
+            onChange={(e) => {
+              setNativePlayerEnabled(e.target.checked);
+              setUsePlayer(e.target.checked);
+            }}
+            className="accent-blue-600 mt-0.5"
+          />
+          <span>
+            Abrir vídeos no player do programa
+            <span className="block text-xs text-slate-500 dark:text-slate-400">Toca direto do HD, sem converter. Desmarcado, os vídeos abrem no visualizador.</span>
+          </span>
+        </label>
+      )}
       <label className="flex items-start gap-2 text-sm text-slate-700 dark:text-slate-200">
         <input type="checkbox" checked={ds.closeToTray} onChange={(e) => void api.setCloseToTray(e.target.checked).then(setDs)} className="accent-blue-600 mt-0.5" />
         <span>

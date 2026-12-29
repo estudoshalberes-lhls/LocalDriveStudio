@@ -221,7 +221,9 @@ export async function requestUniversalVideoStream(
   /** Which sound track to keep, for files with more than one. */
   audioStreamIndex = 0,
   /** Installed app: play while converting. */
-  playWhileConverting = true
+  playWhileConverting = true,
+  /** Convert picture and sound, even what could be copied. */
+  convertAll = false
 ): Promise<UniversalVideoStreamResult> {
   const apiBase = getMediaApiBaseUrl();
   const post = (path: string) => {
@@ -230,6 +232,7 @@ export async function requestUniversalVideoStream(
     // Only the installed app plays while converting: phones need the whole file.
     if (isDesktopApp() && playWhileConverting) formData.append('live', '1');
     if (audioStreamIndex) formData.append('audioStreamIndex', String(audioStreamIndex));
+    if (convertAll) formData.append('convertAll', '1');
     if (path) formData.append('sourcePath', path);
     else formData.append('file', file, fileName);
     return fetch(`${apiBase}/api/media/video-preview`, { method: 'POST', body: formData, signal });

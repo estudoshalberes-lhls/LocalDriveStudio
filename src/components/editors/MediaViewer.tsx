@@ -1,4 +1,4 @@
-import { nativePathOfHandle } from '../../services/desktopBridge';
+import { isDesktopApp, nativePathOfHandle, openFromMediaRoot } from '../../services/desktopBridge';
 import { fetchNativeSubtitle, fetchNativeVideoLog } from '../../services/nativeVideo';
 import {
   forwardRef,
@@ -29,6 +29,7 @@ import {
   Disc3,
   Expand,
   RectangleHorizontal,
+  ExternalLink,
   Eye,
   FastForward,
   Film,
@@ -574,8 +575,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         const stored = localStorage.getItem('localdrive_video_decoder_mode');
         if (
           stored === 'auto' ||
-          stored === 'wasm-transcode' ||
-          stored === 'wasm-remux' ||
+          (!isDesktopApp() && (stored === 'wasm-transcode' || stored === 'wasm-remux')) ||
           stored === 'mpegts' ||
           stored === 'server' ||
           stored === 'native'
@@ -746,6 +746,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     const [embeddedProbe, setEmbeddedProbe] = useState<MediaProbeResult | null>(null);
     const [probeState, setProbeState] = useState<'idle' | 'loading' | 'error'>('idle');
     const [activeAudioStream, setActiveAudioStream] = useState(0);
+    const retriedConversionRef = useRef(false);
     const audioSwitchSeekRef = useRef<number | null>(null);
     const liveResumeRef = useRef<number | null>(null);
     const pausedSwitchRef = useRef(false);
@@ -1128,6 +1129,10 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           /** Only the sound is missing: keep these video codecs as they are. */
           playable?: string[];
           stage?: string;
+          /** Second try in the installed app: copy nothing from the original. */
+          convertAll?: boolean;
+          /** Play while converting (installed app). */
+          live?: boolean;
           /** When converting fails, play the file as it is rather than nothing. */
           silentSound?: string;
         }
@@ -1163,6 +1168,10 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         setWasmVideoResult(null);
         setWasmFromOpfsCache(false);
 
+        // The installed app has its own FFmpeg. The converter that runs inside
+        // the window is many times slower and cannot be stopped, so it is never
+        // used there.
+        const installed = isDesktopApp();
         try {
           const file =
             existingFile ?? activeVideoFileRef.current ?? (await readEntryFile(entry));
@@ -1177,7 +1186,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           });
 
           // Tier 1.5: Instant local OPFS disk cache lookup for previously WASM-decoded videos
-          if (!opts?.serverOnly) {
+          if (!opts?.serverOnly && !installed) {
             const opfsCached = await getCachedTranscodedVideoFromOpfs(opfsCacheKey);
             if (controller.signal.aborted) {
               if (opfsCached) URL.revokeObjectURL(opfsCached.blobUrl);
@@ -1197,7 +1206,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           // In the installed app it also changes the sound track, without the
           // browser converter (which is downloaded from the internet).
           const nativePath = await nativePathOfHandle(entry.handle);
-          if ((opts?.audioSwitch && nativePath) || (!opts?.skipServer && !opts?.audioStreamIndex)) {
+          if (installed || (!opts?.skipServer && !opts?.audioStreamIndex)) {
             try {
               setDecodeProgress({
                 pct: 14,
@@ -1212,7 +1221,8 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                 opts?.audioStreamIndex,
                 // Another sound track goes on from the same point, which a
                 // file still being converted cannot do.
-                !opts?.audioSwitch
+                opts?.live ?? !opts?.audioSwitch,
+                opts?.convertAll
               );
               if (controller.signal.aborted) {
                 releaseUniversalVideoStream(result.sessionId);
@@ -1232,7 +1242,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
               ) {
                 return;
               }
-              if (opts?.serverOnly) {
+              if (installed || opts?.serverOnly) {
                 throw serverErr;
               }
               // Fall through automatically to Tier 3 (100% in-browser FFmpeg WebAssembly)
@@ -1630,6 +1640,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         setShowDecoderMenu(false);
         setFlvProbeInfo(null);
         activeVideoFileRef.current = null;
+        retriedConversionRef.current = false;
         setLoopA(null);
         setLoopB(null);
         setShowMediaTrimPanel(false);
@@ -4437,7 +4448,21 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                   onError={() => {
                     if (universalDecoding || universalError) return;
                     if (universalStream) {
-                      if (decoderMode === 'server') {
+                      if (isDesktopApp()) {
+                        if (!retriedConversionRef.current) {
+                          retriedConversionRef.current = true;
+                          setUniversalStream(null);
+                          void activateUniversalDecoder(undefined, {
+                            convertAll: true,
+                            // Copying failed: converting live may do. Converting
+                            // live failed: finish the file before playing it.
+                            live: universalStream.mode === 'remux',
+                            audioStreamIndex: activeAudioStream || undefined,
+                          });
+                        } else {
+                          setUniversalError('Este vídeo não tocou nem depois de convertido.');
+                        }
+                      } else if (decoderMode === 'server') {
                         setUniversalError(
                           'O stream FFmpeg do servidor falhou ao reproduzir este vídeo. Troque o motor para FFmpeg.wasm (Legado).'
                         );
@@ -4681,7 +4706,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                           )}
 
                           <div className="mt-2 space-y-1 max-h-72 overflow-y-auto">
-                            {VIDEO_DECODER_OPTIONS.map((opt) => {
+                            {VIDEO_DECODER_OPTIONS.filter((o) => !isDesktopApp() || !o.mode.startsWith('wasm')).map((opt) => {
                               const selected = decoderMode === opt.mode;
                               return (
                                 <button
@@ -4876,22 +4901,39 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       {probeState === 'loading' && <p className="text-xs text-slate-400">Analisando o arquivo…</p>}
                     </div>
                     <div className="flex flex-wrap items-center justify-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleSelectDecoderMode('wasm-transcode')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-medium text-white transition-colors"
-                      >
-                        <Cpu className="w-3.5 h-3.5" />
-                        <span>Decodificar com FFmpeg.wasm (Legado)</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSelectDecoderMode('server')}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-medium text-white transition-colors"
-                      >
-                        <RotateCw className="w-3.5 h-3.5" />
-                        <span>Tentar via FFmpeg servidor</span>
-                      </button>
+                      {isDesktopApp() ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void openFromMediaRoot(entry.path).then((r) => {
+                              if (r.result === 'error') onError(r.message || 'Não foi possível abrir em outro programa.');
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-medium text-white transition-colors"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Abrir no player do Windows</span>
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectDecoderMode('wasm-transcode')}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-medium text-white transition-colors"
+                          >
+                            <Cpu className="w-3.5 h-3.5" />
+                            <span>Decodificar com FFmpeg.wasm (Legado)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectDecoderMode('server')}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-medium text-white transition-colors"
+                          >
+                            <RotateCw className="w-3.5 h-3.5" />
+                            <span>Tentar via FFmpeg servidor</span>
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 )}

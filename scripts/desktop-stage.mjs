@@ -4,11 +4,14 @@
  *   server.mjs   server.ts bundled into one file (production mode)
  *   dist/        the built web app (run `vite build` first)
  *   node_modules sharp (images), the updater and FFmpeg (videos) for the target OS
+ * and, for Windows, desktop-app-mpv/: the player window (mpv), shipped beside
+ * the app as resources/mpv.
  *
  * Usage: node scripts/desktop-stage.mjs [--platform=win32|darwin] [--arch=x64|arm64]
  */
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,6 +55,7 @@ fs.copyFileSync(path.join(root, 'desktop', 'copyProgress.cjs'), path.join(out, '
 fs.copyFileSync(path.join(root, 'desktop', 'googleOAuthConfig.cjs'), path.join(out, 'googleOAuthConfig.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'updatePolicy.cjs'), path.join(out, 'updatePolicy.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'trayPolicy.cjs'), path.join(out, 'trayPolicy.cjs'));
+fs.copyFileSync(path.join(root, 'desktop', 'videoPlayer.cjs'), path.join(out, 'videoPlayer.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'preload.cjs'), path.join(out, 'preload.cjs'));
 fs.copyFileSync(path.join(root, 'desktop', 'icon.png'), path.join(out, 'icon.png'));
 
@@ -123,5 +127,43 @@ execFileSync(process.execPath, ['install.js'], {
 });
 const ffmpeg = path.join(out, 'node_modules', 'ffmpeg-static', platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
 if (!fs.existsSync(ffmpeg)) throw new Error(`FFmpeg não foi baixado: ${ffmpeg}`);
+
+// 5. The player window: mpv, from its official Windows builds (the ones
+// mpv.io points to). Version and checksum are fixed here; the file is only
+// used if it is exactly that one.
+const MPV = {
+  url: 'https://sourceforge.net/projects/mpv-player-windows/files/64bit/mpv-x86_64-20261108-git-55d3feb45c.7z/download',
+  sha256: '465faafbf90527421ccc304870f02e59f3f47d3361a6f526ef95f40f8f2c2459',
+};
+const mpvOut = path.join(root, 'desktop-app-mpv');
+const marker = path.join(mpvOut, 'versao.txt');
+if (platform === 'win32' && !(fs.existsSync(marker) && fs.readFileSync(marker, 'utf8') === MPV.sha256)) {
+  console.log('Baixando o player (mpv)...');
+  let bytes;
+  for (let attempt = 1; !bytes; attempt++) {
+    try {
+      // SourceForge answers a browser with a waiting page instead of the file.
+      const res = await fetch(MPV.url, { headers: { 'user-agent': 'curl/8' } });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const got = Buffer.from(await res.arrayBuffer());
+      const sum = crypto.createHash('sha256').update(got).digest('hex');
+      if (sum !== MPV.sha256) throw new Error(`arquivo diferente do esperado (${sum})`);
+      bytes = got;
+    } catch (error) {
+      if (attempt >= 4) throw new Error(`Não foi possível baixar o mpv: ${error.message}`);
+      await new Promise((r) => setTimeout(r, attempt * 5000));
+    }
+  }
+  fs.rmSync(mpvOut, { recursive: true, force: true });
+  fs.mkdirSync(mpvOut, { recursive: true });
+  const archive = path.join(mpvOut, 'mpv.7z');
+  fs.writeFileSync(archive, bytes);
+  execFileSync('7z', ['e', '-y', `-o${mpvOut}`, archive, 'mpv.exe', 'd3dcompiler_43.dll'], { stdio: 'ignore' });
+  fs.rmSync(archive);
+  if (!fs.existsSync(path.join(mpvOut, 'mpv.exe'))) throw new Error('mpv.exe não está no arquivo baixado.');
+  // mpv is GPL: its licence and where its source is go with it.
+  fs.copyFileSync(path.join(root, 'desktop', 'mpv-LICENCA.txt'), path.join(mpvOut, 'LICENCA.txt'));
+  fs.writeFileSync(marker, MPV.sha256);
+}
 
 console.log(`desktop-app/ pronto (versão ${version}, ${platform}-${arch}).`);
