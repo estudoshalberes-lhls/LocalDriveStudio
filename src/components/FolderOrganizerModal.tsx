@@ -274,7 +274,7 @@ export function FolderOrganizerModal({
     });
   }, [allWorkspaceEntries, currentFolderPath, entries]);
 
-  const sourceFiles = useMemo(() => {
+  const listedFiles = useMemo(() => {
     if (scope === 'selected' && selectedDirectFiles.length > 0) {
       return selectedDirectFiles;
     }
@@ -283,6 +283,43 @@ export function FolderOrganizerModal({
     }
     return directFiles;
   }, [directFiles, recursiveFiles, scope, selectedDirectFiles]);
+
+  // The listing gives up on a slow file and leaves it without a date. Read those
+  // here, without a time limit, before anything is grouped by date.
+  const [readDates, setReadDates] = useState<Record<string, number>>({});
+  const [readingDates, setReadingDates] = useState(false);
+  useEffect(() => {
+    const undated = listedFiles.filter((f) => !(f.lastModified > 0));
+    if (undated.length === 0) {
+      setReadingDates(false);
+      return;
+    }
+    let cancelled = false;
+    setReadingDates(true);
+    void (async () => {
+      const found: Record<string, number> = {};
+      for (const entry of undated) {
+        if (cancelled) return;
+        try {
+          const ts = (await readEntryFile(entry)).lastModified;
+          if (ts > 0) found[entry.path] = ts;
+        } catch {
+          // Unreadable: goes to "Sem data".
+        }
+      }
+      if (cancelled) return;
+      setReadDates((prev) => ({ ...prev, ...found }));
+      setReadingDates(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [listedFiles]);
+
+  const sourceFiles = useMemo(
+    () => listedFiles.map((f) => (f.lastModified > 0 || !readDates[f.path] ? f : { ...f, lastModified: readDates[f.path] })),
+    [listedFiles, readDates]
+  );
 
   // Background EXIF scan when 'photo-exif' is active (standalone or combined)
   useEffect(() => {
@@ -667,7 +704,7 @@ export function FolderOrganizerModal({
   };
 
   const handleRunRoutine = async (routine: FolderOrganizeRoutine) => {
-    if (running) return;
+    if (running || readingDates) return;
     const routineModes = getEffectiveOrganizeModes(routine.mode, routine.modes);
     const groups = buildOrganizeGroups({
       entries: sourceFiles,
@@ -716,7 +753,7 @@ export function FolderOrganizerModal({
   };
 
   const handleConfirm = async () => {
-    if (running || activeGroups.length === 0) return;
+    if (running || readingDates || activeGroups.length === 0) return;
     setRunning(true);
     try {
       await onOrganize(activeGroups, {
@@ -1627,7 +1664,7 @@ export function FolderOrganizerModal({
                   </button>
                   <button
                     type="button"
-                    disabled={running || totalFilesToProcess === 0}
+                    disabled={running || readingDates || totalFilesToProcess === 0}
                     onClick={handleClearAllMatching}
                     className="h-7 px-2 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40"
                   >
@@ -2202,7 +2239,7 @@ export function FolderOrganizerModal({
             {activeTab === 'organize' && (
               <button
                 type="button"
-                disabled={running || totalFilesToProcess === 0}
+                disabled={running || readingDates || totalFilesToProcess === 0}
                 onClick={() => void handleConfirm()}
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white whitespace-nowrap"
               >
@@ -2214,7 +2251,9 @@ export function FolderOrganizerModal({
                 <span>
                   {running
                     ? 'Organizando...'
-                    : `${operation === 'copy' ? 'Copiar' : 'Organizar'} ${totalFilesToProcess} ${
+                    : readingDates
+                      ? 'Lendo as datas dos arquivos...'
+                      : `${operation === 'copy' ? 'Copiar' : 'Organizar'} ${totalFilesToProcess} ${
                         totalFilesToProcess === 1 ? 'arquivo' : 'arquivos'
                       } em ${activeGroups.length} ${
                         activeGroups.length === 1 ? 'pasta' : 'pastas'

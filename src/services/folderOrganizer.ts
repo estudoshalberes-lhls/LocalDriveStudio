@@ -627,17 +627,17 @@ export function getExtensionFolderName(
   return raw.toUpperCase();
 }
 
+/** Folder for files whose date could not be read: never "today". */
+export const NO_DATE_FOLDER = 'Sem data';
+
 export function getDateFolderName(
   entry: LocalEntry,
   template: DateFolderTemplate = 'year-month',
   overrideTimestampMs?: number
 ): string {
   const ts =
-    overrideTimestampMs && overrideTimestampMs > 0
-      ? overrideTimestampMs
-      : entry.lastModified > 0
-        ? entry.lastModified
-        : Date.now();
+    overrideTimestampMs && overrideTimestampMs > 0 ? overrideTimestampMs : entry.lastModified;
+  if (!(ts > 0)) return NO_DATE_FOLDER;
   const d = new Date(ts);
   const year = String(d.getFullYear());
   const monthNum = d.getMonth();
@@ -671,17 +671,14 @@ export function resolvePathTokens(
 ): string {
   if (!template.includes('{')) return sanitizeFolderSubpath(template);
   const ts =
-    overrideTimestampMs && overrideTimestampMs > 0
-      ? overrideTimestampMs
-      : entry.lastModified > 0
-        ? entry.lastModified
-        : Date.now();
-  const d = new Date(ts);
-  const year = String(d.getFullYear());
+    overrideTimestampMs && overrideTimestampMs > 0 ? overrideTimestampMs : entry.lastModified;
+  const d = new Date(ts > 0 ? ts : NaN);
+  const known = ts > 0;
+  const year = known ? String(d.getFullYear()) : NO_DATE_FOLDER;
   const monthIdx = d.getMonth();
-  const month = String(monthIdx + 1).padStart(2, '0');
-  const monthName = PT_MONTH_NAMES[monthIdx] ?? month;
-  const day = String(d.getDate()).padStart(2, '0');
+  const month = known ? String(monthIdx + 1).padStart(2, '0') : NO_DATE_FOLDER;
+  const monthName = known ? (PT_MONTH_NAMES[monthIdx] ?? month) : NO_DATE_FOLDER;
+  const day = known ? String(d.getDate()).padStart(2, '0') : NO_DATE_FOLDER;
   const ext = (entry.extension.trim().replace(/^\./, '') || 'SEM_EXT').toUpperCase();
   const type = getSmartTypeFolderName(entry);
   const firstCharMatch = /[a-zA-Z0-9]/.exec(foldForMatch(entry.name));
@@ -699,7 +696,8 @@ export function resolvePathTokens(
     .replace(/\{primeira_letra\}/gi, firstLetter)
     .replace(/\{origem\}/gi, origin);
 
-  return sanitizeFolderSubpath(replaced);
+  // '{ano}/{mes}' with no date is one folder, not 'Sem data/Sem data'.
+  return sanitizeFolderSubpath(replaced.replace(/Sem data(?:[-_/ ]+Sem data)+/g, NO_DATE_FOLDER));
 }
 
 export function matchesCustomRule(
