@@ -60,24 +60,11 @@ test('um computador guarda e acessa arquivos no HD do outro', async () => {
     // And the answer has arrived: only then is the other computer switched off.
     await expect(win.getByText('Movido para a lixeira do outro computador')).toBeVisible();
 
-    // TEMPORARY diagnosis
-    const { execFileSync } = await import('node:child_process');
-    let t0 = Date.now();
-    const log = (m: string) => console.log(`DIAG ${((Date.now() - t0) / 1000).toFixed(1)}s ${m}`);
-    const ports = () => process.platform !== 'win32' ? '' : execFileSync('powershell', ['-NoProfile', '-Command', "(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -ge 47820 -and $_.LocalPort -le 47850 } | ForEach-Object { \"$($_.LocalAddress):$($_.LocalPort) pid=$($_.OwningProcess)\" }) -join ' | '; ' procs=' + (Get-Process | Where-Object { $_.ProcessName -match 'LocalDrive|electron' }).Count"]).toString().trim();
-    win.on('response', async (r) => {
-      if (r.url().includes('/api/network-hd/') && !r.ok()) log(`HTTP ${r.status()} ${new URL(r.url()).pathname.slice(0, 60)} ${(await r.text().catch(() => '')).slice(0, 120)}`);
-    });
-    log(`antes: porta guardada=${status.port} ${ports()}`);
-
     // The other computer restarts and nobody touches it: the link comes back.
     await extra.close();
     for (let round = 1; round <= 6; round += 1) {
       await win.waitForTimeout(2000);
       const before = Date.now();
-      t0 = Date.now();
-      log(`rodada ${round} fechado: ${ports()}`);
-      let polls = 0;
       const restarted = startAsUsual(path.join(work, 'extra'));
       try {
         await expect.poll(() => restarted.windowShown(), { message: 'a janela aparece', timeout: 60_000 }).toBe(true);
@@ -86,7 +73,6 @@ test('um computador guarda e acessa arquivos no HD do outro', async () => {
           .poll(async () => {
             write(path.join(hd, `volta-${round}.txt`));
             await win.getByRole('button', { name: 'Atualizar pasta' }).click();
-            if (++polls % 4 === 1) log(`rodada ${round} tentativa ${polls}: ${ports()}`);
             return win.getByText(`volta-${round}.txt`).isVisible();
           }, { message: 'o outro computador volta a responder', timeout: 60_000, intervals: [1000] })
           .toBe(true);
