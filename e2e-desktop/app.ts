@@ -3,7 +3,7 @@
  * .exe is tested (Windows CI); without it, Electron opens desktop-app/.
  */
 import { _electron as electron, test as base, expect, type ElectronApplication, type Page } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -127,6 +127,30 @@ async function report(win: Page, errors: string[], output: string[]): Promise<vo
   reported = true;
 }
 let reported = false;
+
+/**
+ * Opens the program as Windows does, with no test tool attached to it. Attached
+ * while another computer is calling the program, Playwright sometimes leaves the
+ * window unloaded; without it that did not happen once in 76 starts.
+ */
+export function startAsUsual(profile: string): { windowShown: () => boolean; close: () => Promise<void> } {
+  const flags = [`--user-data-dir=${profile}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])];
+  const child = INSTALLED
+    ? spawn(INSTALLED, flags, { stdio: 'ignore' })
+    : spawn(createRequire(import.meta.url)('electron') as string, [path.join(ROOT, 'desktop-app'), ...flags], { stdio: 'ignore' });
+  const ended = new Promise((resolve) => child.once('exit', resolve));
+  return {
+    // Only Windows can be asked; elsewhere there is nothing to check.
+    windowShown: () =>
+      process.platform !== 'win32' ||
+      execFileSync('powershell', ['-NoProfile', '-Command', `(Get-Process -Id ${child.pid}).MainWindowHandle`]).toString().trim() !== '0',
+    close: async () => {
+      if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F']);
+      else child.kill('SIGKILL');
+      await ended;
+    },
+  };
+}
 
 /** Connects a folder the way the person does: the program gets a real handle. */
 export async function connect(win: Page, folder: string, first: string): Promise<void> {

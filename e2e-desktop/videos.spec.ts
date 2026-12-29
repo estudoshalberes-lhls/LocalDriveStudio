@@ -6,6 +6,7 @@ const work = tempDir('videos');
 const hd = path.join(work, 'HD');
 let program: Running;
 let downloads = 0;
+const calls: string[] = [];
 
 test.describe.configure({ mode: 'serial' });
 
@@ -29,10 +30,33 @@ test.beforeAll(async () => {
     downloads += 1;
     return route.abort();
   });
+  // For the log: what was asked to the converter and how long it took.
+  const started = new Map<string, number>();
+  program.win.on('request', (r) => {
+    if (!r.url().includes('/api/media/')) return;
+    started.set(r.url(), Date.now());
+    calls.push(`> ${r.url().split('/api/media/')[1].slice(0, 40)}`);
+  });
+  program.win.on('response', (r) => {
+    if (!r.url().includes('/api/media/')) return;
+    const route = r.url().split('/api/media/')[1].slice(0, 40);
+    calls.push(`< ${r.status()} ${route} ${Date.now() - (started.get(r.url()) ?? Date.now())}ms`);
+  });
   await connect(program.win, hd, 'videos');
   await program.win.getByRole('button', { name: 'Alternar visualização' }).first().click();
   await entry(program.win, 'videos').dblclick();
   await entry(program.win, 'videos/comum.mp4').waitFor();
+});
+
+test.afterEach(async ({}, info) => {
+  if (info.status === info.expectedStatus || !program) return;
+  const seen = await program.win
+    .evaluate(() => ({
+      videos: [...document.querySelectorAll('video')].map((v) => ({ src: v.currentSrc.slice(-60), t: v.currentTime, ready: v.readyState, width: v.videoWidth, error: v.error?.code })),
+      text: document.body.innerText.replace(/\s+/g, ' ').slice(-700),
+    }))
+    .catch((e: Error) => ({ videos: [], text: e.message }));
+  console.log('NO MOMENTO DA FALHA', JSON.stringify({ calls: calls.slice(-25), ...seen }));
 });
 
 test.afterAll(async () => {

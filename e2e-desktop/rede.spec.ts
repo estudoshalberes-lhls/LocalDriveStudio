@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { expect, launch, tempDir, test, write, type Running } from './app';
+import { expect, launch, startAsUsual, tempDir, test, write } from './app';
 
 /** A second computer with its disk shared, and this one using it. */
 const work = tempDir('rede');
@@ -19,11 +19,11 @@ type Desktop = {
   };
 };
 
-test.setTimeout(900_000);
+test.setTimeout(600_000);
 
 test('um computador guarda e acessa arquivos no HD do outro', async () => {
   write(path.join(hd, 'leia.txt'), 'arquivo que ja estava no computador extra');
-  let extra: Running = await launch(path.join(work, 'extra'), [hd]);
+  const extra = await launch(path.join(work, 'extra'), [hd]);
   const main = await launch(path.join(work, 'principal'), []);
   try {
     const status = await extra.win.evaluate(async () => {
@@ -61,15 +61,25 @@ test('um computador guarda e acessa arquivos no HD do outro', async () => {
     await expect(win.getByText('Movido para a lixeira do outro computador')).toBeVisible();
 
     // The other computer restarts and nobody touches it: the link comes back.
-    // Several times: opening again while another computer is calling it.
+    await extra.close();
     for (let round = 1; round <= 6; round += 1) {
-      await extra.close();
       await win.waitForTimeout(2000);
       const before = Date.now();
-      extra = await launch(path.join(work, 'extra'), null);
-      console.log(`reaberto ${round} com outro computador conectado: ${Date.now() - before} ms`);
-      await win.getByRole('button', { name: 'Atualizar pasta' }).click();
-      await expect(win.getByText('leia.txt')).toBeVisible({ timeout: 60_000 });
+      const restarted = startAsUsual(path.join(work, 'extra'));
+      try {
+        await expect.poll(() => restarted.windowShown(), { message: 'a janela aparece', timeout: 60_000 }).toBe(true);
+        // Refreshing answers from the other computer, not from what was on screen.
+        await expect
+          .poll(async () => {
+            write(path.join(hd, `volta-${round}.txt`));
+            await win.getByRole('button', { name: 'Atualizar pasta' }).click();
+            return win.getByText(`volta-${round}.txt`).isVisible();
+          }, { message: 'o outro computador volta a responder', timeout: 60_000, intervals: [1000] })
+          .toBe(true);
+        console.log(`reaberto ${round} com outro computador conectado: ${Date.now() - before} ms`);
+      } finally {
+        await restarted.close();
+      }
     }
   } finally {
     await main.close();
