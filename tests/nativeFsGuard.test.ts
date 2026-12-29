@@ -51,7 +51,7 @@ describe('nativeFsGuard resolveApprovedPath', () => {
   it('resolves existing items and the root itself', async () => {
     const { root } = makeTree();
     const file = await guard.resolveApprovedPath(path.join(root, 'sub', 'a.txt'), [root]);
-    assert.equal(file.path, fs.realpathSync(path.join(root, 'sub', 'a.txt')));
+    assert.equal(file.path, fs.realpathSync.native(path.join(root, 'sub', 'a.txt')));
     assert.equal(file.exists, true);
     const rootItself = await guard.resolveApprovedPath(root, [root]);
     assert.equal(rootItself.isRoot, true);
@@ -86,7 +86,7 @@ describe('nativeFsGuard resolveApprovedPath', () => {
     );
     // A link that stays inside is fine and resolves to its real target.
     const internal = await guard.resolveApprovedPath(path.join(root, 'atalho-interno.txt'), [root]);
-    assert.equal(internal.path, fs.realpathSync(path.join(root, 'sub', 'a.txt')));
+    assert.equal(internal.path, fs.realpathSync.native(path.join(root, 'sub', 'a.txt')));
     assert.equal(internal.isSymlink, true);
   });
 
@@ -95,7 +95,7 @@ describe('nativeFsGuard resolveApprovedPath', () => {
     if (!linksWork) return t.skip('symlinks unavailable');
     // Rename/remove of a link pointing outside touches only the link.
     const link = await guard.resolveApprovedPath(path.join(root, 'atalho-arquivo.txt'), [root], { followFinalSymlink: false });
-    assert.equal(link.path, path.join(fs.realpathSync(root), 'atalho-arquivo.txt'));
+    assert.equal(link.path, path.join(fs.realpathSync.native(root), 'atalho-arquivo.txt'));
     assert.equal(link.isSymlink, true);
     // A broken link still "exists" as a destination (conflict, not overwrite).
     const broken = await guard.resolveApprovedPath(path.join(root, 'atalho-quebrado.txt'), [root], {
@@ -109,10 +109,10 @@ describe('nativeFsGuard resolveApprovedPath', () => {
     const { root } = makeTree();
     const inExisting = await guard.resolveApprovedPath(path.join(root, 'sub', 'novo.txt'), [root], { mustExist: false });
     assert.equal(inExisting.exists, false);
-    assert.equal(inExisting.path, path.join(fs.realpathSync(root), 'sub', 'novo.txt'));
+    assert.equal(inExisting.path, path.join(fs.realpathSync.native(root), 'sub', 'novo.txt'));
     const nested = await guard.resolveApprovedPath(path.join(root, 'x', 'y', 'novo.txt'), [root], { mustExist: false });
     assert.deepEqual(nested.missingParts, ['x', 'y', 'novo.txt']);
-    assert.equal(nested.existingAncestor, fs.realpathSync(root));
+    assert.equal(nested.existingAncestor, fs.realpathSync.native(root));
   });
 });
 
@@ -120,10 +120,10 @@ describe('nativeFsGuard ensureApprovedDirectory', () => {
   it('creates missing parents inside the root and is idempotent', async () => {
     const { root } = makeTree();
     const created = await guard.ensureApprovedDirectory(path.join(root, 'nova', 'profunda'), [root]);
-    assert.equal(created, path.join(fs.realpathSync(root), 'nova', 'profunda'));
+    assert.equal(created, path.join(fs.realpathSync.native(root), 'nova', 'profunda'));
     assert.equal(fs.statSync(created).isDirectory(), true);
-    assert.equal(await guard.ensureApprovedDirectory(path.join(root, 'nova'), [root]), path.join(fs.realpathSync(root), 'nova'));
-    assert.equal(await guard.ensureApprovedDirectory(root, [root]), fs.realpathSync(root));
+    assert.equal(await guard.ensureApprovedDirectory(path.join(root, 'nova'), [root]), path.join(fs.realpathSync.native(root), 'nova'));
+    assert.equal(await guard.ensureApprovedDirectory(root, [root]), fs.realpathSync.native(root));
   });
 
   it('refuses to create through a symlink or over a file', async (t) => {
@@ -138,7 +138,7 @@ describe('nativeFsGuard ensureApprovedDirectory', () => {
 describe('nativeFsGuard listDirectory', () => {
   it('reports symlinks without following them', async (t) => {
     const { root, linksWork } = makeTree();
-    const entries = await guard.listDirectory(fs.realpathSync(root));
+    const entries = await guard.listDirectory(fs.realpathSync.native(root));
     const byName = new Map<string, any>(entries.map((e: any) => [e.name, e]));
     assert.equal(byName.get('sub').kind, 'directory');
     if (!linksWork) return t.skip('symlinks unavailable');
@@ -153,13 +153,13 @@ describe('nativeFsGuard listDirectory', () => {
     const { root } = makeTree();
     const file = path.join(root, 'sub', 'a.txt');
     fs.utimesSync(file, 1700000000.1237, 1700000000.1237);
-    const [entry] = await guard.listDirectory(fs.realpathSync(path.join(root, 'sub')));
+    const [entry] = await guard.listDirectory(fs.realpathSync.native(path.join(root, 'sub')));
     assert.equal(entry.lastModified, Math.floor(fs.statSync(file).mtimeMs));
   });
 
   it('caps the number of entries', async () => {
     const { root } = makeTree();
-    await assert.rejects(guard.listDirectory(fs.realpathSync(root), { limit: 1 }), /mais de 1 itens/);
+    await assert.rejects(guard.listDirectory(fs.realpathSync.native(root), { limit: 1 }), /mais de 1 itens/);
   });
 
   it('mapWithConcurrency preserves order and bounds parallelism', async () => {

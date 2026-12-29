@@ -23,7 +23,10 @@ export const FFMPEG = INSTALLED
 
 export const ffmpeg = (...args: string[]) => execFileSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', ...args]);
 
-export const tempDir = (name: string) => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `ld-${name}-`)));
+// Not under AppData, where os.tmpdir() is on Windows: the program and the
+// browser refuse to open system folders. RUNNER_TEMP is outside it.
+export const tempDir = (name: string) =>
+  fs.realpathSync.native(fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), `ld-${name}-`)));
 
 /** A file with this modification date (noon, so no time zone changes the day). */
 export function write(file: string, content: string | Buffer = 'x', day?: string): void {

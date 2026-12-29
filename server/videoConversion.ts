@@ -18,7 +18,7 @@ export function parseFfmpegProbe(stderr: string): VideoProbe {
   const time = stderr.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
   if (time) probe.duration = Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3]);
 
-  for (const line of stderr.split('\n')) {
+  for (const line of stderr.split(/\r?\n/)) {
     const stream = line.match(/Stream #\d+:\d+.*?: (Video|Audio): (.*)$/);
     if (!stream || line.includes('(attached pic)')) continue;
     // Drop "(High)", "(avc1 / 0x31637661)", "(tv, bt709)"... before splitting on commas.

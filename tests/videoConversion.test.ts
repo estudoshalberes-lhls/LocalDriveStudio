@@ -94,6 +94,19 @@ describe('som que o player não toca', () => {
   });
 });
 
+describe('leitura do que o FFmpeg informa', () => {
+  // On Windows ffmpeg ends its lines with CR LF.
+  it('entende o formato também no Windows', () => {
+    const log = [
+      'Input #0, matroska,webm, from \'D:\\Filmes\\a.mkv\':',
+      '  Duration: 00:01:40.00, start: 0.000000, bitrate: 900 kb/s',
+      '  Stream #0:0: Video: h264 (High), yuv420p(progressive), 1920x1080, 24 fps',
+      '  Stream #0:1(por): Audio: ac3, 48000 Hz, 5.1(side), fltp, 384 kb/s',
+    ].join('\r\n');
+    assert.deepEqual(parseFfmpegProbe(log), { vcodec: 'h264', pixFmt: 'yuv420p', width: 1920, height: 1080, acodec: 'ac3', duration: 100 });
+  });
+});
+
 const hasFfmpeg = spawnSync('ffmpeg', ['-version']).status === 0;
 
 describe('com o FFmpeg de verdade', { skip: !hasFfmpeg }, () => {

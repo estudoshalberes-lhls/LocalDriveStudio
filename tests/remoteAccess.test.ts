@@ -21,11 +21,11 @@ describe('remote access helpers', () => {
   }
 
   it('keeps every path inside the shared folder', async () => {
-    assert.equal(await resolveInside(root, 'Filmes/a.mp4'), fs.realpathSync(path.join(root, 'Filmes', 'a.mp4')));
-    assert.equal(await resolveInside(root, ''), fs.realpathSync(root));
+    assert.equal(await resolveInside(root, 'Filmes/a.mp4'), fs.realpathSync.native(path.join(root, 'Filmes', 'a.mp4')));
+    assert.equal(await resolveInside(root, ''), fs.realpathSync.native(root));
     for (const bad of ['../x', 'Filmes/../../x', '..\\x', 'C:/Windows', '/etc/passwd']) {
       const r = await resolveInside(root, bad);
-      assert.ok(r === null || r.startsWith(fs.realpathSync(root)), bad);
+      assert.ok(r === null || r.startsWith(fs.realpathSync.native(root)), bad);
     }
     if (fs.existsSync(path.join(root, 'atalho'))) {
       assert.equal(await resolveInside(root, 'atalho/segredo.txt'), null);
@@ -152,8 +152,8 @@ describe('remote access server', () => {
       body: JSON.stringify({ position: 42, duration: 100, updatedAt: 2000 }),
     });
     assert.equal(putP.status, 200);
-    const absEp = fs.realpathSync(path.join(root, ...ep.split('/')));
-    assert.equal(ctl.progressUnder(fs.realpathSync(root))[absEp]?.position, 42);
+    const absEp = fs.realpathSync.native(path.join(root, ...ep.split('/')));
+    assert.equal(ctl.progressUnder(fs.realpathSync.native(root))[absEp]?.position, 42);
     ctl.putProgress(absEp, { position: 10, duration: 100, updatedAt: 1000 }); // older: ignored
     ctl.putProgress(absEp, { position: 60, duration: 100, updatedAt: 3000 });
     const prog = await (await get('/api/remote/progress?share=s1')).json();
