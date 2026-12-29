@@ -55,9 +55,16 @@ export async function launch(profile: string, knownFolders: string[] | null): Pr
   const child = app.process();
   const win = await app.firstWindow();
   const errors: string[] = [];
+  const output: string[] = [];
+  child.stderr?.on('data', (data) => output.push(String(data)));
   win.on('pageerror', (error) => errors.push(error.message));
   await win.waitForLoadState('domcontentloaded');
-  await win.getByRole('button', { name: /Configurações/ }).first().waitFor({ timeout: 60_000 });
+  try {
+    await win.getByRole('button', { name: /Configurações/ }).first().waitFor({ timeout: 60_000 });
+  } catch (error) {
+    await report(win, errors, output);
+    throw error;
+  }
   return {
     app,
     win,
@@ -74,6 +81,18 @@ export async function launch(profile: string, knownFolders: string[] | null): Pr
     },
   };
 }
+
+/** When the program does not start: what is on screen, written to the log. */
+async function report(win: Page, errors: string[], output: string[]): Promise<void> {
+  const seen = await win
+    .evaluate(() => ({ url: location.href, size: `${innerWidth}x${innerHeight}`, text: document.body.innerText.slice(0, 600) }))
+    .catch((e: Error) => ({ url: win.url(), size: '?', text: e.message }));
+  console.log('NAO ABRIU', JSON.stringify({ ...seen, errors: errors.slice(0, 5), output: output.join('').slice(-800) }));
+  const picture = await win.screenshot({ type: 'jpeg', quality: 35 }).catch(() => null);
+  if (picture && !reported) console.log(`TELA-JPEG ${picture.toString('base64')}`);
+  reported = true;
+}
+let reported = false;
 
 /** Connects a folder the way the person does: the program gets a real handle. */
 export async function connect(win: Page, folder: string, first: string): Promise<void> {

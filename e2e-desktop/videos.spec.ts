@@ -36,7 +36,7 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  await program.close();
+  await program?.close();
 });
 
 test('todos os vídeos ganham miniatura, inclusive Xvid e HEVC', async () => {

@@ -20,7 +20,7 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  await program.close();
+  await program?.close();
 });
 
 const open = async (dir: string, first: string) => {
