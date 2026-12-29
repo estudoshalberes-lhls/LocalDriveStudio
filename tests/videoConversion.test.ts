@@ -119,3 +119,19 @@ describe('com o FFmpeg de verdade', { skip: !hasFfmpeg }, () => {
     }
   });
 });
+
+describe('conversão que já toca enquanto converte', () => {
+  const probe = { vcodec: 'mpeg4', pixFmt: 'yuv420p', width: 640, height: 360, acodec: 'aac', duration: 60 };
+
+  it('grava em pedaços, com quadro-chave frequente', () => {
+    const { args } = buildPreviewArgs(probe, { input: 'a', output: 'b', live: true });
+    assert.equal(args[args.indexOf('-movflags') + 1], 'frag_keyframe+empty_moov+default_base_moof');
+    assert.ok(args.includes('-force_key_frames'));
+  });
+
+  it('sem a opção, gera o arquivo completo como antes', () => {
+    const { args } = buildPreviewArgs(probe, { input: 'a', output: 'b' });
+    assert.equal(args[args.indexOf('-movflags') + 1], '+faststart');
+    assert.ok(!args.includes('-force_key_frames'));
+  });
+});

@@ -149,6 +149,14 @@ describe('nativeFsGuard listDirectory', () => {
     assert.equal(byName.get('atalho-arquivo.txt').size, 0);
   });
 
+  it('gives dates cut to the millisecond, as the browser File.lastModified does', async () => {
+    const { root } = makeTree();
+    const file = path.join(root, 'sub', 'a.txt');
+    fs.utimesSync(file, 1700000000.1237, 1700000000.1237);
+    const [entry] = await guard.listDirectory(fs.realpathSync(path.join(root, 'sub')));
+    assert.equal(entry.lastModified, Math.floor(fs.statSync(file).mtimeMs));
+  });
+
   it('caps the number of entries', async () => {
     const { root } = makeTree();
     await assert.rejects(guard.listDirectory(fs.realpathSync(root), { limit: 1 }), /mais de 1 itens/);

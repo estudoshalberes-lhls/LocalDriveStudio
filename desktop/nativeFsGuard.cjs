@@ -230,7 +230,7 @@ async function listDirectory(dirReal, options = {}) {
       isSymlink = st.isSymbolicLink();
       isDirectory = !isSymlink && st.isDirectory();
       size = st.isFile() ? st.size : 0;
-      lastModified = Math.round(st.mtimeMs);
+      lastModified = Math.floor(st.mtimeMs);
     } catch {
       // Unreadable/locked item — still return its name.
     }

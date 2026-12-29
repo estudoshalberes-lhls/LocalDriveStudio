@@ -1,4 +1,4 @@
-import { getDesktopSettingsApi, getUpdateApi, isDesktopApp, nativeExtractArchiveToFolder, nativeFolderMetadata, copyWithNativeFs, moveFolderWithNativeFs, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
+import { getDesktopSettingsApi, getUpdateApi, isDesktopApp, nativeExtractArchiveToFolder, nativeFolderMetadata, copyWithNativeFs, moveFolderWithNativeFs, openInSystem, setMediaRoot, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
 import { requestOpenCard, useOrganizerReminders } from './services/organizerBackground';
 import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SelectionDetailsPanel } from './components/SelectionDetailsPanel';
@@ -639,6 +639,7 @@ function AppContent({
   const hasHydratedRef = useRef(false);
 
   rootHandleRef.current = rootHandle;
+  setMediaRoot(rootHandle);
   fallbackTreeRef.current = fallbackTree;
   currentPathRef.current = currentPath;
   activeWorkspaceIdRef.current = activeWorkspaceId;

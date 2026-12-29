@@ -1235,6 +1235,8 @@ interface VideoPreviewSession {
   acodec: string;
   mode: 'remux' | 'transcode';
   cleanupTimer: ReturnType<typeof setTimeout>;
+  /** Set when the file is played while it is still being written. */
+  live?: LiveConversion;
 }
 
 const videoPreviewSessions = new Map<string, VideoPreviewSession>();
@@ -1244,12 +1246,86 @@ function keepVideoPreviewSession(id: string): ReturnType<typeof setTimeout> {
   return setTimeout(() => disposeVideoPreviewSession(id), 3 * 60 * 60 * 1000);
 }
 
+interface LiveConversion {
+  done: boolean;
+  failed: boolean;
+  abort: AbortController;
+  finished: Promise<void>;
+}
+
+/** Starts FFmpeg and returns as soon as there is something to play. */
+async function startLiveConversion(
+  ffmpeg: string,
+  args: string[],
+  outPath: string,
+  signal: AbortSignal
+): Promise<LiveConversion> {
+  const abort = new AbortController();
+  const cancel = () => abort.abort();
+  signal.addEventListener('abort', cancel);
+  const live: LiveConversion = { done: false, failed: false, abort, finished: Promise.resolve() };
+  live.finished = execFileAsync(ffmpeg, args, { signal: abort.signal, maxBuffer: 16 * 1024 * 1024 })
+    .then(() => {
+      live.done = true;
+    })
+    .catch(() => {
+      live.done = true;
+      live.failed = true;
+    });
+  while (!live.done) {
+    const st = await fs.stat(outPath).catch(() => null);
+    if (st && st.size > 256 * 1024) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  signal.removeEventListener('abort', cancel);
+  if (live.failed) throw new Error('O FFmpeg não conseguiu ler este vídeo.');
+  return live;
+}
+
+/** Sends a file that is still growing, until the conversion ends. */
+async function streamGrowingFile(filePath: string, live: LiveConversion, res: express.Response) {
+  const file = await fs.open(filePath, 'r');
+  const buffer = Buffer.alloc(1024 * 1024);
+  let position = 0;
+  try {
+    while (!res.destroyed) {
+      const finished = live.done;
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, position);
+      if (bytesRead > 0) {
+        position += bytesRead;
+        if (!res.write(Buffer.from(buffer.subarray(0, bytesRead)))) {
+          await new Promise<void>((resolve) => {
+            const go = () => {
+              res.off('drain', go);
+              res.off('close', go);
+              resolve();
+            };
+            res.on('drain', go);
+            res.on('close', go);
+          });
+        }
+      } else if (finished) {
+        break;
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+    }
+    res.end();
+  } finally {
+    await file.close();
+  }
+}
+
 function disposeVideoPreviewSession(id: string) {
   const session = videoPreviewSessions.get(id);
   if (!session) return;
   clearTimeout(session.cleanupTimer);
   videoPreviewSessions.delete(id);
-  void fs.rm(session.mp4Path, { force: true }).catch(() => {});
+  // Stop FFmpeg first: Windows cannot delete a file that is being written.
+  session.live?.abort.abort();
+  void Promise.resolve(session.live?.finished)
+    .then(() => fs.rm(session.mp4Path, { force: true }))
+    .catch(() => {});
 }
 
 /** Converted videos left behind when the program closed; films take gigabytes. */
@@ -1824,24 +1900,41 @@ async function createApp() {
     heavyApiLimiter,
     videoPreviewUpload.single('file'),
     async (req, res) => {
-      const uploaded = req.file;
+      // The installed app points at the file on disk, so nothing is copied.
+      // `temporary` is the only thing ever deleted: never the person's file.
+      const temporary = req.file?.path;
+      let uploaded: { path: string; originalname: string } | undefined = req.file;
+      const sourcePath = String(req.body?.sourcePath ?? '');
+      if (!uploaded && sourcePath && IS_DESKTOP_APP) {
+        const approve = (globalThis as { localDriveResolveMedia?: (p: string) => Promise<string> })
+          .localDriveResolveMedia;
+        const real = await approve?.(sourcePath).catch(() => '');
+        if (!real) {
+          res.status(403).json({ error: 'Arquivo fora das pastas conectadas.' });
+          return;
+        }
+        uploaded = { path: real, originalname: path.basename(real) };
+      }
       if (!uploaded) {
         res.status(400).json({ error: 'Vídeo não enviado.' });
         return;
       }
+      const discardUpload = async () => {
+        if (temporary) await fs.rm(temporary, { force: true }).catch(() => {});
+      };
 
       const safeFileName = sanitizeBasename(uploaded.originalname || 'video.bin');
       const sourceExt = path.extname(safeFileName).replace(/^\./, '').toLowerCase();
 
       if (!UNIVERSAL_VIDEO_SOURCE_EXTS.has(sourceExt)) {
-        await fs.rm(uploaded.path, { force: true }).catch(() => {});
+        await discardUpload();
         res.status(400).json({ error: `Formato .${sourceExt || 'bin'} não reconhecido como vídeo.` });
         return;
       }
 
       const { bins } = await detectCapabilities();
       if (!bins.ffmpeg) {
-        await fs.rm(uploaded.path, { force: true }).catch(() => {});
+        await discardUpload();
         res.status(501).json({ error: 'Decodificador FFmpeg indisponível no servidor.' });
         return;
       }
@@ -1849,7 +1942,7 @@ async function createApp() {
       const sessionId = crypto.randomBytes(16).toString('hex');
       const outPath = path.resolve(UPLOAD_TMP_ROOT, `vprev-out-${sessionId}.mp4`);
       if (!outPath.startsWith(UPLOAD_TMP_ROOT + path.sep)) {
-        await fs.rm(uploaded.path, { force: true }).catch(() => {});
+        await discardUpload();
         res.status(400).json({ error: 'Caminho de saída inválido.' });
         return;
       }
@@ -1874,19 +1967,27 @@ async function createApp() {
             maxBuffer: 16 * 1024 * 1024,
           });
 
-        const files = { input: uploaded.path, output: outPath };
+        const wantsLive = String(req.body?.live ?? '') === '1';
+        const files = { input: uploaded.path, output: outPath, live: wantsLive };
         const playable = String(req.body?.playable ?? '').split(',');
         const plan = buildPreviewArgs(probe, { ...files, playable });
         let mode = plan.mode;
+        let live: LiveConversion | undefined;
+        const run = async (args: string[]) => {
+          if (!wantsLive) await convert(args);
+          else live = await startLiveConversion(bins.ffmpeg as string, args, outPath, abort.signal);
+        };
         try {
-          await convert(plan.args);
+          await run(plan.args);
         } catch (err) {
           if (plan.mode !== 'remux' || abort.signal.aborted) throw err;
           // Copying the picture did not work: convert everything.
           mode = 'transcode';
-          await convert(buildPreviewArgs({ ...probe, vcodec: '', acodec: '' }, files).args);
+          await run(buildPreviewArgs({ ...probe, vcodec: '', acodec: '' }, files).args);
         }
+        if (abort.signal.aborted) throw new Error('Abertura cancelada.');
 
+        if (!live) await discardUpload();
         const st = await fs.stat(outPath);
         if (videoPreviewSessions.size >= 12) {
           const oldestKey = videoPreviewSessions.keys().next().value;
@@ -1906,7 +2007,10 @@ async function createApp() {
           acodec,
           mode,
           cleanupTimer,
+          live,
         });
+        // An uploaded copy is still being read until the conversion ends.
+        if (live) void live.finished.then(discardUpload);
 
         res.json({
           sessionId,
@@ -1917,6 +2021,7 @@ async function createApp() {
           vcodec,
           acodec,
           mode,
+          live: Boolean(live && !live.done),
         });
       } catch (err) {
         await fs.rm(outPath, { force: true }).catch(() => {});
@@ -1926,8 +2031,7 @@ async function createApp() {
               ? `Falha ao decodificar vídeo (.${sourceExt}): ${err.message}`
               : 'Falha ao preparar vídeo no leitor universal.',
         });
-      } finally {
-        await fs.rm(uploaded.path, { force: true }).catch(() => {});
+        await discardUpload();
       }
     }
   );
@@ -1946,6 +2050,15 @@ async function createApp() {
 
     clearTimeout(session.cleanupTimer);
     session.cleanupTimer = keepVideoPreviewSession(id);
+
+    if (session.live && !session.live.done) {
+      res.status(200);
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Cache-Control', 'no-store');
+      await streamGrowingFile(session.mp4Path, session.live, res).catch(() => res.destroy());
+      return;
+    }
+    if (session.live) session.sizeBytes = (await fs.stat(session.mp4Path).catch(() => null))?.size ?? 0;
 
     const total = session.sizeBytes;
     const range = req.headers.range;
@@ -1972,6 +2085,15 @@ async function createApp() {
       res.setHeader('Content-Length', String(total));
       fsSync.createReadStream(session.mp4Path).pipe(res);
     }
+  });
+
+  app.get('/api/media/video-preview/:id/status', localOnly, (req, res) => {
+    const session = videoPreviewSessions.get(String(req.params.id || ''));
+    if (!session) {
+      res.status(404).json({ error: 'Sessão de vídeo expirada ou removida.' });
+      return;
+    }
+    res.json({ done: session.live?.done ?? true, failed: session.live?.failed ?? false });
   });
 
   app.delete('/api/media/video-preview/:id', localOnly, (req, res) => {

@@ -49,7 +49,7 @@ export function parseFfmpegProbe(stderr: string): VideoProbe {
  */
 export function buildPreviewArgs(
   probe: VideoProbe,
-  { input, output, playable = [] }: { input: string; output: string; playable?: string[] }
+  { input, output, playable = [], live = false }: { input: string; output: string; playable?: string[]; live?: boolean }
 ): { args: string[]; mode: 'remux' | 'transcode' } {
   const eightBit = !probe.pixFmt || probe.pixFmt === 'yuv420p' || probe.pixFmt === 'yuvj420p';
   const copyVideo =
@@ -62,9 +62,15 @@ export function buildPreviewArgs(
     : ['-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-pix_fmt', 'yuv420p'];
   const audio = copyAudio ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '192k', '-ac', '2'];
 
+  // Live: written in pieces that play as they arrive, with a key frame every 2 s.
+  const container = live
+    ? ['-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '1000000']
+    : ['-movflags', '+faststart'];
+  const keyframes = live && !copyVideo ? ['-force_key_frames', 'expr:gte(t,n_forced*2)'] : [];
+
   return {
     // Quiet: a long conversion would otherwise overflow the output buffer.
-    args: ['-hide_banner', '-nostats', '-loglevel', 'error', '-y', '-i', input, '-map', '0:V:0?', '-map', '0:a:0?', ...video, ...audio, '-movflags', '+faststart', output],
+    args: ['-hide_banner', '-nostats', '-loglevel', 'error', '-y', '-i', input, '-map', '0:V:0?', '-map', '0:a:0?', ...video, ...keyframes, ...audio, ...container, output],
     mode: copyVideo ? 'remux' : 'transcode',
   };
 }
