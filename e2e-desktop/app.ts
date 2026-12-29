@@ -56,10 +56,25 @@ export async function launch(profile: string, knownFolders: string[] | null): Pr
   );
   // Kept now: it cannot be asked for after the program has ended.
   const child = app.process();
-  const win = await app.firstWindow();
-  const errors: string[] = [];
   const output: string[] = [];
   child.stderr?.on('data', (data) => output.push(String(data)));
+  const started = Date.now();
+  let win: Page;
+  try {
+    win = await app.firstWindow({ timeout: 100_000 });
+  } catch (error) {
+    // Asking the main process fails too when a modal error box is blocking it.
+    const state = await Promise.race([
+      app.evaluate(({ app: a, BrowserWindow }) => ({ ready: a.isReady(), windows: BrowserWindow.getAllWindows().length, lock: a.hasSingleInstanceLock() })),
+      new Promise((resolve) => setTimeout(() => resolve('processo principal não responde'), 8000)),
+    ]).catch((e: Error) => e.message);
+    console.log('SEM JANELA', JSON.stringify({ state, exitCode: child.exitCode, output: output.join('').slice(-1500) }));
+    child.kill();
+    throw error;
+  }
+  const seconds = Math.round((Date.now() - started) / 1000);
+  if (seconds >= 10) console.log(`::notice title=Abertura lenta::a janela levou ${seconds} s para aparecer`);
+  const errors: string[] = [];
   win.on('pageerror', (error) => errors.push(error.message));
   await win.waitForLoadState('domcontentloaded');
   try {

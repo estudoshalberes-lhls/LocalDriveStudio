@@ -88,11 +88,11 @@ test('organizar por data usa a data do arquivo, não a de hoje', async () => {
   const dialog = win.getByRole('dialog').first();
   await dialog.getByRole('button', { name: /Data/ }).first().click();
   await dialog.getByRole('button', { name: /^(Organizar|Mover|Aplicar).*(arquivo|item)/i }).last().click();
-  await expect.poll(() => fs.existsSync(path.join(hd, 'organizar', 'foto.jpg'))).toBe(false);
   const tree = (dir: string): string[] =>
     fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? tree(path.join(dir, e.name)) : [path.relative(path.join(hd, 'organizar'), path.join(dir, e.name))]));
-  const moved = tree(path.join(hd, 'organizar')).join(' | ');
-  expect(moved).toMatch(/2022.*foto\.jpg/);
-  expect(moved).toMatch(/2024.*nota\.txt/);
+  // One file at a time is moved: wait for both. Each goes to the year of its own date.
+  await expect
+    .poll(() => tree(path.join(hd, 'organizar')).join(' | '))
+    .toMatch(/^(?=.*2022.*foto\.jpg)(?=.*2024.*nota\.txt)/);
   await win.keyboard.press('Escape');
 });
