@@ -1,13 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { ffmpeg, launch, tempDir, test } from './app';
 
 // TEMPORARY: finds out who receives a click on the embedded video on Windows.
 test('diag', async () => {
   test.skip(process.platform !== 'win32');
   test.setTimeout(240_000);
-  const { createVideoPlayer } = createRequire(__filename)(path.resolve('desktop/videoPlayer.cjs'));
+  const { createVideoPlayer } = ((await import('../desktop/videoPlayer.cjs' as string)) as any).default;
   const work = tempDir('diag');
   const red = path.join(work, 'red.mp4');
   ffmpeg('-f', 'lavfi', '-i', 'color=c=red:size=640x360:rate=25', '-t', '120', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', red);
