@@ -15213,7 +15213,7 @@ function AppContent({
       {/* Bar (b): back/forward/up + path, with the details header aligned
           on the right when the panel is open (mockup). */}
       {showExplorerBars && (
-        <div className="ld-row-address flex items-stretch min-w-0 shrink-0 relative z-40">
+        <div className="ld-row-address flex items-stretch min-w-0 shrink-0 relative z-[35]">
           <div ref={setAddressSlot} className="flex-1 min-w-0" />
           {showDetailsHeaderSlot && (
             <div

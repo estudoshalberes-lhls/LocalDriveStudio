@@ -293,7 +293,9 @@ export function computeZoomGridCols(
     5: 3,
   };
   const computed = Math.floor(safeWidth / minCardWidth[zoom]);
-  return Math.max(1, Math.min(maxCols[zoom], computed));
+  // A single column leaves huge empty cards: two fit from 400px, except zoomed in.
+  const minCols = safeWidth >= 400 && zoom <= 3 ? 2 : 1;
+  return Math.max(minCols, Math.min(maxCols[zoom], computed));
 }
 
 /**
