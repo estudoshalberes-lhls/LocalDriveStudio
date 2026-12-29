@@ -3891,7 +3891,7 @@ export const FileExplorer = memo(function FileExplorer({
                   </button>
 
                   {sessionsMenuOpen && (
-                    <div className="absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-3 z-50 space-y-2.5">
+                    <div className="ld-submenu absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-3 z-50 space-y-2.5">
                       <div>
                         <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
                           Perfis de sessão
@@ -4006,7 +4006,7 @@ export const FileExplorer = memo(function FileExplorer({
                   </button>
 
                   {osSyncMenuOpen && (
-                    <div className="absolute right-0 top-full mt-1.5 w-80 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-3 z-50 space-y-3">
+                    <div className="ld-submenu absolute right-0 top-full mt-1.5 w-80 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl p-3 z-50 space-y-3">
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
@@ -4842,6 +4842,8 @@ export const FileExplorer = memo(function FileExplorer({
                     <button
                       type="button"
                       onClick={() => setToolsMenuOpen((v) => !v)}
+                      aria-haspopup="menu"
+                      aria-expanded={toolsMenuOpen}
                       className={`h-7 px-2 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                         toolsMenuOpen
                           ? 'border-[var(--ld-accent-solid)] bg-[var(--ld-accent-soft)] text-[var(--ld-accent-solid)]'
@@ -4855,7 +4857,7 @@ export const FileExplorer = memo(function FileExplorer({
                     </button>
 
                     {toolsMenuOpen && (
-                      <div className="absolute right-0 top-full mt-1.5 w-76 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
+                      <div className="ld-submenu absolute right-0 top-full mt-1.5 w-76 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-50">
                         <div className="px-3 py-1.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
                           <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                             Ferramentas desta pasta ({availableTools.length})
@@ -4912,6 +4914,7 @@ export const FileExplorer = memo(function FileExplorer({
                                       </button>
                                       <button
                                         type="button"
+                                        data-keep-popover-open
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           togglePinTool(tool.id);
