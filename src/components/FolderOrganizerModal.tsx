@@ -223,6 +223,7 @@ export function FolderOrganizerModal({
       keepCompanionsTogether,
       removeEmptyFolders,
       createdAt: Date.now(),
+      existing: directFiles.map((f) => f.name),
     };
     persistWatchedRules([rule, ...watchedRules]);
   };
@@ -2140,7 +2141,8 @@ export function FolderOrganizerModal({
                 </span>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                   Cria uma vigia usando a configuração atual ({activeModesSummary}
-                  ) sempre que novos arquivos entrarem em "{currentFolderLabel}".
+                  ) sempre que novos arquivos entrarem em "{currentFolderLabel}". Os que já estão lá não são
+                  movidos. Funciona enquanto o programa estiver aberto.
                 </p>
               </div>
               <button

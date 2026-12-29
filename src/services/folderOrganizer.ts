@@ -37,6 +37,8 @@ export interface OrganizeExecutionOptions {
   /** With removeEmptyFolders: also remove folders that were already empty below the current one. */
   sweepEmptySubfolders?: boolean;
   keepCompanionsTogether?: boolean;
+  /** Folder the plan is relative to; the one on screen when omitted. */
+  basePath?: string;
 }
 
 export interface OrganizeMusicTagHint {

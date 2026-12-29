@@ -718,6 +718,27 @@ export async function listDirectoryEntries(
   return [...folders, ...hydratedFiles];
 }
 
+/**
+ * Names of the loose files of a folder, plus size and date of those not in
+ * `skip`. Cheap enough to repeat every few seconds on a watched folder.
+ */
+export async function listNewFiles(
+  dirHandle: ExtendedFileSystemDirectoryHandle,
+  dirPath: string,
+  skip: ReadonlySet<string>
+): Promise<{ names: string[]; fresh: LocalEntry[] }> {
+  const names: string[] = [];
+  const fresh: LocalEntry[] = [];
+  for await (const handle of dirHandle.values()) {
+    if (handle.kind !== 'file' || isIgnoredSystemEntry(handle.name.toLowerCase())) continue;
+    names.push(handle.name);
+    if (!skip.has(handle.name)) {
+      fresh.push(await buildEntryFromHandle(handle as ExtendedFileSystemFileHandle, dirPath, { timeoutMs: 5000 }));
+    }
+  }
+  return { names, fresh };
+}
+
 export interface IndexOptions {
   maxDepth?: number;
   maxEntries?: number;
