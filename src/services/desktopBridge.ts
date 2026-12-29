@@ -426,3 +426,8 @@ export async function moveFolderWithNativeFs(
     return false;
   }
 }
+
+/** Opens a file of the connected folder with the program Windows uses for it. */
+export async function openFromMediaRoot(relPath: string): Promise<{ result: SystemOpenResult; message?: string }> {
+  return mediaRoot ? openInSystem(mediaRoot, relPath, 'open') : { result: 'error' };
+}

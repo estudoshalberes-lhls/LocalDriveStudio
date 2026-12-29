@@ -18,6 +18,7 @@ test.beforeAll(async () => {
   ffmpeg(...picture, ...sound, '-t', '30', '-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'aac', path.join(videos, 'comum.mp4'));
   ffmpeg(...picture, ...sound, '-t', '60', '-c:v', 'mpeg4', '-c:a', 'aac', path.join(videos, 'xvid.mp4'));
   ffmpeg(...picture, ...sound, '-t', '20', '-c:v', 'libx265', '-preset', 'ultrafast', '-tag:v', 'hvc1', '-c:a', 'aac', path.join(videos, 'hevc.mp4'));
+  write(path.join(videos, 'estragado.mp4'), Buffer.alloc(200_000, 7));
   const srt = path.join(work, 'legenda.srt');
   write(srt, '1\n00:00:00,500 --> 00:00:55,000\nLegenda de teste\n');
   fs.mkdirSync(path.join(hd, 'faixas'), { recursive: true });
@@ -129,6 +130,40 @@ test('vídeo Xvid abre e toca com imagem', async () => {
   const start = Date.now();
   await play('videos/xvid.mp4');
   console.log(`::notice title=Abrir video Xvid::pronto para tocar em ${Date.now() - start} ms`);
+  await closeViewer();
+});
+
+test('a escolha antiga do conversor lento não vale no programa instalado', async () => {
+  const { win } = program;
+  // One click on "Decodificar com FFmpeg.wasm" saved this for every video after it.
+  await win.evaluate(() => localStorage.setItem('localdrive_video_decoder_mode', 'wasm-transcode'));
+  await play('videos/comum.mp4');
+  expect(downloads, 'pedidos de conversor na internet').toBe(0);
+  await closeViewer();
+});
+
+test('se o vídeo convertido não tocar, converte de novo em vez de ir para o conversor lento', async () => {
+  const context = program.win.context();
+  const stream = /\/api\/media\/video-preview\/[a-f0-9]+$/;
+  let broken = 0;
+  await context.route(stream, (route) => {
+    if (route.request().method() !== 'GET' || broken) return route.continue();
+    broken += 1;
+    return route.fulfill({ status: 200, contentType: 'video/mp4', body: 'isto não é um vídeo' });
+  });
+  await play('videos/xvid.mp4');
+  expect(broken, 'a falha provocada aconteceu').toBe(1);
+  expect(downloads, 'pedidos de conversor na internet').toBe(0);
+  await context.unroute(stream);
+  await closeViewer();
+});
+
+test('um vídeo estragado mostra o erro na hora e oferece outro player', async () => {
+  const { win } = program;
+  await entry(win, 'videos/estragado.mp4').dblclick();
+  await expect(win.getByRole('button', { name: 'Abrir no player do Windows' })).toBeVisible({ timeout: 30_000 });
+  await expect(win.getByText('(WASM)')).toHaveCount(0);
+  expect(downloads, 'pedidos de conversor na internet').toBe(0);
   await closeViewer();
 });
 

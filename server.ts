@@ -1983,7 +1983,9 @@ async function createApp() {
         const audioIndex = Math.max(0, Math.min(63, Math.trunc(Number(req.body?.audioStreamIndex) || 0)));
         const files = { input: uploaded.path, output: outPath, live: wantsLive, audioIndex };
         const playable = String(req.body?.playable ?? '').split(',');
-        const plan = buildPreviewArgs(probe, { ...files, playable });
+        const nothingToCopy = { ...probe, vcodec: '', acodec: '' };
+        const convertAll = String(req.body?.convertAll ?? '') === '1';
+        const plan = buildPreviewArgs(convertAll ? nothingToCopy : probe, { ...files, playable });
         let mode = plan.mode;
         let live: LiveConversion | undefined;
         const run = async (args: string[]) => {
@@ -1996,7 +1998,7 @@ async function createApp() {
           if (plan.mode !== 'remux' || abort.signal.aborted) throw err;
           // Copying the picture did not work: convert everything.
           mode = 'transcode';
-          await run(buildPreviewArgs({ ...probe, vcodec: '', acodec: '' }, files).args);
+          await run(buildPreviewArgs(nothingToCopy, files).args);
         }
         if (abort.signal.aborted) throw new Error('Abertura cancelada.');
 
@@ -2038,10 +2040,12 @@ async function createApp() {
         });
       } catch (err) {
         await fs.rm(outPath, { force: true }).catch(() => {});
+        // FFmpeg's last line says what is wrong; the whole command helps nobody.
+        const said = (err as { stderr?: string }).stderr?.trim().split(/\r?\n/).pop();
         res.status(500).json({
           error:
             err instanceof Error
-              ? `Falha ao decodificar vídeo (.${sourceExt}): ${err.message}`
+              ? `Não foi possível ler este vídeo (.${sourceExt}). O arquivo pode estar incompleto ou danificado. (${said || err.message.split('\n')[0].slice(0, 160)})`
               : 'Falha ao preparar vídeo no leitor universal.',
         });
         await discardUpload();
