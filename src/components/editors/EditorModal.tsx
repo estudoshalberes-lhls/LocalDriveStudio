@@ -60,9 +60,11 @@ import type {
 import {
   formatBytes,
   formatDate,
+  isImageExtension,
   isAudioExtension,
   isVideoExtension,
 } from '../../utils/fileHelpers';
+import { viewerGroup } from '../../utils/editorTabs';
 import { isLrcExtension } from '../../utils/lrc';
 import { isSubtitleExtension } from '../../utils/subtitles';
 import { computeSideBySideDiff } from '../../utils/textDiff';
@@ -123,6 +125,8 @@ interface EditorModalProps {
   siblings?: LocalEntry[];
   initialShowHistory?: boolean;
   onNavigateEntry?: (entry: LocalEntry, opts?: { autoPlay?: boolean }) => void;
+  /** Previous/next arrows: the file takes the current one's place in its tab. */
+  onStepEntry?: (entry: LocalEntry) => void;
   workspaceKey: string;
   permissionMode: PermissionMode;
   onClose: () => void;
@@ -212,6 +216,7 @@ export function EditorModal({
   siblings,
   initialShowHistory = false,
   onNavigateEntry,
+  onStepEntry,
   workspaceKey,
   permissionMode,
   onClose,
@@ -537,13 +542,17 @@ export function EditorModal({
     return () => window.removeEventListener('mousedown', onPointerDown);
   }, [showConvertMenu]);
 
+  // The arrows stay within the same kind of file; the players still get every
+  // sibling (subtitles, lyrics, cue sheets).
+  const steps = useMemo(() => viewerGroup(entry, siblings ?? []), [entry, siblings]);
   const currentSiblingIndex = useMemo(
-    () => (siblings ? siblings.findIndex((s) => s.path === entry.path) : -1),
-    [siblings, entry.path]
+    () => steps.findIndex((s) => s.path === entry.path),
+    [steps, entry.path]
   );
   const hasCarousel = Boolean(
-    siblings && siblings.length > 1 && currentSiblingIndex >= 0 && onNavigateEntry
+    steps.length > 1 && currentSiblingIndex >= 0 && onNavigateEntry
   );
+  const isPicture = isImageExtension(entry.extension);
 
   const availableConversions = useMemo(
     () => getAvailableConversionsForExt(entry.extension, serverCaps),
@@ -1025,19 +1034,19 @@ export function EditorModal({
 
   const requestNavigateSibling = useCallback(
     (direction: -1 | 1) => {
-      if (!siblings || currentSiblingIndex < 0 || !onNavigateEntry) return;
+      if (currentSiblingIndex < 0 || !onNavigateEntry) return;
       const nextIdx =
-        (currentSiblingIndex + direction + siblings.length) % siblings.length;
-      const target = siblings[nextIdx];
+        (currentSiblingIndex + direction + steps.length) % steps.length;
+      const target = steps[nextIdx];
       if (!target || target.path === entry.path) return;
       if (isDirty) {
         pendingNavEntryRef.current = target;
         setShowUnsavedConfirm(true);
         return;
       }
-      onNavigateEntry(target);
+      (onStepEntry ?? onNavigateEntry)(target);
     },
-    [currentSiblingIndex, entry.path, isDirty, onNavigateEntry, siblings]
+    [currentSiblingIndex, entry.path, isDirty, onNavigateEntry, onStepEntry, steps]
   );
 
   const requestSwitchTab = useCallback(
@@ -1068,6 +1077,16 @@ export function EditorModal({
       } else if (e.altKey && e.key === 'ArrowRight' && hasCarousel && !isSplitActive) {
         e.preventDefault();
         requestNavigateSibling(1);
+      } else if (
+        // Plain arrows on a picture, like a photo viewer (not while typing or
+        // adjusting a control).
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+        isPicture && hasCarousel && !isSplitActive && !showUnsavedConfirm &&
+        !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.defaultPrevented &&
+        !(e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"], [role="slider"]')
+      ) {
+        e.preventDefault();
+        requestNavigateSibling(e.key === 'ArrowLeft' ? -1 : 1);
       } else if (e.key === 'Escape') {
         if (externalConflict) {
           setExternalConflict(null);
@@ -1092,6 +1111,7 @@ export function EditorModal({
     handleSaveToDisk,
     hasCarousel,
     isEditable,
+    isPicture,
     isSplitActive,
     requestClose,
     requestNavigateSibling,
@@ -1442,7 +1462,7 @@ export function EditorModal({
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2 max-w-full">
-          {hasCarousel && siblings && (
+          {hasCarousel && (
             <div className="hidden sm:inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 p-0.5">
               <button
                 type="button"
@@ -1454,7 +1474,7 @@ export function EditorModal({
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
               <span className="px-2 text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                {currentSiblingIndex + 1}/{siblings.length}
+                {currentSiblingIndex + 1}/{steps.length}
               </span>
               <button
                 type="button"
@@ -1889,8 +1909,23 @@ export function EditorModal({
           }
           className={`${
             isSplitActive ? 'flex flex-col' : 'flex-1'
-          } min-w-0 min-h-0 overflow-hidden`}
+          } relative min-w-0 min-h-0 overflow-hidden`}
         >
+          {isPicture && hasCarousel && !isSplitActive &&
+            ([-1, 1] as const).map((direction) => (
+              <button
+                key={direction}
+                type="button"
+                onClick={() => requestNavigateSibling(direction)}
+                aria-label={direction < 0 ? 'Imagem anterior' : 'Próxima imagem'}
+                title={direction < 0 ? 'Imagem anterior (seta esquerda)' : 'Próxima imagem (seta direita)'}
+                className={`absolute top-1/2 -translate-y-1/2 z-20 p-2 rounded-full bg-black/45 hover:bg-black/70 text-white shadow-lg transition-colors ${
+                  direction < 0 ? 'left-2' : 'right-2'
+                }`}
+              >
+                {direction < 0 ? <ChevronLeft className="w-5 h-5" /> : <ChevronRight className="w-5 h-5" />}
+              </button>
+            ))}
           {isSplitActive && (
             <div
               className={`flex items-center justify-between gap-2 px-3 h-10 border-b shrink-0 transition-colors ${

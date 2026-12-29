@@ -825,13 +825,11 @@ export function DetailsPanel({
                 src={mediaUrl}
                 alt={entry.name}
                 className="w-full max-h-60 object-cover"
-                onLoad={(e) =>
-                  setImageDims(
-                    (prev) =>
-                      prev ??
-                      `${e.currentTarget.naturalWidth} × ${e.currentTarget.naturalHeight} pixels`
-                  )
-                }
+                onLoad={(e) => {
+                  // Read now: React clears currentTarget before the updater runs.
+                  const { naturalWidth, naturalHeight } = e.currentTarget;
+                  setImageDims((prev) => prev ?? `${naturalWidth} × ${naturalHeight} pixels`);
+                }}
               />
             </div>
           ) : isVideo && mediaUrl ? (

@@ -130,3 +130,62 @@ test('na tela estreita o nome usa o espaço livre', async ({ page, isMobile }) =
   const name = row(page, LONG_NAME).getByTitle(LONG_NAME);
   expect(await name.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
 });
+
+test.describe('visualizador', () => {
+  /** Pictures mixed with text files, so that stepping has something to skip. */
+  async function openPictures(page: Page) {
+    await openFolder(page);
+    await page.evaluate(async () => {
+      const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('Ux');
+      for (const name of ['praia.png', 'serra.png', 'campo.png']) {
+        const canvas = new OffscreenCanvas(320, 200);
+        const paint = canvas.getContext('2d')!;
+        paint.fillStyle = '#2563eb';
+        paint.fillRect(0, 0, 320, 200);
+        const w = await (await dir.getFileHandle(name, { create: true })).createWritable();
+        await w.write(await canvas.convertToBlob({ type: 'image/png' }));
+        await w.close();
+      }
+    });
+    await page.keyboard.press('F5');
+    await row(page, 'praia.png').waitFor();
+  }
+  // The viewer has its own tab bar.
+  const tabs = (page: Page) => page.getByRole('dialog').getByRole('button', { name: /^Fechar guia / });
+  const shown = (page: Page, name: string) => expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
+  const open = async (page: Page, name: string, isMobile: boolean) => {
+    if (isMobile) await row(page, name).click();
+    else await row(page, name).dblclick();
+    await shown(page, name);
+  };
+
+  test('a seta passa para a próxima imagem na mesma guia, só entre imagens', async ({ page, isMobile }) => {
+    await openPictures(page);
+    await open(page, 'campo.png', isMobile);
+    for (const next of ['praia.png', 'serra.png', 'campo.png']) {
+      await page.keyboard.press('ArrowRight');
+      await shown(page, next);
+    }
+    await page.keyboard.press('ArrowLeft');
+    await shown(page, 'serra.png');
+    await expect(tabs(page)).toHaveCount(1);
+  });
+
+  test('os botões sobre a imagem também passam, inclusive no celular', async ({ page, isMobile }) => {
+    await openPictures(page);
+    await open(page, 'campo.png', isMobile);
+    await page.getByRole('button', { name: 'Próxima imagem' }).click();
+    await shown(page, 'praia.png');
+    await page.getByRole('button', { name: 'Imagem anterior' }).click();
+    await shown(page, 'campo.png');
+  });
+
+  test('passar entre documentos troca o arquivo na mesma guia', async ({ page, isMobile }) => {
+    test.skip(isMobile, 'atalho de teclado');
+    await openFolder(page);
+    await open(page, 'dois.txt', false);
+    await page.keyboard.press('Alt+ArrowRight');
+    await shown(page, LONG_NAME);
+    await expect(tabs(page)).toHaveCount(1);
+  });
+});

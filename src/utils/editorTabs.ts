@@ -50,3 +50,31 @@ export function tabsAfterLeavingViewer(
   if (!entry || !isEphemeralEditorEntry(entry)) return prev;
   return prev.filter((t) => t.path !== entry.path);
 }
+
+const viewerFamily = (entry: Pick<LocalEntry, 'extension'>): string =>
+  isImageExtension(entry.extension)
+    ? 'imagem'
+    : isVideoExtension(entry.extension)
+      ? 'video'
+      : isAudioExtension(entry.extension)
+        ? 'audio'
+        : 'documento';
+
+/**
+ * Files the previous/next arrows go through from `entry`: photos with photos,
+ * videos with videos, songs with songs and documents with documents.
+ */
+export function viewerGroup<T extends Pick<LocalEntry, 'extension' | 'path'>>(
+  entry: Pick<LocalEntry, 'extension'>,
+  files: T[]
+): T[] {
+  const family = viewerFamily(entry);
+  return files.filter((file) => viewerFamily(file) === family);
+}
+
+/** Stepping with the arrows keeps one tab: the next file takes the current one's place. */
+export function tabsAfterStepping(prev: LocalEntry[], from: LocalEntry, to: LocalEntry): LocalEntry[] {
+  if (prev.some((t) => t.path === to.path)) return prev.filter((t) => t.path !== from.path);
+  const index = prev.findIndex((t) => t.path === from.path);
+  return index < 0 ? prev : prev.map((t, i) => (i === index ? to : t));
+}

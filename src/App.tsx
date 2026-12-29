@@ -321,7 +321,7 @@ import type {
 } from './components/FolderOrganizerModal';
 import type { SyncDiffEntry } from './components/FolderSyncModal';
 import { buildSearchRegex } from './utils/searchRegex';
-import { tabsAfterLeavingViewer, upsertEditorTab } from './utils/editorTabs';
+import { tabsAfterLeavingViewer, tabsAfterStepping, upsertEditorTab } from './utils/editorTabs';
 import { isDossierCompatibleEntry } from './utils/dossier';
 import {
   collectFolderPaths,
@@ -16378,6 +16378,11 @@ function AppContent({
           onNavigateEntry={(next, opts) => {
             setOpenHistoryOnMount(false);
             void handleOpenEntry(next, opts);
+          }}
+          onStepEntry={(next) => {
+            setOpenHistoryOnMount(false);
+            setOpenEditorTabs((prev) => tabsAfterStepping(prev, openEntry, next));
+            void handleOpenEntry(next);
           }}
           workspaceKey={workspaceKey}
           permissionMode={permissionMode}
