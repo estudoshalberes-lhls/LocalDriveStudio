@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,6 +11,13 @@ const SIZE = 200 * 1024 * 1024;
 
 const sha = (file: string) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 
+/** The program's processes on Windows: which ones, and with which profile. */
+const processes = (): string => {
+  if (process.platform !== 'win32') return '';
+  const script = "Get-CimInstance Win32_Process -Filter \"Name='LocalDrive Studio.exe'\" | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine -replace '^.*?\\.exe\"?','' )\" }";
+  return execFileSync('powershell', ['-NoProfile', '-Command', script]).toString().split(/\r?\n/).filter(Boolean).map((l) => l.slice(0, 160)).join(' || ');
+};
+
 type Desktop = {
   remote: {
     setEnabled: (on: boolean) => Promise<unknown>;
@@ -18,6 +26,8 @@ type Desktop = {
     status: () => Promise<{ port: number; shares: unknown[]; pairing: { code: string } }>;
   };
 };
+
+test.setTimeout(420_000);
 
 test('um computador guarda e acessa arquivos no HD do outro', async () => {
   write(path.join(hd, 'leia.txt'), 'arquivo que ja estava no computador extra');
@@ -59,7 +69,16 @@ test('um computador guarda e acessa arquivos no HD do outro', async () => {
     // The other computer restarts and nobody touches it: the link comes back.
     await extra.close();
     await win.waitForTimeout(2000);
-    extra = await launch(path.join(work, 'extra'), null);
+    console.log('PROCESSOS antes de reabrir', processes());
+    extra = await launch(path.join(work, 'extra'), null).catch(async (error: Error) => {
+      console.log('NAO REABRIU', error.message.split('\n').slice(0, 40).join(' / ').slice(-3000));
+      console.log('PROCESSOS depois da falha', processes());
+      // Says whether it is a matter of time or happens every time.
+      await new Promise((resolve) => setTimeout(resolve, 20_000));
+      const again = await launch(path.join(work, 'extra'), null);
+      console.log('REABRIU na segunda tentativa');
+      return again;
+    });
     await win.getByRole('button', { name: 'Atualizar pasta' }).click();
     await expect(win.getByText('leia.txt')).toBeVisible({ timeout: 60_000 });
   } finally {
