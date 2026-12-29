@@ -756,6 +756,7 @@ for (const [channel, fn] of Object.entries(settingsHandlers)) {
 // overwrite and report a conflict instead.
 const { execFile } = require('node:child_process');
 const nativeFsGuard = require('./nativeFsGuard.cjs');
+const { copyFileWithProgress } = require('./copyProgress.cjs');
 
 function approvedNativePath(event, targetPath, options) {
   fromApp(event);
@@ -767,6 +768,9 @@ const conflictResult = (name) => ({
   conflict: true,
   error: `Já existe um item com esse nome: ${name}. Nada foi sobrescrito.`,
 });
+
+/** Large copies in progress: job id -> cancel requested. */
+const activeCopies = new Map();
 
 const nativeFsHandlers = {
   'ld:fs:list-dir': async (event, dirAbs) => {
@@ -785,7 +789,8 @@ const nativeFsHandlers = {
       isSymlink: approved.isSymlink,
     };
   },
-  'ld:fs:copy-file': async (event, srcAbs, destAbs) => {
+  // With a job id (large files) the copy reports progress and can be cancelled.
+  'ld:fs:copy-file': async (event, srcAbs, destAbs, jobId) => {
     const src = await approvedNativePath(event, srcAbs, { mustExist: true, allowRoot: false });
     const srcStat = await fs.promises.stat(src.path);
     if (!srcStat.isFile()) throw new Error('Só arquivos podem ser copiados por aqui.');
@@ -794,14 +799,32 @@ const nativeFsHandlers = {
     const parentReal = await nativeFsGuard.ensureApprovedDirectory(path.dirname(path.resolve(destAbs)), loadKnownFolders());
     const destFinal = path.join(parentReal, path.basename(dest.path));
     try {
-      // COPYFILE_EXCL: never truncate an existing destination.
-      await fs.promises.copyFile(src.path, destFinal, fs.constants.COPYFILE_EXCL);
+      if (jobId) {
+        activeCopies.set(jobId, false);
+        try {
+          await copyFileWithProgress(src.path, destFinal, {
+            onDelta: (delta) => {
+              if (!event.sender.isDestroyed()) event.sender.send('ld:fs:copy-progress', { id: jobId, delta });
+            },
+            isCancelled: () => activeCopies.get(jobId) === true,
+          });
+        } finally {
+          activeCopies.delete(jobId);
+        }
+      } else {
+        // COPYFILE_EXCL: never truncate an existing destination.
+        await fs.promises.copyFile(src.path, destFinal, fs.constants.COPYFILE_EXCL);
+      }
     } catch (err) {
       if (err && err.code === 'EEXIST') return { ...conflictResult(path.basename(destFinal)), size: 0, lastModified: 0 };
       throw err;
     }
     const st = await fs.promises.stat(destFinal);
     return { ok: true, size: st.size, lastModified: Math.round(st.mtimeMs) };
+  },
+  'ld:fs:copy-cancel': async (event, jobId) => {
+    fromApp(event);
+    if (activeCopies.has(jobId)) activeCopies.set(jobId, true);
   },
   'ld:fs:mkdir': async (event, dirAbs) => {
     fromApp(event);

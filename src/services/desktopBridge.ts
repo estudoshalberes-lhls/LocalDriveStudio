@@ -30,6 +30,11 @@ export interface NativeFsApi {
   ): Promise<{ ok: true; size: number; lastModified: number } | (NativeFsConflict & { size: number; lastModified: number })>;
   mkdir(dirAbs: string): Promise<{ ok: boolean }>;
   rename(oldAbs: string, newAbs: string): Promise<{ ok: true } | NativeFsConflict>;
+  copyFileLarge?(
+    srcAbs: string,
+    destAbs: string,
+    onProgress: (delta: number) => void
+  ): { done: Promise<{ ok: boolean }>; cancel: () => unknown };
   /** Moves the item to the Recycle Bin; rejects if that fails (never deletes permanently). */
   remove(targetAbs: string, recursive?: boolean): Promise<{ ok: boolean }>;
   extractArchive(
@@ -353,19 +358,30 @@ async function pathInKnownRoot(
 /**
  * Installed app: copies a file with the operating system, far cheaper than
  * streaming it through the browser. Never overwrites. False means "use the
- * browser path instead".
+ * browser path instead". `onProgress` is given for large files.
  */
 export async function copyWithNativeFs(
   source: ExtendedFileSystemFileHandle,
   targetDir: ExtendedFileSystemDirectoryHandle,
-  targetName: string
+  targetName: string,
+  options?: { onProgress?: (delta: number) => void; signal?: AbortSignal }
 ): Promise<boolean> {
   const nfs = getNativeFsApi();
   if (!nfs) return false;
   try {
     const [from, toDir] = await Promise.all([pathInKnownRoot(source), pathInKnownRoot(targetDir)]);
-    if (!from || !toDir) return false;
-    return (await nfs.copyFile(from, joinAbsolute(toDir, targetName))).ok;
+    if (!from || !toDir || options?.signal?.aborted) return false;
+    const to = joinAbsolute(toDir, targetName);
+    if (!options?.onProgress) return (await nfs.copyFile(from, to)).ok;
+    if (!nfs.copyFileLarge) return false;
+    const job = nfs.copyFileLarge(from, to, options.onProgress);
+    const cancel = () => void job.cancel();
+    options.signal?.addEventListener('abort', cancel, { once: true });
+    try {
+      return (await job.done).ok;
+    } finally {
+      options.signal?.removeEventListener('abort', cancel);
+    }
   } catch {
     return false;
   }

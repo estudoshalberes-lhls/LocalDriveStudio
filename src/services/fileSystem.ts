@@ -1683,11 +1683,12 @@ async function writeBlobVerifiedToDirectory(
 export type NativeFileCopier = (
   source: ExtendedFileSystemFileHandle,
   targetDir: ExtendedFileSystemDirectoryHandle,
-  targetName: string
+  targetName: string,
+  options?: { onProgress?: (delta: number) => void; signal?: AbortSignal }
 ) => Promise<boolean>;
 
-/** Above this the browser path is kept: it reports progress and can be paused. */
-const NATIVE_COPY_MAX_BYTES = 16 * 1024 * 1024;
+/** Above this the system copy goes in pieces, to report progress and be cancellable. */
+const NATIVE_COPY_PROGRESS_BYTES = 16 * 1024 * 1024;
 let nativeFileCopier: NativeFileCopier | null = null;
 
 export function setNativeFileCopier(copier: NativeFileCopier | null): void {
@@ -1785,18 +1786,31 @@ async function copyFileHandleToDirectory(
 
     try {
       const file = await activeSourceHandle.getFile();
-      if (
-        nativeFileCopier &&
-        attempt === 0 &&
-        file.size <= NATIVE_COPY_MAX_BYTES &&
-        (await nativeFileCopier(activeSourceHandle, activeTargetDir, targetName))
-      ) {
-        // Trust only what the browser can see in the destination folder.
-        const copied = await activeTargetDir.getFileHandle(targetName).catch(() => null);
-        if (copied && (await copied.getFile()).size === file.size) {
-          options?.onBytesDelta?.(file.size, targetName);
-          return copied;
+      if (nativeFileCopier && attempt === 0) {
+        const large = file.size > NATIVE_COPY_PROGRESS_BYTES;
+        let reported = 0;
+        const done = await nativeFileCopier(activeSourceHandle, activeTargetDir, targetName, {
+          signal: options?.signal,
+          onProgress: large
+            ? (delta) => {
+                reported += delta;
+                options?.onBytesDelta?.(delta, targetName);
+              }
+            : undefined,
+        });
+        if (options?.signal?.aborted) {
+          throw new DOMException('Operação cancelada pelo usuário.', 'AbortError');
         }
+        if (done) {
+          // Trust only what the browser can see in the destination folder.
+          const copied = await activeTargetDir.getFileHandle(targetName).catch(() => null);
+          if (copied && (await copied.getFile()).size === file.size) {
+            if (file.size > reported) options?.onBytesDelta?.(file.size - reported, targetName);
+            return copied;
+          }
+        }
+        // The browser path counts from the start again.
+        if (reported) options?.onBytesDelta?.(-reported, targetName);
       }
       return await writeBlobVerifiedToDirectory(
         activeTargetDir,

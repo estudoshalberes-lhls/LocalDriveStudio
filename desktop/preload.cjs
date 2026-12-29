@@ -65,6 +65,20 @@ contextBridge.exposeInMainWorld('localDriveDesktop', {
     listDir: (dirAbs) => ipcRenderer.invoke('ld:fs:list-dir', String(dirAbs)),
     stat: (targetAbs) => ipcRenderer.invoke('ld:fs:stat', String(targetAbs)),
     copyFile: (srcAbs, destAbs) => ipcRenderer.invoke('ld:fs:copy-file', String(srcAbs), String(destAbs)),
+    /** Large file: progress by piece; `cancel()` removes the unfinished copy. */
+    copyFileLarge: (srcAbs, destAbs, onProgress) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const listener = (_event, message) => {
+        if (message && message.id === id) onProgress(message.delta);
+      };
+      ipcRenderer.on('ld:fs:copy-progress', listener);
+      return {
+        done: ipcRenderer
+          .invoke('ld:fs:copy-file', String(srcAbs), String(destAbs), id)
+          .finally(() => ipcRenderer.removeListener('ld:fs:copy-progress', listener)),
+        cancel: () => ipcRenderer.invoke('ld:fs:copy-cancel', id),
+      };
+    },
     mkdir: (dirAbs) => ipcRenderer.invoke('ld:fs:mkdir', String(dirAbs)),
     rename: (oldAbs, newAbs) => ipcRenderer.invoke('ld:fs:rename', String(oldAbs), String(newAbs)),
     remove: (targetAbs, recursive) => ipcRenderer.invoke('ld:fs:remove', String(targetAbs), Boolean(recursive)),

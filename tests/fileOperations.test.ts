@@ -13,6 +13,7 @@ import {
   renameEntryInDirectory,
   restoreTrashEntry,
   setNativeDirectoryMover,
+  setNativeFileCopier,
   setCachedDirectoryEntries,
 } from '../src/services/fileSystem';
 import type {
@@ -719,5 +720,64 @@ describe('índice da busca em um HD grande', () => {
     assert.equal(some.length, 20);
     assert.ok(some.some((e) => e.path === 'na-raiz.txt'));
     assert.ok(some.some((e) => e.path === '1/2'));
+  });
+});
+
+describe('arquivo grande copiado pelo sistema (app instalado)', () => {
+  const SIZE = 17 * 1024 * 1024;
+  async function seed() {
+    const { rootHandle } = createMemoryFsRoot('HD');
+    await createFolderInDirectory(rootHandle, '', 'Destino');
+    const writable = await (await rootHandle.getFileHandle('filme.mkv', { create: true })).createWritable();
+    await writable.write(new Uint8Array(SIZE));
+    await writable.close();
+    const entry = (await listDirectoryEntries(rootHandle, '')).find((e) => e.name === 'filme.mkv')!;
+    const dest = await rootHandle.getDirectoryHandle('Destino');
+    return { rootHandle, entry, dest };
+  }
+  const writeCopy = async (dir: ExtendedFileSystemDirectoryHandle, name: string) => {
+    const writable = await (await dir.getFileHandle(name, { create: true })).createWritable();
+    await writable.write(new Uint8Array(SIZE));
+    await writable.close();
+  };
+  afterEach(() => setNativeFileCopier(null));
+
+  it('usa o sistema e mostra o andamento', async () => {
+    const { rootHandle, entry, dest } = await seed();
+    setNativeFileCopier(async (_source, targetDir, name, options) => {
+      options?.onProgress?.(SIZE / 2);
+      await writeCopy(targetDir, name);
+      options?.onProgress?.(SIZE / 2);
+      return true;
+    });
+    const steps: number[] = [];
+    await moveOrCopyEntryToDirectory(rootHandle, entry, 'Destino', 'copy', { onBytesDelta: (n) => steps.push(n) });
+    assert.deepEqual(steps, [SIZE / 2, SIZE / 2]);
+    assert.equal((await (await dest.getFileHandle('filme.mkv')).getFile()).size, SIZE);
+  });
+
+  it('cancelar não volta a copiar pelo outro caminho', async () => {
+    const { rootHandle, entry, dest } = await seed();
+    const controller = new AbortController();
+    setNativeFileCopier(async () => {
+      controller.abort();
+      return false;
+    });
+    await assert.rejects(
+      moveOrCopyEntryToDirectory(rootHandle, entry, 'Destino', 'copy', { signal: controller.signal }),
+      { name: 'AbortError' }
+    );
+    assert.equal(await entryExistsInDirectory(dest, 'filme.mkv'), false);
+  });
+
+  it('se o sistema falha no meio, a contagem não soma duas vezes', async () => {
+    const { rootHandle, entry } = await seed();
+    setNativeFileCopier(async (_source, _dir, _name, options) => {
+      options?.onProgress?.(1024);
+      return false;
+    });
+    let total = 0;
+    await moveOrCopyEntryToDirectory(rootHandle, entry, 'Destino', 'copy', { onBytesDelta: (n) => (total += n) });
+    assert.equal(total, SIZE);
   });
 });
