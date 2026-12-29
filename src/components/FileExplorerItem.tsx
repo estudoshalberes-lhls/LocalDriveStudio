@@ -1983,6 +1983,24 @@ export const FileExplorerItem = memo(function FileExplorerItem({
         } ${isDragging || isTransferring ? 'opacity-45' : ''}`}
       >
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSelect(entry, {
+                  shiftKey: e.shiftKey,
+                  ctrlOrMeta: true,
+                });
+              }}
+              className={`w-4 h-4 shrink-0 rounded-[5px] border flex items-center justify-center transition-all ${
+                isSelected
+                  ? 'ld-checkbox-checked opacity-100'
+                  : 'border-slate-300/90 dark:border-slate-600 bg-white dark:bg-slate-900 opacity-0 group-hover:opacity-100 hover:border-blue-500'
+              }`}
+              aria-label={`Selecionar ${entry.name}`}
+            >
+              {isSelected && <Check className="w-3 h-3 stroke-[2.5]" />}
+            </button>
           <div className="relative shrink-0">
             <div
               className={`${tileSizeClass} border ${folderPreset.tileClass} flex items-center justify-center transition-transform group-hover:scale-[1.04]`}
@@ -1997,24 +2015,6 @@ export const FileExplorerItem = memo(function FileExplorerItem({
                 />
               )}
             </div>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleSelect(entry, {
-                  shiftKey: e.shiftKey,
-                  ctrlOrMeta: true,
-                });
-              }}
-              className={`absolute -top-1.5 -left-1.5 w-4 h-4 rounded-[5px] border flex items-center justify-center transition-all ${
-                isSelected
-                  ? 'ld-checkbox-checked opacity-100'
-                  : 'border-slate-300/90 dark:border-slate-600 bg-white dark:bg-slate-900 opacity-0 group-hover:opacity-100 hover:border-blue-500'
-              }`}
-              aria-label={`Selecionar ${entry.name}`}
-            >
-              {isSelected && <Check className="w-3 h-3 stroke-[2.5]" />}
-            </button>
           </div>
 
           <div className="min-w-0 flex-1">
