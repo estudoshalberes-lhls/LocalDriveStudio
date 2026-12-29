@@ -176,7 +176,7 @@ function DesktopTraySettings() {
             className="accent-blue-600 mt-0.5"
           />
           <span>
-            Abrir vídeos no player do programa
+            Tocar vídeos direto do HD (sem converter)
             <span className="block text-xs text-slate-500 dark:text-slate-400">Toca direto do HD, sem converter. Desmarcado, os vídeos abrem no visualizador.</span>
           </span>
         </label>

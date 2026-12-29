@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { connect, entry, expect, ffmpeg, launch, tempDir, test, type Running } from './app';
@@ -21,6 +22,7 @@ test.beforeAll(async () => {
     ['-c:v', 'flv', '-c:a', 'libmp3lame', '-ar', '44100'],
   ];
   EPISODES.forEach((name, i) => ffmpeg(...source, ...codecs[i], path.join(dir, name)));
+  ffmpeg('-f', 'lavfi', '-i', 'color=c=red:size=640x360:rate=25', '-t', '60', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', path.join(dir, 'vermelho.mp4'));
   ffmpeg('-f', 'lavfi', '-i', 'sine=frequency=600', '-t', '120', '-c:a', 'libmp3lame', path.join(dir, 'musica.mp3'));
   program = await launch(path.join(work, 'perfil'), [hd]);
   program.win.on('request', (r) => {
@@ -77,6 +79,65 @@ test('fechar o player e abrir de novo continua do mesmo ponto', async () => {
   await entry(program.win, 'serie/ep2.avi').dblclick();
   await expect.poll(async () => Number(await get('time-pos')), { timeout: 30_000 }).toBeGreaterThan(28);
   await player('quit');
+});
+
+/** Colour of one point of the real screen, as the person sees it. */
+const screenPixel = (x: number, y: number): number[] => {
+  if (process.platform === 'win32') {
+    const script = `Add-Type -AssemblyName System.Drawing; $b = New-Object System.Drawing.Bitmap 1,1; [System.Drawing.Graphics]::FromImage($b).CopyFromScreen(${x}, ${y}, 0, 0, $b.Size); $c = $b.GetPixel(0,0); "$($c.R) $($c.G) $($c.B)"`;
+    return execFileSync('powershell', ['-NoProfile', '-Command', script]).toString().trim().split(' ').map(Number);
+  }
+  return [...execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'x11grab', '-video_size', '1x1', '-i', `${process.env.DISPLAY}+${x},${y}`, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])];
+};
+
+/** A key pressed on the real keyboard: it reaches whatever has the focus. */
+const realKey = (key: 'Escape') => {
+  if (process.platform === 'win32') {
+    execFileSync('powershell', ['-NoProfile', '-Command', `(New-Object -ComObject WScript.Shell).SendKeys('{ESC}')`]);
+  } else execFileSync('xdotool', ['key', key]);
+};
+
+test('o vídeo aparece dentro da janela do programa e fecha com Esc', async () => {
+  const bounds = await program.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => !w.getParentWindow())!.getContentBounds());
+  const centre = () => screenPixel(Math.round(bounds.x + bounds.width / 2), Math.round(bounds.y + bounds.height / 2));
+  const red = () => {
+    const [r, g, b] = centre();
+    return r > 180 && g < 80 && b < 80 ? 'vermelho' : `${r},${g},${b}`;
+  };
+  await entry(program.win, 'serie/vermelho.mp4').dblclick();
+  await playing('vermelho.mp4');
+  await expect.poll(red, { timeout: 15_000 }).toBe('vermelho');
+  // The video is part of the program's window, not a window of its own.
+  const host = await program.app.evaluate(({ BrowserWindow }) => {
+    const child = BrowserWindow.getAllWindows().find((w) => w.getParentWindow());
+    return child ? child.getContentBounds() : null;
+  });
+  expect(host).toEqual(bounds);
+  realKey('Escape');
+  await expect.poll(() => get('filename')).toBeFalsy();
+  await expect.poll(red).not.toBe('vermelho');
+});
+
+test('minimizar pausa o vídeo; fechar o programa encerra, para não sobrar som escondido', async () => {
+  const main = (action: 'minimize' | 'close' | 'show') =>
+    program.app.evaluate(({ BrowserWindow }, what) => {
+      const window = BrowserWindow.getAllWindows().find((w) => !w.getParentWindow())!;
+      if (what === 'show') {
+        window.show();
+        window.restore();
+      } else window[what]();
+    }, action);
+  await entry(program.win, 'serie/vermelho.mp4').dblclick();
+  await playing('vermelho.mp4');
+  // The virtual display used on Linux has no window manager, so nothing minimises there.
+  if (process.platform === 'win32') {
+    await main('minimize');
+    await expect.poll(() => get('pause'), { timeout: 8000 }).toBe(true);
+    await main('show');
+  }
+  await main('close');
+  await expect.poll(() => get('filename'), { timeout: 8000 }).toBeFalsy();
+  await main('show');
 });
 
 test('a música para quando o vídeo abre no player', async () => {

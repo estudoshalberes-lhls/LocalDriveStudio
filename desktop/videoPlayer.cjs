@@ -55,8 +55,10 @@ function playlistWindow(files, index) {
 }
 
 /** `files` are absolute paths, so none of them can be taken for an option. */
-function playerArgs({ files, index, ipcPath, configDir, extraArgs = [] }) {
+function playerArgs({ files, index, ipcPath, configDir, extraArgs = [], wid = '' }) {
   return [
+    // Inside the program's window: mpv draws there and shows its own close button.
+    ...(wid ? [`--wid=${wid}`, '--no-border', '--script-opts=osc-windowcontrols=yes'] : []),
     '--no-terminal',
     '--force-window=immediate',
     `--config-dir=${configDir}`,
@@ -73,7 +75,7 @@ function playerArgs({ files, index, ipcPath, configDir, extraArgs = [] }) {
   ];
 }
 
-function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = () => {}, onClose = () => {} }) {
+function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = () => {}, onClose = () => {}, onFullscreen = () => {} }) {
   let session = null;
   let count = 0;
 
@@ -114,6 +116,8 @@ function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = ()
       } else if (message.name === 'time-pos' && typeof value === 'number') {
         s.now.position = value;
         if (Math.abs(value - s.reported) >= 4) report(s);
+      } else if (message.name === 'fullscreen') {
+        onFullscreen(value === true);
       } else if (message.name === 'pause' && value === true) {
         report(s);
       }
@@ -136,7 +140,7 @@ function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = ()
     socket.setEncoding('utf8');
     socket.once('connect', () => {
       s.socket = socket;
-      ['playlist-pos', 'duration', 'time-pos', 'pause'].forEach((name, i) => void send(s, ['observe_property', i + 1, name]));
+      ['playlist-pos', 'duration', 'time-pos', 'pause', 'fullscreen'].forEach((name, i) => void send(s, ['observe_property', i + 1, name]));
     });
     socket.on('data', (chunk) => {
       buffer += chunk;
@@ -167,15 +171,15 @@ function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = ()
   }
 
   /** Opens `files` ({path, start?}) at `index`; a video already open gives way. */
-  async function open(files, index, tag = '') {
+  async function open(files, index, tag = '', { wid = '' } = {}) {
     await close();
     fs.mkdirSync(configDir, { recursive: true });
     const inputConf = path.join(configDir, 'input.conf');
-    if (!fs.existsSync(inputConf)) fs.writeFileSync(inputConf, 'MBTN_LEFT cycle pause\n');
+    fs.writeFileSync(inputConf, 'MBTN_LEFT cycle pause\nESC quit\n');
     const name = `localdrive-mpv-${process.pid}-${++count}`;
     const ipcPath = process.platform === 'win32' ? `\\\\.\\pipe\\${name}` : path.join(os.tmpdir(), `${name}.sock`);
     const cut = playlistWindow(files, index);
-    const child = spawn(mpvPath, playerArgs({ files: cut.files, index: cut.index, ipcPath, configDir, extraArgs }), { stdio: 'ignore' });
+    const child = spawn(mpvPath, playerArgs({ files: cut.files, index: cut.index, ipcPath, configDir, extraArgs, wid }), { stdio: 'ignore' });
     const s = { child, tag, offset: cut.offset, socket: null, ended: false, requests: 0, replies: new Map(), reported: -Infinity, now: { index: -1, position: 0, duration: 0 } };
     s.exited = new Promise((resolve) => {
       const end = () => {

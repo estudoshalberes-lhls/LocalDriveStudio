@@ -416,6 +416,58 @@ const PLAYABLE_EXT = new Set([
 const mpvPath = () =>
   videoPlayer.findMpv({ env: process.env, resourcesPath: app.isPackaged ? process.resourcesPath : '', appDir: __dirname, platform: process.platform });
 let player = null;
+// The video sits in a frameless window glued over the program's own, so it is
+// seen inside the program: a page cannot draw mpv's picture itself.
+let playerHost = null;
+let stopFollowing = () => {};
+function openPlayerHost() {
+  if (playerHost && !playerHost.isDestroyed()) return playerHost;
+  const host = new BrowserWindow({
+    parent: mainWindow,
+    ...mainWindow.getContentBounds(),
+    frame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    roundedCorners: false,
+    backgroundColor: '#000000',
+  });
+  const follow = () => {
+    if (!host.isDestroyed() && !mainWindow.isDestroyed()) host.setBounds(mainWindow.getContentBounds());
+  };
+  const events = ['move', 'resize', 'maximize', 'unmaximize', 'restore', 'enter-full-screen', 'leave-full-screen'];
+  events.forEach((name) => mainWindow.on(name, follow));
+  // Nothing keeps playing out of sight: minimising pauses, closing to the tray stops.
+  const pause = () => void player?.command(['set_property', 'pause', true]);
+  const stop = () => void player?.close();
+  mainWindow.on('minimize', pause);
+  mainWindow.on('hide', stop);
+  stopFollowing = () => {
+    events.forEach((name) => mainWindow.removeListener(name, follow));
+    mainWindow.removeListener('minimize', pause);
+    mainWindow.removeListener('hide', stop);
+  };
+  playerHost = host;
+  return host;
+}
+function closePlayerHost() {
+  stopFollowing();
+  stopFollowing = () => {};
+  const host = playerHost;
+  playerHost = null;
+  if (host && !host.isDestroyed()) host.destroy();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setFullScreen(false);
+    if (mainWindow.isVisible()) mainWindow.focus();
+  }
+}
+/** The window's id as the system knows it (HWND on Windows, X11 id on Linux). */
+const nativeId = (win) => String(win.getNativeWindowHandle().readUInt32LE(0));
+
 function getPlayer() {
   player ??= videoPlayer.createVideoPlayer({
     mpvPath: mpvPath(),
@@ -424,6 +476,10 @@ function getPlayer() {
     onProgress: (progress) => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ld:player:progress', progress);
     },
+    onFullscreen: (on) => {
+      if (playerHost && mainWindow && !mainWindow.isDestroyed()) mainWindow.setFullScreen(on);
+    },
+    onClose: () => closePlayerHost(),
   });
   // Lets the tests look at what the player is doing.
   globalThis.__localDrivePlayer = player;
@@ -454,9 +510,13 @@ ipcMain.handle('ld:player:open', async (event, files, index, tag) => {
   }
   if (chosen < 0) return { ok: false, error: 'O vídeo não está dentro de uma pasta conectada.' };
   try {
-    await getPlayer().open(allowed, chosen, String(tag ?? ''));
+    // The video being replaced takes its window with it, so close it first.
+    await getPlayer().close();
+    const host = openPlayerHost();
+    await getPlayer().open(allowed, chosen, String(tag ?? ''), { wid: nativeId(host) });
     return { ok: true, kept };
   } catch (error) {
+    closePlayerHost();
     return { ok: false, error: `O player não abriu: ${error.message}` };
   }
 });
