@@ -189,3 +189,31 @@ test.describe('visualizador', () => {
     await expect(tabs(page)).toHaveCount(1);
   });
 });
+
+test('abrir um FLV carrega o arquivo uma vez, não sem parar', async ({ page, isMobile }) => {
+  await openFolder(page);
+  await page.evaluate(async () => {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('Ux');
+    // Header plus one H.264 tag: enough for the codec probe that caused the loop.
+    const flv = new Uint8Array([
+      0x46, 0x4c, 0x56, 1, 5, 0, 0, 0, 9, 0, 0, 0, 0,
+      9, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0x17, 0, 0, 0, 0, 0, 0, 0, 16,
+    ]);
+    const w = await (await dir.getFileHandle('antigo.flv', { create: true })).createWritable();
+    await w.write(flv);
+    await w.close();
+  });
+  await page.keyboard.press('F5');
+  await page.evaluate(() => {
+    const create = URL.createObjectURL.bind(URL);
+    (window as any).__urls = 0;
+    URL.createObjectURL = (value: Blob | MediaSource) => {
+      (window as any).__urls += 1;
+      return create(value as Blob);
+    };
+  });
+  if (isMobile) await row(page, 'antigo.flv').click();
+  else await row(page, 'antigo.flv').dblclick();
+  await page.waitForTimeout(4000);
+  expect(await page.evaluate(() => (window as any).__urls)).toBeLessThan(12);
+});

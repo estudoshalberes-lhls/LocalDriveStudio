@@ -136,6 +136,7 @@ import {
   isTranscodeRecommendedVideoExtension,
   isVideoExtension,
 } from '../../utils/fileHelpers';
+import { canPlayAudio, findUnplayableAudio, playableVideoCodecs } from '../../utils/audioSniff';
 import { resolveRenderableImageBlob } from '../../utils/heicHelper';
 import { prepareOpusPlaybackBlob } from '../../services/opusAudio';
 import {
@@ -587,6 +588,8 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     const [showDecoderMenu, setShowDecoderMenu] = useState(false);
     const decoderMenuRef = useRef<HTMLDivElement>(null);
     const [flvProbeInfo, setFlvProbeInfo] = useState<FlvProbeInfo | null>(null);
+    const flvProbeInfoRef = useRef(flvProbeInfo);
+    flvProbeInfoRef.current = flvProbeInfo;
     const activeVideoFileRef = useRef<File | null>(null);
     const mpegtsBlobUrlRef = useRef<string | null>(null);
     const nativeBlobUrlRef = useRef<string | null>(null);
@@ -1106,6 +1109,11 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           wasmStrategy?: 'auto' | 'remux-first' | 'force-transcode';
           allowRemux?: boolean;
           audioStreamIndex?: number;
+          /** Only the sound is missing: keep these video codecs as they are. */
+          playable?: string[];
+          stage?: string;
+          /** When converting fails, play the file as it is rather than nothing. */
+          silentSound?: string;
         }
       ) => {
         if (!isVideo) return;
@@ -1130,9 +1138,9 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         setUniversalDecoding(true);
         setDecodeProgress({
           pct: 6,
-          stage: opts?.skipServer
+          stage: opts?.stage ?? (opts?.skipServer
             ? `Iniciando FFmpeg.wasm local para .${ext.toUpperCase()}...`
-            : `Preparando decodificação de .${ext.toUpperCase()}...`,
+            : `Preparando decodificação de .${ext.toUpperCase()}...`),
         });
         setUniversalError(null);
         setUniversalStream(null);
@@ -1174,12 +1182,13 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
             try {
               setDecodeProgress({
                 pct: 14,
-                stage: `Solicitando decodificação FFmpeg no servidor (.${ext.toUpperCase()})...`,
+                stage: opts?.stage ?? `Solicitando decodificação FFmpeg no servidor (.${ext.toUpperCase()})...`,
               });
               const result = await requestUniversalVideoStream(
                 file,
                 entry.name,
-                controller.signal
+                controller.signal,
+                opts?.playable
               );
               if (controller.signal.aborted) {
                 releaseUniversalVideoStream(result.sessionId);
@@ -1234,6 +1243,15 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         } catch (err) {
           if (err instanceof DOMException && err.name === 'AbortError') return;
           setDecodeProgress(null);
+          const original = activeVideoFileRef.current;
+          if (opts?.silentSound && original) {
+            const url = URL.createObjectURL(original);
+            nativeBlobUrlRef.current = url;
+            setSourceUrl(url);
+            setVideoEngine('native');
+            flashVideoOsd(`Sem som: não foi possível converter o áudio ${opts.silentSound}`);
+            return;
+          }
           setUniversalError(
             err instanceof Error
               ? err.message
@@ -1330,7 +1348,9 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         setDecodeProgress(null);
 
         const mpegtsKind = getMpegtsKindForExtension(ext);
-        let probe = probeOverride !== undefined ? probeOverride : flvProbeInfo;
+        // Read through a ref: depending on the state would recreate this callback,
+        // and with it reload the file, every time a probe is stored (a loop).
+        let probe = probeOverride !== undefined ? probeOverride : flvProbeInfoRef.current;
         if (probe === null && mpegtsKind === 'flv') {
           probe = await probeFlvCodecs(file);
           setFlvProbeInfo(probe);
@@ -1408,8 +1428,21 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           return;
         }
 
-        if (isTranscodeRecommendedVideoExtension(ext)) {
+        // 3GP usually plays as it is; if not, onError converts it.
+        if (isTranscodeRecommendedVideoExtension(ext) && ext !== '3gp' && ext !== '3g2') {
           void activateUniversalDecoder(file);
+          return;
+        }
+
+        const player = document.createElement('video');
+        const silentSound = await findUnplayableAudio(file).catch(() => null);
+        if (silentSound && !canPlayAudio(player, silentSound)) {
+          void activateUniversalDecoder(file, {
+            serverOnly: true,
+            silentSound,
+            playable: playableVideoCodecs(player),
+            stage: `Convertendo o som (${silentSound}) para este computador...`,
+          });
           return;
         }
 
@@ -1418,7 +1451,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         setSourceUrl(url);
         setVideoEngine('native');
       },
-      [activateUniversalDecoder, entry, ext, flvProbeInfo, isVideo]
+      [activateUniversalDecoder, entry, ext, isVideo]
     );
 
     const handleSelectDecoderMode = useCallback(
@@ -4405,6 +4438,15 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                     const v = e.currentTarget;
                     setDuration(v.duration || 0);
                     setVideoDims({ w: v.videoWidth, h: v.videoHeight });
+                    // Sound with a black screen and no error: a picture format
+                    // this computer cannot decode (HEVC, Xvid...).
+                    if (
+                      !v.videoWidth && videoEngine === 'native' && decoderMode === 'auto' &&
+                      !universalStream && !mpegtsSource && !wasmVideoResult
+                    ) {
+                      void activateUniversalDecoder();
+                      return;
+                    }
                     v.volume = volume;
                     v.muted = muted;
                     v.playbackRate = playbackRate;

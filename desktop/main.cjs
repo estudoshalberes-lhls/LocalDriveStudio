@@ -71,6 +71,15 @@ async function startServer() {
   process.env.PORT = String(port);
   process.env.LOCALDRIVE_DESKTOP = '1';
   process.env.LOCALDRIVE_USER_DATA = app.getPath('userData');
+  // The app carries its own FFmpeg, for videos the player cannot open.
+  try {
+    const bundled = require('ffmpeg-static');
+    if (bundled && !process.env.FFMPEG_PATH) {
+      process.env.FFMPEG_PATH = bundled.replace('app.asar', 'app.asar.unpacked');
+    }
+  } catch {
+    // Run from the sources: the system's FFmpeg is used, if any.
+  }
   // Login persistente do Google Drive: credenciais embutidas no build (se
   // houver) + segredo de sessão por instalação. Sem credenciais, nada muda.
   applyGoogleOAuthEnv({ appDir: __dirname, userDataDir: app.getPath('userData') });
