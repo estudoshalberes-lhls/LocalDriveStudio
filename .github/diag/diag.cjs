@@ -48,44 +48,38 @@ const raw = (code) => async (page) => {
   await page.evaluate(() => 1);
 };
 
+const idb = (read) => raw(`(async () => {
+  const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('Estudos');
+  const db = await new Promise((ok) => { const r = indexedDB.open('diag', 1); r.onupgradeneeded = () => r.result.createObjectStore('s'); r.onsuccess = () => ok(r.result); });
+  await new Promise((ok) => { const t = db.transaction('s', 'readwrite'); t.objectStore('s').put(d, 'h'); t.oncomplete = ok; });
+  ${read ? "await new Promise((ok) => { db.transaction('s').objectStore('s').get('h').onsuccess = ok; });" : ''}
+})()`);
+
 const variants = {
+  'só gravar': idb(false),
+  'gravar e ler': idb(true),
   'app: conectar': connect(),
-  'app: conectar sem FileSystemObserver': connect(() => { delete window.FileSystemObserver; }),
-  'app: conectar sem Worker': connect(() => { delete window.Worker; }),
-  'app: conectar sem IndexedDB': connect(() => { IDBObjectStore.prototype.put = function () { throw new Error('off'); }; }),
-  'só o observador': raw(async () => {
-    if (!('FileSystemObserver' in window)) return 'ausente';
-    const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('Estudos');
-    await new window.FileSystemObserver(() => {}).observe(d, { recursive: true });
-  }),
-  'só guardar no IndexedDB': raw(async () => {
-    const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('Estudos');
-    const db = await new Promise((ok) => { const r = indexedDB.open('diag', 1); r.onupgradeneeded = () => r.result.createObjectStore('s'); r.onsuccess = () => ok(r.result); });
-    await new Promise((ok) => { const t = db.transaction('s', 'readwrite'); t.objectStore('s').put(d, 'h'); t.oncomplete = ok; });
-    await new Promise((ok) => { db.transaction('s').objectStore('s').get('h').onsuccess = ok; });
-  }),
-  'só permissão': raw(async () => {
-    const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('Estudos');
-    await d.queryPermission?.({ mode: 'readwrite' });
-    await d.requestPermission?.({ mode: 'readwrite' });
-  }),
-  'só listar': raw(async () => {
-    const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('Estudos');
-    for await (const [, h] of d.entries()) if (h.kind === 'file') await h.getFile();
-  }),
 };
 
 (async () => {
-  for (const channel of [undefined, 'chromium']) {
+  for (const profile of ['memória', 'disco']) {
     for (const [name, run] of Object.entries(variants)) {
-      if (channel && !name.startsWith('app: conectar')) continue;
-      const browser = await chromium.launch(channel ? { channel } : {});
-      const page = await browser.newPage();
-      const started = Date.now();
+      let browser = null;
+      let context;
+      if (profile === 'disco') {
+        context = await chromium.launchPersistentContext(fs.mkdtempSync(path.join(require('os').tmpdir(), 'diag-')), {});
+      } else {
+        browser = await chromium.launch();
+        context = await browser.newContext();
+      }
+      let closed = false;
+      const page = await context.newPage();
+      context.on('close', () => { closed = true; });
       let result = 'OK';
       try { await run(page); } catch (e) { result = `FALHOU: ${e.message.split('\n')[0]}`; }
-      console.log(`### ${channel ?? 'headless-shell'} | ${name} | ${result} | navegador ${browser.isConnected() ? 'vivo' : 'FECHOU'} | ${Date.now() - started}ms`);
-      await browser.close().catch(() => {});
+      console.log(`### perfil em ${profile} | ${name} | ${result} | ${closed ? 'FECHOU' : 'vivo'}`);
+      await context.close().catch(() => {});
+      await browser?.close().catch(() => {});
     }
   }
 })();
