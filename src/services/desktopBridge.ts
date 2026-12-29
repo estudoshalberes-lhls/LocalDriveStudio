@@ -282,7 +282,7 @@ export async function nativeFolderMetadata(
     const items = await nfs.listDir(joinAbsolute(rootAbs, relDir));
     return new Map(
       items
-        .filter((i) => i.kind === 'file' && !i.isSymlink)
+        .filter((i) => !i.isSymlink)
         .map((i) => [i.name, { size: i.size, lastModified: i.lastModified }])
     );
   } catch {

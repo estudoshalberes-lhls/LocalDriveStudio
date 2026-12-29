@@ -329,6 +329,7 @@ import {
   computeCategoryCounts,
   computeDisplayedEntries,
   hasActiveAdvancedFilters,
+  defaultSortDirection
 } from './utils/entryFilters';
 import { AppSplashIntro } from './components/AppSplashIntro';
 import { FileShelfDrawer } from './components/FileShelfDrawer';
@@ -13473,8 +13474,11 @@ function AppContent({
   }, []);
 
   const handleChangeSortFieldStable = useCallback((field: SortField) => {
+    if (latestActionsRef.current.sortField === field) return;
+    const sortDirection = defaultSortDirection(field);
     setSortField(field);
-    latestActionsRef.current.persistPrefs({ sortField: field });
+    setSortDirection(sortDirection);
+    latestActionsRef.current.persistPrefs({ sortField: field, sortDirection });
   }, []);
 
   const handleToggleSortDirectionStable = useCallback(() => {
@@ -13491,12 +13495,10 @@ function AppContent({
       setSortDirection(nextDir);
       latestActionsRef.current.persistPrefs({ sortDirection: nextDir });
     } else {
+      const sortDirection = defaultSortDirection(field);
       setSortField(field);
-      setSortDirection('asc');
-      latestActionsRef.current.persistPrefs({
-        sortField: field,
-        sortDirection: 'asc',
-      });
+      setSortDirection(sortDirection);
+      latestActionsRef.current.persistPrefs({ sortField: field, sortDirection });
     }
   }, []);
 

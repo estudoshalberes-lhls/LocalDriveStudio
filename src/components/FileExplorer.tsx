@@ -5523,6 +5523,15 @@ export const FileExplorer = memo(function FileExplorer({
           </label>
           <button
             type="button"
+            onClick={onToggleSortDirection}
+            className="hidden sm:inline-flex px-1.5 py-1 rounded-md text-[13px] font-medium text-slate-600 dark:text-slate-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+            title={sortDirection === 'asc' ? 'Crescente (clique para inverter)' : 'Decrescente (clique para inverter)'}
+            aria-label="Inverter ordem"
+          >
+            {sortDirection === 'asc' ? '↑' : '↓'}
+          </button>
+          <button
+            type="button"
             onClick={() => onChangeViewMode(viewMode === 'grid' ? 'list' : 'grid')}
             className="p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
             title={viewMode === 'grid' ? 'Exibir como lista detalhada' : 'Exibir como ícones grandes'}

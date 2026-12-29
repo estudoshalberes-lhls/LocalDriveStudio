@@ -240,7 +240,8 @@ export function patchIndexedEntriesForDirectory(
   for (const entry of prevIndexed) {
     if (normalizeCachePath(entry.parentPath) !== normDir) continue;
     const now = fresh.get(entry.path);
-    if (!now || now.kind !== entry.kind || now.size !== entry.size || now.lastModified !== entry.lastModified) {
+    // A folder's date changes with its contents and is not read everywhere.
+    if (!now || now.kind !== entry.kind || now.size !== entry.size || (now.kind === 'file' && now.lastModified !== entry.lastModified)) {
       changed = true;
       break;
     }
@@ -653,7 +654,16 @@ export async function listDirectoryEntries(
     return [];
   }
 
+  // Folders only have a date in the installed app, from the same native call.
+  const withFolderDates = (meta: NativeFileMetadata | null | undefined) => {
+    folders.forEach((folder, i) => {
+      const known = meta?.get(folder.name);
+      if (known) folders[i] = { ...folder, lastModified: known.lastModified };
+    });
+  };
+
   if (fileHandles.length === 0) {
+    withFolderDates(await options?.nativeMetadata?.catch(() => null));
     return folders;
   }
 
@@ -676,6 +686,7 @@ export async function listDirectoryEntries(
   if (signal?.aborted) {
     return [];
   }
+  withFolderDates(metadata);
   const pending: number[] = [];
   hydratedFiles.forEach((entry, index) => {
     const known = metadata?.get(entry.name);

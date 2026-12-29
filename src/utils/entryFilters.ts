@@ -131,6 +131,11 @@ export function applyAdvancedFilters(
   return out;
 }
 
+/** Direction on choosing a criterion, as in Windows: newest and largest first. */
+export function defaultSortDirection(field: SortField): SortDirection {
+  return field === 'lastModified' || field === 'size' ? 'desc' : 'asc';
+}
+
 export function sortEntries(
   list: LocalEntry[],
   sortField: SortField,
@@ -147,24 +152,18 @@ export function sortEntries(
     if (a.kind !== b.kind) {
       return a.kind === 'directory' ? -1 : 1;
     }
+    // Equal (folders often have no date or size): by name, not by disk order.
+    const byName = a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base', numeric: true });
     switch (sortField) {
       case 'size':
-        return (a.size - b.size) * dirFactor;
+        return (a.size - b.size) * dirFactor || byName;
       case 'lastModified':
-        return (a.lastModified - b.lastModified) * dirFactor;
+        return (a.lastModified - b.lastModified) * dirFactor || byName;
       case 'category':
-        return (
-          a.category.localeCompare(b.category, 'pt-BR') * dirFactor ||
-          a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
-        );
+        return a.category.localeCompare(b.category, 'pt-BR') * dirFactor || byName;
       case 'name':
       default:
-        return (
-          a.name.localeCompare(b.name, 'pt-BR', {
-            sensitivity: 'base',
-            numeric: true,
-          }) * dirFactor
-        );
+        return byName * dirFactor;
     }
   });
 }
