@@ -1,7 +1,10 @@
 name: Testes
 
-# On every pull request, on main and on work branches: types, unit tests, build and interface
-# tests in a real Chromium (computer and phone sizes, with accessibility).
+# Everything runs on Windows, the system the program is used on. On every pull
+# request, on main and on work branches.
+#   testes:   types, unit tests, build and interface tests in Chromium
+#             (computer and phone sizes, with accessibility).
+#   programa: builds the installer, installs it and tests the installed .exe.
 on:
   pull_request:
   push:
@@ -14,8 +17,9 @@ concurrency:
 
 jobs:
   testes:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+    name: Testes (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
 
@@ -31,14 +35,59 @@ jobs:
       - name: Checar tipos
         run: npx tsc --noEmit -p .
 
-      - name: Testes unitários
-        run: npm test
-
       - name: Compilar o site
         run: bun run build
 
+      # The same FFmpeg the program ships with, for the video unit tests.
+      - name: Preparar o FFmpeg do programa
+        shell: bash
+        run: |
+          node scripts/desktop-stage.mjs --platform=win32 --arch=x64
+          cygpath -w "$PWD/desktop-app/node_modules/ffmpeg-static" >> "$GITHUB_PATH"
+
+      - name: Testes unitários
+        run: npm test
+
       - name: Instalar o navegador dos testes
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install chromium
 
       - name: Testes de interface
         run: npm run test:e2e
+
+  programa:
+    name: Programa instalado (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      # Above any published version, so no update is offered during the tests.
+      DESKTOP_VERSION: 99.0.0
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Instalar dependências
+        run: bun install --frozen-lockfile
+
+      - name: Gerar o instalador
+        run: |
+          bun run build
+          node scripts/desktop-stage.mjs --platform=win32 --arch=x64
+          npx electron-builder --win nsis --x64 --publish never
+
+      - name: Instalar o programa
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem release\LocalDrive-Studio-Instalador-*.exe).FullName
+          $dir = "$env:RUNNER_TEMP\LocalDrive"
+          Start-Process -FilePath $setup -ArgumentList '/S', "/D=$dir" -Wait
+          $exe = "$dir\LocalDrive Studio.exe"
+          if (-not (Test-Path $exe)) { throw "O programa não foi instalado em $dir" }
+          "LD_APP_EXE=$exe" >> $env:GITHUB_ENV
+
+      - name: Testar o programa instalado
+        run: npm run test:desktop

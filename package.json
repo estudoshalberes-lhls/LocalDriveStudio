@@ -15,7 +15,8 @@
     "desktop:start": "npm run build && node scripts/desktop-stage.mjs && electron desktop-app",
     "desktop:win": "npm run build && node scripts/desktop-stage.mjs --platform=win32 --arch=x64 && electron-builder --win --x64",
     "desktop:dist": "npm run build && node scripts/desktop-stage.mjs && electron-builder",
-    "test:e2e": "playwright test --trace off"
+    "test:e2e": "playwright test --trace off",
+    "test:desktop": "playwright test --config playwright.desktop.config.ts --trace off"
   },
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",

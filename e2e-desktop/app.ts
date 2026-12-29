@@ -1,0 +1,108 @@
+/**
+ * The real program, on a real folder of the disk. With LD_APP_EXE the installed
+ * .exe is tested (Windows CI); without it, Electron opens desktop-app/.
+ */
+import { _electron as electron, test as base, expect, type ElectronApplication, type Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+export { expect };
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const INSTALLED = process.env.LD_APP_EXE || '';
+const EXE = process.platform === 'win32' ? '.exe' : '';
+
+/** The FFmpeg that ships with the program, also used to make the test videos. */
+export const FFMPEG = INSTALLED
+  ? path.join(path.dirname(INSTALLED), 'resources', 'app.asar.unpacked', 'node_modules', 'ffmpeg-static', `ffmpeg${EXE}`)
+  : path.join(ROOT, 'desktop-app', 'node_modules', 'ffmpeg-static', `ffmpeg${EXE}`);
+
+export const ffmpeg = (...args: string[]) => execFileSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', ...args]);
+
+export const tempDir = (name: string) => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `ld-${name}-`)));
+
+/** A file with this modification date (noon, so no time zone changes the day). */
+export function write(file: string, content: string | Buffer = 'x', day?: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+  if (day) {
+    const at = new Date(`${day}T12:00:00`);
+    fs.utimesSync(file, at, at);
+  }
+}
+
+export interface Running {
+  app: ElectronApplication;
+  win: Page;
+  errors: string[];
+  close: () => Promise<void>;
+}
+
+export async function launch(profile: string, knownFolders: string[] | null): Promise<Running> {
+  fs.mkdirSync(profile, { recursive: true });
+  if (knownFolders) fs.writeFileSync(path.join(profile, 'known-folders.json'), JSON.stringify(knownFolders));
+  const flags = [`--user-data-dir=${profile}`, ...(process.platform === 'linux' ? ['--no-sandbox'] : [])];
+  const app = await electron.launch(
+    INSTALLED
+      ? { executablePath: INSTALLED, args: flags, timeout: 90_000 }
+      : { executablePath: createRequire(import.meta.url)('electron') as string, args: [path.join(ROOT, 'desktop-app'), ...flags], timeout: 90_000 }
+  );
+  // Kept now: it cannot be asked for after the program has ended.
+  const child = app.process();
+  const win = await app.firstWindow();
+  const errors: string[] = [];
+  win.on('pageerror', (error) => errors.push(error.message));
+  await win.waitForLoadState('domcontentloaded');
+  await win.getByRole('button', { name: /Configurações/ }).first().waitFor({ timeout: 60_000 });
+  return {
+    app,
+    win,
+    errors,
+    close: async () => {
+      // Wait for the process to end: until then it holds the profile, and a
+      // second start would give up without opening a window.
+      const ended = child.exitCode !== null ? Promise.resolve() : new Promise((resolve) => child.once('exit', resolve));
+      // exit(), not quit(): the program would otherwise hide in the tray.
+      await app.evaluate(({ app: a }) => a.exit(0)).catch(() => {});
+      const stuck = setTimeout(() => child.kill(), 15_000);
+      await ended;
+      clearTimeout(stuck);
+    },
+  };
+}
+
+/** Connects a folder the way the person does: the program gets a real handle. */
+export async function connect(win: Page, folder: string, first: string): Promise<void> {
+  await win.evaluate(() => {
+    const w = window as unknown as { __got?: Promise<unknown> };
+    window.addEventListener('dragover', (e) => e.preventDefault(), true);
+    window.addEventListener('drop', (e) => {
+      if (w.__got) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      w.__got = (e.dataTransfer!.items[0] as unknown as { getAsFileSystemHandle: () => Promise<unknown> }).getAsFileSystemHandle();
+    }, true);
+  });
+  const cdp = await win.context().newCDPSession(win);
+  for (const type of ['dragEnter', 'dragOver', 'drop'] as const) {
+    await cdp.send('Input.dispatchDragEvent', { type, x: 600, y: 400, data: { items: [], files: [folder], dragOperationsMask: 1 } });
+  }
+  await win.evaluate(async () => {
+    const handle = await (window as unknown as { __got: Promise<unknown> }).__got;
+    (window as unknown as { showDirectoryPicker: unknown }).showDirectoryPicker = async () => handle;
+  });
+  await win.getByRole('button', { name: /Conectar pasta do HD/ }).first().click();
+  await entry(win, first).waitFor({ timeout: 60_000 });
+  // The folder's index is still being built in the background.
+  await win.waitForTimeout(2000);
+}
+
+export const entry = (win: Page, entryPath: string) => win.locator(`[data-entry-path="${entryPath}"]`).first();
+
+export const back = (win: Page) => win.keyboard.press('Alt+ArrowLeft');
+
+export const test = base;
