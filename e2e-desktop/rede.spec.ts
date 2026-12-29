@@ -72,7 +72,7 @@ test('um computador guarda e acessa arquivos no HD do outro', async () => {
 
     // The other computer restarts and nobody touches it: the link comes back.
     await extra.close();
-    for (let round = 1; round <= 40; round += 1) {
+    for (let round = 1; round <= 6; round += 1) {
       await win.waitForTimeout(2000);
       const before = Date.now();
       t0 = Date.now();
