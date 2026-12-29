@@ -12,6 +12,7 @@ dev-dist/
 
 # Desktop build output
 desktop-app/
+desktop-app-mpv/
 release/
 
 # Playwright

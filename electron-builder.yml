@@ -17,6 +17,10 @@ asarUnpack:
   - node_modules/ffmpeg-static/**
 win:
   icon: desktop/icon.png
+  # The player window, outside the archive (a program cannot start from inside it).
+  extraResources:
+    - from: desktop-app-mpv
+      to: mpv
   target:
     - target: nsis
       arch: [x64]

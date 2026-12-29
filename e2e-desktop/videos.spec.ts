@@ -43,6 +43,8 @@ test.beforeAll(async () => {
     const route = r.url().split('/api/media/')[1].slice(0, 40);
     calls.push(`< ${r.status()} ${route} ${Date.now() - (started.get(r.url()) ?? Date.now())}ms`);
   });
+  // These are about the viewer; the player window has its own tests.
+  await program.win.evaluate(() => localStorage.setItem('localdrive_native_player', '0'));
   await connect(program.win, hd, 'videos');
   await program.win.getByRole('button', { name: 'Alternar visualização' }).first().click();
   await entry(program.win, 'videos').dblclick();

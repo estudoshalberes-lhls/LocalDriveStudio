@@ -249,6 +249,8 @@ export interface FileExplorerProps {
   onOpenEntrySideBySide?: (entry: LocalEntry) => void;
   /** Installed app only: open with the computer's program, or show in Explorer/Finder. */
   onOpenInSystem?: (entry: LocalEntry, mode: 'open' | 'reveal') => void;
+  /** Videos open in the player window; this opens one in the viewer instead. */
+  onOpenInViewer?: (entry: LocalEntry) => void;
   onBatchFavorite: () => void;
   onBatchDelete: () => void;
   onSendEntriesToGoogleDrive?: (entries: LocalEntry[]) => void;
@@ -896,6 +898,7 @@ export const FileExplorer = memo(function FileExplorer({
   onOpenSideBySide,
   onOpenEntrySideBySide,
   onOpenInSystem,
+  onOpenInViewer,
   onBatchFavorite,
   onBatchDelete,
   onSendEntriesToGoogleDrive,
@@ -6536,6 +6539,20 @@ export const FileExplorer = memo(function FileExplorer({
               </span>
               <span className="text-[11px] text-slate-400">Enter</span>
             </button>
+
+            {onOpenInViewer && entry.kind === 'file' && isVideoExtension(entry.extension) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatingMenu(null);
+                  onOpenInViewer(entry);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+              >
+                <Film className="w-3.5 h-3.5 text-slate-400" />
+                <span>Abrir no visualizador (marcar e cortar)</span>
+              </button>
+            )}
 
             {onOpenInSystem && (
               <>

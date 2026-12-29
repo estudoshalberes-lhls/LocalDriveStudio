@@ -431,3 +431,19 @@ export async function moveFolderWithNativeFs(
 export async function openFromMediaRoot(relPath: string): Promise<{ result: SystemOpenResult; message?: string }> {
   return mediaRoot ? openInSystem(mediaRoot, relPath, 'open') : { result: 'error' };
 }
+
+/** The installed program's player window (mpv). */
+export interface PlayerApi {
+  available: () => Promise<boolean>;
+  open: (files: { path: string; start: number }[], index: number, tag: string) => Promise<{ ok: boolean; error?: string; kept?: number[] }>;
+  onProgress: (cb: (p: { tag: string; index: number; position: number; duration: number }) => void) => () => void;
+}
+
+export function getPlayerApi(): PlayerApi | null {
+  if (typeof window === 'undefined') return null;
+  return (api() as unknown as { player?: PlayerApi } | null)?.player ?? null;
+}
+
+export function getMediaRoot(): ExtendedFileSystemDirectoryHandle | null {
+  return mediaRoot;
+}

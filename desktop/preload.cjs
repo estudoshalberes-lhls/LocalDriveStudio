@@ -51,6 +51,16 @@ contextBridge.exposeInMainWorld('localDriveDesktop', {
     list: (absRoot) => ipcRenderer.invoke('ld:progress:list', String(absRoot)),
     put: (absPath, rec) => ipcRenderer.invoke('ld:progress:put', String(absPath), rec ?? null),
   },
+  /** Player window for videos (mpv): reads the file in place, converts nothing. */
+  player: {
+    available: () => ipcRenderer.invoke('ld:player:available'),
+    open: (files, index, tag) => ipcRenderer.invoke('ld:player:open', files, index, tag),
+    onProgress: (cb) => {
+      const listener = (_e, progress) => cb(progress);
+      ipcRenderer.on('ld:player:progress', listener);
+      return () => ipcRenderer.removeListener('ld:player:progress', listener);
+    },
+  },
   /** Tray / start with Windows. */
   desktop: {
     settings: () => ipcRenderer.invoke('ld:desktop:settings'),

@@ -15,6 +15,7 @@ const { pathToFileURL } = require('node:url');
 const { applyGoogleOAuthEnv, isGoogleDriveAuthStartUrl } = require('./googleOAuthConfig.cjs');
 const { shouldAutoDownload, shouldAutoInstallOnQuit, updateReadyNotification } = require('./updatePolicy.cjs');
 const trayPolicy = require('./trayPolicy.cjs');
+const videoPlayer = require('./videoPlayer.cjs');
 
 // A fixed port keeps the same origin on every launch, so connected folders,
 // settings, notes and playlists stored by the browser engine are kept.
@@ -406,6 +407,59 @@ for (const [channel, fn] of Object.entries(remoteHandlers)) {
     return result;
   });
 }
+
+// ---- Player window (mpv) ----------------------------------------------------
+const PLAYABLE_EXT = new Set([
+  '.3g2', '.3gp', '.asf', '.avi', '.divx', '.f4v', '.flv', '.m1v', '.m2ts', '.m2v', '.m4v', '.mkv', '.mov', '.mp4', '.mpeg', '.mpg',
+  '.mts', '.mxf', '.ogm', '.ogv', '.rm', '.rmvb', '.ts', '.vob', '.webm', '.wmv', '.y4m',
+]);
+const mpvPath = () =>
+  videoPlayer.findMpv({ env: process.env, resourcesPath: app.isPackaged ? process.resourcesPath : '', appDir: __dirname, platform: process.platform });
+let player = null;
+function getPlayer() {
+  player ??= videoPlayer.createVideoPlayer({
+    mpvPath: mpvPath(),
+    configDir: path.join(app.getPath('userData'), 'player'),
+    extraArgs: process.env.LOCALDRIVE_MPV_ARGS ? process.env.LOCALDRIVE_MPV_ARGS.split(' ') : [],
+    onProgress: (progress) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ld:player:progress', progress);
+    },
+  });
+  // Lets the tests look at what the player is doing.
+  globalThis.__localDrivePlayer = player;
+  return player;
+}
+
+ipcMain.handle('ld:player:available', (event) => {
+  fromApp(event);
+  return Boolean(mpvPath());
+});
+
+ipcMain.handle('ld:player:open', async (event, files, index, tag) => {
+  fromApp(event);
+  if (!Array.isArray(files) || files.length > 1000 || !Number.isInteger(index) || !files[index]) return { ok: false, error: 'Pedido inválido.' };
+  // Only videos inside the connected folders: the player must not be a way to read anything else.
+  const allowed = [];
+  let chosen = -1;
+  const kept = [];
+  for (const [i, file] of files.entries()) {
+    if (!PLAYABLE_EXT.has(path.extname(String(file?.path ?? '')).toLowerCase())) continue;
+    const real = await nativeFsGuard
+      .resolveApprovedPath(String(file.path), loadKnownFolders(), { mustExist: true, allowRoot: false })
+      .catch(() => null);
+    if (!real) continue;
+    if (i === index) chosen = allowed.length;
+    allowed.push({ path: real.path, start: Number(file.start) > 0 ? Number(file.start) : 0 });
+    kept.push(i);
+  }
+  if (chosen < 0) return { ok: false, error: 'O vídeo não está dentro de uma pasta conectada.' };
+  try {
+    await getPlayer().open(allowed, chosen, String(tag ?? ''));
+    return { ok: true, kept };
+  } catch (error) {
+    return { ok: false, error: `O player não abriu: ${error.message}` };
+  }
+});
 
 ipcMain.handle('ld:show-in-folder', (event, target) => {
   fromApp(event);
@@ -1115,6 +1169,7 @@ function createWindow() {
 app.on('second-instance', () => showMainWindow());
 app.on('before-quit', () => {
   isQuitting = true;
+  player?.kill();
 });
 
 app.whenReady().then(async () => {

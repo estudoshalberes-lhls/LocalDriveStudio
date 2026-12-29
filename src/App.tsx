@@ -117,6 +117,8 @@ import {
 import { TopBar } from './components/TopBar';
 import { ContentSearchController } from './services/contentSearch';
 import { setVideoWatched } from './services/videoWatched';
+import { nativePlayerAvailable, nativePlayerEnabled, onNativePlayerProgress, playInNativePlayer } from './services/nativePlayer';
+import { playbackUpdate } from './utils/playbackProgress';
 import { useWatchedVideos } from './hooks/useWatchedVideos';
 import { buildVideoItem, parseEpisodeInfo, seriesEpisodesFor } from './utils/videoLibrary';
 import {
@@ -1543,6 +1545,39 @@ function AppContent({
       }
     },
     [workspaceKey]
+  );
+
+  // ---- Player window of the installed app (mpv) ----
+  const [playerAvailable, setPlayerAvailable] = useState(false);
+  useEffect(() => {
+    void nativePlayerAvailable().then(setPlayerAvailable);
+  }, []);
+  const mediaResumeRef = useRef(mediaResumeMap);
+  mediaResumeRef.current = mediaResumeMap;
+
+  useEffect(
+    () =>
+      onNativePlayerProgress((video, position, duration, watchedKey) => {
+        const { watched, resume } = playbackUpdate(position, duration);
+        if (watched) setVideoWatched(watchedKey, video.path, true);
+        if (resume === null) handleSaveMediaResume({ path: video.path, remove: true });
+        else if (resume !== undefined) handleSaveMediaResume({ path: video.path, position: resume, duration, updatedAt: Date.now() });
+      }),
+    [handleSaveMediaResume]
+  );
+
+  /** True when the video went to the player window; false leaves it to the viewer. */
+  const playInPlayerWindow = useCallback(
+    async (entry: LocalEntry, siblings: LocalEntry[], watchedKey: string, startAt?: number | null) => {
+      if (!nativePlayerEnabled()) return false;
+      const result = await playInNativePlayer(entry, siblings, watchedKey, (video) => {
+        if (video.path === entry.path && startAt != null) return startAt;
+        return mediaResumeRef.current?.[video.path]?.position ?? 0;
+      });
+      if (result.error) addToast({ type: 'error', title: 'Não foi possível abrir no player', description: result.error });
+      return result.opened;
+    },
+    [addToast]
   );
 
   const resolveTrackByPath = useCallback(async (trackPath: string) => {
@@ -3500,10 +3535,27 @@ function AppContent({
   };
 
   // Open folder or file
+  const rememberRecent = useCallback((resolvedEntry: LocalEntry) => {
+    const nextRecent: RecentFileMeta = {
+      path: resolvedEntry.path,
+      name: resolvedEntry.name,
+      extension: resolvedEntry.extension,
+      category: resolvedEntry.category,
+      size: resolvedEntry.size,
+      lastOpened: Date.now(),
+    };
+    setRecents((prev) => {
+      const filtered = prev.filter((r) => r.path !== resolvedEntry.path);
+      const updated = [nextRecent, ...filtered].slice(0, 40);
+      void saveRecents(updated);
+      return updated;
+    });
+  }, []);
+
   const handleOpenEntry = useCallback(
     async (
       entry: LocalEntry,
-      opts?: { autoPlay?: boolean; seekTime?: number | null }
+      opts?: { autoPlay?: boolean; seekTime?: number | null; inViewer?: boolean }
     ) => {
       if (
         requestUnlockIfLocked(entry.path, () => {
@@ -3547,6 +3599,17 @@ function AppContent({
         return;
       }
 
+      if (isVideoExtension(resolvedEntry.extension) && !opts?.inViewer) {
+        const parent = (p: string) => p.slice(0, p.lastIndexOf('/') + 1);
+        const siblings = displayedEntriesRef.current.filter(
+          (e) => e.kind === 'file' && isVideoExtension(e.extension) && parent(e.path) === parent(resolvedEntry.path)
+        );
+        if (await playInPlayerWindow(resolvedEntry, siblings, workspaceKey, opts?.seekTime)) {
+          rememberRecent(resolvedEntry);
+          return;
+        }
+      }
+
       if (isVideoExtension(resolvedEntry.extension)) {
         setVideoPip(null);
         setMediaLaunchOpts(opts ?? {});
@@ -3563,28 +3626,18 @@ function AppContent({
       setOpenEntry(resolvedEntry);
       setOpenEditorTabs((prev) => upsertEditorTab(prev, resolvedEntry));
 
-      const nextRecent: RecentFileMeta = {
-        path: resolvedEntry.path,
-        name: resolvedEntry.name,
-        extension: resolvedEntry.extension,
-        category: resolvedEntry.category,
-        size: resolvedEntry.size,
-        lastOpened: Date.now(),
-      };
-      setRecents((prev) => {
-        const filtered = prev.filter((r) => r.path !== resolvedEntry.path);
-        const updated = [nextRecent, ...filtered].slice(0, 40);
-        void saveRecents(updated);
-        return updated;
-      });
+      rememberRecent(resolvedEntry);
     },
     [
       addToast,
       buildMediaQueue,
       loadDirectoryContents,
       musicControls,
+      playInPlayerWindow,
+      rememberRecent,
       requestUnlockIfLocked,
       rootHandle,
+      workspaceKey,
     ]
   );
 
@@ -15900,6 +15953,9 @@ function AppContent({
                   void handleOpenEntrySideBySide(entry);
                 }}
                 onOpenInSystem={isDesktopApp() && rootHandle ? handleOpenInSystem : undefined}
+                onOpenInViewer={
+                  playerAvailable ? (entry) => void handleOpenEntry(entry, { inViewer: true }) : undefined
+                }
                 onBatchFavorite={handleBatchFavoriteStable}
                 onBatchDelete={handleOpenBatchDelete}
                 onToggleDetails={handleToggleDetailsStable}
@@ -16241,7 +16297,7 @@ function AppContent({
                   onClearActivity={handleClearFileActivity}
                   onOpenVersionHistory={(entry) => {
                     setOpenHistoryOnMount(true);
-                    void handleOpenEntry(entry);
+                    void handleOpenEntry(entry, { inViewer: true });
                   }}
                   onClose={() => { setMobileDetailsOverlay(false); setDetailsOpen(false); }}
                   onOpenEditor={(entry) => void handleOpenEntry(entry)}
@@ -16389,12 +16445,12 @@ function AppContent({
           initialShowHistory={openHistoryOnMount}
           onNavigateEntry={(next, opts) => {
             setOpenHistoryOnMount(false);
-            void handleOpenEntry(next, opts);
+            void handleOpenEntry(next, { ...opts, inViewer: true });
           }}
           onStepEntry={(next) => {
             setOpenHistoryOnMount(false);
             setOpenEditorTabs((prev) => tabsAfterStepping(prev, openEntry, next));
-            void handleOpenEntry(next);
+            void handleOpenEntry(next, { inViewer: true });
           }}
           workspaceKey={workspaceKey}
           permissionMode={permissionMode}
@@ -16608,6 +16664,11 @@ function AppContent({
           allWorkspaceFiles={scopedVideoCompanionFiles}
           resumeMap={mediaResumeMap ?? {}}
           watched={watchedVideos}
+          onPlayExternal={
+            playerAvailable
+              ? (entry, queue, fromStart) => playInPlayerWindow(entry, queue, workspaceKey, fromStart ? 0 : null)
+              : undefined
+          }
           onSaveMediaResume={handleSaveMediaResume}
           onSetWatched={(path, value) => {
             setVideoWatched(workspaceKey, path, value);
@@ -17759,6 +17820,7 @@ function AppContent({
           void handleOpenEntry(entry, {
             autoPlay: isPlaying,
             seekTime: currentTime,
+            inViewer: true,
           });
         }}
         onCloseVideoPip={() => setVideoPip(null)}

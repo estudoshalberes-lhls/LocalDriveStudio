@@ -77,6 +77,8 @@ export interface VideoLibraryProps {
     payload: MediaResumeRecord | { path: string; remove: true }
   ) => void;
   onPlay?: (entry: LocalEntry) => void;
+  /** Installed app: play in the player window; false leaves it to the library. */
+  onPlayExternal?: (entry: LocalEntry, queue: LocalEntry[], fromBeginning: boolean) => Promise<boolean>;
   onSetWatched: (path: string, watched: boolean) => void;
   // Fixed folder picker props
   pinnedFolderPath?: string;
@@ -586,6 +588,7 @@ export function VideoLibrary({
   resumeMap,
   watched,
   onSaveMediaResume,
+  onPlayExternal,
   onSetWatched,
   pinnedFolderPath = '',
   dedicatedFolderName = null,
@@ -982,7 +985,14 @@ export function VideoLibrary({
     setDetailTarget({ type: 'item', path: item.path });
   };
 
-  const playVideoItem = (item: VideoItem, fromBeginning = false) => {
+  const playVideoItem = async (item: VideoItem, fromBeginning = false) => {
+    const entry = entryByPath.get(item.path);
+    if (onPlayExternal && entry) {
+      // A series plays on to its next episodes, in the order shown here.
+      const show = item.episode ? showByKey.get(seriesKey(item.episode.series)) : undefined;
+      const queue = (show?.episodes ?? [item]).flatMap((e) => entryByPath.get(e.path) ?? []);
+      if (await onPlayExternal(entry, queue, fromBeginning)) return;
+    }
     setPlayingStartFromZero(fromBeginning);
     setPlayingPath(item.path);
   };
