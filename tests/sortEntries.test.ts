@@ -45,3 +45,17 @@ describe('grade', () => {
     assert.equal(computeZoomGridCols(960, 3), 4);
   });
 });
+
+describe('pasta grande', () => {
+  it('ordena 5.000 nomes sem travar a tela', () => {
+    const many = Array.from({ length: 5000 }, (_, i) => {
+      const n = `arquivo${String((i * 7919) % 5000).padStart(5, '0')}.txt`;
+      return { name: n, path: n, kind: 'file', size: 1, lastModified: 1, category: 'document' } as never;
+    });
+    sortEntries(many.slice(0, 10), 'name', 'asc'); // aquece
+    const start = performance.now();
+    const sorted = sortEntries(many, 'name', 'asc');
+    assert.ok(performance.now() - start < 120, `levou ${Math.round(performance.now() - start)} ms`);
+    assert.equal((sorted[0] as { name: string }).name, 'arquivo00000.txt');
+  });
+});

@@ -67,6 +67,7 @@ import {
   type OpusAudioInfo,
 } from '../services/opusAudio';
 import { FileTypeIcon } from './FileTypeIcon';
+import { getNativeVideoStill } from './FileExplorerItem';
 import { PopoverDetails } from './PopoverDetails';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -272,6 +273,8 @@ export function DetailsPanel({
   const [activeSheetName, setActiveSheetName] = useState<string>('');
   const [activityFilter, setActivityFilter] = useState<ActivityFilter>('all');
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
+  // A format the player has no picture for shows black: keep a still of it.
+  const [videoStill, setVideoStill] = useState({ of: '', url: '' });
   const [opusMeta, setOpusMeta] = useState<OpusAudioInfo | null>(null);
   const [textPreview, setTextPreview] = useState<string | null>(null);
   const [pdfPreview, setPdfPreview] = useState<PdfQuickPreview | null>(null);
@@ -832,12 +835,25 @@ export function DetailsPanel({
                 }}
               />
             </div>
+          ) : isVideo && mediaUrl && videoStill.of === mediaUrl ? (
+            <div className="w-full">
+              <img src={videoStill.url} alt={entry.name} className="w-full max-h-48 object-contain bg-black" />
+              <p className="px-3 py-1.5 text-center text-[11px] text-slate-500 dark:text-slate-400">
+                Este formato não toca aqui. Use “Abrir”.
+              </p>
+            </div>
           ) : isVideo && mediaUrl ? (
             <video
               src={mediaUrl}
               controls
               preload="metadata"
               className="w-full max-h-48 bg-black"
+              onLoadedMetadata={(e) => {
+                if (e.currentTarget.videoWidth > 0) return;
+                void getNativeVideoStill(workspaceKey, entry).then((url) => {
+                  if (url) setVideoStill({ of: mediaUrl, url });
+                });
+              }}
             />
           ) : isAudio && mediaUrl ? (
             <div className="p-4 flex flex-col items-center gap-2.5">

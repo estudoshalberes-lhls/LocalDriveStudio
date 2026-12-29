@@ -71,6 +71,7 @@ import {
 } from '../utils/fileHelpers';
 import { FileTypeIcon } from './FileTypeIcon';
 import { WebHdExplorer } from './WebHdExplorer';
+import { compareNames } from '../utils/compareNames';
 
 interface NetworkHdViewProps {
   onNotify: (toast: Omit<ToastItem, 'id'>) => void;
@@ -715,7 +716,7 @@ export const NetworkHdView = memo(function NetworkHdView({
       }
       let cmp = 0;
       if (sortBy === 'name') {
-        cmp = a.item.name.localeCompare(b.item.name, 'pt-BR', { numeric: true });
+        cmp = compareNames(a.item.name, b.item.name);
       } else if (sortBy === 'size') {
         cmp = a.item.size - b.item.size;
       } else {

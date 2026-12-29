@@ -17,6 +17,7 @@ import {
   UNKNOWN_ALBUM,
   UNKNOWN_ARTIST,
 } from '../utils/musicLibrary';
+import { compareNames } from '../utils/compareNames';
 
 export interface OrganizeFolderPlanGroup {
   /** Logical key before any inline user folder rename */
@@ -992,10 +993,7 @@ export function buildOrganizeGroups({
         groupKey: '__flatten__',
         folderName: folderLabel,
         files: [...filesToMove].sort((a, b) =>
-          a.name.localeCompare(b.name, 'pt-BR', {
-            sensitivity: 'base',
-            numeric: true,
-          })
+          compareNames(a.name, b.name)
         ),
       },
     ];
@@ -1153,10 +1151,7 @@ export function buildOrganizeGroups({
       groupKey,
       folderName: data.folderName,
       files: [...data.files].sort((a, b) =>
-        a.name.localeCompare(b.name, 'pt-BR', {
-          sensitivity: 'base',
-          numeric: true,
-        })
+        compareNames(a.name, b.name)
       ),
     }))
     .sort(
@@ -1291,7 +1286,7 @@ export function groupEntriesVisually(
     .sort(
       (a, b) =>
         a[1].order - b[1].order ||
-        a[1].label.localeCompare(b[1].label, 'pt-BR', { sensitivity: 'base' })
+        compareNames(a[1].label, b[1].label)
     )
     .map(([key, b]) => ({
       key,

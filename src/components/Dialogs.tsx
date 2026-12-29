@@ -20,6 +20,7 @@ import {
   generateNumberedFolders,
   parseBatchFolderInput,
 } from '../utils/batchFolders';
+import { compareNames } from '../utils/compareNames';
 
 interface NamePromptDialogProps {
   title: string;
@@ -461,7 +462,7 @@ export function FolderPickerDialog({
     if (localExtraPaths.length === 0) return folderPaths;
     const set = new Set([...folderPaths, ...localExtraPaths]);
     return Array.from(set).sort((a, b) =>
-      a.localeCompare(b, 'pt-BR', { numeric: true })
+      compareNames(a, b)
     );
   }, [folderPaths, localExtraPaths]);
 

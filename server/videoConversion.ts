@@ -49,13 +49,20 @@ export function parseFfmpegProbe(stderr: string): VideoProbe {
  */
 export function buildPreviewArgs(
   probe: VideoProbe,
-  { input, output, playable = [], live = false }: { input: string; output: string; playable?: string[]; live?: boolean }
+  {
+    input,
+    output,
+    playable = [],
+    live = false,
+    audioIndex = 0,
+  }: { input: string; output: string; playable?: string[]; live?: boolean; audioIndex?: number }
 ): { args: string[]; mode: 'remux' | 'transcode' } {
   const eightBit = !probe.pixFmt || probe.pixFmt === 'yuv420p' || probe.pixFmt === 'yuvj420p';
   const copyVideo =
     (probe.vcodec === 'h264' && eightBit) ||
     (['h264', 'hevc', 'vp9', 'av1'].includes(probe.vcodec) && playable.includes(probe.vcodec));
-  const copyAudio = probe.acodec === 'aac' || probe.acodec === 'mp3';
+  // The probe only read the first track: any other one is converted.
+  const copyAudio = audioIndex === 0 && (probe.acodec === 'aac' || probe.acodec === 'mp3');
 
   const video = copyVideo
     ? ['-c:v', 'copy', ...(probe.vcodec === 'hevc' ? ['-tag:v', 'hvc1'] : [])]
@@ -70,7 +77,7 @@ export function buildPreviewArgs(
 
   return {
     // Quiet: a long conversion would otherwise overflow the output buffer.
-    args: ['-hide_banner', '-nostats', '-loglevel', 'error', '-y', '-i', input, '-map', '0:V:0?', '-map', '0:a:0?', ...video, ...keyframes, ...audio, ...container, output],
+    args: ['-hide_banner', '-nostats', '-loglevel', 'error', '-y', '-i', input, '-map', '0:V:0?', '-map', `0:a:${audioIndex}?`, ...video, ...keyframes, ...audio, ...container, output],
     mode: copyVideo ? 'remux' : 'transcode',
   };
 }

@@ -12,6 +12,7 @@ import type {
   SortField,
 } from '../types/files';
 import { matchesSmartSearchEntry, parseSmartSearchQuery } from './smartSearchParser';
+import { compareNames } from './compareNames';
 
 const MB = 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -153,7 +154,7 @@ export function sortEntries(
       return a.kind === 'directory' ? -1 : 1;
     }
     // Equal (folders often have no date or size): by name, not by disk order.
-    const byName = a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base', numeric: true });
+    const byName = compareNames(a.name, b.name);
     switch (sortField) {
       case 'size':
         return (a.size - b.size) * dirFactor || byName;

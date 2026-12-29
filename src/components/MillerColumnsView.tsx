@@ -20,6 +20,7 @@ import {
   type FolderColorId,
 } from '../utils/folderVisuals';
 import type { FolderSizeInfo } from '../utils/folderSizeCalc';
+import { compareNames } from '../utils/compareNames';
 
 interface MillerColumnsViewProps {
   rootName: string | null;
@@ -153,10 +154,7 @@ export function MillerColumnsView({
     for (const [, list] of map) {
       list.sort((a, b) => {
         if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
-        return a.name.localeCompare(b.name, 'pt-BR', {
-          numeric: true,
-          sensitivity: 'base',
-        });
+        return compareNames(a.name, b.name);
       });
     }
     const cleanCurrent = currentPath.replace(/^\/+|\/+$/g, '');

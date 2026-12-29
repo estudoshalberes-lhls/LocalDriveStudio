@@ -1,4 +1,5 @@
 import type { ExtendedFileSystemDirectoryHandle, LocalEntry } from '../types/files';
+import { compareNames } from '../utils/compareNames';
 
 export type MediaLibraryKind = 'video' | 'music' | 'photo';
 
@@ -107,7 +108,7 @@ export function countMediaEntriesByFolder(
     .sort(
       (a, b) =>
         b.count - a.count ||
-        a.path.localeCompare(b.path, 'pt-BR', { sensitivity: 'base' })
+        compareNames(a.path, b.path)
     );
 }
 

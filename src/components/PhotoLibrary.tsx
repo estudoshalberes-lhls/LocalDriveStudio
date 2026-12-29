@@ -107,6 +107,7 @@ import {
   type CropAspectPresetId,
 } from './PhotoCropOverlay';
 import { PhotoDuplicatesModal } from './PhotoDuplicatesModal';
+import { compareNames } from '../utils/compareNames';
 
 function clampContextMenuPos(
   x: number,
@@ -3351,7 +3352,7 @@ export function PhotoLibrary({
     if (sortBy === 'newest') sorted.sort((a, b) => b.lastModified - a.lastModified);
     else if (sortBy === 'oldest') sorted.sort((a, b) => a.lastModified - b.lastModified);
     else if (sortBy === 'size') sorted.sort((a, b) => b.size - a.size);
-    else sorted.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true }));
+    else sorted.sort((a, b) => compareNames(a.name, b.name));
     return sorted;
   }, [
     activeAlbum,
@@ -3419,7 +3420,7 @@ export function PhotoLibrary({
     }
     return Array.from(map.values()).sort((a, b) => {
       if (b.items.length !== a.items.length) return b.items.length - a.items.length;
-      return a.name.localeCompare(b.name, 'pt-BR', { numeric: true });
+      return compareNames(a.name, b.name);
     });
   }, [availableAlbums, dedicatedFolderName, driveFolderName, entries, rootName]);
 

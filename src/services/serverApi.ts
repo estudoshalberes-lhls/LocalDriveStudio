@@ -217,14 +217,19 @@ export async function requestUniversalVideoStream(
   /** Video codecs the player shows, so that only the sound gets converted. */
   playable: string[] = [],
   /** Installed app: the file's place on disk, so that it is not copied first. */
-  sourcePath = ''
+  sourcePath = '',
+  /** Which sound track to keep, for files with more than one. */
+  audioStreamIndex = 0,
+  /** Installed app: play while converting. */
+  playWhileConverting = true
 ): Promise<UniversalVideoStreamResult> {
   const apiBase = getMediaApiBaseUrl();
   const post = (path: string) => {
     const formData = new FormData();
     if (playable.length > 0) formData.append('playable', playable.join(','));
     // Only the installed app plays while converting: phones need the whole file.
-    if (isDesktopApp()) formData.append('live', '1');
+    if (isDesktopApp() && playWhileConverting) formData.append('live', '1');
+    if (audioStreamIndex) formData.append('audioStreamIndex', String(audioStreamIndex));
     if (path) formData.append('sourcePath', path);
     else formData.append('file', file, fileName);
     return fetch(`${apiBase}/api/media/video-preview`, { method: 'POST', body: formData, signal });

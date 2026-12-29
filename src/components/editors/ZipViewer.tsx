@@ -44,6 +44,7 @@ import {
   isImageExtension,
 } from '../../utils/fileHelpers';
 import { FileTypeIcon } from '../FileTypeIcon';
+import { compareNames } from '../../utils/compareNames';
 
 interface ZipNodeEntry {
   path: string;
@@ -323,7 +324,7 @@ export function ZipViewer({
         .filter((item) => item.path.toLowerCase().includes(q))
         .sort((a, b) => {
           if (a.dir !== b.dir) return a.dir ? -1 : 1;
-          return a.path.localeCompare(b.path, 'pt-BR', { numeric: true });
+          return compareNames(a.path, b.path);
         });
     }
 
@@ -368,10 +369,10 @@ export function ZipViewer({
     }
 
     const dirs = Array.from(folderMap.values()).sort((a, b) =>
-      a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
+      compareNames(a.name, b.name)
     );
     filesHere.sort((a, b) =>
-      a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
+      compareNames(a.name, b.name)
     );
     return [...dirs, ...filesHere];
   }, [allEntries, innerPath, search]);

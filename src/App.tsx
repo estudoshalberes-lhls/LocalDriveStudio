@@ -375,6 +375,7 @@ import {
   isImageExtension,
   isVideoExtension,
 } from './utils/fileHelpers';
+import { compareNames } from './utils/compareNames';
 
 const lazyFallback = <PanelLoadingFallback />;
 const EditorModal = lazyNamed(() => import('./components/editors/EditorModal'), 'EditorModal');
@@ -13691,7 +13692,7 @@ function AppContent({
     return searchPool
       .filter((item) => item.kind === 'file' && isAudioExtension(item.extension))
       .sort((a, b) =>
-        a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
+        compareNames(a.name, b.name)
       );
   }, [searchPool]);
 
@@ -13718,7 +13719,7 @@ function AppContent({
     return searchPool
       .filter((item) => item.kind === 'file' && isVideoExtension(item.extension))
       .sort((a, b) =>
-        a.name.localeCompare(b.name, 'pt-BR', { numeric: true })
+        compareNames(a.name, b.name)
       );
   }, [searchPool]);
 
@@ -13799,7 +13800,7 @@ function AppContent({
       if (kind === 'video') {
         const videos = indexed
           .filter((item) => item.kind === 'file' && isVideoExtension(item.extension))
-          .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true }));
+          .sort((a, b) => compareNames(a.name, b.name));
         setDedicatedVideoScope({
           name: dirHandle.name,
           entries: videos,
@@ -13808,7 +13809,7 @@ function AppContent({
       } else {
         const audios = indexed
           .filter((item) => item.kind === 'file' && isAudioExtension(item.extension))
-          .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { numeric: true }));
+          .sort((a, b) => compareNames(a.name, b.name));
         const playlists = indexed.filter(
           (item) =>
             item.kind === 'file' &&
@@ -14151,7 +14152,7 @@ function AppContent({
       const subfolders = indexed
         .filter((item) => item.kind === 'directory')
         .map((item) => ({ path: item.path, name: item.name }))
-        .sort((a, b) => a.path.localeCompare(b.path, 'pt-BR', { numeric: true }));
+        .sort((a, b) => compareNames(a.path, b.path));
       setDedicatedPhotoScope({
         name: dirHandle.name,
         dirHandle,
@@ -14789,7 +14790,7 @@ function AppContent({
             const nextSubs = [
               ...prev.subfolders,
               { id: created.id, name: created.name || cleanName, path: newPath },
-            ].sort((a, b) => a.path.localeCompare(b.path, 'pt-BR', { numeric: true }));
+            ].sort((a, b) => compareNames(a.path, b.path));
             return { ...prev, subfolders: nextSubs };
           });
           addToast({
@@ -15043,7 +15044,7 @@ function AppContent({
         const list = [...(fallback.directories.get(cleaned) ?? [])];
         list.sort((a, b) => {
           if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
-          return a.name.localeCompare(b.name, 'pt-BR', { numeric: true });
+          return compareNames(a.name, b.name);
         });
         return list;
       }
@@ -15053,7 +15054,7 @@ function AppContent({
         const list = await listDirectoryEntries(targetDir, cleaned);
         list.sort((a, b) => {
           if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1;
-          return a.name.localeCompare(b.name, 'pt-BR', { numeric: true });
+          return compareNames(a.name, b.name);
         });
         return list;
       }

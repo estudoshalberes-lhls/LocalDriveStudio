@@ -15,6 +15,7 @@ import { registerGoogleDriveOAuth } from './server/googleDriveOAuth.ts';
 import { registerLanTransfer } from './server/lanTransfer.ts';
 import { registerNetworkHdClient } from './server/networkHdClient.ts';
 import { registerRemoteAccess } from './server/remoteAccess.ts';
+import { registerVideoExtras } from './server/videoExtras.ts';
 import { registerSubtitles } from './server/subtitles.ts';
 import { buildPreviewArgs, parseFfmpegProbe } from './server/videoConversion.ts';
 import { registerWebHdRelay } from './server/webHdRelay.ts';
@@ -1893,6 +1894,17 @@ async function createApp() {
     }
   );
 
+  // Stills, tracks and subtitles read in place by the installed app.
+  registerVideoExtras(app, {
+    ffmpeg: async () => (await detectCapabilities()).bins.ffmpeg,
+    approve: async (sourcePath) => {
+      const approve = (globalThis as { localDriveResolveMedia?: (p: string) => Promise<string> })
+        .localDriveResolveMedia;
+      return IS_DESKTOP_APP && sourcePath && approve ? approve(sourcePath) : '';
+    },
+    guard: localOnly,
+  });
+
   // Universal Multi-Format Video Decoder (remux or fast H.264/AAC MP4 with HTTP Range streaming)
   app.post(
     '/api/media/video-preview',
@@ -1968,7 +1980,8 @@ async function createApp() {
           });
 
         const wantsLive = String(req.body?.live ?? '') === '1';
-        const files = { input: uploaded.path, output: outPath, live: wantsLive };
+        const audioIndex = Math.max(0, Math.min(63, Math.trunc(Number(req.body?.audioStreamIndex) || 0)));
+        const files = { input: uploaded.path, output: outPath, live: wantsLive, audioIndex };
         const playable = String(req.body?.playable ?? '').split(',');
         const plan = buildPreviewArgs(probe, { ...files, playable });
         let mode = plan.mode;

@@ -22,6 +22,7 @@ import {
   StickyNote,
 } from 'lucide-react';
 import { readEntryFile } from '../services/fileSystem';
+import { fetchNativeStill } from '../services/nativeVideo';
 import { readMp3Tags } from '../services/mp3Tags';
 import {
   loadCachedThumbnail,
@@ -106,6 +107,31 @@ function setMemoryThumb(key: string, dataUrl: string): void {
     if (oldest !== undefined) memoryThumbCache.delete(oldest);
   }
   memoryThumbCache.set(key, dataUrl);
+}
+
+/** Videos FFmpeg could not read: not asked again while the program is open. */
+const unreadableVideos = new Set<string>();
+
+/** The grid's picture of a video made by the installed app's FFmpeg; '' when there is none. */
+export async function getNativeVideoStill(
+  workspaceKey: string | undefined,
+  entry: LocalEntry
+): Promise<string> {
+  const memKey = makeMemoryThumbKey(workspaceKey, 'vid', entry.path, entry.size, entry.lastModified);
+  const ready = getMemoryThumb(memKey);
+  if (ready) return ready;
+  if (unreadableVideos.has(memKey)) return '';
+  const cached = workspaceKey
+    ? await loadCachedThumbnail(workspaceKey, `vid:${entry.path}`, entry.size, entry.lastModified)
+    : null;
+  const still = cached ?? (await fetchNativeStill(entry));
+  if (still === 'unreadable') unreadableVideos.add(memKey);
+  if (!still || still === 'unreadable') return '';
+  setMemoryThumb(memKey, still);
+  if (!cached && workspaceKey) {
+    void saveCachedThumbnail(workspaceKey, `vid:${entry.path}`, entry.size, entry.lastModified, still);
+  }
+  return still;
 }
 
 function getGridThumbHeightClass(
@@ -438,8 +464,10 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
         }
         await enqueueThumbnailTask(async () => {
           if (cancelled || ac.signal.aborted) return;
+          if (unreadableVideos.has(memKey)) return;
           const file = await readEntryFile(current);
           if (cancelled || ac.signal.aborted) return;
+          let drawn = false;
           const tempUrl = URL.createObjectURL(file);
           const vid = document.createElement('video');
           try {
@@ -474,6 +502,7 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
             if (ctx) {
               ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
               const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+              drawn = true;
               setMemoryThumb(memKey, dataUrl);
               setThumbUrl(dataUrl);
               if (workspaceKey) {
@@ -487,6 +516,8 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
               }
             }
           }
+          } catch {
+            // The player cannot read it: the installed app's FFmpeg may.
           } finally {
             // Stop the element from reading before the temporary URL goes away.
             vid.onerror = null;
@@ -494,6 +525,9 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
             vid.load();
             URL.revokeObjectURL(tempUrl);
           }
+          if (drawn || cancelled) return;
+          const still = await getNativeVideoStill(workspaceKey, current);
+          if (still && !cancelled) setThumbUrl(still);
         }, ac.signal, priority);
       } catch {
         // Fallback to icon
@@ -1081,9 +1115,26 @@ function HoverMediaPreviewPortal({
   const [elapsedSec, setElapsedSec] = useState(0);
   const [totalDuration, setTotalDuration] = useState<number | null>(cached?.duration ?? null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  // A format the player has no picture for plays black: show a still instead.
+  const [noPicture, setNoPicture] = useState(false);
+  const [still, setStill] = useState('');
 
   const requiresUniversalDecode =
     kind === 'video' && isTranscodeRecommendedVideoExtension(entry.extension);
+  const needsStill = kind === 'video' && (requiresUniversalDecode || noPicture || loadFailed);
+
+  useEffect(() => {
+    if (!needsStill) return;
+    let cancelled = false;
+    void getNativeVideoStill(workspaceKey, entry)
+      .then((url) => {
+        if (!cancelled) setStill(url);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [needsStill, workspaceKey, entry]);
 
   useEffect(() => {
     if (requiresUniversalDecode || cached) return;
@@ -1140,7 +1191,14 @@ function HoverMediaPreviewPortal({
       role="tooltip"
     >
       <div className="relative rounded-lg overflow-hidden bg-slate-950/95 dark:bg-black flex items-center justify-center min-h-[180px] max-h-[260px]">
-        {requiresUniversalDecode ? (
+        {needsStill && still ? (
+          <div className="w-full">
+            <img src={still} alt={entry.name} className="max-h-[220px] w-full object-contain" />
+            <p className="py-1.5 px-3 text-center text-[11px] text-slate-300">
+              Este formato não roda na prévia. Clique para abrir o vídeo.
+            </p>
+          </div>
+        ) : requiresUniversalDecode ? (
           <div className="py-10 px-4 flex flex-col items-center gap-2 text-center text-xs text-slate-300">
             <Film className="w-6 h-6 text-blue-400" />
             <span className="font-medium text-white">
@@ -1150,7 +1208,7 @@ function HoverMediaPreviewPortal({
               Clique para abrir e reproduzir com decodificação FFmpeg automática.
             </span>
           </div>
-        ) : loadFailed ? (
+        ) : loadFailed || noPicture ? (
           <div className="py-10 px-4 text-center text-xs text-slate-400">
             Prévia indisponível para este arquivo.
           </div>
@@ -1190,6 +1248,9 @@ function HoverMediaPreviewPortal({
                 const size = { w: v.videoWidth, h: v.videoHeight };
                 setDims(size);
                 keep({ dims: size });
+              } else {
+                setNoPicture(true);
+                return;
               }
               if (Number.isFinite(v.duration) && v.duration > 0) {
                 setTotalDuration(v.duration);
@@ -1220,7 +1281,7 @@ function HoverMediaPreviewPortal({
         )}
       </div>
 
-      {kind === 'video' && objectUrl && !loadFailed && (
+      {kind === 'video' && objectUrl && !loadFailed && !noPicture && (
         <div className="mt-2 space-y-1">
           <div className="h-1 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
             <div

@@ -192,6 +192,7 @@ import {
   analyzeFolderClutter,
   groupEntriesVisually,
 } from '../services/folderOrganizer';
+import { compareNames } from '../utils/compareNames';
 
 export interface FileExplorerProps {
   rootName: string | null;
@@ -1823,7 +1824,7 @@ export const FileExplorer = memo(function FileExplorer({
         const sa = mergedFolderSizeMap.get(a.path)?.bytes ?? -1;
         const sb = mergedFolderSizeMap.get(b.path)?.bytes ?? -1;
         if (sa !== sb) return (sa - sb) * dirMult;
-        return a.name.localeCompare(b.name, 'pt-BR', { numeric: true, sensitivity: 'base' });
+        return compareNames(a.name, b.name);
       });
     }
     return {

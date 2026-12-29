@@ -57,6 +57,7 @@ import type { ShortcutMap } from '../utils/appShortcuts';
 import { FolderSwitcher } from './FolderSwitcher';
 import { FolderTree } from './FolderTree';
 import { useWebHdHost } from '../services/webHdHost';
+import { compareNames } from '../utils/compareNames';
 
 const StorageUsageChart = lazyNamed(
   () => import('./StorageUsageChart'),
@@ -159,7 +160,7 @@ function buildHdFolderTree(paths: string[]): HdFolderTreeNode[] {
         .map((p) => p.replace(/^\/+|\/+$/g, '').trim())
         .filter((p) => p.length > 0 && !p.startsWith('.localdrive_trash'))
     )
-  ).sort((a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' }));
+  ).sort((a, b) => compareNames(a, b));
 
   for (const fullPath of cleanPaths) {
     const parts = fullPath.split('/').filter(Boolean);
@@ -187,7 +188,7 @@ function buildHdFolderTree(paths: string[]): HdFolderTreeNode[] {
 
   const sortRecursive = (nodes: HdFolderTreeNode[]) => {
     nodes.sort((a, b) =>
-      a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' })
+      compareNames(a.name, b.name)
     );
     for (const n of nodes) {
       if (n.children.length > 0) sortRecursive(n.children);
