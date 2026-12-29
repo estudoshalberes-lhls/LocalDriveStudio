@@ -21,6 +21,7 @@ test.beforeAll(async () => {
     ['-c:v', 'flv', '-c:a', 'libmp3lame', '-ar', '44100'],
   ];
   EPISODES.forEach((name, i) => ffmpeg(...source, ...codecs[i], path.join(dir, name)));
+  ffmpeg('-f', 'lavfi', '-i', 'sine=frequency=600', '-t', '120', '-c:a', 'libmp3lame', path.join(dir, 'musica.mp3'));
   program = await launch(path.join(work, 'perfil'), [hd]);
   program.win.on('request', (r) => {
     if (r.url().includes('/api/media/video-preview')) conversions.push(r.url());
@@ -75,6 +76,18 @@ test('fechar o player e abrir de novo continua do mesmo ponto', async () => {
   await expect.poll(() => get('filename')).toBeFalsy();
   await entry(program.win, 'serie/ep2.avi').dblclick();
   await expect.poll(async () => Number(await get('time-pos')), { timeout: 30_000 }).toBeGreaterThan(28);
+  await player('quit');
+});
+
+test('a música para quando o vídeo abre no player', async () => {
+  const music = () => program.win.evaluate(() => navigator.mediaSession.playbackState);
+  await entry(program.win, 'serie/musica.mp3').dblclick();
+  await expect.poll(music).toBe('playing');
+  const close = program.win.getByTitle('Fechar (Esc)').first();
+  if (await close.isVisible()) await close.click();
+  await entry(program.win, 'serie/ep4.flv').dblclick();
+  await playing('ep4.flv');
+  await expect.poll(music).toBe('paused');
   await player('quit');
 });
 

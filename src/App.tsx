@@ -1566,6 +1566,9 @@ function AppContent({
     [handleSaveMediaResume]
   );
 
+  /** Stops what plays inside the program (set below, where the music player is). */
+  const silenceForPlayerRef = useRef<() => void>(() => {});
+
   /** True when the video went to the player window; false leaves it to the viewer. */
   const playInPlayerWindow = useCallback(
     async (entry: LocalEntry, siblings: LocalEntry[], watchedKey: string, startAt?: number | null) => {
@@ -1575,6 +1578,7 @@ function AppContent({
         return mediaResumeRef.current?.[video.path]?.position ?? 0;
       });
       if (result.error) addToast({ type: 'error', title: 'Não foi possível abrir no player', description: result.error });
+      if (result.opened) silenceForPlayerRef.current();
       return result.opened;
     },
     [addToast]
@@ -1623,6 +1627,10 @@ function AppContent({
     },
     onNotify: addToast,
   });
+  silenceForPlayerRef.current = () => {
+    if (musicState.isPlaying) musicControls.togglePlay();
+    setVideoPip(null);
+  };
 
   const buildMediaQueue = useCallback(
     (entry: LocalEntry, kind: 'audio' | 'video'): LocalEntry[] => {
@@ -3600,11 +3608,9 @@ function AppContent({
       }
 
       if (isVideoExtension(resolvedEntry.extension) && !opts?.inViewer) {
-        const parent = (p: string) => p.slice(0, p.lastIndexOf('/') + 1);
-        const siblings = displayedEntriesRef.current.filter(
-          (e) => e.kind === 'file' && isVideoExtension(e.extension) && parent(e.path) === parent(resolvedEntry.path)
-        );
-        if (await playInPlayerWindow(resolvedEntry, siblings, workspaceKey, opts?.seekTime)) {
+        // The same queue as the viewer's: a series goes on season after season.
+        const queue = buildMediaQueue(resolvedEntry, 'video');
+        if (await playInPlayerWindow(resolvedEntry, queue, workspaceKey, opts?.seekTime)) {
           rememberRecent(resolvedEntry);
           return;
         }
