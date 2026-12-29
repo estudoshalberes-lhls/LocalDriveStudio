@@ -1,6 +1,36 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import type { Page } from '@playwright/test';
+import { test as base, type Page } from '@playwright/test';
+
+/**
+ * For tests that connect a real folder: the browser profile lives on disk, as
+ * in the installed app. In the default in-memory profile, Chromium itself
+ * crashes (SIGTRAP, seen on the GitHub runners) when a private-file-system
+ * folder handle is read back from IndexedDB, which the app does on connecting.
+ */
+export const test = base.extend({
+  context: async (
+    { playwright, baseURL, viewport, userAgent, deviceScaleFactor, isMobile, hasTouch, serviceWorkers, contextOptions, launchOptions },
+    use
+  ) => {
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ld-perfil-'));
+    const context = await playwright.chromium.launchPersistentContext(profile, {
+      ...launchOptions,
+      ...contextOptions,
+      baseURL,
+      viewport,
+      userAgent,
+      deviceScaleFactor,
+      isMobile,
+      hasTouch,
+      serviceWorkers,
+    });
+    await use(context);
+    await context.close();
+    fs.rmSync(profile, { recursive: true, force: true });
+  },
+});
 const ROOT = path.join(import.meta.dirname, 'fixtures', 'Estudos');
 function walk(dir: string, rel = ''): Array<{ p: string; b64: string | null }> {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {

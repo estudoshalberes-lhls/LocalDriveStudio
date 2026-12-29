@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { openReal } from './real-folder';
+import { expect, type Page } from '@playwright/test';
+import { openReal, test } from './real-folder';
 
 test.skip(({ isMobile }) => isMobile, 'coberto no computador');
 
