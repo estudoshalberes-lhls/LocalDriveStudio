@@ -1,4 +1,4 @@
-import { getDesktopSettingsApi, getUpdateApi, isDesktopApp, nativeExtractArchiveToFolder, nativeFolderMetadata, copyWithNativeFs, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
+import { getDesktopSettingsApi, getUpdateApi, isDesktopApp, nativeExtractArchiveToFolder, nativeFolderMetadata, copyWithNativeFs, moveFolderWithNativeFs, openInSystem, pullSharedProgress, pushSharedProgress } from './services/desktopBridge';
 import { requestOpenCard, useOrganizerReminders } from './services/organizerBackground';
 import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SelectionDetailsPanel } from './components/SelectionDetailsPanel';
@@ -147,6 +147,7 @@ import {
   isFileSystemAccessSupported,
   listDirectoryEntries,
   setNativeFileCopier,
+  setNativeDirectoryMover,
   listTrashEntries,
   moveEntryToTrash,
   moveOrCopyEntryBetweenRoots,
@@ -769,6 +770,7 @@ function AppContent({
   }, [oneFileAtATimeOn]);
   useEffect(() => {
     setNativeFileCopier(isDesktopApp() ? copyWithNativeFs : null);
+    setNativeDirectoryMover(isDesktopApp() ? moveFolderWithNativeFs : null);
   }, []);
   const taskThrottleMapRef = useRef<Map<string, number>>(new Map());
   const [openHistoryOnMount, setOpenHistoryOnMount] = useState(false);

@@ -370,3 +370,24 @@ export async function copyWithNativeFs(
     return false;
   }
 }
+
+/**
+ * Installed app: moves or renames a whole folder in one step (the browser has no
+ * way to). Never overwrites. False means "use the browser path instead", which
+ * also covers another drive and a file held open by another program.
+ */
+export async function moveFolderWithNativeFs(
+  source: ExtendedFileSystemDirectoryHandle,
+  targetParentDir: ExtendedFileSystemDirectoryHandle,
+  targetName: string
+): Promise<boolean> {
+  const nfs = getNativeFsApi();
+  if (!nfs) return false;
+  try {
+    const [from, toDir] = await Promise.all([pathInKnownRoot(source), pathInKnownRoot(targetParentDir)]);
+    if (!from || !toDir) return false;
+    return (await nfs.rename(from, joinAbsolute(toDir, targetName))).ok;
+  } catch {
+    return false;
+  }
+}

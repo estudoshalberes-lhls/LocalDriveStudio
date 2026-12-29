@@ -1357,6 +1357,10 @@ export async function renameEntryInDirectory(
     return await buildEntryFromHandle(liveHandle, entry.parentPath);
   }
 
+  // Chromium has no move() for folders on a real disk.
+  const renamedFolder = await renameFolderWithSystem(liveHandle, parentDirHandle, newName);
+  if (renamedFolder) return await buildEntryFromHandle(renamedFolder, entry.parentPath);
+
   // Fallback rename for files when FileSystemHandle.move() is unavailable
   if (entry.kind === 'file') {
     const oldFile = await (liveHandle as ExtendedFileSystemFileHandle).getFile();
@@ -1706,6 +1710,51 @@ let nativeFileCopier: NativeFileCopier | null = null;
 
 export function setNativeFileCopier(copier: NativeFileCopier | null): void {
   nativeFileCopier = copier;
+}
+
+/** Moves or renames a whole folder through the operating system; false when it could not. */
+export type NativeDirectoryMover = (
+  source: ExtendedFileSystemDirectoryHandle,
+  targetParentDir: ExtendedFileSystemDirectoryHandle,
+  targetName: string
+) => Promise<boolean>;
+let nativeDirectoryMover: NativeDirectoryMover | null = null;
+
+export function setNativeDirectoryMover(mover: NativeDirectoryMover | null): void {
+  nativeDirectoryMover = mover;
+}
+
+/** The folder at its new place, or null when the system could not move it. */
+async function moveFolderWithSystem(
+  source: ExtendedFileSystemFileHandle | ExtendedFileSystemDirectoryHandle,
+  targetParentDir: ExtendedFileSystemDirectoryHandle,
+  targetName: string
+): Promise<ExtendedFileSystemDirectoryHandle | null> {
+  if (source.kind !== 'directory' || !nativeDirectoryMover) return null;
+  const done = await nativeDirectoryMover(
+    source as ExtendedFileSystemDirectoryHandle,
+    targetParentDir,
+    targetName
+  ).catch(() => false);
+  return done ? await targetParentDir.getDirectoryHandle(targetName) : null;
+}
+
+/** Renames a folder; a change of letter case alone needs a name in between on Windows. */
+async function renameFolderWithSystem(
+  source: ExtendedFileSystemFileHandle | ExtendedFileSystemDirectoryHandle,
+  parentDir: ExtendedFileSystemDirectoryHandle,
+  newName: string
+): Promise<ExtendedFileSystemDirectoryHandle | null> {
+  const oldName = source.name;
+  if (oldName.toLowerCase() !== newName.toLowerCase()) {
+    return moveFolderWithSystem(source, parentDir, newName);
+  }
+  const between = `${oldName}.ld-renomeando-${Math.random().toString(36).slice(2, 7)}`;
+  const parked = await moveFolderWithSystem(source, parentDir, between);
+  if (!parked) return null;
+  const renamed = await moveFolderWithSystem(parked, parentDir, newName);
+  if (!renamed) await moveFolderWithSystem(parked, parentDir, oldName);
+  return renamed;
 }
 
 async function copyFileHandleToDirectory(
@@ -2375,6 +2424,9 @@ export async function moveOrCopyEntryToDirectory(
     }
   }
 
+  const movedFolder = await moveFolderWithSystem(sourceHandle, targetDir, targetName);
+  if (movedFolder) return await buildEntryFromHandle(movedFolder, normalizedTarget);
+
   // Try native FileSystemHandle.move(destinationDir, newName) first (with retry on transient WinRAR/Defender locks)
   if (typeof sourceHandle.move === 'function') {
     const moveRetryDelays = [160, 360];
@@ -2655,6 +2707,9 @@ export async function moveOrCopyEntryBetweenRoots(
       );
     }
   }
+
+  const movedFolder = await moveFolderWithSystem(sourceHandle, targetDir, targetName);
+  if (movedFolder) return await buildEntryFromHandle(movedFolder, normalizedTarget);
 
   // Try instant native O(1) move first (succeeds when both workspaces live on the same volume!)
   if (typeof sourceHandle.move === 'function') {
@@ -3325,8 +3380,8 @@ export async function moveEntryToTrash(
   });
 
   try {
-    let moved = false;
-    if (typeof sourceHandle.move === 'function') {
+    let moved = Boolean(await moveFolderWithSystem(sourceHandle, containerDir, entry.name));
+    if (!moved && typeof sourceHandle.move === 'function') {
       try {
         await sourceHandle.move(containerDir, entry.name);
         if (entry.kind === 'file') {
@@ -3460,8 +3515,10 @@ export async function restoreTrashEntry(
     | ExtendedFileSystemFileHandle
     | ExtendedFileSystemDirectoryHandle;
 
-  let moved = false;
-  if (typeof storedHandle.move === 'function') {
+  const restoredFolder = await moveFolderWithSystem(storedHandle, targetParentDir, finalName);
+  let moved = Boolean(restoredFolder);
+  if (restoredFolder) restoredHandle = restoredFolder;
+  if (!moved && typeof storedHandle.move === 'function') {
     try {
       await storedHandle.move(targetParentDir, finalName);
       if (item.kind === 'file') {
