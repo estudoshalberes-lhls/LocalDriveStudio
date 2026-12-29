@@ -65,6 +65,8 @@ test('um computador guarda e acessa arquivos no HD do outro', async () => {
     await win.getByRole('button', { name: 'Excluir video-grande.mp4' }).click();
     await win.getByRole('button', { name: 'Mover para a lixeira' }).last().click();
     await expect.poll(() => fs.existsSync(target)).toBe(false);
+    // And the answer has arrived: only then is the other computer switched off.
+    await expect(win.getByText('Movido para a lixeira do outro computador')).toBeVisible();
 
     // The other computer restarts and nobody touches it: the link comes back.
     await extra.close();
