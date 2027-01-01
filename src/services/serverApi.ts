@@ -235,7 +235,8 @@ export async function requestUniversalVideoStream(
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(new Error('timeout')), timeoutMs);
     const onAbort = () => ctrl.abort(signal?.reason);
-    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) ctrl.abort(signal.reason);
+    else signal?.addEventListener('abort', onAbort, { once: true });
     try {
       const formData = new FormData();
       if (playable.length > 0) formData.append('playable', playable.join(','));
@@ -251,9 +252,7 @@ export async function requestUniversalVideoStream(
       });
     } catch (err) {
       if (ctrl.signal.aborted && !signal?.aborted) {
-        throw new Error(
-          'A decodificação no servidor demorou demais e foi cancelada. O vídeo vai tentar tocar como está.'
-        );
+        throw new Error('A decodificação no servidor demorou demais e foi cancelada.');
       }
       throw err;
     } finally {
@@ -264,7 +263,7 @@ export async function requestUniversalVideoStream(
   let res = await timed(apiBase ? '' : sourcePath);
   // The file on disk was refused: uploading the whole film instead would
   // sit on "Solicitando decodificação..." for as long as the copy takes.
-  if (res.status === 403 && sourcePath) {
+  if (res.status === 403 && sourcePath && !apiBase) {
     throw new Error('Este vídeo está fora das pastas conectadas, então não foi decodificado no servidor.');
   }
 

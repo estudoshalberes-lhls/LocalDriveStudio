@@ -424,8 +424,9 @@ let playerWindowWid = '';
 /** mpv renders inside this window of the program (--wid), not loose outside. */
 function openPlayerWindow(title) {
   closePlayerWindow();
+  // No parent: an owned window hides with the main one (minimize/tray),
+  // and the video must keep showing. It is still the program's window.
   playerWindow = new BrowserWindow({
-    parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
     width: 960,
     height: 600,
     minWidth: 480,
@@ -437,15 +438,20 @@ function openPlayerWindow(title) {
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
   playerWindow.setMenuBarVisibility(false);
-  void playerWindow.loadURL('about:blank');
   const win = playerWindow;
+  const handle = win.getNativeWindowHandle();
+  const wid = handle.length >= 8 ? handle.readBigUInt64LE(0).toString() : String(handle.readUInt32LE(0));
+  playerWindowWid = wid;
+  // about:blank would erase the title; keep the file name on the window.
+  win.on('page-title-updated', (event) => event.preventDefault());
+  void win.loadURL('about:blank');
   win.on('closed', () => {
     if (playerWindow === win) playerWindow = null;
-    void player?.closeByUser();
+    // Only the current window closing is the person closing the player.
+    // A replaced window's late 'closed' must not kill the new video.
+    if (wid === playerWindowWid) void player?.closeByUser();
   });
-  const handle = win.getNativeWindowHandle();
-  playerWindowWid = handle.length >= 8 ? handle.readBigUInt64LE(0).toString() : String(handle.readUInt32LE(0));
-  return playerWindowWid;
+  return wid;
 }
 function closePlayerWindow(wid) {
   // A replaced video's mpv ending must not close the new video's window.
@@ -473,7 +479,12 @@ ipcMain.handle('ld:player:available', (event) => {
   fromApp(event);
   // Only where mpv can render inside a window of the program; elsewhere the
   // viewer plays the video, so nothing opens in an external program.
-  return Boolean(mpvPath()) && (process.platform === 'win32' || process.platform === 'linux');
+  // --wid needs a real window handle: Windows always, Linux only on X11
+  // (Wayland has none to give mpv; there the viewer plays the video).
+  const canEmbed =
+    process.platform === 'win32' ||
+    (process.platform === 'linux' && process.env.XDG_SESSION_TYPE === 'x11');
+  return Boolean(mpvPath()) && canEmbed;
 });
 
 ipcMain.handle('ld:player:open', async (event, files, index, tag) => {
@@ -490,7 +501,8 @@ ipcMain.handle('ld:player:open', async (event, files, index, tag) => {
       .catch(() => null);
     if (!real) continue;
     if (i === index) chosen = allowed.length;
-    allowed.push({ path: real.path, start: Number(file.start) > 0 ? Number(file.start) : 0 });
+    const start = Number(file.start);
+    allowed.push({ path: real.path, start: Number.isFinite(start) && start > 0 ? start : 0 });
     kept.push(i);
   }
   if (chosen < 0) {

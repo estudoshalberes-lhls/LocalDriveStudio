@@ -80,6 +80,7 @@ function playerArgs({ files, index, ipcPath, configDir, extraArgs = [], wid }) {
 function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = () => {}, onClose = () => {} }) {
   let session = null;
   let count = 0;
+  let generation = 0;
 
   const report = (s) => {
     const { index, position, duration } = s.now;
@@ -114,6 +115,10 @@ function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = ()
         s.reported = -Infinity;
       } else if (message.name === 'duration' && value > 0) {
         s.now.duration = value;
+        // observe_property reports the current value on connect: if the file
+        // loaded before the IPC pipe was up, file-loaded was missed, and
+        // this duration is the proof it is playing (not a 30s timeout).
+        if (!s.loaded) { s.loaded = true; s.settleLoad?.(); }
         report(s);
       } else if (message.name === 'time-pos' && typeof value === 'number') {
         s.now.position = value;
@@ -187,7 +192,9 @@ function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = ()
    * caller can fall back to the viewer instead of a black external window.
    */
   async function open(files, index, tag = '', { wid, loadTimeoutMs = 30_000 } = {}) {
+    const mine = ++generation;
     await close();
+    if (mine !== generation) return; // a newer video took this one's place
     fs.mkdirSync(configDir, { recursive: true });
     const inputConf = path.join(configDir, 'input.conf');
     if (!fs.existsSync(inputConf)) fs.writeFileSync(inputConf, 'MBTN_LEFT cycle pause\n');
@@ -211,10 +218,20 @@ function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = ()
       child.once('exit', end);
       child.once('error', end);
     });
-    await new Promise((resolve, reject) => {
-      child.once('spawn', resolve);
-      child.once('error', reject);
-    });
+    try {
+      await new Promise((resolve, reject) => {
+        child.once('spawn', resolve);
+        child.once('error', reject);
+      });
+    } catch {
+      throw new Error('o player não foi encontrado no programa');
+    }
+    if (mine !== generation) {
+      // Superseded while starting: do not leak this mpv or steal the session.
+      child.kill();
+      await s.exited;
+      return;
+    }
     session = s;
     connect(s, ipcPath);
     try {

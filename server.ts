@@ -1286,7 +1286,11 @@ async function startLiveConversion(
     // clearly so the viewer falls back instead of loading forever.
     if (Date.now() - startedAt > 45_000) {
       abort.abort();
-      await live.finished.catch(() => {});
+      // Do not hang past the timeout if FFmpeg ignores the stop signal.
+      await Promise.race([
+        live.finished.catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 5_000)),
+      ]);
       signal.removeEventListener('abort', cancel);
       throw new Error('A decodificação demorou demais para começar neste arquivo.');
     }
@@ -2009,7 +2013,9 @@ async function createApp() {
         try {
           await run(plan.args);
         } catch (err) {
-          if (plan.mode !== 'remux' || abort.signal.aborted) throw err;
+          // A timeout already waited 45s; retrying converted would outlast
+          // the viewer's own limit and end in the same stuck screen.
+          if (plan.mode !== 'remux' || abort.signal.aborted || String((err as Error)?.message).includes('demorou demais')) throw err;
           // Copying the picture did not work: convert everything.
           mode = 'transcode';
           await run(buildPreviewArgs(nothingToCopy, files).args);

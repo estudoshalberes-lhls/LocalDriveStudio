@@ -753,6 +753,9 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     const [probeState, setProbeState] = useState<'idle' | 'loading' | 'error'>('idle');
     const [activeAudioStream, setActiveAudioStream] = useState(0);
     const retriedConversionRef = useRef(false);
+    // Decoding failed and the file is playing as it is: if that also fails,
+    // show the error instead of looping decode -> native -> decode.
+    const nativeFallbackRef = useRef(false);
     const audioSwitchSeekRef = useRef<number | null>(null);
     const liveResumeRef = useRef<number | null>(null);
     const pausedSwitchRef = useRef(false);
@@ -1298,11 +1301,16 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
               : 'Não foi possível decodificar este formato de vídeo.';
           // A plain MP4/WebM/MOV usually plays as it is: decoding failing or
           // timing out must not leave a stuck screen instead of the video.
+          // No universalError here: that overlay would cover the playing
+          // video with "Não foi possível reproduzir".
           if (original && ['mp4', 'm4v', 'webm', 'mov', 'ogv'].includes(ext)) {
             const url = URL.createObjectURL(original);
             nativeBlobUrlRef.current = url;
+            nativeFallbackRef.current = true;
             setSourceUrl(url);
             setVideoEngine('native');
+            flashVideoOsd('Tocando o arquivo como está, sem decodificar');
+            return;
           }
           setUniversalError(message);
         } finally {
@@ -1655,6 +1663,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
         setFlvProbeInfo(null);
         activeVideoFileRef.current = null;
         retriedConversionRef.current = false;
+        nativeFallbackRef.current = false;
         setLoopA(null);
         setLoopB(null);
         setShowMediaTrimPanel(false);
@@ -4490,7 +4499,11 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       return;
                     }
                     if (!mpegtsSource && !wasmVideoResult) {
-                      if (decoderMode === 'native') {
+                      if (nativeFallbackRef.current) {
+                        setUniversalError(
+                          'Este vídeo não tocou nem decodificado nem como está. Tente outro motor de vídeo abaixo.'
+                        );
+                      } else if (decoderMode === 'native') {
                         setUniversalError(
                           `O player nativo HTML5 do navegador não suporta o formato .${ext.toUpperCase()} ou seus codecs internos. Selecione FFmpeg.wasm no seletor de motor.`
                         );
@@ -4535,7 +4548,13 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       !v.videoWidth && videoEngine === 'native' && decoderMode === 'auto' &&
                       !universalStream && !mpegtsSource && !wasmVideoResult
                     ) {
-                      void activateUniversalDecoder();
+                      if (nativeFallbackRef.current) {
+                        setUniversalError(
+                          'Este vídeo não tocou nem decodificado nem como está. Tente outro motor de vídeo abaixo.'
+                        );
+                      } else {
+                        void activateUniversalDecoder();
+                      }
                       return;
                     }
                     v.volume = volume;

@@ -58,6 +58,11 @@ test('duplo clique toca qualquer formato direto, sem converter nada', async () =
   const start = Date.now();
   await entry(program.win, 'serie/ep1.mkv').dblclick();
   await playing('ep1.mkv');
+  // The mpv picture lives in a window of the program, titled with the file.
+  const titles = await program.app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().map((w) => w.getTitle())
+  );
+  expect(titles.some((t) => t.includes('ep1.mkv'))).toBe(true);
   console.log(`::notice title=Player::HEVC em MKV tocando em ${Date.now() - start} ms`);
   for (const name of EPISODES.slice(1)) {
     await player('playlist-next');
