@@ -127,15 +127,41 @@ test('fechar e abrir de novo continua do mesmo ponto', async () => {
   await closeViewer();
 });
 
-test('a música para quando o vídeo abre no visualizador', async () => {
+test('a música para quando o vídeo abre no visualizador e volta ao fechar', async () => {
   const music = () => program.win.evaluate(() => navigator.mediaSession.playbackState);
-  await entry(program.win, 'serie/musica.mp3').dblclick();
-  await expect.poll(music).toBe('playing');
+  const musicTime = () =>
+    program.win.evaluate(() => {
+      const a = [...document.querySelectorAll('audio')].filter((el) => el.currentSrc).sort((x, y) => y.currentTime - x.currentTime)[0];
+      return a ? { paused: a.paused, time: a.currentTime } : null;
+    });
+  // The card starts below the fold: the first click scrolls it into view and
+  // the second lands where it was, so no double-click ever happens. Bring
+  // it fully on screen first, like a person would.
+  const song = entry(program.win, 'serie/musica.mp3');
+  await song.scrollIntoViewIfNeeded();
+  await song.click();
+  await program.win.waitForTimeout(500);
+  await song.dblclick();
+  await expect.poll(music, { timeout: 30_000 }).toBe('playing');
+  await expect
+    .poll(async () => (await musicTime())?.time ?? 0, { timeout: 30_000 })
+    .toBeGreaterThan(0.3);
   await closeViewer();
-  await entry(program.win, 'serie/ep4.flv').dblclick();
+  const episode = entry(program.win, 'serie/ep4.flv');
+  await episode.scrollIntoViewIfNeeded();
+  await episode.click();
+  await program.win.waitForTimeout(500);
+  await episode.dblclick();
   await playingInViewer();
-  await expect.poll(music).toBe('paused');
+  await expect.poll(music, { timeout: 30_000 }).toBe('paused');
+  expect((await musicTime())?.paused).toBe(true);
   await closeViewer();
+  // Back from the video, the music resumes on its own.
+  await expect.poll(music, { timeout: 30_000 }).toBe('playing');
+  const resumedAt = (await musicTime())?.time ?? 0;
+  await expect
+    .poll(async () => (await musicTime())?.time ?? 0, { timeout: 30_000 })
+    .toBeGreaterThan(resumedAt + 0.3);
 });
 
 test('arquivo que não toca mostra o erro no visualizador, sem janela preta', async () => {

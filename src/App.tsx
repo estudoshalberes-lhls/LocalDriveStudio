@@ -1568,6 +1568,9 @@ function AppContent({
 
   /** Stops what plays inside the program (set below, where the music player is). */
   const silenceForPlayerRef = useRef<() => void>(() => {});
+  /** Music the video paused: closing the viewer brings it back. */
+  const musicPausedForVideoRef = useRef(false);
+  const resumeMusicAfterVideoRef = useRef<() => void>(() => {});
 
   /** True when the video went to the opt-in mpv player; false leaves it to the viewer. */
   const playInPlayerWindow = useCallback(
@@ -1628,8 +1631,27 @@ function AppContent({
     onNotify: addToast,
   });
   silenceForPlayerRef.current = () => {
-    if (musicState.isPlaying) musicControls.togglePlay();
+    if (musicState.isPlaying) {
+      musicPausedForVideoRef.current = true;
+      musicControls.togglePlay();
+    }
     setVideoPip(null);
+  };
+  // If the person resumes the music by hand while the video is open, the
+  // video no longer owns the pause: closing it must not toggle anything.
+  // (An effect, not render: the pause the video asked for lands async.)
+  useEffect(() => {
+    if (musicState.isPlaying) {
+      const id = window.setTimeout(() => {
+        musicPausedForVideoRef.current = false;
+      }, 1500);
+      return () => window.clearTimeout(id);
+    }
+  }, [musicState.isPlaying]);
+  resumeMusicAfterVideoRef.current = () => {
+    if (!musicPausedForVideoRef.current) return;
+    musicPausedForVideoRef.current = false;
+    if (!musicState.isPlaying && musicState.activeTrack) musicControls.togglePlay();
   };
 
   const buildMediaQueue = useCallback(
@@ -16751,6 +16773,7 @@ function AppContent({
             // closes their tab automatically, like Explorer. Other files
             // keep their tab; tabs for other files are never touched.
             setOpenEditorTabs((prev) => tabsAfterLeavingViewer(prev, openEntry));
+            if (isVideoExtension(openEntry.extension)) resumeMusicAfterVideoRef.current();
             setOpenEntry(null);
             setSplitEditorEntry(null);
           }}
