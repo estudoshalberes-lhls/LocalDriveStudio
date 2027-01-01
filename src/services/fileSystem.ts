@@ -618,7 +618,7 @@ export interface ListDirectoryOptions {
   nativeMetadata?: Promise<NativeFileMetadata | null>;
 }
 
-export type NativeFileMetadata = Map<string, { size: number; lastModified: number }>;
+export type NativeFileMetadata = Map<string, { size: number; lastModified: number; createdAt?: number }>;
 
 const PROGRESSIVE_LIST_THRESHOLD = 60;
 const LIST_METADATA_CONCURRENCY = 24;
@@ -658,7 +658,7 @@ export async function listDirectoryEntries(
   const withFolderDates = (meta: NativeFileMetadata | null | undefined) => {
     folders.forEach((folder, i) => {
       const known = meta?.get(folder.name);
-      if (known) folders[i] = { ...folder, lastModified: known.lastModified };
+      if (known) folders[i] = { ...folder, lastModified: known.lastModified, createdAt: known.createdAt };
     });
   };
 
@@ -692,7 +692,7 @@ export async function listDirectoryEntries(
     const known = metadata?.get(entry.name);
     // Extensionless files still need their first bytes to be identified.
     if (known && entry.extension) {
-      hydratedFiles[index] = { ...entry, size: known.size, lastModified: known.lastModified };
+      hydratedFiles[index] = { ...entry, size: known.size, lastModified: known.lastModified, createdAt: known.createdAt };
     } else {
       pending.push(index);
     }
@@ -1441,7 +1441,8 @@ export async function entryExistsInDirectory(
 async function resolveUniqueCopyName(
   targetDir: ExtendedFileSystemDirectoryHandle,
   originalName: string,
-  kind: 'file' | 'directory'
+  kind: 'file' | 'directory',
+  style: 'copy' | 'numbered' = 'copy'
 ): Promise<string> {
   if (!(await entryExistsInDirectory(targetDir, originalName))) {
     return originalName;
@@ -1460,9 +1461,11 @@ async function resolveUniqueCopyName(
   let counter = 1;
   while (counter <= 500) {
     const candidate =
-      counter === 1
-        ? `${base} (cópia)${ext}`
-        : `${base} (cópia ${counter})${ext}`;
+      style === 'numbered'
+        ? `${base} (${counter + 1})${ext}`
+        : counter === 1
+          ? `${base} (cópia)${ext}`
+          : `${base} (cópia ${counter})${ext}`;
     if (!(await entryExistsInDirectory(targetDir, candidate))) {
       return candidate;
     }
@@ -2370,7 +2373,7 @@ export async function moveOrCopyEntryToDirectory(
   options?: {
     signal?: AbortSignal;
     onBytesDelta?: (delta: number, fileName: string) => void;
-    conflictResolution?: 'replace' | 'keep-both';
+    conflictResolution?: 'replace' | 'keep-both' | 'keep-both-numbered';
     sourceParentDirHandle?: ExtendedFileSystemDirectoryHandle;
     targetDirHandle?: ExtendedFileSystemDirectoryHandle;
     skipPermissionCheck?: boolean;
@@ -2434,7 +2437,7 @@ export async function moveOrCopyEntryToDirectory(
     const exists = !options?.targetNameOverride && (await entryExistsInDirectory(targetDir, entry.name));
     if (exists) {
       // "replace" is handled by safeReplace (writes under a temporary name first).
-      finalName = await resolveUniqueCopyName(targetDir, entry.name, entry.kind);
+      finalName = await resolveUniqueCopyName(targetDir, entry.name, entry.kind, options?.conflictResolution === 'keep-both-numbered' ? 'numbered' : 'copy');
     }
     const copiedHandle =
       entry.kind === 'file'
@@ -2456,8 +2459,8 @@ export async function moveOrCopyEntryToDirectory(
   // Operation === 'move'
   let targetName = options?.targetNameOverride ?? entry.name;
   if (!options?.targetNameOverride && (await entryExistsInDirectory(targetDir, entry.name))) {
-    if (options?.conflictResolution === 'keep-both') {
-      targetName = await resolveUniqueCopyName(targetDir, entry.name, entry.kind);
+    if (options?.conflictResolution === 'keep-both' || options?.conflictResolution === 'keep-both-numbered') {
+      targetName = await resolveUniqueCopyName(targetDir, entry.name, entry.kind, options.conflictResolution === 'keep-both-numbered' ? 'numbered' : 'copy');
     } else {
       throw new Error(
         `Já existe um item chamado "${entry.name}" na pasta de destino.`
@@ -2611,7 +2614,7 @@ export async function moveOrCopyEntryBetweenRoots(
   options?: {
     signal?: AbortSignal;
     onBytesDelta?: (delta: number, fileName: string) => void;
-    conflictResolution?: 'replace' | 'keep-both';
+    conflictResolution?: 'replace' | 'keep-both' | 'keep-both-numbered';
     sourceParentDirHandle?: ExtendedFileSystemDirectoryHandle;
     targetDirHandle?: ExtendedFileSystemDirectoryHandle;
     skipPermissionCheck?: boolean;
@@ -2740,8 +2743,8 @@ export async function moveOrCopyEntryBetweenRoots(
 
   let targetName = options?.targetNameOverride ?? entry.name;
   if (!options?.targetNameOverride && (await entryExistsInDirectory(targetDir, entry.name))) {
-    if (options?.conflictResolution === 'keep-both') {
-      targetName = await resolveUniqueCopyName(targetDir, entry.name, entry.kind);
+    if (options?.conflictResolution === 'keep-both' || options?.conflictResolution === 'keep-both-numbered') {
+      targetName = await resolveUniqueCopyName(targetDir, entry.name, entry.kind, options.conflictResolution === 'keep-both-numbered' ? 'numbered' : 'copy');
     } else {
       throw new Error(
         `Já existe um item chamado "${entry.name}" na pasta de destino "${destRootHandle.name}".`

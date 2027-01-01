@@ -156,6 +156,7 @@ export function FolderOrganizerModal({
     useState<OrganizeConflictMode>('skip-identical');
   const [ignoreAlreadyOrganized, setIgnoreAlreadyOrganized] = useState(true);
   const [keepCompanionsTogether, setKeepCompanionsTogether] = useState(true);
+  const [protectProgramFolders, setProtectProgramFolders] = useState(false);
   // On by default: moving files out should not leave empty folders behind.
   const [removeEmptyFolders, setRemoveEmptyFolders] = useState(true);
   const [searchFilter, setSearchFilter] = useState('');
@@ -419,6 +420,7 @@ export function FolderOrganizerModal({
         activeFolderPath: currentFolderPath,
         searchFilter,
         keepCompanionsTogether,
+        protectProgramFolders,
         exifDatesMap: hasPhotoExifMode ? exifDatesMap : undefined,
         musicTagsMap: hasMediaMusicMode ? musicTagsMap : undefined,
       }),
@@ -437,6 +439,7 @@ export function FolderOrganizerModal({
       minAgeDays,
       mode,
       musicTagsMap,
+      protectProgramFolders,
       searchFilter,
       selectedModes,
       sourceFiles,
@@ -498,6 +501,7 @@ export function FolderOrganizerModal({
       setRemoveEmptyFolders(preset.removeEmptyFolders);
     }
     if (preset.conflictMode) setConflictMode(preset.conflictMode);
+    setProtectProgramFolders(preset.protectProgramFolders ?? false);
     setCustomFolderNames({});
     setExcludedFilePaths(new Set());
   };
@@ -1203,7 +1207,7 @@ export function FolderOrganizerModal({
                       [
                         ['year', 'Ano', ['year']],
                         ['year-month', 'Mês', ['year-month', 'year-month-name', 'month']],
-                        ['year-month-day', 'Dia', ['year-month-day', 'day']],
+                        ['iso-day', 'Dia', ['year-month-day', 'day', 'iso-day']],
                       ] as const
                     ).map(([first, label, group]) => {
                       const active = (group as readonly string[]).includes(dateTemplate);
@@ -1236,10 +1240,11 @@ export function FolderOrganizerModal({
                       aria-label="Formato das pastas de data"
                       className="h-7 px-2 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200"
                     >
-                      {dateTemplate === 'year-month-day' || dateTemplate === 'day' ? (
+                      {dateTemplate === 'year-month-day' || dateTemplate === 'day' || dateTemplate === 'iso-day' ? (
                         <>
+                          <option value="iso-day">Uma pasta por dia (2026-12-30)</option>
                           <option value="year-month-day">Pastas Ano › Mês › Dia</option>
-                          <option value="day">Uma pasta por dia (13-12-2026)</option>
+                          <option value="day">Uma pasta por dia (30-12-2026)</option>
                         </>
                       ) : (
                         <>
@@ -1390,6 +1395,9 @@ export function FolderOrganizerModal({
                     </option>
                     <option value="keep-both">
                       Renomear automático (cópia)
+                    </option>
+                    <option value="keep-both-numbered">
+                      Nunca sobrescrever: sufixo (2), (3)...
                     </option>
                     <option value="skip">Pular qualquer nome igual</option>
                     <option value="replace">Substituir destino</option>

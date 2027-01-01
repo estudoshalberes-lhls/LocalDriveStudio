@@ -79,6 +79,9 @@ interface SidebarProps {
   indexing: boolean;
   recentCount: number;
   favoritesCount: number;
+  /** Favorite folders (starred) listed by the Acesso rápido star panel. */
+  favoriteFolders?: { name: string; path: string }[];
+  onToggleFavoriteFolder?: (path: string) => void;
   trashCount?: number;
   studyNotesCount?: number;
   collapsed: boolean;
@@ -215,6 +218,8 @@ export const Sidebar = memo(function Sidebar({
   indexing,
   recentCount,
   favoritesCount,
+  favoriteFolders = [],
+  onToggleFavoriteFolder,
   trashCount = 0,
   studyNotesCount = 0,
   collapsed,
@@ -275,6 +280,28 @@ export const Sidebar = memo(function Sidebar({
   onOpenShelf,
 }: SidebarProps) {
   const [openQuickAccess, setOpenQuickAccess] = useState(true);
+  // Acesso rápido star panel: favorite folders, opened from the star
+  // entry at the top (it used to just jump to the root and do nothing
+  // useful). Closes on outside click / Escape like the other popovers.
+  const [favPanelOpen, setFavPanelOpen] = useState(false);
+  const favPanelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!favPanelOpen) return;
+    const handleOutside = (e: PointerEvent) => {
+      if (favPanelRef.current && !favPanelRef.current.contains(e.target as Node)) {
+        setFavPanelOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFavPanelOpen(false);
+    };
+    document.addEventListener('pointerdown', handleOutside, true);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside, true);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [favPanelOpen]);
   const [openHdSubfolders, setOpenHdSubfolders] = useState(true);
   const [expandedFolderPaths, setExpandedFolderPaths] = useState<Set<string>>(
     () => new Set()
@@ -875,24 +902,114 @@ export const Sidebar = memo(function Sidebar({
           Acesso rápido
         </h2>
         <div className="space-y-0.5">
-          <button
-            type="button"
-            onClick={() => {
-              onSelectTag(null);
-              if (onSelectPinnedFolder) onSelectPinnedFolder('');
-              else onSelectSection('drive');
-              onCloseMobile();
-            }}
-            aria-current={quickAccessHomeActive ? 'page' : undefined}
-            className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[14px] ld-nav-item ${
-              quickAccessHomeActive
-                ? 'ld-nav-item-active font-medium'
-                : 'text-slate-700 dark:text-slate-200'
-            }`}
-          >
-            <Star className="w-[18px] h-[18px] shrink-0 text-blue-500" />
-            <span>Acesso rápido</span>
-          </button>
+          <div className="relative" ref={favPanelRef}>
+            <button
+              type="button"
+              onClick={() => setFavPanelOpen((o) => !o)}
+              aria-expanded={favPanelOpen}
+              aria-haspopup="menu"
+              title="Pastas preferidas: marque uma pasta com a estrela e ela aparece aqui"
+              aria-current={quickAccessHomeActive ? 'page' : undefined}
+              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[14px] ld-nav-item ${
+                quickAccessHomeActive || favPanelOpen
+                  ? 'ld-nav-item-active font-medium'
+                  : 'text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <Star
+                className={`w-[18px] h-[18px] shrink-0 text-amber-500 ${
+                  favoriteFolders.length > 0 ? 'fill-amber-500' : ''
+                }`}
+              />
+              <span className="flex-1 text-left">Acesso rápido</span>
+              {favoriteFolders.length > 0 && (
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  {favoriteFolders.length}
+                </span>
+              )}
+              {favPanelOpen ? (
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              )}
+            </button>
+            {favPanelOpen && (
+              <div
+                role="menu"
+                aria-label="Pastas preferidas do Acesso rápido"
+                className="absolute left-0 right-0 top-full mt-1 z-50 rounded-xl border ld-glass-popover ld-animate-pop shadow-xl p-1.5"
+              >
+                {favoriteFolders.length === 0 ? (
+                  <p className="px-2.5 py-2 text-[12.5px] leading-snug text-slate-500 dark:text-slate-400">
+                    Nenhuma pasta preferida ainda. Passe o mouse numa pasta e
+                    clique na <strong>estrela</strong> (ou use o botão
+                    direito → Adicionar aos favoritos) e ela fica aqui, sem
+                    precisar fixar na lateral nem em aba.
+                  </p>
+                ) : (
+                  <div className="max-h-72 overflow-y-auto space-y-0.5">
+                    {favoriteFolders.map((fav) => (
+                      <div
+                        key={fav.path}
+                        className="group flex items-center gap-1 rounded-lg hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setFavPanelOpen(false);
+                            onSelectTag(null);
+                            if (onSelectPinnedFolder) onSelectPinnedFolder(fav.path);
+                            else onSelectSection('drive');
+                            onCloseMobile();
+                          }}
+                          title={`Abrir ${fav.path}`}
+                          className="flex-1 min-w-0 flex items-center gap-2.5 px-2.5 py-2 text-left"
+                        >
+                          <Folder className="w-[18px] h-[18px] shrink-0 text-amber-500" />
+                          <span className="min-w-0">
+                            <span className="block truncate text-[13.5px] text-slate-800 dark:text-slate-100">
+                              {fav.name}
+                            </span>
+                            <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400">
+                              {fav.path}
+                            </span>
+                          </span>
+                        </button>
+                        {onToggleFavoriteFolder && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleFavoriteFolder(fav.path)}
+                            title={`Remover ${fav.name} das preferidas`}
+                            aria-label={`Remover ${fav.name} das preferidas`}
+                            className="p-1.5 mr-1 rounded-md text-amber-500 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-amber-50 dark:hover:bg-amber-950/50 transition-opacity shrink-0"
+                          >
+                            <Star className="w-4 h-4 fill-amber-500" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="my-1 border-t border-slate-200/70 dark:border-white/[0.07]" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFavPanelOpen(false);
+                    onSelectTag(null);
+                    if (onSelectPinnedFolder) onSelectPinnedFolder('');
+                    else onSelectSection('drive');
+                    onCloseMobile();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-[13px] text-slate-600 dark:text-slate-300 hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                >
+                  <HardDrive className="w-4 h-4 shrink-0" />
+                  <span>Ir para a pasta inicial</span>
+                </button>
+              </div>
+            )}
+          </div>
           {knownFolders.map((kf) => {
             const Icon = kf.icon;
             const connected = Boolean(kf.qa || kf.ws || kf.topPath);

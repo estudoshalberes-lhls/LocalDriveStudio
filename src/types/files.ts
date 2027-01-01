@@ -110,6 +110,8 @@ export interface LocalEntry {
   editorKind: EditorKind;
   size: number;
   lastModified: number;
+  /** Creation time when the platform exposes it (desktop native bridge); 0/absent on the web. */
+  createdAt?: number;
   mimeType: string;
   /** Real handle when connected via File System Access API */
   handle?: ExtendedFileSystemFileHandle | ExtendedFileSystemDirectoryHandle;
@@ -483,6 +485,7 @@ export type OrganizeScope = 'current' | 'selected' | 'recursive';
 
 export type OrganizeConflictMode =
   | 'keep-both'
+  | 'keep-both-numbered'
   | 'skip'
   | 'replace'
   | 'skip-identical'
@@ -498,7 +501,8 @@ export type DateFolderTemplate =
   | 'year-month-name'
   | 'year-month-day'
   | 'month'
-  | 'day';
+  | 'day'
+  | 'iso-day';
 
 export type GroupByMode =
   | 'none'

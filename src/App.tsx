@@ -378,6 +378,7 @@ import {
   isVideoExtension,
 } from './utils/fileHelpers';
 import { compareNames } from './utils/compareNames';
+import { favoriteFolders, toggleFavoritePath } from './utils/favoriteFolders';
 
 const lazyFallback = <PanelLoadingFallback />;
 const EditorModal = lazyNamed(() => import('./components/editors/EditorModal'), 'EditorModal');
@@ -3701,10 +3702,7 @@ function AppContent({
     (entry: LocalEntry) => {
       const existed = favorites.includes(entry.path);
       setFavorites((prev) => {
-        const exists = prev.includes(entry.path);
-        const next = exists
-          ? prev.filter((p) => p !== entry.path)
-          : [entry.path, ...prev];
+        const next = toggleFavoritePath(prev, entry.path);
         void saveFavorites(next);
         return next;
       });
@@ -4955,6 +4953,14 @@ function AppContent({
   );
 
   const favoritesSet = useMemo(() => new Set(favorites), [favorites]);
+
+  // Favorite folders for the Acesso rápido star panel: same favorites
+  // store, resolved against indexed + current entries so a folder starred
+  // in the open view shows up even before the index catches up.
+  const favoriteFolderList = useMemo(
+    () => favoriteFolders(favorites, [...currentEntries, ...indexedEntries]),
+    [favorites, currentEntries, indexedEntries]
+  );
 
   const contentHitMap = useMemo(() => {
     const map = new Map<string, ContentSearchHit>();
@@ -7507,7 +7513,11 @@ function AppContent({
                 }
 
                 const conflictResolution =
-                  options.conflictMode === 'replace' ? 'replace' : 'keep-both';
+                  options.conflictMode === 'replace'
+                    ? 'replace'
+                    : options.conflictMode === 'keep-both-numbered'
+                      ? 'keep-both-numbered'
+                      : 'keep-both';
                 const sourceParentDirHandle = await getSourceParent(
                   fileEntry.parentPath
                 );
@@ -15350,6 +15360,14 @@ function AppContent({
         indexing={indexingTree}
         recentCount={recents.filter((r) => indexedByPath.has(r.path)).length}
         favoritesCount={favorites.filter((p) => indexedByPath.has(p)).length}
+        favoriteFolders={favoriteFolderList}
+        onToggleFavoriteFolder={(path) => {
+          setFavorites((prev) => {
+            const next = toggleFavoritePath(prev, path);
+            void saveFavorites(next);
+            return next;
+          });
+        }}
         trashCount={trashItems.length}
         studyNotesCount={activeStudyNotesCount}
         isOpenMobile={mobileMenuOpen}

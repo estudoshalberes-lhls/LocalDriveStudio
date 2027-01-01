@@ -69,6 +69,8 @@ export interface BuildOrganizePlanOptions {
   exifDatesMap?: Record<string, number>;
   /** Optional map of entry.path -> audio ID3 tags */
   musicTagsMap?: Record<string, OrganizeMusicTagHint>;
+  /** Skip files inside program folders (a top folder containing an .exe) so apps are never dismantled. */
+  protectProgramFolders?: boolean;
 }
 
 export interface OrganizePreset {
@@ -84,6 +86,7 @@ export interface OrganizePreset {
   keepCompanionsTogether?: boolean;
   removeEmptyFolders?: boolean;
   conflictMode?: OrganizeConflictMode;
+  protectProgramFolders?: boolean;
   customRules?: CustomOrganizeRule[];
 }
 
@@ -202,6 +205,20 @@ export const STUDY_CUSTOM_RULES: CustomOrganizeRule[] = [
 ];
 
 export const ORGANIZE_PRESETS: OrganizePreset[] = [
+  {
+    id: 'preset-type-iso-day',
+    label: 'Por tipo e data (ano-mês-dia)',
+    description:
+      'O sistema da pasta Downloads: Tipo\\2026-12-30, data numa pasta só (criação/download no fuso local). Nunca sobrescreve: colisão ganha (2). Pastas de programa não são desmontadas.',
+    mode: 'type',
+    modes: ['type', 'date'],
+    scope: 'recursive',
+    minAgeDays: 0,
+    dateTemplate: 'iso-day',
+    keepCompanionsTogether: true,
+    conflictMode: 'keep-both-numbered',
+    protectProgramFolders: true,
+  },
   {
     id: 'preset-type-date',
     label: 'Tipo + Data',
@@ -600,6 +617,21 @@ export function getSmartTypeFolderName(entry: LocalEntry): string {
   return 'Outros';
 }
 
+/**
+ * Type folder for organizing: the smart type, except the thematic
+ * EDITAIS folder, kept as its own type with its subfolders together
+ * (EDITAIS/SIMULADO does not scatter into PDFs).
+ */
+export function getOrganizeTypeFolderName(entry: LocalEntry): string {
+  const parentSegs = sanitizeFolderSubpath(entry.parentPath).split('/').filter(Boolean);
+  const editaisIdx = parentSegs.findIndex((seg) => seg.toUpperCase() === 'EDITAIS');
+  if (editaisIdx >= 0) {
+    const rest = parentSegs.slice(editaisIdx + 1).join('/');
+    return rest ? `EDITAIS/${rest}` : 'EDITAIS';
+  }
+  return getSmartTypeFolderName(entry);
+}
+
 export function getCategoryFolderName(entry: LocalEntry): string {
   const ext = entry.extension.trim().toLowerCase().replace(/^\./, '');
   if (ARCHIVE_EXTS.has(ext)) return 'Compactados';
@@ -633,13 +665,33 @@ export function getExtensionFolderName(
 /** Folder for files whose date could not be read: never "today". */
 export const NO_DATE_FOLDER = 'Sem data';
 
+/**
+ * Download/creation date for the Tipo\\ano-mês-dia system, local timezone.
+ * Creation wins, except when modification is much older than creation —
+ * the bulk-copy case (everything copied on one day, originals older):
+ * then modification is the real date. Without a creation time (web),
+ * modification is all there is.
+ */
+export function getDownloadDateMs(entry: LocalEntry): number {
+  const created = entry.createdAt ?? 0;
+  const modified = entry.lastModified;
+  if (created > 0 && modified > 0 && created - modified > 24 * 60 * 60 * 1000) {
+    return modified;
+  }
+  return created > 0 ? created : modified;
+}
+
 export function getDateFolderName(
   entry: LocalEntry,
   template: DateFolderTemplate = 'year-month',
   overrideTimestampMs?: number
 ): string {
   const ts =
-    overrideTimestampMs && overrideTimestampMs > 0 ? overrideTimestampMs : entry.lastModified;
+    overrideTimestampMs && overrideTimestampMs > 0
+      ? overrideTimestampMs
+      : template === 'iso-day'
+        ? getDownloadDateMs(entry)
+        : entry.lastModified;
   if (!(ts > 0)) return NO_DATE_FOLDER;
   const d = new Date(ts);
   const year = String(d.getFullYear());
@@ -650,6 +702,7 @@ export function getDateFolderName(
   // One folder per month / per day, without nesting.
   if (template === 'month') return `${year}-${month}`;
   if (template === 'day') return `${day}-${month}-${year}`;
+  if (template === 'iso-day') return `${year}-${month}-${day}`;
   if (template === 'year-month-name') {
     return `${year}/${PT_MONTH_NAMES[monthNum] ?? month}`;
   }
@@ -945,6 +998,7 @@ export function buildOrganizeGroups({
   keepCompanionsTogether = false,
   exifDatesMap,
   musicTagsMap,
+  protectProgramFolders = false,
 }: BuildOrganizePlanOptions): OrganizeFolderPlanGroup[] {
   const effectiveModes = getEffectiveOrganizeModes(mode, modes);
   const cutoffMs =
@@ -958,9 +1012,34 @@ export function buildOrganizeGroups({
   >();
 
   // Filter candidate files first
+  // Program folders: a top-level folder (relative to the active one)
+  // containing an .exe anywhere inside is an installed/portable app —
+  // its files are never pulled out one by one.
+  const programTopFolders = new Set<string>();
+  if (protectProgramFolders) {
+    for (const e of entries) {
+      if (e.kind !== 'file') continue;
+      if (e.extension.trim().toLowerCase().replace(/^\./, '') !== 'exe') continue;
+      const rel = cleanActive && e.path.startsWith(`${cleanActive}/`)
+        ? e.path.slice(cleanActive.length + 1)
+        : e.path;
+      const segs = rel.split('/').filter(Boolean);
+      if (segs.length > 1) programTopFolders.add(segs[0]);
+    }
+  }
+  const inProgramFolder = (file: LocalEntry): boolean => {
+    if (programTopFolders.size === 0) return false;
+    const rel = cleanActive && file.path.startsWith(`${cleanActive}/`)
+      ? file.path.slice(cleanActive.length + 1)
+      : file.path;
+    const segs = rel.split('/').filter(Boolean);
+    return segs.length > 1 && programTopFolders.has(segs[0]);
+  };
+
   const candidates: LocalEntry[] = [];
   for (const file of entries) {
     if (file.kind !== 'file') continue;
+    if (inProgramFolder(file)) continue;
     if (
       cutoffMs !== null &&
       file.lastModified > 0 &&
@@ -1012,7 +1091,7 @@ export function buildOrganizeGroups({
     isSecondary: boolean
   ): string | null => {
     const exifMs = exifDatesMap?.[file.path];
-    if (ruleMode === 'type') return getSmartTypeFolderName(file);
+    if (ruleMode === 'type') return getOrganizeTypeFolderName(file);
     if (ruleMode === 'category') return getCategoryFolderName(file);
     if (ruleMode === 'extension') return getExtensionFolderName(file, extensionFormat);
     if (ruleMode === 'date') return getDateFolderName(file, dateTemplate);

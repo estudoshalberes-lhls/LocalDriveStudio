@@ -10,6 +10,8 @@ export interface NativeDirEntry {
   kind: 'file' | 'directory';
   size: number;
   lastModified: number;
+  /** Creation time (birthtime) when the OS reports it. */
+  createdAt?: number;
   /** True for a symlink/junction; links are reported, never followed. */
   isSymlink?: boolean;
 }
@@ -292,7 +294,7 @@ export function getNativeFsApi(): NativeFsApi | null {
 export async function nativeFolderMetadata(
   rootHandle: ExtendedFileSystemDirectoryHandle,
   relDir: string
-): Promise<Map<string, { size: number; lastModified: number }> | null> {
+): Promise<Map<string, { size: number; lastModified: number; createdAt?: number }> | null> {
   const nfs = getNativeFsApi();
   if (!nfs) return null;
   try {
@@ -302,7 +304,7 @@ export async function nativeFolderMetadata(
     return new Map(
       items
         .filter((i) => !i.isSymlink)
-        .map((i) => [i.name, { size: i.size, lastModified: i.lastModified }])
+        .map((i) => [i.name, { size: i.size, lastModified: i.lastModified, createdAt: i.createdAt }])
     );
   } catch {
     return null;

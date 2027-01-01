@@ -795,7 +795,7 @@ function VirtualizedGridRow({
                   isDir ? folderSizeMap.get(entry.path) : undefined
                 }
                 maxSiblingFolderBytes={maxSiblingFolderBytes}
-                isFavorite={isDir ? false : favorites.has(entry.path)}
+                isFavorite={favorites.has(entry.path)}
                 isSelected={selectedPaths.has(entry.path)}
                 isFocused={
                   isDir
@@ -2925,7 +2925,7 @@ export const FileExplorer = memo(function FileExplorer({
         }
         folderSizeInfo={isDir ? mergedFolderSizeMap.get(entry.path) : undefined}
         maxSiblingFolderBytes={maxSiblingFolderBytes}
-        isFavorite={isDir ? false : favorites.has(entry.path)}
+        isFavorite={favorites.has(entry.path)}
         isSelected={selectedPaths.has(entry.path)}
         isFocused={
           isDir
@@ -4539,6 +4539,45 @@ export const FileExplorer = memo(function FileExplorer({
 
           {/* Right: Pinned Tools + Compact "Ferramentas & Estúdios" Dropdown + Filters + Sort + View & Details controls */}
           <div className="flex items-center gap-0.5 shrink-0">
+            {currentPath && activeSection === 'drive' && (
+              <button
+                type="button"
+                onClick={() =>
+                  onToggleFavorite({
+                    path: currentPath,
+                    parentPath: currentPath.split('/').slice(0, -1).join('/'),
+                    name: currentPath.split('/').filter(Boolean).pop() ?? currentPath,
+                    kind: 'directory',
+                    extension: '',
+                    category: 'folder',
+                    editorKind: 'unsupported',
+                    size: 0,
+                    lastModified: 0,
+                    mimeType: '',
+                  } as LocalEntry)
+                }
+                aria-pressed={favorites.has(currentPath)}
+                className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors ${
+                  favorites.has(currentPath)
+                    ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/50'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-amber-500 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]'
+                }`}
+                title={
+                  favorites.has(currentPath)
+                    ? 'Remover esta pasta das preferidas do Acesso rápido'
+                    : 'Marcar esta pasta como preferida no Acesso rápido'
+                }
+                aria-label={
+                  favorites.has(currentPath)
+                    ? 'Remover pasta atual das preferidas'
+                    : 'Favoritar pasta atual'
+                }
+              >
+                <Star
+                  className={`w-3.5 h-3.5 ${favorites.has(currentPath) ? 'fill-amber-500' : ''}`}
+                />
+              </button>
+            )}
             {(
               <button
                 type="button"
@@ -7066,30 +7105,32 @@ export const FileExplorer = memo(function FileExplorer({
               </button>
             )}
 
+            {/* Star works for folders too: a starred folder goes to the
+                Acesso rápido panel, no sidebar/tab pinning needed. */}
+            <button
+              type="button"
+              onClick={() => {
+                setFloatingMenu(null);
+                onToggleFavorite(entry);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+            >
+              <Star
+                className={`w-3.5 h-3.5 ${
+                  favorites.has(entry.path)
+                    ? 'text-amber-500 fill-amber-500'
+                    : 'text-slate-400'
+                }`}
+              />
+              <span>
+                {favorites.has(entry.path)
+                  ? 'Remover dos favoritos'
+                  : 'Adicionar aos favoritos'}
+              </span>
+            </button>
+
             {entry.kind === 'file' && (
               <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFloatingMenu(null);
-                    onToggleFavorite(entry);
-                  }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
-                >
-                  <Star
-                    className={`w-3.5 h-3.5 ${
-                      favorites.has(entry.path)
-                        ? 'text-amber-500 fill-amber-500'
-                        : 'text-slate-400'
-                    }`}
-                  />
-                  <span>
-                    {favorites.has(entry.path)
-                      ? 'Remover dos favoritos'
-                      : 'Adicionar aos favoritos'}
-                  </span>
-                </button>
-
                 <button
                   type="button"
                   onClick={() => {

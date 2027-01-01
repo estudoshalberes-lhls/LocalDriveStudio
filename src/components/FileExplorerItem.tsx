@@ -1866,7 +1866,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
             >
               <Eye className="w-4 h-4" />
             </button>
-            {entry.kind === 'file' && (
+            {(
               <button
                 type="button"
                 onClick={(e) => {
@@ -1970,6 +1970,30 @@ export const FileExplorerItem = memo(function FileExplorerItem({
                   <LockOpen className="w-3.5 h-3.5" />
                 </span>
               )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleFavorite(entry);
+                }}
+                className={`p-1 rounded-md transition-colors ${
+                  isFavorite
+                    ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/50'
+                    : 'text-slate-300 dark:text-slate-600 opacity-0 group-hover:opacity-100 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+                title={
+                  isFavorite
+                    ? 'Remover das preferidas do Acesso rápido'
+                    : 'Marcar como preferida no Acesso rápido'
+                }
+                aria-label={
+                  isFavorite
+                    ? `Remover ${entry.name} das preferidas`
+                    : `Favoritar ${entry.name}`
+                }
+              >
+                <Star className={`w-4 h-4 ${isFavorite ? 'fill-amber-500 ld-star-pop' : ''}`} />
+              </button>
               {menuButton}
             </div>
           </div>
@@ -2157,6 +2181,30 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           </div>
         </div>
         <div className="flex items-center shrink-0">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFavorite(entry);
+            }}
+            className={`p-1 rounded-md transition-colors ${
+              isFavorite
+                ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/50'
+                : 'text-slate-300 dark:text-slate-600 opacity-0 group-hover:opacity-100 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title={
+              isFavorite
+                ? 'Remover das preferidas do Acesso rápido'
+                : 'Marcar como preferida no Acesso rápido'
+            }
+            aria-label={
+              isFavorite
+                ? `Remover ${entry.name} das preferidas`
+                : `Favoritar ${entry.name}`
+            }
+          >
+            <Star className={`w-4 h-4 ${isFavorite ? 'fill-amber-500 ld-star-pop' : ''}`} />
+          </button>
           <ChevronRight
             className="w-4 h-4 text-slate-400 dark:text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity hidden sm:block"
             aria-hidden="true"
