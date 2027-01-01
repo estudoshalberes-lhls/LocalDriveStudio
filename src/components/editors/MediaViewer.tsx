@@ -1,5 +1,5 @@
 import { isDesktopApp, nativePathOfHandle, openFromMediaRoot } from '../../services/desktopBridge';
-import { fetchNativeSubtitle, fetchNativeVideoLog } from '../../services/nativeVideo';
+import { fetchNativeSubtitle, fetchNativeVideoLog, requestDirectVideoStream } from '../../services/nativeVideo';
 import {
   forwardRef,
   useCallback,
@@ -137,10 +137,10 @@ import {
   isAudioExtension,
   isImageExtension,
   isOpusExtension,
-  isTranscodeRecommendedVideoExtension,
   isVideoExtension,
 } from '../../utils/fileHelpers';
 import { canPlayAudio, findUnplayableAudio, playableVideoCodecs } from '../../utils/audioSniff';
+import { decideVideoRoute } from '../../utils/videoRoute';
 import { resolveRenderableImageBlob } from '../../utils/heicHelper';
 import { prepareOpusPlaybackBlob } from '../../services/opusAudio';
 import {
@@ -1414,87 +1414,53 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           setFlvProbeInfo(probe);
         }
 
-        if (mode === 'native') {
-          const url = URL.createObjectURL(file);
-          nativeBlobUrlRef.current = url;
-          setSourceUrl(url);
+        // The sound check only matters for a file that would otherwise play
+        // as it is (MP4/MKV/MOV with Dolby/DTS sound and no picture problem).
+        const player = document.createElement('video');
+        let silentSound: string | null = null;
+        if (mode === 'auto' && decideVideoRoute({ extension: ext, mode, flvMseCompatible: probe?.mseCompatible ?? null }) === 'direct') {
+          const found = await findUnplayableAudio(file).catch(() => null);
+          if (found && !canPlayAudio(player, found)) silentSound = found;
+        }
+
+        // One decision for every format/codec (see utils/videoRoute): direct
+        // from the HD, mpegts.js, or FFmpeg conversion — always in this viewer.
+        const route = decideVideoRoute({
+          extension: ext,
+          mode,
+          flvMseCompatible: probe?.mseCompatible ?? null,
+          unplayableAudio: silentSound,
+        });
+
+        if (route === 'direct') {
+          // Installed app: stream straight from the disk with Range, so a
+          // large film starts and seeks without being copied or converted.
+          // Anywhere else (or a folder the program has not located yet) the
+          // file itself plays, which Chromium also reads from the disk.
+          const streamUrl = isDesktopApp() ? await requestDirectVideoStream(entry) : null;
+          if (activeVideoFileRef.current !== file) return; // a newer video took over
+          if (streamUrl) {
+            setSourceUrl(streamUrl);
+          } else {
+            const url = URL.createObjectURL(file);
+            nativeBlobUrlRef.current = url;
+            setSourceUrl(url);
+          }
           setVideoEngine('native');
           return;
         }
 
-        if (mode === 'mpegts') {
+        if (route === 'mpegts-flv' || route === 'mpegts-ts') {
           const url = URL.createObjectURL(file);
           mpegtsBlobUrlRef.current = url;
-          const kind: MpegtsKind = mpegtsKind ?? 'flv';
+          const kind: MpegtsKind = route === 'mpegts-flv' ? 'flv' : 'mpegts';
           setSourceUrl(null);
           setMpegtsSource({ blobUrl: url, kind, file });
           setVideoEngine(kind === 'flv' ? 'mpegts-flv' : 'mpegts-ts');
           return;
         }
 
-        if (mode === 'wasm-remux') {
-          void activateUniversalDecoder(file, {
-            skipServer: true,
-            wasmStrategy: 'remux-first',
-            allowRemux: true,
-          });
-          return;
-        }
-
-        if (mode === 'wasm-transcode') {
-          void activateUniversalDecoder(file, {
-            skipServer: true,
-            wasmStrategy: 'force-transcode',
-            allowRemux: false,
-          });
-          return;
-        }
-
-        if (mode === 'server') {
-          void activateUniversalDecoder(file, {
-            skipServer: false,
-            serverOnly: true,
-          });
-          return;
-        }
-
-        // mode === 'auto' (Intelligent Routing)
-        if (mpegtsKind === 'flv') {
-          if (probe && !probe.mseCompatible) {
-            // Legacy FLV codec (e.g. Sorenson FLV1 / On2 VP6 / Nellymoser / ADPCM / HEVC)
-            // Skip mpegts.js MSE immediately so there is no black screen or timeout delay
-            void activateUniversalDecoder(file, {
-              allowRemux: probe.remuxCompatible,
-              wasmStrategy: probe.remuxCompatible ? 'auto' : 'force-transcode',
-            });
-            return;
-          }
-          const url = URL.createObjectURL(file);
-          mpegtsBlobUrlRef.current = url;
-          setSourceUrl(null);
-          setMpegtsSource({ blobUrl: url, kind: 'flv', file });
-          setVideoEngine('mpegts-flv');
-          return;
-        }
-
-        if (mpegtsKind === 'mpegts') {
-          const url = URL.createObjectURL(file);
-          mpegtsBlobUrlRef.current = url;
-          setSourceUrl(null);
-          setMpegtsSource({ blobUrl: url, kind: 'mpegts', file });
-          setVideoEngine('mpegts-ts');
-          return;
-        }
-
-        // 3GP usually plays as it is; if not, onError converts it.
-        if (isTranscodeRecommendedVideoExtension(ext) && ext !== '3gp' && ext !== '3g2') {
-          void activateUniversalDecoder(file);
-          return;
-        }
-
-        const player = document.createElement('video');
-        const silentSound = await findUnplayableAudio(file).catch(() => null);
-        if (silentSound && !canPlayAudio(player, silentSound)) {
+        if (route === 'convert-audio' && silentSound) {
           void activateUniversalDecoder(file, {
             serverOnly: true,
             silentSound,
@@ -1504,10 +1470,35 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
           return;
         }
 
-        const url = URL.createObjectURL(file);
-        nativeBlobUrlRef.current = url;
-        setSourceUrl(url);
-        setVideoEngine('native');
+        // route === 'convert': the app's FFmpeg, playing while it converts
+        // (in the browser, the FFmpeg.wasm fallback of the same decoder).
+        if (mode === 'wasm-remux') {
+          void activateUniversalDecoder(file, {
+            skipServer: true,
+            wasmStrategy: 'remux-first',
+            allowRemux: true,
+          });
+        } else if (mode === 'wasm-transcode') {
+          void activateUniversalDecoder(file, {
+            skipServer: true,
+            wasmStrategy: 'force-transcode',
+            allowRemux: false,
+          });
+        } else if (mode === 'server') {
+          void activateUniversalDecoder(file, {
+            skipServer: false,
+            serverOnly: true,
+          });
+        } else if (mpegtsKind === 'flv' && probe && !probe.mseCompatible) {
+          // Legacy FLV codec (Sorenson FLV1 / On2 VP6 / Nellymoser / HEVC):
+          // convert straight away, no black screen or timeout first.
+          void activateUniversalDecoder(file, {
+            allowRemux: probe.remuxCompatible,
+            wasmStrategy: probe.remuxCompatible ? 'auto' : 'force-transcode',
+          });
+        } else {
+          void activateUniversalDecoder(file);
+        }
       },
       [activateUniversalDecoder, entry, ext, isVideo]
     );
@@ -4596,7 +4587,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       }
                     }
                     if (autoPlayOnLoad) {
-                      void v.play().catch(() => {});
+                      void v.play().catch((err) => console.warn('autoplay recusado', err));
                     }
                   }}
                   onTimeUpdate={(e) => {

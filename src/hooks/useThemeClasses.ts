@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import type { ThemeMode } from '../types/files';
+import { syncWindowBackground } from '../utils/appearancePrefs';
 
 const THEME_META_COLORS: Record<ThemeMode, string> = {
   light: '#f6f8f8',
@@ -23,5 +24,6 @@ export function useThemeClasses(theme: ThemeMode) {
     document
       .querySelector('meta[name="theme-color"]')
       ?.setAttribute('content', THEME_META_COLORS[theme]);
+    syncWindowBackground();
   }, [theme]);
 }

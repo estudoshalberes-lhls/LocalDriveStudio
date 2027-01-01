@@ -51,7 +51,7 @@ contextBridge.exposeInMainWorld('localDriveDesktop', {
     list: (absRoot) => ipcRenderer.invoke('ld:progress:list', String(absRoot)),
     put: (absPath, rec) => ipcRenderer.invoke('ld:progress:put', String(absPath), rec ?? null),
   },
-  /** Player window for videos (mpv): reads the file in place, converts nothing. */
+  /** Optional mpv player (opt-in in Ferramentas): reads the file in place. Videos play in the viewer by default. */
   player: {
     available: () => ipcRenderer.invoke('ld:player:available'),
     open: (files, index, tag) => ipcRenderer.invoke('ld:player:open', files, index, tag),
@@ -67,6 +67,8 @@ contextBridge.exposeInMainWorld('localDriveDesktop', {
     setCloseToTray: (on) => ipcRenderer.invoke('ld:desktop:set-close-to-tray', Boolean(on)),
     setOpenAtLogin: (on) => ipcRenderer.invoke('ld:desktop:set-open-at-login', Boolean(on)),
     focus: () => ipcRenderer.invoke('ld:desktop:focus'),
+    /** Paints the window frame the theme's color (no black border). */
+    setWindowBackground: (color) => ipcRenderer.invoke('ld:desktop:set-window-background', String(color)),
   },
   /** Shows the item selected in Explorer / Finder / the file manager. */
   showInFolder: (absPath) => ipcRenderer.invoke('ld:show-in-folder', String(absPath)),

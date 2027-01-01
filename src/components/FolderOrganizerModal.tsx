@@ -41,6 +41,8 @@ import {
   isCombinableOrganizeMode,
   MAX_COMBINED_ORGANIZE_MODES,
   MODE_LABELS,
+  NAME_RULE_TYPE_OPTIONS,
+  nameRuleWord,
   ORGANIZE_PRESETS,
   parseExifDateMs,
   PATH_TOKENS_HELP,
@@ -96,6 +98,8 @@ interface FolderOrganizerModalProps {
   allWorkspaceEntries?: LocalEntry[];
   selectedEntries?: LocalEntry[];
   onClose: () => void;
+  /** Tab to open on (e.g. 'watched' from the sidebar's automatic-routine item). */
+  initialTab?: ModalTab;
   onOrganize: (
     groups: OrganizeFolderPlanGroup[],
     options: OrganizeExecutionOptions
@@ -116,6 +120,7 @@ export function FolderOrganizerModal({
   allWorkspaceEntries = [],
   selectedEntries = [],
   onClose,
+  initialTab = 'organize',
   onOrganize,
   onRevertHistoryRecord,
   onWatchedRulesChanged,
@@ -125,7 +130,7 @@ export function FolderOrganizerModal({
     [selectedEntries]
   );
 
-  const [activeTab, setActiveTab] = useState<ModalTab>('organize');
+  const [activeTab, setActiveTab] = useState<ModalTab>(initialTab);
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
 
   const [scope, setScope] = useState<OrganizeScope>(() =>
@@ -156,6 +161,7 @@ export function FolderOrganizerModal({
     useState<OrganizeConflictMode>('skip-identical');
   const [ignoreAlreadyOrganized, setIgnoreAlreadyOrganized] = useState(true);
   const [keepCompanionsTogether, setKeepCompanionsTogether] = useState(true);
+  const [protectProgramFolders, setProtectProgramFolders] = useState(false);
   // On by default: moving files out should not leave empty folders behind.
   const [removeEmptyFolders, setRemoveEmptyFolders] = useState(true);
   const [searchFilter, setSearchFilter] = useState('');
@@ -172,6 +178,15 @@ export function FolderOrganizerModal({
   const [newRuleMaxMb, setNewRuleMaxMb] = useState('');
   const [newRuleFolder, setNewRuleFolder] = useState('');
   const [ruleTesterInput, setRuleTesterInput] = useState('');
+
+  // Name rules (tipo + palavra no nome → pasta), in priority order. They
+  // win over the chosen criterion/preset and are saved with routines and
+  // the automatic watcher, whatever the mode.
+  const [nameRules, setNameRules] = useState<CustomOrganizeRule[]>([]);
+  const [newNameWord, setNewNameWord] = useState('');
+  const [newNameType, setNewNameType] = useState('any');
+  const [newNameExt, setNewNameExt] = useState('');
+  const [newNameFolder, setNewNameFolder] = useState('');
 
   // Metadata caches for photo-exif and media-music
   const [exifDatesMap, setExifDatesMap] = useState<Record<string, number>>({});
@@ -220,6 +235,7 @@ export function FolderOrganizerModal({
       operation,
       conflictMode,
       customRules: [...customRules],
+      nameRules: [...nameRules],
       keepCompanionsTogether,
       removeEmptyFolders,
       createdAt: Date.now(),
@@ -411,6 +427,7 @@ export function FolderOrganizerModal({
         modes: selectedModes,
         minAgeDays,
         customRules,
+        nameRules,
         extensionFormat,
         dateTemplate,
         baseSubfolder,
@@ -419,6 +436,7 @@ export function FolderOrganizerModal({
         activeFolderPath: currentFolderPath,
         searchFilter,
         keepCompanionsTogether,
+        protectProgramFolders,
         exifDatesMap: hasPhotoExifMode ? exifDatesMap : undefined,
         musicTagsMap: hasMediaMusicMode ? musicTagsMap : undefined,
       }),
@@ -427,6 +445,7 @@ export function FolderOrganizerModal({
       currentFolderPath,
       customFolderNames,
       customRules,
+      nameRules,
       dateTemplate,
       exifDatesMap,
       extensionFormat,
@@ -437,6 +456,7 @@ export function FolderOrganizerModal({
       minAgeDays,
       mode,
       musicTagsMap,
+      protectProgramFolders,
       searchFilter,
       selectedModes,
       sourceFiles,
@@ -498,6 +518,7 @@ export function FolderOrganizerModal({
       setRemoveEmptyFolders(preset.removeEmptyFolders);
     }
     if (preset.conflictMode) setConflictMode(preset.conflictMode);
+    setProtectProgramFolders(preset.protectProgramFolders ?? false);
     setCustomFolderNames({});
     setExcludedFilePaths(new Set());
   };
@@ -672,6 +693,56 @@ export function FolderOrganizerModal({
     });
   };
 
+  const moveNameRule = (idx: number, dir: -1 | 1) => {
+    setNameRules((prev) => {
+      const target = idx + dir;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(target, 0, item);
+      return copy;
+    });
+  };
+
+  const handleAddNameRule = () => {
+    const word = newNameWord.trim();
+    const targetFolder = newNameFolder.trim();
+    if (!word || !targetFolder) return;
+    const typeOption = NAME_RULE_TYPE_OPTIONS.find((t) => t.id === newNameType);
+    const extensions =
+      newNameType === 'other'
+        ? Array.from(
+            new Set(
+              newNameExt
+                .split(/[,;\s]+/)
+                .map((s) => s.trim().toLowerCase().replace(/^\./, ''))
+                .filter(Boolean)
+            )
+          )
+        : [...(typeOption?.extensions ?? [])];
+    if (newNameType === 'other' && extensions.length === 0) return;
+    const typeLabel =
+      newNameType === 'any'
+        ? ''
+        : newNameType === 'other'
+          ? extensions.map((e) => `.${e}`).join(', ')
+          : (typeOption?.label ?? '');
+    // Appended at the end: the list reads in priority order, #1 first.
+    setNameRules((prev) => [
+      ...prev,
+      {
+        id: `name-rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: typeLabel ? `${typeLabel} + "${word}"` : `"${word}"`,
+        extensions,
+        namePattern: word,
+        targetFolder,
+      },
+    ]);
+    setNewNameWord('');
+    setNewNameExt('');
+    setNewNameFolder('');
+  };
+
   const handleSaveRoutine = () => {
     if (!workspaceKey) return;
     const trimmed =
@@ -684,6 +755,7 @@ export function FolderOrganizerModal({
       modes: selectedModes.length > 1 ? [...selectedModes] : undefined,
       minAgeDays,
       customRules: hasCustomMode ? customRules : undefined,
+      nameRules: nameRules.length > 0 ? [...nameRules] : undefined,
       baseSubfolder: sanitizeFolderSubpath(baseSubfolder) || undefined,
       extensionFormat: hasExtensionMode ? extensionFormat : undefined,
       dateTemplate: hasDateMode ? dateTemplate : undefined,
@@ -713,6 +785,7 @@ export function FolderOrganizerModal({
       modes: routineModes,
       minAgeDays: routine.minAgeDays,
       customRules: routine.customRules ?? customRules,
+      nameRules: routine.nameRules ?? [],
       extensionFormat: routine.extensionFormat ?? extensionFormat,
       dateTemplate: routine.dateTemplate ?? dateTemplate,
       baseSubfolder: routine.baseSubfolder ?? baseSubfolder,
@@ -1203,7 +1276,7 @@ export function FolderOrganizerModal({
                       [
                         ['year', 'Ano', ['year']],
                         ['year-month', 'Mês', ['year-month', 'year-month-name', 'month']],
-                        ['year-month-day', 'Dia', ['year-month-day', 'day']],
+                        ['iso-day', 'Dia', ['year-month-day', 'day', 'iso-day']],
                       ] as const
                     ).map(([first, label, group]) => {
                       const active = (group as readonly string[]).includes(dateTemplate);
@@ -1236,10 +1309,11 @@ export function FolderOrganizerModal({
                       aria-label="Formato das pastas de data"
                       className="h-7 px-2 text-xs rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200"
                     >
-                      {dateTemplate === 'year-month-day' || dateTemplate === 'day' ? (
+                      {dateTemplate === 'year-month-day' || dateTemplate === 'day' || dateTemplate === 'iso-day' ? (
                         <>
+                          <option value="iso-day">Uma pasta por dia (2026-12-30)</option>
                           <option value="year-month-day">Pastas Ano › Mês › Dia</option>
-                          <option value="day">Uma pasta por dia (13-12-2026)</option>
+                          <option value="day">Uma pasta por dia (30-12-2026)</option>
                         </>
                       ) : (
                         <>
@@ -1391,10 +1465,190 @@ export function FolderOrganizerModal({
                     <option value="keep-both">
                       Renomear automático (cópia)
                     </option>
+                    <option value="keep-both-numbered">
+                      Nunca sobrescrever: sufixo (2), (3)...
+                    </option>
                     <option value="skip">Pular qualquer nome igual</option>
                     <option value="replace">Substituir destino</option>
                   </select>
                 </label>
+              </div>
+            </div>
+
+            {/* Name rules: tipo + palavra no nome → pasta, over any preset */}
+            <div className="rounded-xl border border-violet-200 dark:border-violet-900/60 bg-violet-50/50 dark:bg-violet-950/20 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Regras por nome (prioridade sobre o critério acima)
+                  </span>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-xl">
+                    Arquivo cujo nome contém a palavra (sem diferenciar
+                    maiúsculas/acentos) vai para a pasta da regra, mesmo com
+                    preset tipo+data. Quem não casa segue o critério normal.
+                    Ex.: PDF + “livreto” → PDFs/Livretos; com data:
+                    PDFs/Livretos/{'{data}'}. Valem também na rotina salva e
+                    no automático: arquivo que chegar com a palavra cai na
+                    pasta da regra.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={running}
+                  onClick={() => {
+                    setNewNameWord('livreto');
+                    setNewNameType('pdf');
+                    setNewNameExt('');
+                    setNewNameFolder('PDFs/Livretos');
+                  }}
+                  className="h-7 px-2.5 text-[11px] font-medium rounded-md border border-violet-200 dark:border-violet-800 bg-white dark:bg-slate-900 text-violet-700 dark:text-violet-300 hover:bg-violet-50 dark:hover:bg-violet-950/60 whitespace-nowrap"
+                >
+                  Exemplo: livreto (PDF)
+                </button>
+              </div>
+
+              {nameRules.length > 0 && (
+                <div className="space-y-1.5 max-h-44 overflow-y-auto">
+                  {nameRules.map((rule, idx) => (
+                    <div
+                      key={rule.id}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+                        <span
+                          className="text-[10px] font-mono text-slate-400 w-5 shrink-0"
+                          title="Prioridade: a regra nº 1 é avaliada primeiro"
+                        >
+                          #{idx + 1}
+                        </span>
+                        <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 truncate max-w-[180px]">
+                          “{rule.namePattern}”
+                        </span>
+                        <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 truncate max-w-[220px]">
+                          {rule.extensions.length > 0
+                            ? rule.extensions.map((e) => `.${e}`).join(', ')
+                            : 'qualquer tipo'}
+                        </span>
+                        <span className="text-slate-400 shrink-0">→</span>
+                        <span className="font-medium text-blue-700 dark:text-blue-300 truncate">
+                          /{rule.targetFolder}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={running || idx === 0}
+                          onClick={() => moveNameRule(idx, -1)}
+                          className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 disabled:opacity-30"
+                          title="Aumentar prioridade"
+                          aria-label={`Aumentar prioridade da regra ${nameRuleWord(rule)}`}
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={running || idx === nameRules.length - 1}
+                          onClick={() => moveNameRule(idx, 1)}
+                          className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 disabled:opacity-30"
+                          title="Diminuir prioridade"
+                          aria-label={`Diminuir prioridade da regra ${nameRuleWord(rule)}`}
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={running}
+                          onClick={() =>
+                            setNameRules((prev) => prev.filter((r) => r.id !== rule.id))
+                          }
+                          className="p-1 rounded text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                          title="Remover regra por nome"
+                          aria-label={`Remover regra por nome ${nameRuleWord(rule)}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={newNameWord}
+                    onChange={(e) => setNewNameWord(e.target.value)}
+                    placeholder="Palavra no nome (ex.: livreto)"
+                    aria-label="Palavra no nome"
+                    disabled={running}
+                    className="h-8 w-44 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  />
+                  <select
+                    value={newNameType}
+                    onChange={(e) => setNewNameType(e.target.value)}
+                    aria-label="Tipo da regra por nome"
+                    disabled={running}
+                    className="h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+                  >
+                    {NAME_RULE_TYPE_OPTIONS.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                  {newNameType === 'other' && (
+                    <input
+                      type="text"
+                      value={newNameExt}
+                      onChange={(e) => setNewNameExt(e.target.value)}
+                      placeholder="Extensão (ex.: epub)"
+                      aria-label="Extensão da regra por nome"
+                      disabled={running}
+                      className="h-8 w-32 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    />
+                  )}
+                  <span className="text-slate-400 shrink-0">→</span>
+                  <input
+                    type="text"
+                    value={newNameFolder}
+                    onChange={(e) => setNewNameFolder(e.target.value)}
+                    placeholder="Pasta destino (ex.: PDFs/Livretos ou PDFs/Livretos/{data})"
+                    aria-label="Pasta destino da regra por nome"
+                    disabled={running}
+                    className="h-8 flex-1 min-w-[200px] px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    disabled={
+                      running ||
+                      !newNameWord.trim() ||
+                      !newNameFolder.trim() ||
+                      (newNameType === 'other' && !newNameExt.trim())
+                    }
+                    onClick={handleAddNameRule}
+                    className="h-8 px-3 inline-flex items-center gap-1 text-xs font-medium rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 disabled:opacity-40 shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Adicionar regra por nome</span>
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                  <span className="text-slate-400 mr-1">Tokens no destino:</span>
+                  {PATH_TOKENS_HELP.map((t) => (
+                    <button
+                      key={t.token}
+                      type="button"
+                      onClick={() =>
+                        setNewNameFolder((prev) => (prev ? `${prev}/${t.token}` : t.token))
+                      }
+                      title={t.label}
+                      className="px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-blue-100 dark:hover:bg-blue-950 font-mono text-[10px]"
+                    >
+                      {t.token}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -1764,6 +2018,11 @@ export function FolderOrganizerModal({
                                   <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                                     {displayFolder}
                                   </span>
+                                  {group.viaNameRule && (
+                                    <span className="px-1.5 py-0.5 rounded bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-300 text-[10px] font-medium shrink-0">
+                                      regra por nome
+                                    </span>
+                                  )}
                                   {group.folderName !== '.' && (
                                     <button
                                       type="button"
@@ -1837,6 +2096,9 @@ export function FolderOrganizerModal({
                                         ({file.parentPath || 'Raiz'})
                                       </span>
                                     )}
+                                    <span className="hidden sm:inline text-[11px] font-mono text-blue-600 dark:text-blue-400 truncate">
+                                      → /{group.folderName}
+                                    </span>
                                   </span>
                                   <span className="text-[11px] text-slate-400 shrink-0 tabular-nums">
                                     {formatBytes(file.size)}
@@ -1895,6 +2157,7 @@ export function FolderOrganizerModal({
                         modes: rtModes,
                         minAgeDays: rt.minAgeDays,
                         customRules: rt.customRules ?? customRules,
+                        nameRules: rt.nameRules ?? [],
                         extensionFormat: rt.extensionFormat ?? extensionFormat,
                         dateTemplate: rt.dateTemplate ?? dateTemplate,
                         baseSubfolder: rt.baseSubfolder ?? baseSubfolder,
@@ -1914,6 +2177,9 @@ export function FolderOrganizerModal({
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
                               {formatOrganizeModesLabel(rt.mode, rt.modes)}
+                              {rt.nameRules && rt.nameRules.length > 0
+                                ? ` · ${rt.nameRules.length} regra${rt.nameRules.length === 1 ? '' : 's'} por nome`
+                                : ''}
                               {rt.baseSubfolder ? ` · /${rt.baseSubfolder}` : ''}
                               {rt.minAgeDays > 0 ? ` · > ${rt.minAgeDays}d` : ''}
                               {rt.lastRunAt
@@ -1922,6 +2188,59 @@ export function FolderOrganizerModal({
                             </div>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
+                            {(() => {
+                              const linked = watchedRules.find(
+                                (r) => r.routineId === rt.id && r.enabled
+                              );
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={running}
+                                  aria-pressed={Boolean(linked)}
+                                  title={
+                                    linked
+                                      ? `Organizando automaticamente o que chegar em /${linked.folderPath || 'Raiz'} pelo critério desta rotina. Clique para pausar`
+                                      : 'Organizar automaticamente, pelo critério desta rotina, os arquivos que chegarem nesta pasta (os que já estão ficam onde estão)'
+                                  }
+                                  onClick={() => {
+                                    if (linked) {
+                                      persistWatchedRules(
+                                        watchedRules.filter((r) => r.id !== linked.id)
+                                      );
+                                    } else {
+                                      const rule: WatchedFolderRule = {
+                                        id: `watch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                        routineId: rt.id,
+                                        name: `Automático: ${rt.name}`,
+                                        folderPath: sanitizeFolderSubpath(currentFolderPath),
+                                        enabled: true,
+                                        mode: rt.mode,
+                                        modes: rt.modes ? [...rt.modes] : undefined,
+                                        extensionFormat: rt.extensionFormat ?? extensionFormat,
+                                        dateTemplate: rt.dateTemplate ?? dateTemplate,
+                                        baseSubfolder: sanitizeFolderSubpath(rt.baseSubfolder ?? ''),
+                                        operation,
+                                        conflictMode: 'keep-both-numbered',
+                                        customRules: [...(rt.customRules ?? customRules)],
+                                        nameRules: [...(rt.nameRules ?? [])],
+                                        keepCompanionsTogether: rt.keepCompanionsTogether ?? keepCompanionsTogether,
+                                        removeEmptyFolders: rt.removeEmptyFolders,
+                                        createdAt: Date.now(),
+                                        existing: directFiles.map((f) => f.name),
+                                      };
+                                      persistWatchedRules([rule, ...watchedRules]);
+                                    }
+                                  }}
+                                  className={`h-6 px-2 text-[11px] font-medium rounded border whitespace-nowrap ${
+                                    linked
+                                      ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                  }`}
+                                >
+                                  {linked ? 'Automático: ativo' : 'Automático'}
+                                </button>
+                              );
+                            })()}
                             <button
                               type="button"
                               disabled={running}
@@ -1937,6 +2256,9 @@ export function FolderOrganizerModal({
                                 }
                                 if (rt.customRules && rt.customRules.length > 0) {
                                   setCustomRules(rt.customRules);
+                                }
+                                if (rt.nameRules && rt.nameRules.length > 0) {
+                                  setNameRules(rt.nameRules);
                                 }
                                 if (
                                   typeof rt.keepCompanionsTogether === 'boolean'
@@ -2141,6 +2463,9 @@ export function FolderOrganizerModal({
                 </span>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                   Cria uma vigia usando a configuração atual ({activeModesSummary}
+                  {nameRules.length > 0
+                    ? ` + ${nameRules.length} regra${nameRules.length === 1 ? '' : 's'} por nome`
+                    : ''}
                   ) sempre que novos arquivos entrarem em "{currentFolderLabel}". Os que já estão lá não são
                   movidos. Funciona enquanto o programa estiver aberto.
                 </p>
@@ -2174,6 +2499,9 @@ export function FolderOrganizerModal({
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
                         Pasta: /{rule.folderPath || 'Raiz'} ·{' '}
                         {formatOrganizeModesLabel(rule.mode, rule.modes)}
+                        {rule.nameRules && rule.nameRules.length > 0
+                          ? ` · ${rule.nameRules.length} regra${rule.nameRules.length === 1 ? '' : 's'} por nome`
+                          : ''}
                         {rule.baseSubfolder ? ` · /${rule.baseSubfolder}` : ''}
                         {rule.lastRunAt
                           ? ` · Última ação: ${formatDate(rule.lastRunAt)}`

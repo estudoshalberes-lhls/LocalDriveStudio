@@ -134,7 +134,7 @@ export function applyAdvancedFilters(
 
 /** Direction on choosing a criterion, as in Windows: newest and largest first. */
 export function defaultSortDirection(field: SortField): SortDirection {
-  return field === 'lastModified' || field === 'size' ? 'desc' : 'asc';
+  return field === 'lastModified' || field === 'createdAt' || field === 'size' ? 'desc' : 'asc';
 }
 
 export function sortEntries(
@@ -160,6 +160,13 @@ export function sortEntries(
         return (a.size - b.size) * dirFactor || byName;
       case 'lastModified':
         return (a.lastModified - b.lastModified) * dirFactor || byName;
+      case 'createdAt': {
+        // Real creation date from disk in the installed program; where it
+        // does not exist (web, Google Drive), fall back to modification.
+        const createdA = a.createdAt || a.lastModified;
+        const createdB = b.createdAt || b.lastModified;
+        return (createdA - createdB) * dirFactor || byName;
+      }
       case 'category':
         return a.category.localeCompare(b.category, 'pt-BR') * dirFactor || byName;
       case 'name':

@@ -50,6 +50,8 @@ import {
 } from '../services/thumbnailQueue';
 import { FileTypeIcon } from './FileTypeIcon';
 import { loadPdfjs } from '../services/pdfjsLoader';
+import { resolveRenderableImageBlob } from '../utils/heicHelper';
+import { isHeicExtension } from '../utils/fileHelpers';
 import {
   getFolderColorPreset,
   type ExplorerZoomLevel,
@@ -111,6 +113,10 @@ function setMemoryThumb(key: string, dataUrl: string): void {
 
 /** Videos FFmpeg could not read: not asked again while the program is open. */
 const unreadableVideos = new Set<string>();
+/** Busy/slow stills: placeholder now, ask again after a short pause. */
+const stillRetryAfter = new Map<string, number>();
+/** Grid, hover and details asking for the same still share one FFmpeg run. */
+const stillInFlight = new Map<string, Promise<string>>();
 
 /** The grid's picture of a video made by the installed app's FFmpeg; '' when there is none. */
 export async function getNativeVideoStill(
@@ -121,17 +127,31 @@ export async function getNativeVideoStill(
   const ready = getMemoryThumb(memKey);
   if (ready) return ready;
   if (unreadableVideos.has(memKey)) return '';
-  const cached = workspaceKey
-    ? await loadCachedThumbnail(workspaceKey, `vid:${entry.path}`, entry.size, entry.lastModified)
-    : null;
-  const still = cached ?? (await fetchNativeStill(entry));
-  if (still === 'unreadable') unreadableVideos.add(memKey);
-  if (!still || still === 'unreadable') return '';
-  setMemoryThumb(memKey, still);
-  if (!cached && workspaceKey) {
-    void saveCachedThumbnail(workspaceKey, `vid:${entry.path}`, entry.size, entry.lastModified, still);
+  if ((stillRetryAfter.get(memKey) ?? 0) > Date.now()) return '';
+  const flying = stillInFlight.get(memKey);
+  if (flying) return flying;
+  const work = (async () => {
+    const cached = workspaceKey
+      ? await loadCachedThumbnail(workspaceKey, `vid:${entry.path}`, entry.size, entry.lastModified)
+      : null;
+    const still = cached ?? (await fetchNativeStill(entry));
+    if (still === 'unreadable') unreadableVideos.add(memKey);
+    if (!still || still === 'unreadable') {
+      if (still !== 'unreadable') stillRetryAfter.set(memKey, Date.now() + 30_000);
+      return '';
+    }
+    setMemoryThumb(memKey, still);
+    if (!cached && workspaceKey) {
+      void saveCachedThumbnail(workspaceKey, `vid:${entry.path}`, entry.size, entry.lastModified, still);
+    }
+    return still;
+  })();
+  stillInFlight.set(memKey, work);
+  try {
+    return await work;
+  } finally {
+    stillInFlight.delete(memKey);
   }
-  return still;
 }
 
 function getGridThumbHeightClass(
@@ -292,7 +312,17 @@ const GridImageThumbnail = memo(function GridImageThumbnail({
           if (file.size > MAX_IMAGE_THUMB_BYTES) return;
 
           if (current.extension.toLowerCase() !== 'svg') {
-            const compactDataUrl = await buildDownscaledThumbnailDataUrl(file, ac.signal);
+            // HEIC/HEIF (iPhone photos) do not decode in Chromium: convert
+            // first, then downscale — cached like every other thumbnail.
+            const source = isHeicExtension(current.extension)
+              ? new File(
+                  [(await resolveRenderableImageBlob(current)).blob],
+                  current.name,
+                  { type: 'image/jpeg' }
+                )
+              : file;
+            if (cancelled || ac.signal.aborted) return;
+            const compactDataUrl = await buildDownscaledThumbnailDataUrl(source, ac.signal);
             if (cancelled || ac.signal.aborted) return;
             if (compactDataUrl) {
               setMemoryThumb(memKey, compactDataUrl);
@@ -465,6 +495,15 @@ export const GridVideoThumbnail = memo(function GridVideoThumbnail({
         await enqueueThumbnailTask(async () => {
           if (cancelled || ac.signal.aborted) return;
           if (unreadableVideos.has(memKey)) return;
+          // AVI/WMV/FLV/TS/VOB... have no picture in Chromium: waiting for
+          // the browser attempt to time out (3.5s each) held the whole
+          // thumbnail queue behind videos that could never draw. The app's
+          // FFmpeg makes the still straight away.
+          if (isTranscodeRecommendedVideoExtension(current.extension)) {
+            const still = await getNativeVideoStill(workspaceKey, current);
+            if (still && !cancelled) setThumbUrl(still);
+            return;
+          }
           const file = await readEntryFile(current);
           if (cancelled || ac.signal.aborted) return;
           let drawn = false;
@@ -653,18 +692,44 @@ const GridPdfThumbnail = memo(function GridPdfThumbnail({
               disableAutoFetch: true,
               disableStream: false,
             });
-            pdf = await loadingTask.promise;
+            // A damaged/huge PDF must not hold a queue slot: 10s, then the
+            // placeholder stays and the previews behind it move on.
+            pdf = await Promise.race([
+              loadingTask.promise,
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error('pdf timeout')), 10_000)
+              ),
+            ]).catch((err) => {
+              void loadingTask.destroy().catch(() => {});
+              throw err;
+            });
             if (cancelled || ac.signal.aborted) return;
             setPageCount(pdf.numPages);
             const page = await pdf.getPage(1);
             if (cancelled || ac.signal.aborted) return;
-            const viewport = page.getViewport({ scale: 0.45 });
+            // Fit the thumbnail box whatever the page size (poster/A3 pages
+            // rendered at a fixed scale made megapixel canvases).
+            const base = page.getViewport({ scale: 1 });
+            const scale = Math.min(
+              0.45,
+              THUMB_MAX_DIM / Math.max(base.width, base.height)
+            );
+            const viewport = page.getViewport({ scale });
             const canvas = document.createElement('canvas');
             canvas.width = Math.max(1, Math.floor(viewport.width));
             canvas.height = Math.max(1, Math.floor(viewport.height));
             const ctx = canvas.getContext('2d');
             if (ctx) {
-              await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+              const renderTask = page.render({ canvasContext: ctx, viewport, canvas });
+              await Promise.race([
+                renderTask.promise,
+                new Promise<never>((_, reject) =>
+                  setTimeout(() => {
+                    renderTask.cancel();
+                    reject(new Error('pdf render timeout'));
+                  }, 10_000)
+                ),
+              ]);
               const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
               if (!cancelled && !ac.signal.aborted) {
                 setMemoryThumb(memKey, dataUrl);
@@ -1693,6 +1758,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
             >
               <FileTypeIcon
                 category="folder"
+                name={entry.name}
                 folderColor={folderColor}
                 className={listIconSizeClass}
               />
@@ -1866,7 +1932,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
             >
               <Eye className="w-4 h-4" />
             </button>
-            {entry.kind === 'file' && (
+            {(
               <button
                 type="button"
                 onClick={(e) => {
@@ -1970,6 +2036,30 @@ export const FileExplorerItem = memo(function FileExplorerItem({
                   <LockOpen className="w-3.5 h-3.5" />
                 </span>
               )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleFavorite(entry);
+                }}
+                className={`p-1 rounded-md transition-colors ${
+                  isFavorite
+                    ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/50'
+                    : 'text-slate-300 dark:text-slate-600 opacity-0 group-hover:opacity-100 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+                title={
+                  isFavorite
+                    ? 'Remover das preferidas do Acesso rápido'
+                    : 'Marcar como preferida no Acesso rápido'
+                }
+                aria-label={
+                  isFavorite
+                    ? `Remover ${entry.name} das preferidas`
+                    : `Favoritar ${entry.name}`
+                }
+              >
+                <Star className={`w-4 h-4 ${isFavorite ? 'fill-amber-500 ld-star-pop' : ''}`} />
+              </button>
               {menuButton}
             </div>
           </div>
@@ -1985,6 +2075,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
               ) : (
                 <FileTypeIcon
                   category="folder"
+                  name={entry.name}
                   folderColor={folderColor}
                   className={isExtraLarge ? 'w-24 h-20' : 'w-20 h-16'}
                 />
@@ -2096,6 +2187,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
               ) : (
                 <FileTypeIcon
                   category="folder"
+                  name={entry.name}
                   folderColor={folderColor}
                   className={iconSizeClass}
                 />
@@ -2157,6 +2249,30 @@ export const FileExplorerItem = memo(function FileExplorerItem({
           </div>
         </div>
         <div className="flex items-center shrink-0">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleFavorite(entry);
+            }}
+            className={`p-1 rounded-md transition-colors ${
+              isFavorite
+                ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/50'
+                : 'text-slate-300 dark:text-slate-600 opacity-0 group-hover:opacity-100 hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+            title={
+              isFavorite
+                ? 'Remover das preferidas do Acesso rápido'
+                : 'Marcar como preferida no Acesso rápido'
+            }
+            aria-label={
+              isFavorite
+                ? `Remover ${entry.name} das preferidas`
+                : `Favoritar ${entry.name}`
+            }
+          >
+            <Star className={`w-4 h-4 ${isFavorite ? 'fill-amber-500 ld-star-pop' : ''}`} />
+          </button>
           <ChevronRight
             className="w-4 h-4 text-slate-400 dark:text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity hidden sm:block"
             aria-hidden="true"

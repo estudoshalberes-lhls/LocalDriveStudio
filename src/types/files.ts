@@ -30,7 +30,7 @@ export type ViewMode = 'list' | 'grid' | 'columns';
 
 export type ListDensity = 'comfortable' | 'compact';
 
-export type SortField = 'name' | 'category' | 'size' | 'lastModified';
+export type SortField = 'name' | 'category' | 'size' | 'lastModified' | 'createdAt';
 
 export type SortDirection = 'asc' | 'desc';
 
@@ -110,6 +110,8 @@ export interface LocalEntry {
   editorKind: EditorKind;
   size: number;
   lastModified: number;
+  /** Creation time when the platform exposes it (desktop native bridge); 0/absent on the web. */
+  createdAt?: number;
   mimeType: string;
   /** Real handle when connected via File System Access API */
   handle?: ExtendedFileSystemFileHandle | ExtendedFileSystemDirectoryHandle;
@@ -483,6 +485,7 @@ export type OrganizeScope = 'current' | 'selected' | 'recursive';
 
 export type OrganizeConflictMode =
   | 'keep-both'
+  | 'keep-both-numbered'
   | 'skip'
   | 'replace'
   | 'skip-identical'
@@ -498,7 +501,8 @@ export type DateFolderTemplate =
   | 'year-month-name'
   | 'year-month-day'
   | 'month'
-  | 'day';
+  | 'day'
+  | 'iso-day';
 
 export type GroupByMode =
   | 'none'
@@ -520,7 +524,11 @@ export interface CustomOrganizeRule {
   minSizeMb?: number;
   /** Optional maximum size filter in MB */
   maxSizeMb?: number;
-  /** Target subfolder; supports dynamic tokens ({ano}, {mes}, {mes_nome}, {tipo}, {ext}, {primeira_letra}, {origem}) */
+  /**
+   * Target subfolder; supports dynamic tokens ({ano}, {mes}, {mes_nome},
+   * {dia}, {data} = ano-mês-dia do download/criação, {tipo}, {ext},
+   * {palavra} = palavra da regra capitalizada, {primeira_letra}, {origem}).
+   */
   targetFolder: string;
 }
 
@@ -532,6 +540,12 @@ export interface FolderOrganizeRoutine {
   modes?: OrganizeRuleMode[];
   minAgeDays: number;
   customRules?: CustomOrganizeRule[];
+  /**
+   * Name rules (tipo/extensão + palavra no nome → pasta), in priority
+   * order. They win over the routine's criterion/preset; files that match
+   * none follow the criterion normally.
+   */
+  nameRules?: CustomOrganizeRule[];
   baseSubfolder?: string;
   extensionFormat?: ExtensionFolderFormat;
   dateTemplate?: DateFolderTemplate;

@@ -12,7 +12,11 @@ interface QueueTask<T> {
   reject: (err: unknown) => void;
   signal?: AbortSignal;
   priority: number;
+  timeoutMs: number;
 }
+
+/** A preview slower than this is not worth blocking the ones behind it. */
+export const THUMBNAIL_TASK_TIMEOUT_MS = 15_000;
 
 const pendingQueue: QueueTask<unknown>[] = [];
 let activeCount = 0;
@@ -27,21 +31,34 @@ function pumpQueue() {
     }
 
     activeCount += 1;
+    let settled = false;
+    const finish = (settle: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      settle();
+      activeCount = Math.max(0, activeCount - 1);
+      pumpQueue();
+    };
+    const timer = setTimeout(
+      () =>
+        finish(() =>
+          task.reject(new DOMException('Thumbnail timed out', 'TimeoutError'))
+        ),
+      task.timeoutMs
+    );
     task
       .run()
-      .then((res) => task.resolve(res))
-      .catch((err) => task.reject(err))
-      .finally(() => {
-        activeCount = Math.max(0, activeCount - 1);
-        pumpQueue();
-      });
+      .then((res) => finish(() => task.resolve(res)))
+      .catch((err) => finish(() => task.reject(err)));
   }
 }
 
 export function enqueueThumbnailTask<T>(
   run: () => Promise<T>,
   signal?: AbortSignal,
-  priority = 0
+  priority = 0,
+  timeoutMs = THUMBNAIL_TASK_TIMEOUT_MS
 ): Promise<T> {
   if (signal?.aborted) {
     return Promise.reject(new DOMException('Thumbnail cancelled', 'AbortError'));
@@ -54,6 +71,7 @@ export function enqueueThumbnailTask<T>(
       reject,
       signal,
       priority,
+      timeoutMs,
     };
 
     const onAbort = () => {
@@ -80,7 +98,11 @@ export function enqueueThumbnailTask<T>(
 
 // --- Shared OffscreenCanvas Worker Bridge ---
 
-let workerInstance: Worker | null = null;
+// A small pool: one worker decoding 12 MP photos one after another was the
+// bottleneck of a photo folder, even with four queue slots.
+const WORKER_POOL_SIZE = 3;
+const workerPool: Worker[] = [];
+let workerCursor = 0;
 let workerDisabled = false;
 let nextRequestId = 1;
 
@@ -91,7 +113,9 @@ const pendingWorkerResolvers = new Map<
 
 function getThumbnailWorker(): Worker | null {
   if (workerDisabled || typeof Worker === 'undefined') return null;
-  if (workerInstance) return workerInstance;
+  if (workerPool.length >= WORKER_POOL_SIZE) {
+    return workerPool[workerCursor++ % workerPool.length];
+  }
   try {
     const w = new Worker(
       new URL('../workers/thumbnail.worker.ts', import.meta.url),
@@ -106,13 +130,14 @@ function getThumbnailWorker(): Worker | null {
     };
     w.onerror = () => {
       workerDisabled = true;
-      workerInstance = null;
+      for (const worker of workerPool) worker.terminate();
+      workerPool.length = 0;
       for (const [, entry] of pendingWorkerResolvers) {
         entry.resolve(null);
       }
       pendingWorkerResolvers.clear();
     };
-    workerInstance = w;
+    workerPool.push(w);
     return w;
   } catch {
     workerDisabled = true;
@@ -132,7 +157,14 @@ export async function generateImageThumbnailInWorker(
 
   return new Promise<Blob | null>((resolve) => {
     const id = nextRequestId++;
+    // A worker stuck on one huge/corrupt image must not hang every preview
+    // behind it: give up on this one (placeholder) and move on.
+    const timer = setTimeout(() => {
+      pendingWorkerResolvers.delete(id);
+      resolve(null);
+    }, THUMBNAIL_TASK_TIMEOUT_MS);
     const onAbort = () => {
+      clearTimeout(timer);
       pendingWorkerResolvers.delete(id);
       resolve(null);
     };
@@ -141,6 +173,7 @@ export async function generateImageThumbnailInWorker(
     }
     pendingWorkerResolvers.set(id, {
       resolve: (blob) => {
+        clearTimeout(timer);
         signal?.removeEventListener('abort', onAbort);
         resolve(blob);
       },
@@ -148,6 +181,7 @@ export async function generateImageThumbnailInWorker(
     try {
       worker.postMessage({ id, file, maxSide, quality });
     } catch {
+      clearTimeout(timer);
       pendingWorkerResolvers.delete(id);
       signal?.removeEventListener('abort', onAbort);
       resolve(null);

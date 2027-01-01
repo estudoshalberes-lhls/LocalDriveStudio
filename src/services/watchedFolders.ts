@@ -26,10 +26,18 @@ export interface WatchedFolderRule {
   operation: OrganizeOperationMode;
   conflictMode: OrganizeConflictMode;
   customRules: CustomOrganizeRule[];
+  /**
+   * Name rules (tipo/extensão + palavra no nome → pasta), in priority
+   * order. A new file matching one lands in the rule's folder, ahead of
+   * the watched criterion/preset; the rest follow the criterion.
+   */
+  nameRules?: CustomOrganizeRule[];
   keepCompanionsTogether?: boolean;
   removeEmptyFolders?: boolean;
   autoTagId?: string | null;
   createdAt: number;
+  /** Saved routine this watcher came from ("organizar automaticamente"). */
+  routineId?: string;
   /** Names already in the folder when the rule was created: left where they are. */
   existing?: string[];
   lastRunAt?: number;
@@ -98,6 +106,7 @@ export function buildWatchedRuleGroups(
     extensionFormat: rule.extensionFormat,
     dateTemplate: rule.dateTemplate,
     customRules: rule.customRules,
+    nameRules: rule.nameRules ?? [],
     baseSubfolder: rule.baseSubfolder,
     activeFolderPath: normalizePath(rule.folderPath),
     ignoreAlreadyInTargetFolder: true,

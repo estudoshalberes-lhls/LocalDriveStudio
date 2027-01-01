@@ -223,6 +223,7 @@ async function listDirectory(dirReal, options = {}) {
   return mapWithConcurrency(dirents, concurrency, async (d) => {
     let size = 0;
     let lastModified = 0;
+    let createdAt = 0;
     let isDirectory = d.isDirectory();
     let isSymlink = d.isSymbolicLink();
     try {
@@ -231,10 +232,11 @@ async function listDirectory(dirReal, options = {}) {
       isDirectory = !isSymlink && st.isDirectory();
       size = st.isFile() ? st.size : 0;
       lastModified = Math.floor(st.mtimeMs);
+      createdAt = Math.floor(st.birthtimeMs) || 0;
     } catch {
       // Unreadable/locked item — still return its name.
     }
-    return { name: d.name, kind: isDirectory ? 'directory' : 'file', size, lastModified, isSymlink };
+    return { name: d.name, kind: isDirectory ? 'directory' : 'file', size, lastModified, createdAt, isSymlink };
   });
 }
 

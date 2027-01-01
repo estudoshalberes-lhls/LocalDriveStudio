@@ -8,9 +8,15 @@ import {
   ChevronRight,
   Clock,
   Cloud,
+  Copy,
+  FolderTree as FolderTreeIcon,
+  Info,
+  Radio,
+  SquarePlus,
   FileCode2,
   FileSpreadsheet,
   FileText,
+  Film,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -57,7 +63,17 @@ import type { ShortcutMap } from '../utils/appShortcuts';
 import { FolderSwitcher } from './FolderSwitcher';
 import { FolderTree } from './FolderTree';
 import { useWebHdHost } from '../services/webHdHost';
+import {
+  getFolderAbsolutePath,
+  isDesktopApp,
+  openInSystem,
+} from '../services/desktopBridge';
 import { compareNames } from '../utils/compareNames';
+import { formatBytes } from '../utils/fileHelpers';
+import {
+  collectFolderProperties,
+  type FolderProperties,
+} from '../utils/folderProperties';
 
 const StorageUsageChart = lazyNamed(
   () => import('./StorageUsageChart'),
@@ -79,6 +95,9 @@ interface SidebarProps {
   indexing: boolean;
   recentCount: number;
   favoritesCount: number;
+  /** Favorite folders (starred) listed by the Acesso rápido star panel. */
+  favoriteFolders?: { name: string; path: string }[];
+  onToggleFavoriteFolder?: (path: string) => void;
   trashCount?: number;
   studyNotesCount?: number;
   collapsed: boolean;
@@ -88,6 +107,19 @@ interface SidebarProps {
   onSelectWorkspace: (workspace: WorkspaceRecord) => void;
   onOpenWorkspaceInNewTab?: (workspace: WorkspaceRecord) => void;
   onRemoveWorkspace: (workspaceId: string) => void;
+  /** Right-click "Organizar esta pasta": organizer pointed at the workspace root. */
+  onOrganizeWorkspace?: (
+    workspace: WorkspaceRecord,
+    tab?: 'organize' | 'watched'
+  ) => void;
+  /** Right-click pin/unpin this workspace in Acesso rápido. */
+  onToggleWorkspaceQuickAccess?: (workspace: WorkspaceRecord) => void;
+  /** Automatic-routine (watched rule) state on the workspace root. */
+  getWorkspaceAutomaticState?: (workspace: WorkspaceRecord) => {
+    hasRule: boolean;
+    enabled: boolean;
+  };
+  onToggleWorkspaceAutomatic?: (workspace: WorkspaceRecord) => void;
   onSelectSection: (section: SidebarSection) => void;
   onSelectFilter: (filter: FilterCategory) => void;
   onSelectTag: (tagId: string | null) => void;
@@ -112,6 +144,8 @@ interface SidebarProps {
   onPinHdFolder?: () => void;
   onTogglePinCurrentFolderQuickAccess?: () => void;
   onRemoveQuickAccessFolder?: (id: string) => void;
+  /** Right-click "Alterar pasta de abertura": pick a new folder for the item. */
+  onChangeQuickAccessFolder?: (label: string, qaId?: string) => void;
   onOpenStorageAnalyzer: () => void;
   onConnectFolder: () => void;
   onFallbackFolder: () => void;
@@ -215,6 +249,8 @@ export const Sidebar = memo(function Sidebar({
   indexing,
   recentCount,
   favoritesCount,
+  favoriteFolders = [],
+  onToggleFavoriteFolder,
   trashCount = 0,
   studyNotesCount = 0,
   collapsed,
@@ -224,6 +260,10 @@ export const Sidebar = memo(function Sidebar({
   onSelectWorkspace,
   onOpenWorkspaceInNewTab,
   onRemoveWorkspace,
+  onOrganizeWorkspace,
+  onToggleWorkspaceQuickAccess,
+  getWorkspaceAutomaticState,
+  onToggleWorkspaceAutomatic,
   onSelectSection,
   onSelectFilter,
   onSelectTag,
@@ -248,6 +288,7 @@ export const Sidebar = memo(function Sidebar({
   onPinHdFolder,
   onTogglePinCurrentFolderQuickAccess,
   onRemoveQuickAccessFolder,
+  onChangeQuickAccessFolder,
   onOpenStorageAnalyzer,
   onConnectFolder,
   onFallbackFolder,
@@ -275,6 +316,83 @@ export const Sidebar = memo(function Sidebar({
   onOpenShelf,
 }: SidebarProps) {
   const [openQuickAccess, setOpenQuickAccess] = useState(true);
+  // Acesso rápido star panel: favorite folders, opened from the star
+  // entry at the top (it used to just jump to the root and do nothing
+  // useful). Closes on outside click / Escape like the other popovers.
+  const [favPanelOpen, setFavPanelOpen] = useState(false);
+  // Right-click menu on Acesso rápido items (Abrir / Alterar pasta de
+  // abertura / Remover). One menu at a time, closes on outside click.
+  const [qaMenu, setQaMenu] = useState<{
+    x: number;
+    y: number;
+    label: string;
+    qaId?: string;
+    favPath?: string;
+    open: () => void;
+  } | null>(null);
+  useEffect(() => {
+    if (!qaMenu) return;
+    const close = (e: PointerEvent) => {
+      if ((e.target as HTMLElement).closest('[data-qa-menu]')) return;
+      setQaMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setQaMenu(null);
+    };
+    document.addEventListener('pointerdown', close, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', close, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [qaMenu]);
+  // Right-click menu on an Este PC workspace folder (Abrir / Abrir em
+  // nova aba / Remover pasta do programa). Removal reuses
+  // onRemoveWorkspace — the same path as Mais ferramentas > FolderSwitcher:
+  // it only drops the saved shortcut (persisted), never deletes on disk.
+  const [wsMenu, setWsMenu] = useState<{
+    x: number;
+    y: number;
+    workspace: WorkspaceRecord;
+    view: 'menu' | 'confirm-remove' | 'properties';
+    /** Inline feedback (caminho copiado, erro do Explorador...). */
+    feedback?: string;
+    properties?: FolderProperties | 'loading' | 'error';
+  } | null>(null);
+  useEffect(() => {
+    if (!wsMenu) return;
+    const close = (e: PointerEvent) => {
+      if ((e.target as HTMLElement).closest('[data-ws-menu]')) return;
+      setWsMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setWsMenu(null);
+    };
+    document.addEventListener('pointerdown', close, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', close, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [wsMenu]);
+  const favPanelRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!favPanelOpen) return;
+    const handleOutside = (e: PointerEvent) => {
+      if (favPanelRef.current && !favPanelRef.current.contains(e.target as Node)) {
+        setFavPanelOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFavPanelOpen(false);
+    };
+    document.addEventListener('pointerdown', handleOutside, true);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutside, true);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [favPanelOpen]);
   const [openHdSubfolders, setOpenHdSubfolders] = useState(true);
   const [expandedFolderPaths, setExpandedFolderPaths] = useState<Set<string>>(
     () => new Set()
@@ -452,7 +570,9 @@ export const Sidebar = memo(function Sidebar({
       { id: 'trash', label: 'Lixeira', icon: Trash2, count: trashCount },
     ];
     if (uiProfile === 'essential') {
-      return base.filter((i) => i.id !== 'dashboard' && i.id !== 'notes');
+      return base.filter(
+        (i) => i.id !== 'dashboard' && i.id !== 'notes' && i.id !== 'network-hd'
+      );
     }
     return base;
   }, [favoritesCount, networkHdPeersCount, recentCount, studyNotesCount, trashCount, uiProfile]);
@@ -650,7 +770,7 @@ export const Sidebar = memo(function Sidebar({
           );
         })}
 
-        {onOpenToolsHub && (
+        {onOpenToolsHub && uiProfile !== 'essential' && (
           <button
             type="button"
             onClick={onOpenToolsHub}
@@ -787,6 +907,7 @@ export const Sidebar = memo(function Sidebar({
       { label: 'Downloads', aliases: ['downloads', 'download'], icon: Download },
       { label: 'Documentos', aliases: ['documentos', 'documents', 'documentos e arquivos'], icon: FileText },
       { label: 'Imagens', aliases: ['imagens', 'pictures', 'fotos', 'images'], icon: ImageIcon },
+      { label: 'Vídeos', aliases: ['videos', 'video'], icon: Film },
     ];
     return defs.map((def) => {
       const qa = quickAccessFolders.find((q) =>
@@ -875,24 +996,130 @@ export const Sidebar = memo(function Sidebar({
           Acesso rápido
         </h2>
         <div className="space-y-0.5">
-          <button
-            type="button"
-            onClick={() => {
-              onSelectTag(null);
-              if (onSelectPinnedFolder) onSelectPinnedFolder('');
-              else onSelectSection('drive');
-              onCloseMobile();
-            }}
-            aria-current={quickAccessHomeActive ? 'page' : undefined}
-            className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[14px] ld-nav-item ${
-              quickAccessHomeActive
-                ? 'ld-nav-item-active font-medium'
-                : 'text-slate-700 dark:text-slate-200'
-            }`}
-          >
-            <Star className="w-[18px] h-[18px] shrink-0 text-blue-500" />
-            <span>Acesso rápido</span>
-          </button>
+          <div className="relative" ref={favPanelRef}>
+            <button
+              type="button"
+              onClick={() => setFavPanelOpen((o) => !o)}
+              aria-expanded={favPanelOpen}
+              aria-haspopup="menu"
+              title="Pastas preferidas: marque uma pasta com a estrela e ela aparece aqui"
+              aria-current={quickAccessHomeActive ? 'page' : undefined}
+              className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[14px] ld-nav-item ${
+                quickAccessHomeActive || favPanelOpen
+                  ? 'ld-nav-item-active font-medium'
+                  : 'text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <Star
+                className={`w-[18px] h-[18px] shrink-0 text-amber-500 ${
+                  favoriteFolders.length > 0 ? 'fill-amber-500' : ''
+                }`}
+              />
+              <span className="flex-1 text-left">Acesso rápido</span>
+              {favoriteFolders.length > 0 && (
+                <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  {favoriteFolders.length}
+                </span>
+              )}
+              {favPanelOpen ? (
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              )}
+            </button>
+            {favPanelOpen && (
+              <div
+                role="menu"
+                aria-label="Pastas preferidas do Acesso rápido"
+                className="absolute left-0 right-0 top-full mt-1 z-50 rounded-xl border ld-glass-popover ld-animate-pop shadow-xl p-1.5"
+              >
+                {favoriteFolders.length === 0 ? (
+                  <p className="px-2.5 py-2 text-[12.5px] leading-snug text-slate-500 dark:text-slate-400">
+                    Nenhuma pasta preferida ainda. Passe o mouse numa pasta e
+                    clique na <strong>estrela</strong> (ou use o botão
+                    direito → Adicionar aos favoritos) e ela fica aqui, sem
+                    precisar fixar na lateral nem em aba.
+                  </p>
+                ) : (
+                  <div className="max-h-72 overflow-y-auto space-y-0.5">
+                    {favoriteFolders.map((fav) => (
+                      <div
+                        key={fav.path}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setQaMenu({
+                            x: e.clientX,
+                            y: e.clientY,
+                            label: fav.name,
+                            favPath: fav.path,
+                            open: () => {
+                              setFavPanelOpen(false);
+                              onSelectTag(null);
+                              if (onSelectPinnedFolder) onSelectPinnedFolder(fav.path);
+                              else onSelectSection('drive');
+                              onCloseMobile();
+                            },
+                          });
+                        }}
+                        className="group flex items-center gap-1 rounded-lg hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setFavPanelOpen(false);
+                            onSelectTag(null);
+                            if (onSelectPinnedFolder) onSelectPinnedFolder(fav.path);
+                            else onSelectSection('drive');
+                            onCloseMobile();
+                          }}
+                          title={`Abrir ${fav.path}`}
+                          className="flex-1 min-w-0 flex items-center gap-2.5 px-2.5 py-2 text-left"
+                        >
+                          <Folder className="w-[18px] h-[18px] shrink-0 text-amber-500" />
+                          <span className="min-w-0">
+                            <span className="block truncate text-[13.5px] text-slate-800 dark:text-slate-100">
+                              {fav.name}
+                            </span>
+                            <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400">
+                              {fav.path}
+                            </span>
+                          </span>
+                        </button>
+                        {onToggleFavoriteFolder && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleFavoriteFolder(fav.path)}
+                            title={`Remover ${fav.name} das preferidas`}
+                            aria-label={`Remover ${fav.name} das preferidas`}
+                            className="p-1.5 mr-1 rounded-md text-amber-500 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-amber-50 dark:hover:bg-amber-950/50 transition-opacity shrink-0"
+                          >
+                            <Star className="w-4 h-4 fill-amber-500" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="my-1 border-t border-slate-200/70 dark:border-white/[0.07]" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setFavPanelOpen(false);
+                    onSelectTag(null);
+                    if (onSelectPinnedFolder) onSelectPinnedFolder('');
+                    else onSelectSection('drive');
+                    onCloseMobile();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-[13px] text-slate-600 dark:text-slate-300 hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                >
+                  <HardDrive className="w-4 h-4 shrink-0" />
+                  <span>Ir para a pasta inicial</span>
+                </button>
+              </div>
+            )}
+          </div>
           {knownFolders.map((kf) => {
             const Icon = kf.icon;
             const connected = Boolean(kf.qa || kf.ws || kf.topPath);
@@ -901,6 +1128,16 @@ export const Sidebar = memo(function Sidebar({
                 key={kf.label}
                 type="button"
                 onClick={() => openKnownFolder(kf)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setQaMenu({
+                    x: e.clientX,
+                    y: e.clientY,
+                    label: kf.label,
+                    qaId: kf.qa?.id,
+                    open: () => openKnownFolder(kf),
+                  });
+                }}
                 aria-current={kf.active ? 'page' : undefined}
                 title={
                   connected
@@ -949,6 +1186,7 @@ export const Sidebar = memo(function Sidebar({
               />
             )}
           </button>
+          {uiProfile !== 'essential' && (
           <button
             type="button"
             onClick={() => {
@@ -981,6 +1219,7 @@ export const Sidebar = memo(function Sidebar({
               </span>
             )}
           </button>
+          )}
         </div>
 
         <div className="my-3 border-t border-slate-300/45 dark:border-white/[0.06]" />
@@ -996,6 +1235,7 @@ export const Sidebar = memo(function Sidebar({
                 <button
                   key={ws.id}
                   type="button"
+                  data-workspace-name={ws.name}
                   onDragOver={(e) => handleFolderDragOver(e, '')}
                   onDragLeave={() => handleFolderDragLeave('')}
                   onDrop={(e) => handleFolderDrop(e, '')}
@@ -1004,8 +1244,17 @@ export const Sidebar = memo(function Sidebar({
                     onSelectWorkspace(ws);
                     onCloseMobile();
                   }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setWsMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      workspace: ws,
+                      view: 'menu',
+                    });
+                  }}
                   aria-current={active ? 'page' : undefined}
-                  title={`Abrir ${ws.name}`}
+                  title={`Abrir ${ws.name} (botão direito: mais ações)`}
                   className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-[14px] ld-nav-item ${
                     active
                       ? 'ld-nav-item-active font-medium'
@@ -1502,7 +1751,7 @@ export const Sidebar = memo(function Sidebar({
         )}
 
         <div className="space-y-0.5 pt-1.5 border-t border-slate-300/45 dark:border-white/[0.06]">
-          {onOpenToolsHub && (
+          {onOpenToolsHub && uiProfile !== 'essential' && (
             <button
               type="button"
               onClick={() => {
@@ -1976,6 +2225,445 @@ export const Sidebar = memo(function Sidebar({
       <aside className="hidden lg:block shrink-0 relative z-30">
         {collapsed ? collapsedRail : sidebarContent}
       </aside>
+
+      {qaMenu && (
+        <div
+          role="menu"
+          data-qa-menu="true"
+          aria-label={`Ações de ${qaMenu.label} no Acesso rápido`}
+          className="fixed z-[90] w-60 rounded-xl border ld-glass-popover shadow-xl p-1.5 text-[13px]"
+          style={{
+            left: Math.min(qaMenu.x, window.innerWidth - 250),
+            top: Math.min(qaMenu.y, window.innerHeight - 190),
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+            onClick={() => {
+              const open = qaMenu.open;
+              setQaMenu(null);
+              open();
+            }}
+          >
+            Abrir
+          </button>
+          {!qaMenu.favPath && onChangeQuickAccessFolder && (
+            <button
+              type="button"
+              role="menuitem"
+              className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+              onClick={() => {
+                const { label, qaId } = qaMenu;
+                setQaMenu(null);
+                onChangeQuickAccessFolder(label, qaId);
+              }}
+            >
+              Alterar pasta de abertura...
+            </button>
+          )}
+          {(qaMenu.qaId || qaMenu.favPath) && (
+            <button
+              type="button"
+              role="menuitem"
+              className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400"
+              onClick={() => {
+                const { qaId, favPath } = qaMenu;
+                setQaMenu(null);
+                if (favPath) onToggleFavoriteFolder?.(favPath);
+                else if (qaId) onRemoveQuickAccessFolder?.(qaId);
+              }}
+            >
+              Remover do Acesso rápido
+            </button>
+          )}
+        </div>
+      )}
+
+      {wsMenu && (
+        <div
+          role="menu"
+          data-ws-menu="true"
+          aria-label={`Ações da pasta ${wsMenu.workspace.name} em Este PC`}
+          className="fixed z-[90] w-80 max-w-[calc(100vw-16px)] rounded-xl border ld-glass-popover shadow-xl p-1.5 text-[13px]"
+          style={{
+            left: Math.min(wsMenu.x, window.innerWidth - 330),
+            top: Math.min(wsMenu.y, Math.max(8, window.innerHeight - 430)),
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {wsMenu.view === 'confirm-remove' ? (
+            <div className="px-2.5 py-2 space-y-2">
+              <p className="leading-snug text-slate-700 dark:text-slate-200">
+                Remover <strong>“{wsMenu.workspace.name}”</strong> do
+                programa? Ela sai da lateral (Este PC), mas{' '}
+                <strong>não apaga nada do disco</strong> — os arquivos
+                continuam na pasta e dá para conectar de novo depois.
+              </p>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-medium"
+                  onClick={() => {
+                    const { workspace } = wsMenu;
+                    setWsMenu(null);
+                    onRemoveWorkspace(workspace.id);
+                    onCloseMobile();
+                  }}
+                >
+                  Remover do programa
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                  onClick={() => setWsMenu(null)}
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          ) : wsMenu.view === 'properties' ? (
+            <div className="px-2.5 py-2 space-y-2">
+              <p className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                Propriedades de “{wsMenu.workspace.name}”
+              </p>
+              {wsMenu.properties === 'loading' || !wsMenu.properties ? (
+                <p className="text-slate-500 dark:text-slate-400">
+                  Calculando tamanho e contando arquivos…
+                </p>
+              ) : wsMenu.properties === 'error' ? (
+                <p className="leading-snug text-slate-600 dark:text-slate-300">
+                  Sem permissão para ler esta pasta agora. Abra a pasta uma
+                  vez para autorizar e tente de novo.
+                </p>
+              ) : (
+                <dl className="space-y-1 text-slate-700 dark:text-slate-200 tabular-nums">
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-slate-500 dark:text-slate-400">Tamanho total</dt>
+                    <dd className="font-medium">{formatBytes(wsMenu.properties.totalBytes)}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-slate-500 dark:text-slate-400">Arquivos</dt>
+                    <dd className="font-medium">{wsMenu.properties.fileCount.toLocaleString('pt-BR')}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-slate-500 dark:text-slate-400">Subpastas</dt>
+                    <dd className="font-medium">{wsMenu.properties.folderCount.toLocaleString('pt-BR')}</dd>
+                  </div>
+                  {wsMenu.properties.unreadable > 0 && (
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-slate-500 dark:text-slate-400">Não lidos</dt>
+                      <dd className="font-medium">{wsMenu.properties.unreadable.toLocaleString('pt-BR')}</dd>
+                    </div>
+                  )}
+                </dl>
+              )}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                  onClick={() =>
+                    setWsMenu((prev) =>
+                      prev ? { ...prev, view: 'menu', properties: undefined } : prev
+                    )
+                  }
+                >
+                  Voltar
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                  onClick={() => setWsMenu(null)}
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+                onClick={() => {
+                  const { workspace } = wsMenu;
+                  setWsMenu(null);
+                  onSelectTag(null);
+                  onSelectWorkspace(workspace);
+                  onCloseMobile();
+                }}
+              >
+                <FolderOpen className="w-4 h-4 shrink-0 text-slate-500" />
+                <span>Abrir</span>
+              </button>
+              {onOpenWorkspaceInNewTab && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+                  onClick={() => {
+                    const { workspace } = wsMenu;
+                    setWsMenu(null);
+                    onOpenWorkspaceInNewTab(workspace);
+                    onCloseMobile();
+                  }}
+                >
+                  <SquarePlus className="w-4 h-4 shrink-0 text-slate-500" />
+                  <span>Abrir em nova guia</span>
+                </button>
+              )}
+              {onToggleWorkspaceQuickAccess && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+                  onClick={() => {
+                    const { workspace } = wsMenu;
+                    setWsMenu(null);
+                    onToggleWorkspaceQuickAccess(workspace);
+                    onCloseMobile();
+                  }}
+                >
+                  {quickAccessFolders.some(
+                    (qa) =>
+                      qa.handle === wsMenu.workspace.handle ||
+                      (qa.name === wsMenu.workspace.name && !qa.relativePath)
+                  ) ? (
+                    <>
+                      <PinOff className="w-4 h-4 shrink-0 text-slate-500" />
+                      <span>Desafixar do Acesso rápido</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pin className="w-4 h-4 shrink-0 text-slate-500" />
+                      <span>Fixar no Acesso rápido</span>
+                    </>
+                  )}
+                </button>
+              )}
+              {onOrganizeWorkspace && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+                  onClick={() => {
+                    const { workspace } = wsMenu;
+                    setWsMenu(null);
+                    onOrganizeWorkspace(workspace, 'organize');
+                    onCloseMobile();
+                  }}
+                >
+                  <FolderTreeIcon className="w-4 h-4 shrink-0 text-slate-500" />
+                  <span>Organizar esta pasta</span>
+                </button>
+              )}
+              {getWorkspaceAutomaticState &&
+                (() => {
+                  const auto = getWorkspaceAutomaticState(wsMenu.workspace);
+                  if (!auto.hasRule) {
+                    return onOrganizeWorkspace ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+                        onClick={() => {
+                          const { workspace } = wsMenu;
+                          setWsMenu(null);
+                          onOrganizeWorkspace(workspace, 'watched');
+                          onCloseMobile();
+                        }}
+                      >
+                        <Radio className="w-4 h-4 shrink-0 text-slate-500" />
+                        <span>
+                          Rotina automática: ativar…
+                          <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                            Nenhuma nesta pasta ainda — abre o organizador na vigia
+                          </span>
+                        </span>
+                      </button>
+                    ) : null;
+                  }
+                  return (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-checked={auto.enabled}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+                      onClick={() => {
+                        const { workspace } = wsMenu;
+                        setWsMenu(null);
+                        onToggleWorkspaceAutomatic?.(workspace);
+                        onCloseMobile();
+                      }}
+                    >
+                      <Radio
+                        className={`w-4 h-4 shrink-0 ${
+                          auto.enabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500'
+                        }`}
+                      />
+                      <span>
+                        Rotina automática: {auto.enabled ? 'desligar' : 'ligar'}
+                        <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                          {auto.enabled
+                            ? 'Ligada — arquivo novo se organiza sozinho'
+                            : 'Desligada — arquivo novo fica onde chegar'}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })()}
+              <div className="my-1 border-t border-slate-200/70 dark:border-white/[0.07]" />
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!isDesktopApp()}
+                title={
+                  isDesktopApp()
+                    ? 'Copiar o caminho da pasta no disco'
+                    : 'O navegador não revela o caminho no disco; disponível no aplicativo instalado'
+                }
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100 disabled:opacity-50 disabled:hover:bg-transparent"
+                onClick={() => {
+                  const { workspace } = wsMenu;
+                  void (async () => {
+                    const abs = await getFolderAbsolutePath(workspace.handle);
+                    if (!abs) {
+                      setWsMenu((prev) =>
+                        prev
+                          ? { ...prev, feedback: 'Não consegui localizar o caminho desta pasta.' }
+                          : prev
+                      );
+                      return;
+                    }
+                    try {
+                      await navigator.clipboard.writeText(abs);
+                      setWsMenu((prev) =>
+                        prev ? { ...prev, feedback: `Caminho copiado: ${abs}` } : prev
+                      );
+                    } catch {
+                      setWsMenu((prev) =>
+                        prev ? { ...prev, feedback: `Caminho: ${abs}` } : prev
+                      );
+                    }
+                  })();
+                }}
+              >
+                <Copy className="w-4 h-4 shrink-0 text-slate-500" />
+                <span>
+                  Copiar caminho
+                  {!isDesktopApp() && (
+                    <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      Só no aplicativo instalado — o navegador não revela o caminho
+                    </span>
+                  )}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!isDesktopApp()}
+                title={
+                  isDesktopApp()
+                    ? 'Abrir a pasta no Explorador do Windows'
+                    : 'Disponível apenas no aplicativo instalado'
+                }
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100 disabled:opacity-50 disabled:hover:bg-transparent"
+                onClick={() => {
+                  const { workspace } = wsMenu;
+                  void (async () => {
+                    const { result, message } = await openInSystem(
+                      workspace.handle,
+                      '',
+                      'open'
+                    );
+                    if (result === 'ok' || result === 'cancelled') {
+                      setWsMenu(null);
+                      onCloseMobile();
+                    } else {
+                      setWsMenu((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              feedback:
+                                message ??
+                                'Não consegui localizar esta pasta no disco.',
+                            }
+                          : prev
+                      );
+                    }
+                  })();
+                }}
+              >
+                <Monitor className="w-4 h-4 shrink-0 text-slate-500" />
+                <span>
+                  Abrir no Explorador do Windows
+                  {!isDesktopApp() && (
+                    <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      Só no aplicativo instalado
+                    </span>
+                  )}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+                onClick={() => {
+                  const { workspace } = wsMenu;
+                  setWsMenu((prev) =>
+                    prev ? { ...prev, view: 'properties', properties: 'loading' } : prev
+                  );
+                  void collectFolderProperties(
+                    workspace.handle as Parameters<typeof collectFolderProperties>[0]
+                  )
+                    .then((properties) =>
+                      setWsMenu((prev) =>
+                        prev && prev.workspace.id === workspace.id
+                          ? { ...prev, view: 'properties', properties }
+                          : prev
+                      )
+                    )
+                    .catch(() =>
+                      setWsMenu((prev) =>
+                        prev && prev.workspace.id === workspace.id
+                          ? { ...prev, view: 'properties', properties: 'error' }
+                          : prev
+                      )
+                    );
+                }}
+              >
+                <Info className="w-4 h-4 shrink-0 text-slate-500" />
+                <span>Propriedades</span>
+              </button>
+              {wsMenu.feedback && (
+                <p className="px-2.5 py-1.5 text-[11.5px] leading-snug text-slate-600 dark:text-slate-300 break-all">
+                  {wsMenu.feedback}
+                </p>
+              )}
+              <div className="my-1 border-t border-slate-200/70 dark:border-white/[0.07]" />
+              <button
+                type="button"
+                role="menuitem"
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400"
+                onClick={() =>
+                  setWsMenu((prev) =>
+                    prev ? { ...prev, view: 'confirm-remove' } : prev
+                  )
+                }
+              >
+                <Trash2 className="w-4 h-4 shrink-0" />
+                <span>Remover pasta do programa (não apaga do disco)</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
 
       {isOpenMobile && (
         <div className="fixed inset-0 z-40 lg:hidden flex">

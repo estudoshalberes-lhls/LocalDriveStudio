@@ -1,10 +1,12 @@
 /**
- * The player of the installed app: mpv (shipped with the program) reads the
- * video straight from the disk, so nothing is converted first. It renders
- * inside a window of the program itself (--wid), never as a loose external
- * window, and opening only counts as success once the chosen file loaded:
- * a type mpv cannot load rejects, so the viewer can take over.
- * The app talks to it through mpv's JSON IPC to know where the person stopped.
+ * Optional player of the installed app, only when the person opts in under
+ * Ferramentas: mpv (shipped with the program) reads the video straight from
+ * the disk in its own normal window. It used to render embedded in a program
+ * window (--wid), which stayed black behind the Chromium surface on Windows,
+ * so the embedding was removed and the program's viewer is the default.
+ * Opening only counts as success once the chosen file loaded: a type mpv
+ * cannot load rejects, so the viewer can take over. The app talks to it
+ * through mpv's JSON IPC to know where the person stopped.
  */
 'use strict';
 
@@ -58,11 +60,10 @@ function playlistWindow(files, index) {
 }
 
 /** `files` are absolute paths, so none of them can be taken for an option. */
-function playerArgs({ files, index, ipcPath, configDir, extraArgs = [], wid }) {
+function playerArgs({ files, index, ipcPath, configDir, extraArgs = [] }) {
   return [
     '--no-terminal',
     '--force-window=immediate',
-    ...(wid ? [`--wid=${wid}`] : []),
     `--config-dir=${configDir}`,
     `--input-ipc-server=${ipcPath}`,
     '--ytdl=no',
@@ -186,12 +187,12 @@ function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = ()
   }
 
   /**
-   * Opens `files` ({path, start?}) at `index` inside the program window
-   * `wid`; a video already open gives way. Resolves only after the chosen
-   * file actually loaded; rejects (and stops mpv) when it does not, so the
-   * caller can fall back to the viewer instead of a black external window.
+   * Opens `files` ({path, start?}) at `index` in mpv's own window; a video
+   * already open gives way. Resolves only after the chosen file actually
+   * loaded; rejects (and stops mpv) when it does not, so the caller can
+   * fall back to the viewer instead of a black window.
    */
-  async function open(files, index, tag = '', { wid, loadTimeoutMs = 30_000 } = {}) {
+  async function open(files, index, tag = '', { loadTimeoutMs = 30_000 } = {}) {
     const mine = ++generation;
     await close();
     if (mine !== generation) return; // a newer video took this one's place
@@ -201,8 +202,8 @@ function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = ()
     const name = `localdrive-mpv-${process.pid}-${++count}`;
     const ipcPath = process.platform === 'win32' ? `\\\\.\\pipe\\${name}` : path.join(os.tmpdir(), `${name}.sock`);
     const cut = playlistWindow(files, index);
-    const child = spawn(mpvPath, playerArgs({ files: cut.files, index: cut.index, ipcPath, configDir, extraArgs, wid }), { stdio: 'ignore' });
-    const s = { child, tag, wid, offset: cut.offset, socket: null, ended: false, loaded: false, userClosed: false, requests: 0, replies: new Map(), reported: -Infinity, now: { index: -1, position: 0, duration: 0 } };
+    const child = spawn(mpvPath, playerArgs({ files: cut.files, index: cut.index, ipcPath, configDir, extraArgs }), { stdio: 'ignore' });
+    const s = { child, tag, offset: cut.offset, socket: null, ended: false, loaded: false, userClosed: false, requests: 0, replies: new Map(), reported: -Infinity, now: { index: -1, position: 0, duration: 0 } };
     s.exited = new Promise((resolve) => {
       const end = (code) => {
         if (code === 0 && !s.loaded) s.userClosed = true; // quit on purpose while loading
@@ -212,7 +213,7 @@ function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = ()
         s.socket?.destroy();
         if (process.platform !== 'win32') fs.rmSync(ipcPath, { force: true });
         if (session === s) session = null;
-        onClose(s.wid);
+        onClose();
         resolve();
       };
       child.once('exit', end);
