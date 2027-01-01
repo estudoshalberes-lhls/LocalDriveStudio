@@ -69,11 +69,18 @@ test('um computador guarda e acessa arquivos no HD do outro', async () => {
       try {
         await expect.poll(() => restarted.windowShown(), { message: 'a janela aparece', timeout: 60_000 }).toBe(true);
         // Refreshing answers from the other computer, not from what was on screen.
+        // Write once, then give each refresh time to finish: clicking again
+        // every second restarted the listing on a slow runner, so the answer
+        // never landed even though the other computer was responding.
+        write(path.join(hd, `volta-${round}.txt`));
         await expect
           .poll(async () => {
-            write(path.join(hd, `volta-${round}.txt`));
-            await win.getByRole('button', { name: 'Atualizar pasta' }).click();
-            return win.getByText(`volta-${round}.txt`).isVisible();
+            await win.getByRole('button', { name: 'Atualizar pasta' }).click({ timeout: 5_000 }).catch(() => {});
+            return win
+              .getByText(`volta-${round}.txt`)
+              .waitFor({ state: 'visible', timeout: 10_000 })
+              .then(() => true)
+              .catch(() => false);
           }, { message: 'o outro computador volta a responder', timeout: 60_000, intervals: [1000] })
           .toBe(true);
         console.log(`reaberto ${round} com outro computador conectado: ${Date.now() - before} ms`);

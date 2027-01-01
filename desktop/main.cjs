@@ -409,13 +409,57 @@ for (const [channel, fn] of Object.entries(remoteHandlers)) {
 }
 
 // ---- Player window (mpv) ----------------------------------------------------
+// Same list the page routes to the player (VIDEO_EXTENSIONS in
+// src/utils/fileHelpers.ts) — a test keeps the two in sync, so no video type
+// is sent here only to be refused, nor refused here after being sent.
 const PLAYABLE_EXT = new Set([
   '.3g2', '.3gp', '.asf', '.avi', '.divx', '.f4v', '.flv', '.m1v', '.m2ts', '.m2v', '.m4v', '.mkv', '.mov', '.mp4', '.mpeg', '.mpg',
-  '.mts', '.mxf', '.ogm', '.ogv', '.rm', '.rmvb', '.ts', '.vob', '.webm', '.wmv', '.y4m',
+  '.mts', '.mxf', '.ogg', '.ogm', '.ogv', '.rm', '.rmvb', '.ts', '.vob', '.webm', '.wmv', '.wtv', '.y4m',
 ]);
 const mpvPath = () =>
   videoPlayer.findMpv({ env: process.env, resourcesPath: app.isPackaged ? process.resourcesPath : '', appDir: __dirname, platform: process.platform });
 let player = null;
+let playerWindow = null;
+let playerWindowWid = '';
+/** mpv renders inside this window of the program (--wid), not loose outside. */
+function openPlayerWindow(title) {
+  closePlayerWindow();
+  // No parent: an owned window hides with the main one (minimize/tray),
+  // and the video must keep showing. It is still the program's window.
+  playerWindow = new BrowserWindow({
+    width: 960,
+    height: 600,
+    minWidth: 480,
+    minHeight: 320,
+    title,
+    backgroundColor: '#000000',
+    autoHideMenuBar: true,
+    icon: path.join(__dirname, 'icon.png'),
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+  });
+  playerWindow.setMenuBarVisibility(false);
+  const win = playerWindow;
+  const handle = win.getNativeWindowHandle();
+  const wid = handle.length >= 8 ? handle.readBigUInt64LE(0).toString() : String(handle.readUInt32LE(0));
+  playerWindowWid = wid;
+  // about:blank would erase the title; keep the file name on the window.
+  win.on('page-title-updated', (event) => event.preventDefault());
+  void win.loadURL('about:blank');
+  win.on('closed', () => {
+    if (playerWindow === win) playerWindow = null;
+    // Only the current window closing is the person closing the player.
+    // A replaced window's late 'closed' must not kill the new video.
+    if (wid === playerWindowWid) void player?.closeByUser();
+  });
+  return wid;
+}
+function closePlayerWindow(wid) {
+  // A replaced video's mpv ending must not close the new video's window.
+  if (wid && wid !== playerWindowWid) return;
+  if (playerWindow && !playerWindow.isDestroyed()) playerWindow.close();
+  playerWindow = null;
+  playerWindowWid = '';
+}
 function getPlayer() {
   player ??= videoPlayer.createVideoPlayer({
     mpvPath: mpvPath(),
@@ -424,6 +468,7 @@ function getPlayer() {
     onProgress: (progress) => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ld:player:progress', progress);
     },
+    onClose: (wid) => closePlayerWindow(wid),
   });
   // Lets the tests look at what the player is doing.
   globalThis.__localDrivePlayer = player;
@@ -432,7 +477,14 @@ function getPlayer() {
 
 ipcMain.handle('ld:player:available', (event) => {
   fromApp(event);
-  return Boolean(mpvPath());
+  // Only where mpv can render inside a window of the program; elsewhere the
+  // viewer plays the video, so nothing opens in an external program.
+  // --wid needs a real window handle: Windows always, Linux only on X11
+  // (Wayland has none to give mpv; there the viewer plays the video).
+  const canEmbed =
+    process.platform === 'win32' ||
+    (process.platform === 'linux' && process.env.XDG_SESSION_TYPE === 'x11');
+  return Boolean(mpvPath()) && canEmbed;
 });
 
 ipcMain.handle('ld:player:open', async (event, files, index, tag) => {
@@ -449,15 +501,26 @@ ipcMain.handle('ld:player:open', async (event, files, index, tag) => {
       .catch(() => null);
     if (!real) continue;
     if (i === index) chosen = allowed.length;
-    allowed.push({ path: real.path, start: Number(file.start) > 0 ? Number(file.start) : 0 });
+    const start = Number(file.start);
+    allowed.push({ path: real.path, start: Number.isFinite(start) && start > 0 ? start : 0 });
     kept.push(i);
   }
-  if (chosen < 0) return { ok: false, error: 'O vídeo não está dentro de uma pasta conectada.' };
+  if (chosen < 0) {
+    const ext = path.extname(String(files[index]?.path ?? '')).toLowerCase();
+    return {
+      ok: false,
+      error: PLAYABLE_EXT.has(ext)
+        ? 'O vídeo não está dentro de uma pasta conectada.'
+        : `O player não conhece o tipo ${ext || 'deste arquivo'}.`,
+    };
+  }
   try {
-    await getPlayer().open(allowed, chosen, String(tag ?? ''));
+    const wid = openPlayerWindow(`${path.basename(allowed[chosen].path)} - LocalDrive Studio`);
+    await getPlayer().open(allowed, chosen, String(tag ?? ''), { wid });
     return { ok: true, kept };
   } catch (error) {
-    return { ok: false, error: `O player não abriu: ${error.message}` };
+    closePlayerWindow();
+    return { ok: false, error: `Não foi possível tocar no player (${error.message}). Abrindo no visualizador.` };
   }
 });
 

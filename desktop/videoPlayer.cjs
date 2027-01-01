@@ -1,6 +1,9 @@
 /**
- * The player window of the installed app: mpv (shipped with the program) reads
- * the video straight from the disk, so nothing is converted or prepared first.
+ * The player of the installed app: mpv (shipped with the program) reads the
+ * video straight from the disk, so nothing is converted first. It renders
+ * inside a window of the program itself (--wid), never as a loose external
+ * window, and opening only counts as success once the chosen file loaded:
+ * a type mpv cannot load rejects, so the viewer can take over.
  * The app talks to it through mpv's JSON IPC to know where the person stopped.
  */
 'use strict';
@@ -55,10 +58,11 @@ function playlistWindow(files, index) {
 }
 
 /** `files` are absolute paths, so none of them can be taken for an option. */
-function playerArgs({ files, index, ipcPath, configDir, extraArgs = [] }) {
+function playerArgs({ files, index, ipcPath, configDir, extraArgs = [], wid }) {
   return [
     '--no-terminal',
     '--force-window=immediate',
+    ...(wid ? [`--wid=${wid}`] : []),
     `--config-dir=${configDir}`,
     `--input-ipc-server=${ipcPath}`,
     '--ytdl=no',
@@ -76,6 +80,7 @@ function playerArgs({ files, index, ipcPath, configDir, extraArgs = [] }) {
 function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = () => {}, onClose = () => {} }) {
   let session = null;
   let count = 0;
+  let generation = 0;
 
   const report = (s) => {
     const { index, position, duration } = s.now;
@@ -110,6 +115,10 @@ function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = ()
         s.reported = -Infinity;
       } else if (message.name === 'duration' && value > 0) {
         s.now.duration = value;
+        // observe_property reports the current value on connect: if the file
+        // loaded before the IPC pipe was up, file-loaded was missed, and
+        // this duration is the proof it is playing (not a 30s timeout).
+        if (!s.loaded) { s.loaded = true; s.settleLoad?.(); }
         report(s);
       } else if (message.name === 'time-pos' && typeof value === 'number') {
         s.now.position = value;
@@ -118,11 +127,15 @@ function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = ()
         report(s);
       }
     } else if (message.event === 'file-loaded') {
+      s.loaded = true;
+      s.settleLoad?.();
       // Two videos of the same length in a row send no "duration changed".
       void send(s, ['get_property', 'duration']).then((duration) => {
         if (duration > 0) s.now.duration = duration;
         report(s);
       });
+    } else if (message.event === 'end-file' && message.reason === 'error' && !s.loaded) {
+      s.settleLoad?.(new Error('este tipo de arquivo não carregou no player'));
     } else if (message.event === 'end-file' && message.reason === 'eof') {
       s.now.position = s.now.duration;
       report(s);
@@ -166,42 +179,87 @@ function createVideoPlayer({ mpvPath, configDir, extraArgs = [], onProgress = ()
     clearTimeout(timer);
   }
 
-  /** Opens `files` ({path, start?}) at `index`; a video already open gives way. */
-  async function open(files, index, tag = '') {
+  /** The person closed the program's player window: not a load failure. */
+  function closeByUser() {
+    if (session) session.userClosed = true;
+    return close();
+  }
+
+  /**
+   * Opens `files` ({path, start?}) at `index` inside the program window
+   * `wid`; a video already open gives way. Resolves only after the chosen
+   * file actually loaded; rejects (and stops mpv) when it does not, so the
+   * caller can fall back to the viewer instead of a black external window.
+   */
+  async function open(files, index, tag = '', { wid, loadTimeoutMs = 30_000 } = {}) {
+    const mine = ++generation;
     await close();
+    if (mine !== generation) return; // a newer video took this one's place
     fs.mkdirSync(configDir, { recursive: true });
     const inputConf = path.join(configDir, 'input.conf');
     if (!fs.existsSync(inputConf)) fs.writeFileSync(inputConf, 'MBTN_LEFT cycle pause\n');
     const name = `localdrive-mpv-${process.pid}-${++count}`;
     const ipcPath = process.platform === 'win32' ? `\\\\.\\pipe\\${name}` : path.join(os.tmpdir(), `${name}.sock`);
     const cut = playlistWindow(files, index);
-    const child = spawn(mpvPath, playerArgs({ files: cut.files, index: cut.index, ipcPath, configDir, extraArgs }), { stdio: 'ignore' });
-    const s = { child, tag, offset: cut.offset, socket: null, ended: false, requests: 0, replies: new Map(), reported: -Infinity, now: { index: -1, position: 0, duration: 0 } };
+    const child = spawn(mpvPath, playerArgs({ files: cut.files, index: cut.index, ipcPath, configDir, extraArgs, wid }), { stdio: 'ignore' });
+    const s = { child, tag, wid, offset: cut.offset, socket: null, ended: false, loaded: false, userClosed: false, requests: 0, replies: new Map(), reported: -Infinity, now: { index: -1, position: 0, duration: 0 } };
     s.exited = new Promise((resolve) => {
-      const end = () => {
+      const end = (code) => {
+        if (code === 0 && !s.loaded) s.userClosed = true; // quit on purpose while loading
         if (s.ended) return;
         report(s);
         s.ended = true;
         s.socket?.destroy();
         if (process.platform !== 'win32') fs.rmSync(ipcPath, { force: true });
         if (session === s) session = null;
-        onClose();
+        onClose(s.wid);
         resolve();
       };
       child.once('exit', end);
       child.once('error', end);
     });
-    await new Promise((resolve, reject) => {
-      child.once('spawn', resolve);
-      child.once('error', reject);
-    });
+    try {
+      await new Promise((resolve, reject) => {
+        child.once('spawn', resolve);
+        child.once('error', reject);
+      });
+    } catch {
+      throw new Error('o player não foi encontrado no programa');
+    }
+    if (mine !== generation) {
+      // Superseded while starting: do not leak this mpv or steal the session.
+      child.kill();
+      await s.exited;
+      return;
+    }
     session = s;
     connect(s, ipcPath);
+    try {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error('o vídeo demorou demais para carregar no player')),
+          loadTimeoutMs
+        );
+        s.settleLoad = (error) => {
+          clearTimeout(timer);
+          if (error) reject(error);
+          else resolve();
+        };
+        void s.exited.then(() => {
+          if (!s.loaded) s.settleLoad(new Error('o player fechou antes de carregar o vídeo'));
+        });
+      });
+    } catch (error) {
+      if (s.userClosed) return; // closed on purpose while loading: no fallback
+      await close();
+      throw error;
+    }
   }
 
   return {
     open,
     close,
+    closeByUser,
     /** For when the program itself is closing and cannot wait. */
     kill: () => session?.child.kill(),
     isOpen: () => session !== null,

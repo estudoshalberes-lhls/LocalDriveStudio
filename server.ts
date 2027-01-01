@@ -1223,6 +1223,10 @@ const UNIVERSAL_VIDEO_SOURCE_EXTS = new Set([
   'rm',
   'wtv',
   'mxf',
+  'm1v',
+  'm2v',
+  'ogm',
+  'y4m',
 ]);
 
 interface VideoPreviewSession {
@@ -1273,9 +1277,23 @@ async function startLiveConversion(
       live.done = true;
       live.failed = true;
     });
+  const startedAt = Date.now();
   while (!live.done) {
     const st = await fs.stat(outPath).catch(() => null);
     if (st && st.size > 256 * 1024) break;
+    // A conversion that produces nothing to play in 45s is stuck (slow disk,
+    // index at the end of a huge file, codec FFmpeg cannot start on): fail
+    // clearly so the viewer falls back instead of loading forever.
+    if (Date.now() - startedAt > 45_000) {
+      abort.abort();
+      // Do not hang past the timeout if FFmpeg ignores the stop signal.
+      await Promise.race([
+        live.finished.catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 5_000)),
+      ]);
+      signal.removeEventListener('abort', cancel);
+      throw new Error('A decodificação demorou demais para começar neste arquivo.');
+    }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   signal.removeEventListener('abort', cancel);
@@ -1995,7 +2013,9 @@ async function createApp() {
         try {
           await run(plan.args);
         } catch (err) {
-          if (plan.mode !== 'remux' || abort.signal.aborted) throw err;
+          // A timeout already waited 45s; retrying converted would outlast
+          // the viewer's own limit and end in the same stuck screen.
+          if (plan.mode !== 'remux' || abort.signal.aborted || String((err as Error)?.message).includes('demorou demais')) throw err;
           // Copying the picture did not work: convert everything.
           mode = 'transcode';
           await run(buildPreviewArgs(nothingToCopy, files).args);

@@ -177,7 +177,7 @@ function DesktopTraySettings() {
           />
           <span>
             Abrir vídeos no player do programa
-            <span className="block text-xs text-slate-500 dark:text-slate-400">Toca direto do HD, sem converter. Desmarcado, os vídeos abrem no visualizador.</span>
+            <span className="block text-xs text-slate-500 dark:text-slate-400">Toca direto do HD, sem converter, numa janela do programa. Se algum arquivo não carregar, ele abre no visualizador. Desmarcado, os vídeos abrem sempre no visualizador.</span>
           </span>
         </label>
       )}
