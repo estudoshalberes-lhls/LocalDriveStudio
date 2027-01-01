@@ -325,6 +325,7 @@ import type {
 import type { SyncDiffEntry } from './components/FolderSyncModal';
 import { buildSearchRegex } from './utils/searchRegex';
 import { tabsAfterLeavingViewer, tabsAfterStepping, upsertEditorTab } from './utils/editorTabs';
+import { deduplicateFolderTabs, findFolderTab, normalizeTabPath } from './utils/folderTabs';
 import { isDossierCompatibleEntry } from './utils/dossier';
 import {
   collectFolderPaths,
@@ -364,6 +365,7 @@ import {
   saveWatchedFolderRules,
   type WatchedFolderRule,
 } from './services/watchedFolders';
+import { entriesInSubtree } from './services/universalDuplicates';
 import {
   buildSmartFolderDraftFromQuery,
   parseSmartSearchQuery,
@@ -601,6 +603,27 @@ function AppContent({
     return () => mq.removeEventListener('change', onChange);
   }, []);
   const [shelfOpenSignal, setShelfOpenSignal] = useState(0);
+  // Prateleira on/off from the top bar (after "..."): persisted, on by
+  // default so the tray is there to drop files on while moving them.
+  const [shelfEnabled, setShelfEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('localdrive_shelf_enabled') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const handleToggleShelf = useCallback(() => {
+    setShelfEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('localdrive_shelf_enabled', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      if (next) setShelfOpenSignal((n) => n + 1);
+      return next;
+    });
+  }, []);
   const [focusMode, setFocusMode] = useState(false);
   const focusPrevLayoutRef = useRef<{
     sidebarCollapsed: boolean;
@@ -983,42 +1006,12 @@ function AppContent({
     );
   }, []);
 
-  const getCanonicalTabKey = useCallback(
-    (
-      tab: Pick<
-        ExplorerTab,
-        'workspaceId' | 'workspaceName' | 'section' | 'path' | 'filter' | 'tagId'
-      >
-    ) => {
-      const wsScope = tab.workspaceId ?? tab.workspaceName ?? 'default';
-      return `${wsScope}::${tab.section}::${normalizeFolderPath(tab.path)}::${tab.filter}::${tab.tagId ?? ''}`;
-    },
-    []
-  );
-
+  // One tab per folder (see utils/folderTabs): duplicates restored from a
+  // previous session collapse here instead of stacking up in the strip.
   const deduplicateAndOrderTabs = useCallback(
-    (list: ExplorerTab[]): ExplorerTab[] => {
-      const byKey = new Map<string, ExplorerTab>();
-      const orderedKeys: string[] = [];
-      for (const tab of list) {
-        const key = getCanonicalTabKey(tab);
-        const existing = byKey.get(key);
-        if (!existing) {
-          byKey.set(key, tab);
-          orderedKeys.push(key);
-        } else if (tab.pinned && !existing.pinned) {
-          byKey.set(key, { ...existing, pinned: true });
-        }
-      }
-      const deduped = orderedKeys
-        .map((k) => byKey.get(k))
-        .filter((t): t is ExplorerTab => Boolean(t));
-      return [
-        ...deduped.filter((t) => t.pinned),
-        ...deduped.filter((t) => !t.pinned),
-      ];
-    },
-    [getCanonicalTabKey]
+    (list: ExplorerTab[]): ExplorerTab[] =>
+      deduplicateFolderTabs(list, activeTabIdRef.current),
+    []
   );
 
   const syncNavFlags = useCallback(() => {
@@ -1411,6 +1404,10 @@ function AppContent({
 
   // Optional Google Drive Studio integration state (save-back confirmation + Drive audio cache)
   const driveAudioEntriesRef = useRef<Map<string, LocalEntry>>(new Map());
+  // Previous/next inside the viewer for Google Drive files: the folder's
+  // files travel with the open, and stepping materializes the next one.
+  const driveSiblingFilesRef = useRef<Map<string, DriveFile>>(new Map());
+  const [driveViewerSiblings, setDriveViewerSiblings] = useState<LocalEntry[] | null>(null);
   const [pendingDriveSave, setPendingDriveSave] = useState<{
     entry: LocalEntry;
     payload: Blob | Uint8Array | string;
@@ -1548,7 +1545,7 @@ function AppContent({
     [workspaceKey]
   );
 
-  // ---- Player window of the installed app (mpv) ----
+  // ---- Optional mpv player (opt-in in Ferramentas; viewer is the default) ----
   const [playerAvailable, setPlayerAvailable] = useState(false);
   useEffect(() => {
     void nativePlayerAvailable().then(setPlayerAvailable);
@@ -1570,7 +1567,7 @@ function AppContent({
   /** Stops what plays inside the program (set below, where the music player is). */
   const silenceForPlayerRef = useRef<() => void>(() => {});
 
-  /** True when the video went to the player window; false leaves it to the viewer. */
+  /** True when the video went to the opt-in mpv player; false leaves it to the viewer. */
   const playInPlayerWindow = useCallback(
     async (entry: LocalEntry, siblings: LocalEntry[], watchedKey: string, startAt?: number | null) => {
       if (!nativePlayerEnabled()) return false;
@@ -1762,6 +1759,9 @@ function AppContent({
 
   // Apply Tailwind v4 `.dark` class on <html>
   useThemeClasses(theme);
+  useEffect(() => {
+    document.documentElement.setAttribute('data-ui-profile', uiProfile);
+  }, [uiProfile]);
 
   // Persist preferences to IndexedDB
   const persistPrefs = useCallback(
@@ -3589,7 +3589,36 @@ function AppContent({
       }
 
       let resolvedEntry = entry;
-      if (!entry.handle && !entry.fallbackFile && rootHandle) {
+      if (
+        !entry.handle &&
+        !entry.fallbackFile &&
+        entry.path.startsWith('gdrive://') &&
+        gdriveTokenRef.current
+      ) {
+        const driveFile = driveSiblingFilesRef.current.get(entry.path);
+        if (driveFile) {
+          try {
+            const mat = await materializeDriveFileAsLocalEntry(
+              gdriveTokenRef.current,
+              driveFile,
+              'Google Drive'
+            );
+            resolvedEntry = mat.entry;
+            gdrive.registerDriveOrigin(mat.entry.path, {
+              driveFile,
+              exportedFromWorkspace: mat.exportedFromWorkspace,
+              parentFolderId: driveFile.parents?.[0] || 'root',
+            });
+          } catch {
+            addToast({
+              type: 'error',
+              title: 'Não foi possível abrir o arquivo do Google Drive',
+            });
+            return;
+          }
+        }
+      }
+      if (!resolvedEntry.handle && !resolvedEntry.fallbackFile && rootHandle && !resolvedEntry.path.startsWith('gdrive://')) {
         const fresh = await resolveFileByPath(rootHandle, entry.path);
         if (!fresh) {
           addToast({
@@ -3618,7 +3647,9 @@ function AppContent({
       }
 
       if (isVideoExtension(resolvedEntry.extension)) {
-        setVideoPip(null);
+        // The video plays inside the program: the music gives way, exactly
+        // as it did when the player window opened.
+        silenceForPlayerRef.current();
         setMediaLaunchOpts(opts ?? {});
       } else if (isAudioExtension(resolvedEntry.extension)) {
         const audioQueue = buildMediaQueue(resolvedEntry, 'audio');
@@ -9148,48 +9179,52 @@ function AppContent({
     const currentWorkspaceId = fallbackTree ? null : activeWorkspaceId;
     const currentWorkspaceName = rootHandle?.name || fallbackTree?.rootName || null;
 
+    // A tab is the folder it shows (workspace + section + normalized path);
+    // filter/tag are view state. A tab saved before its workspace id was
+    // known still counts as this workspace when the name matches.
+    const sameWorkspace = (tab: ExplorerTab) =>
+      fallbackTree
+        ? Boolean(tab.fallbackTree)
+        : !tab.fallbackTree &&
+          ((tab.workspaceId ?? null) === (currentWorkspaceId ?? null) ||
+            (!tab.workspaceId &&
+              (!tab.workspaceName || tab.workspaceName === currentWorkspaceName)));
+    const showsCurrentFolder = (tab: ExplorerTab) =>
+      tab.section === activeSection &&
+      normalizeTabPath(tab.path) === normalizeTabPath(normCurrentPath) &&
+      sameWorkspace(tab);
+
     setTabs((prev) => {
       const activeTab = prev.find((tab) => tab.id === activeTabId);
       if (!activeTab) return prev;
 
-      // Protect pinned/attached folder tabs: never overwrite a pinned tab when navigating away!
-      if (activeTab.pinned) {
-        const sameLocation =
-          activeTab.section === activeSection &&
-          normalizeFolderPath(activeTab.path) === normCurrentPath &&
-          activeTab.filter === activeFilter &&
-          activeTab.tagId === activeTagId &&
-          (activeTab.workspaceId ?? null) === (currentWorkspaceId ?? null);
-
-        if (sameLocation) {
-          if (
-            activeTab.title === title &&
-            activeTab.workspaceName === currentWorkspaceName
-          ) {
-            return prev;
-          }
-          return prev.map((tab) =>
-            tab.id === activeTabId
-              ? { ...tab, title, workspaceName: currentWorkspaceName }
-              : tab
-          );
-        }
-
-        // User navigated away from a pinned tab -> focus matching tab if it exists, otherwise spawn a browsing tab
-        const existingMatch = prev.find(
-          (tab) =>
-            tab.id !== activeTabId &&
-            tab.section === activeSection &&
-            normalizeFolderPath(tab.path) === normCurrentPath &&
-            tab.filter === activeFilter &&
-            tab.tagId === activeTagId &&
-            (tab.workspaceId ?? null) === (currentWorkspaceId ?? null)
+      // Opening a folder that already has a tab focuses that tab — from the
+      // grid, the sidebar, Acesso rápido, back/forward, anywhere — instead
+      // of turning the current tab into a second copy of it. The tab being
+      // left keeps its own folder.
+      if (!showsCurrentFolder(activeTab)) {
+        const existing = prev.find(
+          (tab) => tab.id !== activeTabId && showsCurrentFolder(tab)
         );
-        if (existingMatch) {
-          setActiveTabId(existingMatch.id);
-          return prev;
+        if (existing) {
+          setActiveTabId(existing.id);
+          const history =
+            existing.history.length > 0
+              ? existing.history.map((h) => ({ ...h }))
+              : [loc];
+          navHistoryRef.current = history;
+          navIdxRef.current = Math.min(
+            Math.max(0, existing.historyIdx),
+            history.length - 1
+          );
+          syncNavFlags();
+          return deduplicateAndOrderTabs(prev);
         }
+      }
 
+      // Protect pinned/attached folder tabs: never overwrite a pinned tab
+      // when navigating away from its folder!
+      if (activeTab.pinned && !showsCurrentFolder(activeTab)) {
         const detachedId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
         const detachedTab: ExplorerTab = {
           id: detachedId,
@@ -9209,22 +9244,24 @@ function AppContent({
         return deduplicateAndOrderTabs([...prev, detachedTab]);
       }
 
-      return prev.map((tab) =>
-        tab.id === activeTabId
-          ? {
-              ...tab,
-              title,
-              workspaceId: currentWorkspaceId,
-              workspaceName: currentWorkspaceName,
-              fallbackTree: fallbackTree ?? null,
-              path: normCurrentPath,
-              section: activeSection,
-              filter: activeFilter,
-              tagId: activeTagId,
-              history: [...navHistoryRef.current],
-              historyIdx: navIdxRef.current,
-            }
-          : tab
+      return deduplicateAndOrderTabs(
+        prev.map((tab) =>
+          tab.id === activeTabId
+            ? {
+                ...tab,
+                title,
+                workspaceId: currentWorkspaceId,
+                workspaceName: currentWorkspaceName,
+                fallbackTree: fallbackTree ?? null,
+                path: normCurrentPath,
+                section: activeSection,
+                filter: activeFilter,
+                tagId: activeTagId,
+                history: [...navHistoryRef.current],
+                historyIdx: navIdxRef.current,
+              }
+            : tab
+        )
       );
     });
   }, [
@@ -9240,6 +9277,7 @@ function AppContent({
     navHistoryIdxState,
     navHistoryState,
     rootHandle,
+    syncNavFlags,
   ]);
 
   // Pinned folder tab paths for the active workspace
@@ -9309,10 +9347,13 @@ function AppContent({
         const existingIdx = prev.findIndex(
           (t) =>
             t.section === 'drive' &&
-            normalizeFolderPath(t.path) === normPath &&
+            normalizeTabPath(t.path) === normalizeTabPath(normPath) &&
             (fallbackTree
               ? Boolean(t.fallbackTree)
-              : (t.workspaceId ?? null) === (currentWsId ?? null))
+              : !t.fallbackTree &&
+                ((t.workspaceId ?? null) === (currentWsId ?? null) ||
+                  (!t.workspaceId &&
+                    (!t.workspaceName || t.workspaceName === currentWsName))))
         );
 
         if (existingIdx !== -1) {
@@ -9562,20 +9603,18 @@ function AppContent({
         initialPath !== undefined ? initialPath : currentPath
       );
       const currentWsId = fallbackTree ? null : activeWorkspaceId;
-      // Avoid duplicate tab when opening a specific folder that is already open in a tab
-      if (initialPath !== undefined) {
-        const existing = tabsRef.current.find(
-          (t) =>
-            t.section === 'drive' &&
-            normalizeFolderPath(t.path) === targetPath &&
-            (fallbackTree
-              ? Boolean(t.fallbackTree)
-              : (t.workspaceId ?? null) === (currentWsId ?? null))
-        );
-        if (existing) {
-          handleSelectTab(existing.id);
-          return;
-        }
+      // A folder that already has a tab is focused, never duplicated —
+      // including the "+" button on the folder already open.
+      const existing = findFolderTab(tabsRef.current, {
+        workspaceId: currentWsId,
+        workspaceName: rootHandle?.name || fallbackTree?.rootName || null,
+        fallbackRootName: fallbackTree?.rootName ?? null,
+        section: 'drive',
+        path: targetPath,
+      });
+      if (existing) {
+        handleSelectTab(existing.id);
+        return;
       }
 
       const newLoc: NavLocation = {
@@ -10585,10 +10624,21 @@ function AppContent({
       id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       pinned: false,
     };
+    const existing = findFolderTab(tabsRef.current, {
+      workspaceId: restored.workspaceId,
+      workspaceName: restored.workspaceName,
+      fallbackRootName: restored.fallbackTree?.rootName ?? null,
+      section: restored.section,
+      path: restored.path,
+    });
+    if (existing) {
+      handleSelectTab(existing.id);
+      return;
+    }
     setTabs((prev) => deduplicateAndOrderTabs([...prev, restored]));
     setActiveTabId(restored.id);
     void activateTabWorkspaceAndLocation(restored);
-  }, [activateTabWorkspaceAndLocation, deduplicateAndOrderTabs]);
+  }, [activateTabWorkspaceAndLocation, deduplicateAndOrderTabs, handleSelectTab]);
 
   const handleCloseOtherTabs = useCallback(
     (keepTabId: string) => {
@@ -12324,6 +12374,18 @@ function AppContent({
   const handleAddPathsToShelf = useCallback(
     (paths: string[]) => {
       if (paths.length === 0) return;
+      // Adding something shows the tray, even if it was toggled off.
+      setShelfEnabled((prev) => {
+        if (!prev) {
+          try {
+            localStorage.setItem('localdrive_shelf_enabled', '1');
+          } catch {
+            // ignore storage errors
+          }
+        }
+        return true;
+      });
+      setShelfOpenSignal((n) => n + 1);
       setShelfPaths((prev) => Array.from(new Set([...prev, ...paths])));
       addToast({
         type: 'info',
@@ -13318,6 +13380,51 @@ function AppContent({
     [addToast, handleSelectQuickAccessFolder]
   );
 
+  // Right-click on an Acesso rápido item (Fotos, Downloads...): choose a
+  // new opening folder. The item keeps its label; the destination is
+  // persisted with the other quick-access folders.
+  const handleChangeQuickAccessFolder = useCallback(
+    async (label: string, qaId?: string) => {
+      if (!fsApiSupported) {
+        addToast({
+          type: 'warning',
+          title: 'Seletor direto indisponível neste navegador',
+          description:
+            'Use Chrome, Edge ou Opera para alterar a pasta de abertura.',
+        });
+        return;
+      }
+      try {
+        const { handle } = await pickLocalDirectory();
+        const current = quickAccessFoldersRef.current;
+        const replacement: QuickAccessFolder = {
+          id: qaId ?? `qa-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: label,
+          handle,
+          pinnedAt: Date.now(),
+        };
+        const next = qaId
+          ? current.map((i) => (i.id === qaId ? replacement : i))
+          : [...current.filter((i) => i.name !== label), replacement];
+        setQuickAccessFolders(next);
+        await saveQuickAccessFolders(next);
+        addToast({
+          type: 'success',
+          title: 'Pasta de abertura alterada',
+          description: `"${label}" agora abre "${handle.name}".`,
+        });
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        addToast({
+          type: 'error',
+          title: 'Não foi possível alterar a pasta de abertura',
+          description: 'Tente de novo escolhendo a nova pasta.',
+        });
+      }
+    },
+    [addToast, fsApiSupported]
+  );
+
   const handlePinHdFolder = useCallback(async () => {
     if (!fsApiSupported) {
       addToast({
@@ -13692,12 +13799,44 @@ function AppContent({
 
   const handleOpenStorageAnalyzerStable = useCallback(() => {
     setStorageAnalyzerOpen(true);
-  }, []);
+    // Folder + every subfolder, automatically: refresh the recursive index
+    // so duplicates hiding in subfolders are found without entering each one.
+    if (rootHandleRef.current) void refreshRecursiveIndex(rootHandleRef.current);
+  }, [refreshRecursiveIndex]);
 
   const handlePlayAudioBackgroundStable = useCallback(
     async (entry: LocalEntry, mode: 'dock' | 'pip') => {
       let resolvedEntry = entry;
-      if (!entry.handle && !entry.fallbackFile && rootHandle) {
+      if (
+        !entry.handle &&
+        !entry.fallbackFile &&
+        entry.path.startsWith('gdrive://') &&
+        gdriveTokenRef.current
+      ) {
+        const driveFile = driveSiblingFilesRef.current.get(entry.path);
+        if (driveFile) {
+          try {
+            const mat = await materializeDriveFileAsLocalEntry(
+              gdriveTokenRef.current,
+              driveFile,
+              'Google Drive'
+            );
+            resolvedEntry = mat.entry;
+            gdrive.registerDriveOrigin(mat.entry.path, {
+              driveFile,
+              exportedFromWorkspace: mat.exportedFromWorkspace,
+              parentFolderId: driveFile.parents?.[0] || 'root',
+            });
+          } catch {
+            addToast({
+              type: 'error',
+              title: 'Não foi possível abrir o arquivo do Google Drive',
+            });
+            return;
+          }
+        }
+      }
+      if (!resolvedEntry.handle && !resolvedEntry.fallbackFile && rootHandle && !resolvedEntry.path.startsWith('gdrive://')) {
         const fresh = await resolveFileByPath(rootHandle, entry.path);
         if (!fresh) {
           addToast({
@@ -13721,7 +13860,36 @@ function AppContent({
   const handlePlayVideoPipStable = useCallback(
     async (entry: LocalEntry) => {
       let resolvedEntry = entry;
-      if (!entry.handle && !entry.fallbackFile && rootHandle) {
+      if (
+        !entry.handle &&
+        !entry.fallbackFile &&
+        entry.path.startsWith('gdrive://') &&
+        gdriveTokenRef.current
+      ) {
+        const driveFile = driveSiblingFilesRef.current.get(entry.path);
+        if (driveFile) {
+          try {
+            const mat = await materializeDriveFileAsLocalEntry(
+              gdriveTokenRef.current,
+              driveFile,
+              'Google Drive'
+            );
+            resolvedEntry = mat.entry;
+            gdrive.registerDriveOrigin(mat.entry.path, {
+              driveFile,
+              exportedFromWorkspace: mat.exportedFromWorkspace,
+              parentFolderId: driveFile.parents?.[0] || 'root',
+            });
+          } catch {
+            addToast({
+              type: 'error',
+              title: 'Não foi possível abrir o arquivo do Google Drive',
+            });
+            return;
+          }
+        }
+      }
+      if (!resolvedEntry.handle && !resolvedEntry.fallbackFile && rootHandle && !resolvedEntry.path.startsWith('gdrive://')) {
         const fresh = await resolveFileByPath(rootHandle, entry.path);
         if (!fresh) {
           addToast({
@@ -13734,6 +13902,7 @@ function AppContent({
         resolvedEntry = fresh;
       }
       const queue = buildMediaQueue(resolvedEntry, 'video');
+      if (musicState.isPlaying) musicControls.togglePlay();
       setVideoPip({
         entry: resolvedEntry,
         queue,
@@ -13745,7 +13914,7 @@ function AppContent({
         loopMedia: false,
       });
     },
-    [addToast, buildMediaQueue, rootHandle]
+    [addToast, buildMediaQueue, musicControls, musicState.isPlaying, rootHandle]
   );
 
   const isEditorOpenOnAudio = Boolean(
@@ -15431,7 +15600,10 @@ function AppContent({
         onRemoveQuickAccessFolder={(id) =>
           void handleRemoveQuickAccessFolder(id)
         }
-        onOpenStorageAnalyzer={() => setStorageAnalyzerOpen(true)}
+        onChangeQuickAccessFolder={(label, qaId) =>
+          void handleChangeQuickAccessFolder(label, qaId)
+        }
+        onOpenStorageAnalyzer={handleOpenStorageAnalyzerStable}
         onConnectFolder={() => void handleConnectLocalFolder()}
         onFallbackFolder={() => fallbackDirInputRef.current?.click()}
         onReauthorize={() => void handleReauthorize()}
@@ -15451,7 +15623,10 @@ function AppContent({
         onOpenMusicLibrary={openMusicLibraryExclusive}
         onOpenVideoLibrary={openVideoLibraryExclusive}
         onOpenPhotoLibrary={openPhotoLibraryExclusive}
-        onOpenShelf={() => setShelfOpenSignal((n) => n + 1)}
+        onOpenShelf={() => {
+          if (!shelfEnabled) handleToggleShelf();
+          else setShelfOpenSignal((n) => n + 1);
+        }}
         googleDriveConnected={gdrive.isConnected}
         networkHdPeersCount={networkHdPeersCount}
         onDropEntriesOnGoogleDrive={(paths) =>
@@ -15653,6 +15828,15 @@ function AppContent({
                   }}
                   onOpenEntryInStudio={(entry, origin) => {
                     gdrive.registerDriveOrigin(entry.path, origin);
+                    if (origin.siblingEntries && origin.siblingDriveFiles) {
+                      driveSiblingFilesRef.current = new Map(
+                        origin.siblingDriveFiles.map((f) => [
+                          `gdrive://${f.id}/${f.name}`,
+                          f,
+                        ])
+                      );
+                      setDriveViewerSiblings(origin.siblingEntries);
+                    }
                     if (isAudioExtension(entry.extension)) {
                       driveAudioEntriesRef.current.set(entry.path, entry);
                     }
@@ -15978,7 +16162,9 @@ function AppContent({
                 }}
                 onOpenInSystem={isDesktopApp() && rootHandle ? handleOpenInSystem : undefined}
                 onOpenInViewer={
-                  playerAvailable ? (entry) => void handleOpenEntry(entry, { inViewer: true }) : undefined
+                  playerAvailable && nativePlayerEnabled()
+                    ? (entry) => void handleOpenEntry(entry, { inViewer: true })
+                    : undefined
                 }
                 onBatchFavorite={handleBatchFavoriteStable}
                 onBatchDelete={handleOpenBatchDelete}
@@ -16185,6 +16371,9 @@ function AppContent({
                 onMoveAllCurrentEntries={handleMoveAllCurrentEntries}
                 onSelectFilesOnly={handleSelectFilesOnly}
                 onAddEntriesToShelf={handleAddEntriesToShelf}
+                shelfEnabled={shelfEnabled}
+                shelfCount={shelfPaths.length}
+                onToggleShelf={handleToggleShelf}
                 onOpenPhotoGallery={handleLaunchPhotoGallery}
                 onOpenPrivacySanitizer={handleLaunchPrivacySanitizer}
                 onSendEntriesToGoogleDrive={(entries) =>
@@ -16451,7 +16640,11 @@ function AppContent({
             setOpenEntry(null);
             setSplitEditorEntry(null);
           }}
-          siblings={displayedEntries.filter((e) => e.kind === 'file')}
+          siblings={
+            openEntry.path.startsWith('gdrive://') && driveViewerSiblings
+              ? driveViewerSiblings
+              : displayedEntries.filter((e) => e.kind === 'file')
+          }
           allWorkspaceFiles={indexedEntries.length > 0 ? indexedEntries : currentEntries}
           secondaryEntry={splitEditorEntry}
           initialOpenSplitPicker={openSplitPickerOnMount}
@@ -16689,7 +16882,7 @@ function AppContent({
           resumeMap={mediaResumeMap ?? {}}
           watched={watchedVideos}
           onPlayExternal={
-            playerAvailable
+            playerAvailable && nativePlayerEnabled()
               ? (entry, queue, fromStart) => playInPlayerWindow(entry, queue, workspaceKey, fromStart ? 0 : null)
               : undefined
           }
@@ -16913,7 +17106,7 @@ function AppContent({
             setActiveSection('drive');
             setCreatingFileType(type);
           }}
-          onOpenStorageAnalyzer={() => setStorageAnalyzerOpen(true)}
+          onOpenStorageAnalyzer={handleOpenStorageAnalyzerStable}
           onOpenFolderOrganizer={() => {
             setActiveSection('drive');
             setFolderOrganizerOpen(true);
@@ -16999,7 +17192,13 @@ function AppContent({
       {storageAnalyzerOpen && (
         <SafeSuspense>
           <StorageAnalyzerModal
-            entries={indexedEntries.length > 0 ? indexedEntries : currentEntries}
+            entries={
+              indexedEntries.length > 0
+                ? entriesInSubtree(indexedEntries, currentPath)
+                : currentEntries
+            }
+            scopePath={currentPath}
+            treeScanning={indexingTree}
             workspaceKey={workspaceKey}
             canMutate={permissionMode === 'granted'}
             recentPaths={new Set(recents.map((r) => r.path))}
@@ -17854,6 +18053,7 @@ function AppContent({
       {/* Persistent File Shelf Drawer (cross-folder staging tray) */}
       {rootName && !openEntry && (
         <FileShelfDrawer
+          enabled={shelfEnabled}
           items={shelfEntries}
           currentFolderLabel={currentPath || rootName}
           canMutate={permissionMode === 'granted'}

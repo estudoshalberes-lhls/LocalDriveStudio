@@ -30,7 +30,7 @@ export type ViewMode = 'list' | 'grid' | 'columns';
 
 export type ListDensity = 'comfortable' | 'compact';
 
-export type SortField = 'name' | 'category' | 'size' | 'lastModified';
+export type SortField = 'name' | 'category' | 'size' | 'lastModified' | 'createdAt';
 
 export type SortDirection = 'asc' | 'desc';
 

@@ -83,15 +83,14 @@ test('o mpv de verdade abre os arquivos, informa a posição e fecha', { skip: !
   assert.ok(closed >= 1);
 });
 
-test('player renders inside the program window (--wid), never loose outside', () => {
+test('mpv opt-in abre na janela dele, sem o --wid que ficava preto', () => {
   const args = playerArgs({
     files: [{ path: 'C:\\Vídeos\\filme teste.mkv', start: 12 }],
     index: 0,
     ipcPath: '\\\\.\\pipe\\x',
     configDir: 'C:\\cfg',
-    wid: '123456',
   });
-  assert.ok(args.includes('--wid=123456'));
+  assert.ok(!args.some((arg: string) => arg.startsWith('--wid')), 'sem --wid');
   assert.ok(args.includes('C:\\Vídeos\\filme teste.mkv'));
   assert.ok(args.includes('--start=12'));
 });
@@ -126,7 +125,7 @@ test('a type that does not load rejects, so the viewer can take over', { skip: p
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ld-player-'));
   const player = createVideoPlayer({ mpvPath: fakeMpv(dir, 'end-file'), configDir: dir });
   await assert.rejects(
-    player.open([{ path: path.join(dir, 'quebrado.mkv') }], 0, 't', { wid: '1', loadTimeoutMs: 5000 }),
+    player.open([{ path: path.join(dir, 'quebrado.mkv') }], 0, 't', { loadTimeoutMs: 5000 }),
     /não carregou/
   );
   assert.equal(player.isOpen(), false);
@@ -135,7 +134,7 @@ test('a type that does not load rejects, so the viewer can take over', { skip: p
 test('opening resolves once the chosen file loaded', { skip: process.platform === 'win32' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ld-player-'));
   const player = createVideoPlayer({ mpvPath: fakeMpv(dir, 'file-loaded'), configDir: dir });
-  await player.open([{ path: path.join(dir, 'filme.wtv') }], 0, 't', { wid: '1', loadTimeoutMs: 5000 });
+  await player.open([{ path: path.join(dir, 'filme.wtv') }], 0, 't', { loadTimeoutMs: 5000 });
   assert.equal(player.isOpen(), true);
   await player.close();
 });
@@ -155,7 +154,7 @@ test('duration on connect settles opening when file-loaded was missed', { skip: 
   const exe = path.join(dir, 'mpv');
   fs.writeFileSync(exe, `#!/bin/sh\nexec node ${JSON.stringify(file)} "$@"\n`, { mode: 0o755 });
   const instance = createVideoPlayer({ mpvPath: exe, configDir: dir });
-  await instance.open([{ path: path.join(dir, 'filme.mp4') }], 0, 't', { wid: '1', loadTimeoutMs: 5000 });
+  await instance.open([{ path: path.join(dir, 'filme.mp4') }], 0, 't', { loadTimeoutMs: 5000 });
   assert.equal(instance.isOpen(), true);
   await instance.close();
 });
@@ -163,8 +162,8 @@ test('duration on connect settles opening when file-loaded was missed', { skip: 
 test('opening a second video at once does not leak the first mpv', { skip: process.platform === 'win32' }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ld-player-'));
   const instance = createVideoPlayer({ mpvPath: fakeMpv(dir, 'file-loaded'), configDir: dir });
-  const first = instance.open([{ path: path.join(dir, 'um.mkv') }], 0, 'a', { wid: '1', loadTimeoutMs: 5000 });
-  const second = instance.open([{ path: path.join(dir, 'dois.mkv') }], 0, 'b', { wid: '2', loadTimeoutMs: 5000 });
+  const first = instance.open([{ path: path.join(dir, 'um.mkv') }], 0, 'a', { loadTimeoutMs: 5000 });
+  const second = instance.open([{ path: path.join(dir, 'dois.mkv') }], 0, 'b', { loadTimeoutMs: 5000 });
   await Promise.all([first, second]);
   assert.equal(instance.isOpen(), true);
   await instance.close();

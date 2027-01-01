@@ -115,6 +115,8 @@ interface SidebarProps {
   onPinHdFolder?: () => void;
   onTogglePinCurrentFolderQuickAccess?: () => void;
   onRemoveQuickAccessFolder?: (id: string) => void;
+  /** Right-click "Alterar pasta de abertura": pick a new folder for the item. */
+  onChangeQuickAccessFolder?: (label: string, qaId?: string) => void;
   onOpenStorageAnalyzer: () => void;
   onConnectFolder: () => void;
   onFallbackFolder: () => void;
@@ -253,6 +255,7 @@ export const Sidebar = memo(function Sidebar({
   onPinHdFolder,
   onTogglePinCurrentFolderQuickAccess,
   onRemoveQuickAccessFolder,
+  onChangeQuickAccessFolder,
   onOpenStorageAnalyzer,
   onConnectFolder,
   onFallbackFolder,
@@ -284,6 +287,32 @@ export const Sidebar = memo(function Sidebar({
   // entry at the top (it used to just jump to the root and do nothing
   // useful). Closes on outside click / Escape like the other popovers.
   const [favPanelOpen, setFavPanelOpen] = useState(false);
+  // Right-click menu on Acesso rápido items (Abrir / Alterar pasta de
+  // abertura / Remover). One menu at a time, closes on outside click.
+  const [qaMenu, setQaMenu] = useState<{
+    x: number;
+    y: number;
+    label: string;
+    qaId?: string;
+    favPath?: string;
+    open: () => void;
+  } | null>(null);
+  useEffect(() => {
+    if (!qaMenu) return;
+    const close = (e: PointerEvent) => {
+      if ((e.target as HTMLElement).closest('[data-qa-menu]')) return;
+      setQaMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setQaMenu(null);
+    };
+    document.addEventListener('pointerdown', close, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', close, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [qaMenu]);
   const favPanelRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!favPanelOpen) return;
@@ -479,7 +508,9 @@ export const Sidebar = memo(function Sidebar({
       { id: 'trash', label: 'Lixeira', icon: Trash2, count: trashCount },
     ];
     if (uiProfile === 'essential') {
-      return base.filter((i) => i.id !== 'dashboard' && i.id !== 'notes');
+      return base.filter(
+        (i) => i.id !== 'dashboard' && i.id !== 'notes' && i.id !== 'network-hd'
+      );
     }
     return base;
   }, [favoritesCount, networkHdPeersCount, recentCount, studyNotesCount, trashCount, uiProfile]);
@@ -677,7 +708,7 @@ export const Sidebar = memo(function Sidebar({
           );
         })}
 
-        {onOpenToolsHub && (
+        {onOpenToolsHub && uiProfile !== 'essential' && (
           <button
             type="button"
             onClick={onOpenToolsHub}
@@ -951,6 +982,22 @@ export const Sidebar = memo(function Sidebar({
                     {favoriteFolders.map((fav) => (
                       <div
                         key={fav.path}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setQaMenu({
+                            x: e.clientX,
+                            y: e.clientY,
+                            label: fav.name,
+                            favPath: fav.path,
+                            open: () => {
+                              setFavPanelOpen(false);
+                              onSelectTag(null);
+                              if (onSelectPinnedFolder) onSelectPinnedFolder(fav.path);
+                              else onSelectSection('drive');
+                              onCloseMobile();
+                            },
+                          });
+                        }}
                         className="group flex items-center gap-1 rounded-lg hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
                       >
                         <button
@@ -1018,6 +1065,16 @@ export const Sidebar = memo(function Sidebar({
                 key={kf.label}
                 type="button"
                 onClick={() => openKnownFolder(kf)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setQaMenu({
+                    x: e.clientX,
+                    y: e.clientY,
+                    label: kf.label,
+                    qaId: kf.qa?.id,
+                    open: () => openKnownFolder(kf),
+                  });
+                }}
                 aria-current={kf.active ? 'page' : undefined}
                 title={
                   connected
@@ -1066,6 +1123,7 @@ export const Sidebar = memo(function Sidebar({
               />
             )}
           </button>
+          {uiProfile !== 'essential' && (
           <button
             type="button"
             onClick={() => {
@@ -1098,6 +1156,7 @@ export const Sidebar = memo(function Sidebar({
               </span>
             )}
           </button>
+          )}
         </div>
 
         <div className="my-3 border-t border-slate-300/45 dark:border-white/[0.06]" />
@@ -1619,7 +1678,7 @@ export const Sidebar = memo(function Sidebar({
         )}
 
         <div className="space-y-0.5 pt-1.5 border-t border-slate-300/45 dark:border-white/[0.06]">
-          {onOpenToolsHub && (
+          {onOpenToolsHub && uiProfile !== 'essential' && (
             <button
               type="button"
               onClick={() => {
@@ -2093,6 +2152,62 @@ export const Sidebar = memo(function Sidebar({
       <aside className="hidden lg:block shrink-0 relative z-30">
         {collapsed ? collapsedRail : sidebarContent}
       </aside>
+
+      {qaMenu && (
+        <div
+          role="menu"
+          data-qa-menu="true"
+          aria-label={`Ações de ${qaMenu.label} no Acesso rápido`}
+          className="fixed z-[90] w-60 rounded-xl border ld-glass-popover shadow-xl p-1.5 text-[13px]"
+          style={{
+            left: Math.min(qaMenu.x, window.innerWidth - 250),
+            top: Math.min(qaMenu.y, window.innerHeight - 190),
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+            onClick={() => {
+              const open = qaMenu.open;
+              setQaMenu(null);
+              open();
+            }}
+          >
+            Abrir
+          </button>
+          {!qaMenu.favPath && onChangeQuickAccessFolder && (
+            <button
+              type="button"
+              role="menuitem"
+              className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+              onClick={() => {
+                const { label, qaId } = qaMenu;
+                setQaMenu(null);
+                onChangeQuickAccessFolder(label, qaId);
+              }}
+            >
+              Alterar pasta de abertura...
+            </button>
+          )}
+          {(qaMenu.qaId || qaMenu.favPath) && (
+            <button
+              type="button"
+              role="menuitem"
+              className="w-full px-2.5 py-2 rounded-lg text-left hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400"
+              onClick={() => {
+                const { qaId, favPath } = qaMenu;
+                setQaMenu(null);
+                if (favPath) onToggleFavoriteFolder?.(favPath);
+                else if (qaId) onRemoveQuickAccessFolder?.(qaId);
+              }}
+            >
+              Remover do Acesso rápido
+            </button>
+          )}
+        </div>
+      )}
 
       {isOpenMobile && (
         <div className="fixed inset-0 z-40 lg:hidden flex">

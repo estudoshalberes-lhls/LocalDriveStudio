@@ -53,9 +53,14 @@ const DEFAULT_PREFS: WorkspacePreferences = {
   sidebarCollapsed: false,
 };
 
+// One shared connection: opening the database again for every thumbnail
+// lookup made a cached folder reopen as slowly as generating the previews.
+let databasePromise: Promise<IDBDatabase> | null = null;
+
 function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  databasePromise ??= new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
+      databasePromise = null;
       reject(new Error('IndexedDB indisponível neste navegador.'));
       return;
     }
@@ -96,9 +101,19 @@ function openDatabase(): Promise<IDBDatabase> {
         });
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onclose = () => {
+        databasePromise = null;
+      };
+      resolve(db);
+    };
+    request.onerror = () => {
+      databasePromise = null;
+      reject(request.error);
+    };
   });
+  return databasePromise;
 }
 
 async function idbGet<T>(storeName: string, key: string): Promise<T | null> {

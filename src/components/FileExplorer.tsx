@@ -98,6 +98,7 @@ import {
   PanelRight,
   ListEnd,
   ListPlus,
+  Inbox,
 } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
@@ -426,6 +427,10 @@ export interface FileExplorerProps {
   onMoveAllCurrentEntries?: () => void;
   onSelectFilesOnly?: () => void;
   onAddEntriesToShelf?: (entries: LocalEntry[]) => void;
+  /** Prateleira (shelf) toggle in the top bar, right after "...". */
+  shelfEnabled?: boolean;
+  shelfCount?: number;
+  onToggleShelf?: () => void;
   onOpenPhotoGallery?: (initialPath?: string) => void;
   onOpenPrivacySanitizer?: (targetEntries?: LocalEntry[]) => void;
   uiProfile?: UiProfileMode;
@@ -1043,6 +1048,9 @@ export const FileExplorer = memo(function FileExplorer({
   onMoveAllCurrentEntries,
   onSelectFilesOnly,
   onAddEntriesToShelf,
+  shelfEnabled,
+  shelfCount = 0,
+  onToggleShelf,
   onOpenPhotoGallery,
   onOpenPrivacySanitizer,
   uiProfile = 'studio',
@@ -5113,7 +5121,7 @@ export const FileExplorer = memo(function FileExplorer({
                     <ArrowUpDown className="w-4 h-4" /><span>Ordenar</span>
                   </summary>
                   <div className="absolute left-0 top-full mt-1 z-40 min-w-44 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#1b1f2a] shadow-xl py-1 text-xs">
-                    {([['name','Nome'],['lastModified','Modificação'],['size','Tamanho'],['category','Tipo']] as [SortField,string][]).map(([field,label]) => (
+                    {([['name','Nome'],['lastModified','Modificação'],['createdAt','Data de criação'],['size','Tamanho'],['category','Tipo']] as [SortField,string][]).map(([field,label]) => (
                       <button key={field} type="button" onClick={() => onChangeSortField(field)}
                         className="w-full flex items-center justify-between px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">
                         <span>{label}</span>{sortField === field && <Check className="w-3.5 h-3.5 text-blue-500" />}
@@ -5141,6 +5149,7 @@ export const FileExplorer = memo(function FileExplorer({
                   openMode={openMode}
                   onChangeOpenMode={handleChangeOpenMode}
                 />
+                {uiProfile !== 'essential' && (
                 <PopoverDetails className="relative shrink-0">
                   <summary className={`${btn} list-none cursor-pointer [&::-webkit-details-marker]:hidden`} title="Mais ações e ferramentas">
                     <MoreHorizontal className="w-4 h-4" /><span className="sr-only">Mais</span>
@@ -5176,6 +5185,24 @@ export const FileExplorer = memo(function FileExplorer({
                     {onOpenStorageAnalyzer && <button type="button" onClick={onOpenStorageAnalyzer} className="w-full px-2.5 py-1.5 text-left rounded-md hover:bg-slate-100 dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200">Analisar armazenamento</button>}
                   </div>
                 </PopoverDetails>
+                )}
+                {onToggleShelf && (
+                  <button
+                    type="button"
+                    className={`${btn} relative ${shelfEnabled ? '!text-blue-600 dark:!text-blue-400 bg-blue-50 dark:bg-blue-950/40' : 'opacity-60'}`}
+                    onClick={onToggleShelf}
+                    aria-pressed={Boolean(shelfEnabled)}
+                    title={shelfEnabled ? 'Prateleira ativada: arraste arquivos para ela e mova para outra pasta. Clique para desativar' : 'Ativar a prateleira para guardar arquivos e mover para outra pasta'}
+                  >
+                    <Inbox className="w-4 h-4" />
+                    <span>Prateleira</span>
+                    {shelfCount > 0 && (
+                      <span className="absolute top-0.5 right-1 min-w-4 h-4 px-0.5 rounded-full bg-blue-600 text-white text-[10px] leading-4 text-center tabular-nums">
+                        {shelfCount}
+                      </span>
+                    )}
+                  </button>
+                )}
               </>
             );
           })()}
@@ -5560,6 +5587,7 @@ export const FileExplorer = memo(function FileExplorer({
             >
               <option value="name">Nome</option>
               <option value="lastModified">Modificação</option>
+              <option value="createdAt">Data de criação</option>
               <option value="size">Tamanho</option>
               <option value="category">Tipo</option>
             </select>
@@ -6593,6 +6621,25 @@ export const FileExplorer = memo(function FileExplorer({
               </button>
             )}
 
+            {onAddEntriesToShelf && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatingMenu(null);
+                  const selected = entries.filter((e) => selectedPaths.has(e.path));
+                  onAddEntriesToShelf(
+                    selected.some((e) => e.path === entry.path) && selected.length > 1
+                      ? selected
+                      : [entry]
+                  );
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-left"
+              >
+                <Inbox className="w-3.5 h-3.5 text-slate-400" />
+                <span>Adicionar à prateleira</span>
+              </button>
+            )}
+
             {onOpenInSystem && (
               <>
                 <button
@@ -7574,6 +7621,7 @@ export const FileExplorer = memo(function FileExplorer({
                       ['name', 'Nome'],
                       ['category', 'Tipo'],
                       ['lastModified', 'Modificação'],
+                      ['createdAt', 'Data de criação'],
                       ['size', 'Tamanho'],
                     ] as [SortField, string][]
                   ).map(([field, label]) => (

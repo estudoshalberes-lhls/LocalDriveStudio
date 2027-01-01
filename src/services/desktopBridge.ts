@@ -434,7 +434,7 @@ export async function openFromMediaRoot(relPath: string): Promise<{ result: Syst
   return mediaRoot ? openInSystem(mediaRoot, relPath, 'open') : { result: 'error' };
 }
 
-/** The installed program's player window (mpv). */
+/** The installed program's optional mpv player (opt-in only; the viewer is the default). */
 export interface PlayerApi {
   available: () => Promise<boolean>;
   open: (files: { path: string; start: number }[], index: number, tag: string) => Promise<{ ok: boolean; error?: string; kept?: number[] }>;

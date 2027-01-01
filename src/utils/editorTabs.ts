@@ -1,5 +1,26 @@
 import { isAudioExtension, isImageExtension, isVideoExtension } from './fileHelpers';
+import { normalizeTabPath } from './folderTabs';
 import type { LocalEntry } from '../types/files';
+
+/**
+ * One identity for "already open", everywhere: local files by normalized
+ * path (Windows separators/case), Google Drive files by id (the same file
+ * can arrive as gdrive://<id>/name or as a bare id). Clicking something
+ * already open focuses its tab instead of opening another.
+ */
+export function entryOpenIdentity(entry: Pick<LocalEntry, 'path'>): string {
+  const path = entry.path ?? '';
+  const drive = /^gdrive:\/\/([^/]+)/.exec(path);
+  if (drive) return `drive:${drive[1]}`;
+  return `local:${normalizeTabPath(path)}`;
+}
+
+export function sameOpenEntry(
+  a: Pick<LocalEntry, 'path'>,
+  b: Pick<LocalEntry, 'path'>
+): boolean {
+  return entryOpenIdentity(a) === entryOpenIdentity(b);
+}
 
 /**
  * Editor tab policy (Explorer-like): photos are ephemeral — opening a photo
@@ -25,7 +46,7 @@ function sameEphemeralKind(a: LocalEntry, b: LocalEntry): boolean {
 
 /** Adds/replaces the tab for an opened entry, honouring the ephemeral rule. */
 export function upsertEditorTab(prev: LocalEntry[], entry: LocalEntry): LocalEntry[] {
-  const existingIdx = prev.findIndex((t) => t.path === entry.path);
+  const existingIdx = prev.findIndex((t) => sameOpenEntry(t, entry));
   if (existingIdx >= 0) {
     return prev.map((t, idx) => (idx === existingIdx ? entry : t));
   }
@@ -48,7 +69,7 @@ export function tabsAfterLeavingViewer(
   entry: LocalEntry | null
 ): LocalEntry[] {
   if (!entry || !isEphemeralEditorEntry(entry)) return prev;
-  return prev.filter((t) => t.path !== entry.path);
+  return prev.filter((t) => !sameOpenEntry(t, entry));
 }
 
 const viewerFamily = (entry: Pick<LocalEntry, 'extension'>): string =>
@@ -74,7 +95,7 @@ export function viewerGroup<T extends Pick<LocalEntry, 'extension' | 'path'>>(
 
 /** Stepping with the arrows keeps one tab: the next file takes the current one's place. */
 export function tabsAfterStepping(prev: LocalEntry[], from: LocalEntry, to: LocalEntry): LocalEntry[] {
-  if (prev.some((t) => t.path === to.path)) return prev.filter((t) => t.path !== from.path);
-  const index = prev.findIndex((t) => t.path === from.path);
+  if (prev.some((t) => sameOpenEntry(t, to))) return prev.filter((t) => !sameOpenEntry(t, from));
+  const index = prev.findIndex((t) => sameOpenEntry(t, from));
   return index < 0 ? prev : prev.map((t, i) => (i === index ? to : t));
 }

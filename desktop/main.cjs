@@ -408,8 +408,11 @@ for (const [channel, fn] of Object.entries(remoteHandlers)) {
   });
 }
 
-// ---- Player window (mpv) ----------------------------------------------------
-// Same list the page routes to the player (VIDEO_EXTENSIONS in
+// ---- Optional player (mpv, opt-in only) -------------------------------------
+// Videos play in the program's own viewer by default. mpv remains only for
+// whoever turns it on under Ferramentas, in its own normal window: embedding
+// it in a program window (--wid) rendered black behind the Chromium surface
+// on Windows. Same list the page routes to the player (VIDEO_EXTENSIONS in
 // src/utils/fileHelpers.ts) — a test keeps the two in sync, so no video type
 // is sent here only to be refused, nor refused here after being sent.
 const PLAYABLE_EXT = new Set([
@@ -419,47 +422,6 @@ const PLAYABLE_EXT = new Set([
 const mpvPath = () =>
   videoPlayer.findMpv({ env: process.env, resourcesPath: app.isPackaged ? process.resourcesPath : '', appDir: __dirname, platform: process.platform });
 let player = null;
-let playerWindow = null;
-let playerWindowWid = '';
-/** mpv renders inside this window of the program (--wid), not loose outside. */
-function openPlayerWindow(title) {
-  closePlayerWindow();
-  // No parent: an owned window hides with the main one (minimize/tray),
-  // and the video must keep showing. It is still the program's window.
-  playerWindow = new BrowserWindow({
-    width: 960,
-    height: 600,
-    minWidth: 480,
-    minHeight: 320,
-    title,
-    backgroundColor: '#000000',
-    autoHideMenuBar: true,
-    icon: path.join(__dirname, 'icon.png'),
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
-  });
-  playerWindow.setMenuBarVisibility(false);
-  const win = playerWindow;
-  const handle = win.getNativeWindowHandle();
-  const wid = handle.length >= 8 ? handle.readBigUInt64LE(0).toString() : String(handle.readUInt32LE(0));
-  playerWindowWid = wid;
-  // about:blank would erase the title; keep the file name on the window.
-  win.on('page-title-updated', (event) => event.preventDefault());
-  void win.loadURL('about:blank');
-  win.on('closed', () => {
-    if (playerWindow === win) playerWindow = null;
-    // Only the current window closing is the person closing the player.
-    // A replaced window's late 'closed' must not kill the new video.
-    if (wid === playerWindowWid) void player?.closeByUser();
-  });
-  return wid;
-}
-function closePlayerWindow(wid) {
-  // A replaced video's mpv ending must not close the new video's window.
-  if (wid && wid !== playerWindowWid) return;
-  if (playerWindow && !playerWindow.isDestroyed()) playerWindow.close();
-  playerWindow = null;
-  playerWindowWid = '';
-}
 function getPlayer() {
   player ??= videoPlayer.createVideoPlayer({
     mpvPath: mpvPath(),
@@ -468,7 +430,6 @@ function getPlayer() {
     onProgress: (progress) => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ld:player:progress', progress);
     },
-    onClose: (wid) => closePlayerWindow(wid),
   });
   // Lets the tests look at what the player is doing.
   globalThis.__localDrivePlayer = player;
@@ -477,14 +438,9 @@ function getPlayer() {
 
 ipcMain.handle('ld:player:available', (event) => {
   fromApp(event);
-  // Only where mpv can render inside a window of the program; elsewhere the
-  // viewer plays the video, so nothing opens in an external program.
-  // --wid needs a real window handle: Windows always, Linux only on X11
-  // (Wayland has none to give mpv; there the viewer plays the video).
-  const canEmbed =
-    process.platform === 'win32' ||
-    (process.platform === 'linux' && process.env.XDG_SESSION_TYPE === 'x11');
-  return Boolean(mpvPath()) && canEmbed;
+  // Availability only feeds the opt-in switch in Ferramentas; the viewer is
+  // the default either way.
+  return Boolean(mpvPath());
 });
 
 ipcMain.handle('ld:player:open', async (event, files, index, tag) => {
@@ -515,11 +471,9 @@ ipcMain.handle('ld:player:open', async (event, files, index, tag) => {
     };
   }
   try {
-    const wid = openPlayerWindow(`${path.basename(allowed[chosen].path)} - LocalDrive Studio`);
-    await getPlayer().open(allowed, chosen, String(tag ?? ''), { wid });
+    await getPlayer().open(allowed, chosen, String(tag ?? ''));
     return { ok: true, kept };
   } catch (error) {
-    closePlayerWindow();
     return { ok: false, error: `Não foi possível tocar no player (${error.message}). Abrindo no visualizador.` };
   }
 });
@@ -877,6 +831,17 @@ for (const [channel, fn] of Object.entries(settingsHandlers)) {
   });
 }
 
+// The page reports its theme/surface background so the window frame follows
+// it in both directions instead of keeping a fixed (black/light) border.
+let windowBackground = '#f6f7f9';
+ipcMain.handle('ld:desktop:set-window-background', (event, color) => {
+  fromApp(event);
+  if (!/^#[0-9a-f]{6}$/i.test(String(color))) return;
+  windowBackground = String(color);
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win && !win.isDestroyed()) win.setBackgroundColor(windowBackground);
+});
+
 // ---- Native Desktop FS Bridge (fast SSD I/O + archive extraction without Safe Browsing stalls) ----
 // Every path is checked by nativeFsGuard against the folders the user
 // connected, following symlinks/junctions with realpath: a link inside a
@@ -1158,7 +1123,7 @@ function createWindow() {
     minWidth: 380,
     minHeight: 480,
     show: false,
-    backgroundColor: '#f6f7f9',
+    backgroundColor: windowBackground,
     icon: path.join(__dirname, 'icon.png'),
     autoHideMenuBar: true,
     webPreferences: {

@@ -26,7 +26,10 @@ import {
   readEntryFile,
 } from '../services/fileSystem';
 import { loadCachedHashes, saveCachedHashes } from '../services/storage';
-import { computeStreamingDeepFingerprint } from '../services/universalDuplicates';
+import {
+  computeStreamingDeepFingerprint,
+  sizeDuplicateCandidates,
+} from '../services/universalDuplicates';
 import type {
   CachedFileHashRecord,
   FileCategory,
@@ -43,6 +46,10 @@ import { FileTypeIcon } from './FileTypeIcon';
 
 interface StorageAnalyzerModalProps {
   entries: LocalEntry[];
+  /** Folder being analysed, including every subfolder ('' = connected root). */
+  scopePath?: string;
+  /** The recursive folder scan is still running; results refresh when it ends. */
+  treeScanning?: boolean;
   recentPaths?: Set<string>;
   workspaceKey: string;
   canMutate: boolean;
@@ -222,6 +229,8 @@ function DuplicateThumb({ entry }: { entry: LocalEntry }) {
 
 export function StorageAnalyzerModal({
   entries,
+  scopePath = '',
+  treeScanning = false,
   recentPaths,
   workspaceKey,
   canMutate,
@@ -652,18 +661,7 @@ export function StorageAnalyzerModal({
 
         // Exact SHA-256 3-stage pipeline (supports ALL file sizes including multi-GB videos & ISOs)
         setScanStage('Etapa 1/3: Agrupando por tamanho exato...');
-        const bySize = new Map<number, LocalEntry[]>();
-        for (const file of snapshotFiles) {
-          if (file.size <= 0) continue;
-          const bucket = bySize.get(file.size) ?? [];
-          bucket.push(file);
-          bySize.set(file.size, bucket);
-        }
-
-        const sizeCandidates: LocalEntry[] = [];
-        for (const bucket of bySize.values()) {
-          if (bucket.length > 1) sizeCandidates.push(...bucket);
-        }
+        const sizeCandidates = sizeDuplicateCandidates(snapshotFiles);
 
         if (sizeCandidates.length === 0) {
           return;
@@ -897,6 +895,16 @@ export function StorageAnalyzerModal({
     };
   }, [dupMode, runScan]);
 
+  // The recursive scan of folder + subfolders may finish after the modal
+  // opened: re-analyse with the complete tree instead of only what was
+  // already indexed.
+  const wasTreeScanningRef = useRef(treeScanning);
+  useEffect(() => {
+    const was = wasTreeScanningRef.current;
+    wasTreeScanningRef.current = treeScanning;
+    if (was && !treeScanning) void runScan(dupMode);
+  }, [treeScanning, dupMode, runScan]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -1078,7 +1086,9 @@ export function StorageAnalyzerModal({
                 Analisador de HD e detector de duplicados
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                {fileEntries.length} arquivos · {formatBytes(totalBytes)} totais
+                {scopePath ? `Pasta /${scopePath} e subpastas` : 'Pasta conectada e subpastas'}
+                {treeScanning ? ' · varrendo subpastas...' : ''} · {fileEntries.length}{' '}
+                arquivos · {formatBytes(totalBytes)} totais
                 {totalReclaimableBytes > 0
                   ? ` · ${formatBytes(totalReclaimableBytes)} potencialmente recuperáveis`
                   : ''}

@@ -174,6 +174,38 @@ export interface UniversalDuplicateOptions {
   onProgress?: (checked: number, total: number, currentName?: string) => void;
 }
 
+/** Entries inside a folder and all its subfolders ('' = whole connected folder). */
+export function entriesInSubtree<T extends { path: string }>(
+  entries: readonly T[],
+  scopePath: string
+): T[] {
+  const scope = scopePath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!scope) return [...entries];
+  const prefix = `${scope}/`;
+  return entries.filter((e) => e.path === scope || e.path.startsWith(prefix));
+}
+
+/**
+ * Stage 1 of duplicate detection: only files sharing an exact size with at
+ * least one other file (in any subfolder) become hash candidates.
+ */
+export function sizeDuplicateCandidates<
+  T extends { kind: string; size: number },
+>(entries: readonly T[]): T[] {
+  const bySize = new Map<number, T[]>();
+  for (const entry of entries) {
+    if (entry.kind !== 'file' || entry.size <= 0) continue;
+    const bucket = bySize.get(entry.size) ?? [];
+    bucket.push(entry);
+    bySize.set(entry.size, bucket);
+  }
+  const out: T[] = [];
+  for (const bucket of bySize.values()) {
+    if (bucket.length > 1) out.push(...bucket);
+  }
+  return out;
+}
+
 /**
  * Universal duplicate finder for ALL file types and ALL file sizes (including multi-GB videos & ISOs).
  * Uses a 3-tier funnel (Exact Size -> 192 KB Fast Fingerprint -> Bounded-RAM Deep SHA-256).

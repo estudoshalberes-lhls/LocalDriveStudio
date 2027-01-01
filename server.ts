@@ -15,6 +15,7 @@ import { registerGoogleDriveOAuth } from './server/googleDriveOAuth.ts';
 import { registerLanTransfer } from './server/lanTransfer.ts';
 import { registerNetworkHdClient } from './server/networkHdClient.ts';
 import { registerRemoteAccess } from './server/remoteAccess.ts';
+import { registerVideoDirect } from './server/videoDirect.ts';
 import { registerVideoExtras } from './server/videoExtras.ts';
 import { registerSubtitles } from './server/subtitles.ts';
 import { buildPreviewArgs, parseFfmpegProbe } from './server/videoConversion.ts';
@@ -1912,16 +1913,23 @@ async function createApp() {
     }
   );
 
+  // Only files inside the connected folders, read in place by the installed app.
+  const approveMediaPath = async (sourcePath: string) => {
+    const approve = (globalThis as { localDriveResolveMedia?: (p: string) => Promise<string> })
+      .localDriveResolveMedia;
+    return IS_DESKTOP_APP && sourcePath && approve ? approve(sourcePath) : '';
+  };
+
   // Stills, tracks and subtitles read in place by the installed app.
   registerVideoExtras(app, {
     ffmpeg: async () => (await detectCapabilities()).bins.ffmpeg,
-    approve: async (sourcePath) => {
-      const approve = (globalThis as { localDriveResolveMedia?: (p: string) => Promise<string> })
-        .localDriveResolveMedia;
-      return IS_DESKTOP_APP && sourcePath && approve ? approve(sourcePath) : '';
-    },
+    approve: approveMediaPath,
     guard: localOnly,
   });
+
+  // Videos Chromium decodes play inside the viewer straight from the disk
+  // (streaming/Range), without conversion or a separate window.
+  registerVideoDirect(app, { approve: approveMediaPath, guard: localOnly });
 
   // Universal Multi-Format Video Decoder (remux or fast H.264/AAC MP4 with HTTP Range streaming)
   app.post(

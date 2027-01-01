@@ -1930,6 +1930,58 @@ export function FolderOrganizerModal({
                             </div>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
+                            {(() => {
+                              const linked = watchedRules.find(
+                                (r) => r.routineId === rt.id && r.enabled
+                              );
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={running}
+                                  aria-pressed={Boolean(linked)}
+                                  title={
+                                    linked
+                                      ? `Organizando automaticamente o que chegar em /${linked.folderPath || 'Raiz'} pelo critério desta rotina. Clique para pausar`
+                                      : 'Organizar automaticamente, pelo critério desta rotina, os arquivos que chegarem nesta pasta (os que já estão ficam onde estão)'
+                                  }
+                                  onClick={() => {
+                                    if (linked) {
+                                      persistWatchedRules(
+                                        watchedRules.filter((r) => r.id !== linked.id)
+                                      );
+                                    } else {
+                                      const rule: WatchedFolderRule = {
+                                        id: `watch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                        routineId: rt.id,
+                                        name: `Automático: ${rt.name}`,
+                                        folderPath: sanitizeFolderSubpath(currentFolderPath),
+                                        enabled: true,
+                                        mode: rt.mode,
+                                        modes: rt.modes ? [...rt.modes] : undefined,
+                                        extensionFormat: rt.extensionFormat ?? extensionFormat,
+                                        dateTemplate: rt.dateTemplate ?? dateTemplate,
+                                        baseSubfolder: sanitizeFolderSubpath(rt.baseSubfolder ?? ''),
+                                        operation,
+                                        conflictMode: 'keep-both-numbered',
+                                        customRules: [...(rt.customRules ?? customRules)],
+                                        keepCompanionsTogether: rt.keepCompanionsTogether ?? keepCompanionsTogether,
+                                        removeEmptyFolders: rt.removeEmptyFolders,
+                                        createdAt: Date.now(),
+                                        existing: directFiles.map((f) => f.name),
+                                      };
+                                      persistWatchedRules([rule, ...watchedRules]);
+                                    }
+                                  }}
+                                  className={`h-6 px-2 text-[11px] font-medium rounded border whitespace-nowrap ${
+                                    linked
+                                      ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                  }`}
+                                >
+                                  {linked ? 'Automático: ativo' : 'Automático'}
+                                </button>
+                              );
+                            })()}
                             <button
                               type="button"
                               disabled={running}

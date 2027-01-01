@@ -390,11 +390,27 @@ export function DetailsPanel({
           const lines = raw.split('\n').slice(0, 32).join('\n');
           setTextPreview(lines.slice(0, 2400));
         } else if (isPdf && entry.size <= 25 * 1024 * 1024) {
-          const buffer = await readEntryAsArrayBuffer(entry);
+          // Stream the pages needed (Range) instead of reading the whole
+          // file into memory just to preview one page.
+          const file = await readEntryFile(entry);
           if (cancelled) return;
-          const proxy = await pdfjsLib.getDocument({
-            data: new Uint8Array(buffer),
-          }).promise;
+          const objectUrl = URL.createObjectURL(file);
+          const loadingTask = pdfjsLib.getDocument({
+            url: objectUrl,
+            rangeChunkSize: 65536,
+            disableAutoFetch: true,
+            disableStream: false,
+          });
+          const proxy = await Promise.race([
+            loadingTask.promise,
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('pdf timeout')), 10_000)
+            ),
+          ]).catch((err) => {
+            void loadingTask.destroy().catch(() => {});
+            URL.revokeObjectURL(objectUrl);
+            throw err;
+          });
           try {
             if (cancelled) return;
             const safePage = Math.max(1, Math.min(proxy.numPages, pdfPageNum));
@@ -421,6 +437,7 @@ export function DetailsPanel({
             }
           } finally {
             await proxy.cleanup();
+            URL.revokeObjectURL(objectUrl);
           }
         } else if (isDocx && entry.size <= 15 * 1024 * 1024) {
           const buffer = await readEntryAsArrayBuffer(entry);

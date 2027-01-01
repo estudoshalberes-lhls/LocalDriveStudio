@@ -29,6 +29,19 @@ describe('ordenação', () => {
     assert.deepEqual(names(tie, 'size', 'desc'), ['a.txt', 'b.txt']);
   });
 
+  it('ordena por data de criação, com queda para modificação e desempate por nome', () => {
+    const a = { ...entry('a.txt', 'file', 0, 500), createdAt: 100 };
+    const b = { ...entry('b.txt', 'file', 0, 10), createdAt: 300 };
+    const c = entry('c.txt', 'file', 0, 200); // sem criação (web/Drive): usa modificação
+    const d = { ...entry('d.txt', 'file', 0, 0), createdAt: 300 };
+    assert.deepEqual(names([a, b, c, d], 'createdAt', 'asc'), ['a.txt', 'c.txt', 'b.txt', 'd.txt']);
+    assert.deepEqual(names([a, b, c, d], 'createdAt', 'desc'), ['b.txt', 'd.txt', 'c.txt', 'a.txt']);
+    assert.equal(defaultSortDirection('createdAt'), 'desc');
+    // Pastas continuam primeiro, como nas outras ordenações.
+    const folder = { ...entry('Pasta', 'directory', 0, 0), createdAt: 1 };
+    assert.deepEqual(names([b, folder], 'createdAt', 'desc'), ['Pasta', 'b.txt']);
+  });
+
   it('data e tamanho começam pelo mais novo e pelo maior', () => {
     assert.equal(defaultSortDirection('lastModified'), 'desc');
     assert.equal(defaultSortDirection('size'), 'desc');

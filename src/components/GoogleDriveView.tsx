@@ -190,6 +190,9 @@ interface GoogleDriveViewProps {
       driveFile: DriveFile;
       exportedFromWorkspace: boolean;
       parentFolderId: string;
+      /** Files of the same Drive folder, for previous/next in the viewer. */
+      siblingEntries?: LocalEntry[];
+      siblingDriveFiles?: DriveFile[];
     }
   ) => void;
   onOpenEntrySideBySide?: (
@@ -1929,10 +1932,16 @@ export function GoogleDriveView({
           currentFolderPathLabel
         );
         const parentId = file.parents?.[0] || writableFolderId;
+        const siblingDriveFiles = visibleFiles.filter((f) => !isDriveFolder(f));
         onOpenEntryInStudio(entry, {
           driveFile: file,
           exportedFromWorkspace,
           parentFolderId: parentId,
+          siblingDriveFiles,
+          siblingEntries: siblingDriveFiles.map((f) => ({
+            ...driveFileToLocalEntry(f, currentFolderPathLabel),
+            path: `gdrive://${f.id}/${f.name}`,
+          })),
         });
       } catch (err) {
         handleDriveError(err, 'Não foi possível abrir o arquivo no Studio');
@@ -1946,6 +1955,7 @@ export function GoogleDriveView({
       handleDriveError,
       handleOpenPreview,
       onOpenEntryInStudio,
+      visibleFiles,
       writableFolderId,
     ]
   );

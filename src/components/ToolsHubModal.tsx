@@ -176,8 +176,8 @@ function DesktopTraySettings() {
             className="accent-blue-600 mt-0.5"
           />
           <span>
-            Abrir vídeos no player do programa
-            <span className="block text-xs text-slate-500 dark:text-slate-400">Toca direto do HD, sem converter, numa janela do programa. Se algum arquivo não carregar, ele abre no visualizador. Desmarcado, os vídeos abrem sempre no visualizador.</span>
+            Abrir vídeos no player mpv (janela separada)
+            <span className="block text-xs text-slate-500 dark:text-slate-400">Desmarcado (recomendado), os vídeos tocam dentro do programa, no visualizador: direto do HD quando possível e convertidos na hora quando o formato precisa. Marcado, abrem no mpv, numa janela separada; se algum arquivo não carregar nele, abre no visualizador.</span>
           </span>
         </label>
       )}

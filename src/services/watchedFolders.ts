@@ -30,6 +30,8 @@ export interface WatchedFolderRule {
   removeEmptyFolders?: boolean;
   autoTagId?: string | null;
   createdAt: number;
+  /** Saved routine this watcher came from ("organizar automaticamente"). */
+  routineId?: string;
   /** Names already in the folder when the rule was created: left where they are. */
   existing?: string[];
   lastRunAt?: number;

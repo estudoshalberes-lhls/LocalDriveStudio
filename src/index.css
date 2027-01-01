@@ -32,9 +32,9 @@
 
 @layer base {
   :root {
-    --ld-player-accent: #7d9bff;
-    --ld-player-accent-hover: #6d8cf0;
-    --ld-player-accent-soft: #e0e8fb;
+    --ld-player-accent: var(--color-blue-400);
+    --ld-player-accent-hover: var(--color-blue-500);
+    --ld-player-accent-soft: var(--color-blue-100);
 
     --color-slate-50: #f6f7f9;
     --color-slate-100: #eef0f3;
@@ -48,17 +48,23 @@
     --color-slate-900: #111827;
     --color-slate-950: #0b0f17;
 
-    --color-blue-50: #eef3fd;
-    --color-blue-100: #e0e8fb;
-    --color-blue-200: #c6d4f7;
-    --color-blue-300: #9fb6f0;
-    --color-blue-400: #6f8fe6;
-    --color-blue-500: #4a72dc;
-    --color-blue-600: #2f5bd3;
-    --color-blue-700: #2448ad;
-    --color-blue-800: #213e8c;
-    --color-blue-900: #1f366f;
-    --color-blue-950: #152347;
+    /* "Blue" is this app's accent role (primary buttons, links, selection,
+       active tab/sidebar, progress, focus rings, toggles): the whole scale
+       derives from the chosen accent color, so changing the accent in
+       Aparência recolors every blue highlight. Semantic palettes (red =
+       error, green = success, amber = warning, sky/indigo/cyan = file-type
+       and category colors) stay fixed on purpose. */
+    --color-blue-50: color-mix(in srgb, var(--ld-accent-base, #2f5bd3) 7%, white);
+    --color-blue-100: color-mix(in srgb, var(--ld-accent-base, #2f5bd3) 13%, white);
+    --color-blue-200: color-mix(in srgb, var(--ld-accent-base, #2f5bd3) 26%, white);
+    --color-blue-300: color-mix(in srgb, var(--ld-accent-base, #2f5bd3) 45%, white);
+    --color-blue-400: color-mix(in srgb, var(--ld-accent-base, #2f5bd3) 68%, white);
+    --color-blue-500: color-mix(in srgb, var(--ld-accent-base, #2f5bd3) 86%, white);
+    --color-blue-600: var(--ld-accent-base, #2f5bd3);
+    --color-blue-700: color-mix(in srgb, var(--ld-accent-base, #2f5bd3) 82%, black);
+    --color-blue-800: color-mix(in srgb, var(--ld-accent-base, #2f5bd3) 68%, black);
+    --color-blue-900: color-mix(in srgb, var(--ld-accent-base, #2f5bd3) 55%, black);
+    --color-blue-950: color-mix(in srgb, var(--ld-accent-base, #2f5bd3) 38%, black);
 
     --color-indigo-50: #f3f4fc;
     --color-indigo-100: #e6e8f9;
@@ -238,9 +244,9 @@
   html.dark {
     color-scheme: dark;
     letter-spacing: 0.005em;
-    --ld-player-accent: #8fa8ff;
-    --ld-player-accent-hover: #a9bdff;
-    --ld-player-accent-soft: #d3deff;
+    --ld-player-accent: var(--color-blue-400);
+    --ld-player-accent-hover: var(--color-blue-300);
+    --ld-player-accent-soft: var(--color-blue-200);
 
     --color-slate-950: #0c0e12;
     --color-slate-900: #111318;
@@ -254,15 +260,15 @@
     --color-slate-100: #eef0f4;
     --color-slate-50: #f7f8fa;
 
-    --color-blue-950: #111a33;
-    --color-blue-900: #172447;
-    --color-blue-800: #1f3266;
-    --color-blue-700: #2a4389;
-    --color-blue-600: #3e5ec4;
-    --color-blue-500: #6d8cf0;
-    --color-blue-400: #8fa8ff;
-    --color-blue-300: #b3c4ff;
-    --color-blue-200: #d3deff;
+    /* Blue scale derives from the accent color in both themes (see
+       :root); on dark surfaces the text steps are lightened further so
+       contrast stays >= 4.5:1 for every accent preset. */
+    --color-blue-50: color-mix(in srgb, var(--ld-accent-base, #2f5bd3) 10%, white);
+    --color-blue-100: color-mix(in srgb, var(--ld-accent-base, #2f5bd3) 16%, white);
+    --color-blue-200: color-mix(in srgb, var(--ld-accent-base, #2f5bd3) 26%, white);
+    --color-blue-300: color-mix(in srgb, var(--ld-accent-base, #2f5bd3) 40%, white);
+    --color-blue-400: color-mix(in srgb, var(--ld-accent-base, #2f5bd3) 56%, white);
+    --color-blue-500: color-mix(in srgb, var(--ld-accent-base, #2f5bd3) 72%, white);
 
     --color-indigo-950: #1b1e33;
     --color-indigo-900: #252947;
@@ -435,7 +441,7 @@
   [role='button']:focus-visible,
   [tabindex]:not([tabindex='-1']):focus-visible {
     /* ≥3:1 against light surfaces (WCAG 2.4.11 / 1.4.11) */
-    outline: 2px solid #2f5bd3;
+    outline: 2px solid var(--ld-accent-solid);
     outline-offset: 2px;
   }
 
@@ -443,7 +449,7 @@
   html.dark a:focus-visible,
   html.dark select:focus-visible,
   html.dark input:focus-visible {
-    outline-color: #8fa8ff;
+    outline-color: var(--color-blue-400);
   }
 
 
@@ -702,7 +708,7 @@
   padding: 0 0.65em;
   font-size: 11px;
   font-weight: 500;
-  color: #2563eb;
+  color: var(--color-blue-600);
   background: inherit;
   background-color: #ffffff;
 }
@@ -713,12 +719,12 @@
 }
 
 .ld-prose a {
-  color: #2f5bd3;
+  color: var(--color-blue-600);
   text-decoration: underline;
 }
 
 .dark .ld-prose a {
-  color: #8fa8ff;
+  color: var(--color-blue-400);
 }
 
 .ld-prose [data-callout="true"] {
@@ -855,6 +861,7 @@
 
 :root {
   --ld-accent-rgb: 47, 91, 211;
+  --ld-accent-base: #2f5bd3;
   --ld-accent-soft-rgb: 79, 118, 232;
   --ld-accent-solid: #2f5bd3;
   --ld-accent-grad-from: #3b69e3;
@@ -864,9 +871,20 @@
   --ld-accent-text-dark: #dbe7ff;
   --ld-accent-bar: #2f5bd3;
   --ld-accent-bar-dark: #7b9df5;
+  /* The frame around the app (html/body and the Electron window) follows
+     the theme, so switching dark<->light never leaves a black border. */
+  --ld-window-bg: #e8eaef;
+  color-scheme: light;
+}
+
+html,
+body {
+  background-color: var(--ld-window-bg);
 }
 
 html.dark {
+  --ld-window-bg: #0b111e;
+  color-scheme: dark;
   --ld-accent-rgb: 111, 143, 230;
   --ld-accent-soft-rgb: 143, 168, 255;
   --ld-accent-solid: #5b82ea;
@@ -877,6 +895,7 @@ html.dark {
 
 /* Accent Preset: Rusty Ember (RustyFiles signature warm rust highlight) */
 html[data-accent='ember'] {
+  --ld-accent-base: #d9532f;
   --ld-accent-rgb: 217, 83, 47;
   --ld-accent-soft-rgb: 234, 108, 69;
   --ld-accent-solid: #d9532f;
@@ -899,6 +918,7 @@ html.dark[data-accent='ember'] {
 
 /* Accent Preset: Graphite (Neutral Monochrome Pro) */
 html[data-accent='graphite'] {
+  --ld-accent-base: #334155;
   --ld-accent-rgb: 51, 65, 85;
   --ld-accent-soft-rgb: 100, 116, 139;
   --ld-accent-solid: #334155;
@@ -921,6 +941,7 @@ html.dark[data-accent='graphite'] {
 
 /* Accent Preset: Emerald */
 html[data-accent='emerald'] {
+  --ld-accent-base: #0f8a5f;
   --ld-accent-rgb: 15, 138, 95;
   --ld-accent-soft-rgb: 16, 185, 129;
   --ld-accent-solid: #0f8a5f;
@@ -943,6 +964,7 @@ html.dark[data-accent='emerald'] {
 
 /* Accent Preset: Violet */
 html[data-accent='violet'] {
+  --ld-accent-base: #6344d4;
   --ld-accent-rgb: 99, 68, 212;
   --ld-accent-soft-rgb: 139, 92, 246;
   --ld-accent-solid: #6344d4;
@@ -965,6 +987,7 @@ html.dark[data-accent='violet'] {
 
 /* Accent Preset: Amber */
 html[data-accent='amber'] {
+  --ld-accent-base: #c26d12;
   --ld-accent-rgb: 194, 109, 18;
   --ld-accent-soft-rgb: 217, 119, 6;
   --ld-accent-solid: #c26d12;
@@ -1119,8 +1142,12 @@ html.dark[data-surface='solid'] .ld-glass-main {
   background-color: #1a1c22;
 }
 
-/* RustyFiles Signature OLED Black Mode (pure #000000 canvas + crisp 1px borders) */
-html[data-surface='oled'] .ld-app-backdrop,
+/* RustyFiles Signature OLED Black Mode (pure #000000 canvas + crisp 1px borders).
+   Dark only: in the light theme the OLED surface must not leave a black
+   frame around a light window. */
+html.dark[data-surface='oled'] {
+  --ld-window-bg: #000000;
+}
 html.dark[data-surface='oled'] .ld-app-backdrop {
   background-color: #000000;
 }

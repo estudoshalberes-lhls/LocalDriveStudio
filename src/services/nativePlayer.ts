@@ -1,19 +1,25 @@
 /**
- * Videos of the installed program open in its player window (mpv), which reads
- * them from the disk as they are: nothing is converted or prepared first.
+ * Videos play inside the program's own viewer by default (direct from the
+ * disk when Chromium decodes them, converted on demand by the app's FFmpeg
+ * when it does not). The mpv player that ships with the program is only an
+ * explicit opt-in in Ferramentas: its embedded window rendered black behind
+ * the Chromium surface on Windows, so no ordinary click may open it.
  */
 import type { LocalEntry } from '../types/files';
 import { getFolderAbsolutePath, getMediaRoot, getPlayerApi, nativePathOfHandle } from './desktopBridge';
 
-const ENABLED_KEY = 'localdrive_native_player';
+// New key on purpose: the old 'localdrive_native_player' defaulted to on, and
+// a value saved back then must not keep sending videos out of the viewer.
+// Only a fresh, explicit opt-in in Ferramentas turns mpv on.
+const ENABLED_KEY = 'localdrive_native_player_optin';
 /** Videos before and after the chosen one that "next" and "previous" reach. */
 const NEIGHBOURS = 100;
 
 export function nativePlayerEnabled(): boolean {
   try {
-    return localStorage.getItem(ENABLED_KEY) !== '0';
+    return localStorage.getItem(ENABLED_KEY) === '1';
   } catch {
-    return true;
+    return false;
   }
 }
 

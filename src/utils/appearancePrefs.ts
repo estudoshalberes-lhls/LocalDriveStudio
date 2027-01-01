@@ -104,4 +104,38 @@ export function applyAppearancePrefs(prefs: AppearancePrefs): void {
   const root = document.documentElement;
   root.setAttribute('data-accent', prefs.accent);
   root.setAttribute('data-surface', prefs.surface);
+  syncWindowBackground();
+}
+
+/** Background of the frame around the app, for the current theme/surface. */
+export function windowBackgroundColor(): string {
+  if (typeof document === 'undefined') return '#e8eaef';
+  const root = document.documentElement;
+  const dark = root.classList.contains('dark');
+  if (!dark) return '#e8eaef';
+  return root.getAttribute('data-surface') === 'oled' ? '#000000' : '#0b111e';
+}
+
+/**
+ * Tells the installed program's window to paint its frame the same color as
+ * the page, in both directions (dark->light and light->dark) and for every
+ * surface. Without this the Electron window kept its fixed background and
+ * showed a black (or light) border around the app after a theme switch.
+ */
+export function syncWindowBackground(): void {
+  if (typeof window === 'undefined') return;
+  const color = windowBackgroundColor();
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute('content', color);
+  const desktop = (
+    window as unknown as {
+      localDriveDesktop?: { desktop?: { setWindowBackground?: (c: string) => void } };
+    }
+  ).localDriveDesktop?.desktop;
+  try {
+    desktop?.setWindowBackground?.(color);
+  } catch {
+    // Web version: html/body already follow the theme via CSS.
+  }
 }
