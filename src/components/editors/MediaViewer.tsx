@@ -4587,7 +4587,7 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
                       }
                     }
                     if (autoPlayOnLoad) {
-                      void v.play().catch(() => {});
+                      void v.play().catch((err) => console.warn('autoplay recusado', err));
                     }
                   }}
                   onTimeUpdate={(e) => {

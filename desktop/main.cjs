@@ -24,6 +24,11 @@ const APP_TITLE = 'LocalDrive Studio';
 // Windows shows notifications (organizer reminders) only for a known app id (same as the installer).
 if (process.platform === 'win32') app.setAppUserModelId('com.localdrive.studio');
 
+// Videos opened in the viewer start playing, with sound, like a player
+// should; Chromium's autoplay policy would otherwise keep them paused
+// because the click that opened the file is long gone by load time.
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 }

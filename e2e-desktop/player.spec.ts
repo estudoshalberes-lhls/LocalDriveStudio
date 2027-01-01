@@ -37,9 +37,22 @@ test.afterAll(async () => {
 /** The viewer's own <video>, inside the program window. */
 const viewerVideo = () =>
   program.win.evaluate(() => {
-    const v = document.querySelector('video');
+    // The viewer's video, not a thumbnail/preview <video> elsewhere in the
+    // page: the largest one actually on screen.
+    const v = [...document.querySelectorAll('video')]
+      .map((el) => ({ el, r: el.getBoundingClientRect() }))
+      .filter(({ r }) => r.width > 0 && r.height > 0)
+      .sort((a, b) => b.r.width * b.r.height - a.r.width * a.r.height)[0]?.el;
     return v
-      ? { width: v.videoWidth, time: v.currentTime, paused: v.paused, src: v.currentSrc }
+      ? {
+          width: v.videoWidth,
+          time: v.currentTime,
+          paused: v.paused,
+          src: v.currentSrc,
+          readyState: v.readyState,
+          networkState: v.networkState,
+          error: v.error ? `${v.error.code}: ${v.error.message}` : null,
+        }
       : null;
   });
 
@@ -47,15 +60,22 @@ const windowCount = () =>
   program.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length);
 
 const playingInViewer = async (from = 0) => {
-  await expect
-    .poll(
-      async () => {
-        const v = await viewerVideo();
-        return Boolean(v && v.width > 0 && v.time > from + 0.3 && !v.paused);
-      },
-      { timeout: 60_000 }
-    )
-    .toBe(true);
+  let last: Awaited<ReturnType<typeof viewerVideo>> = null;
+  try {
+    await expect
+      .poll(
+        async () => {
+          last = await viewerVideo();
+          return Boolean(last && last.width > 0 && last.time > from + 0.3 && !last.paused);
+        },
+        { timeout: 60_000 }
+      )
+      .toBe(true);
+  } catch (error) {
+    // Say what the viewer actually held, so a failure names its cause
+    // (never loaded, loaded but paused, decode error) instead of a bare false.
+    throw new Error(`vídeo não tocou no visualizador: ${JSON.stringify(last)}`, { cause: error });
+  }
   // Everything inside the program: no second window, floating or otherwise.
   expect(await windowCount()).toBe(1);
 };
@@ -91,7 +111,10 @@ test('fechar e abrir de novo continua do mesmo ponto', async () => {
   await entry(program.win, 'serie/ep0.mp4').dblclick();
   await playingInViewer();
   await program.win.evaluate(() => {
-    const v = document.querySelector('video');
+    const v = [...document.querySelectorAll('video')]
+      .map((el) => ({ el, r: el.getBoundingClientRect() }))
+      .filter(({ r }) => r.width > 0 && r.height > 0)
+      .sort((a, b) => b.r.width * b.r.height - a.r.width * a.r.height)[0]?.el;
     if (v) v.currentTime = 30;
   });
   // The resume position is saved while it plays.

@@ -1758,6 +1758,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
             >
               <FileTypeIcon
                 category="folder"
+                name={entry.name}
                 folderColor={folderColor}
                 className={listIconSizeClass}
               />
@@ -2074,6 +2075,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
               ) : (
                 <FileTypeIcon
                   category="folder"
+                  name={entry.name}
                   folderColor={folderColor}
                   className={isExtraLarge ? 'w-24 h-20' : 'w-20 h-16'}
                 />
@@ -2185,6 +2187,7 @@ export const FileExplorerItem = memo(function FileExplorerItem({
               ) : (
                 <FileTypeIcon
                   category="folder"
+                  name={entry.name}
                   folderColor={folderColor}
                   className={iconSizeClass}
                 />

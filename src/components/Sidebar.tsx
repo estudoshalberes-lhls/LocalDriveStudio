@@ -16,6 +16,7 @@ import {
   FileCode2,
   FileSpreadsheet,
   FileText,
+  Film,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -906,6 +907,7 @@ export const Sidebar = memo(function Sidebar({
       { label: 'Downloads', aliases: ['downloads', 'download'], icon: Download },
       { label: 'Documentos', aliases: ['documentos', 'documents', 'documentos e arquivos'], icon: FileText },
       { label: 'Imagens', aliases: ['imagens', 'pictures', 'fotos', 'images'], icon: ImageIcon },
+      { label: 'Vídeos', aliases: ['videos', 'video'], icon: Film },
     ];
     return defs.map((def) => {
       const qa = quickAccessFolders.find((q) =>

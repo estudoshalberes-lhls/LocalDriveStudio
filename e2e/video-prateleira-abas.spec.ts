@@ -73,7 +73,7 @@ test('vídeo abre no visualizador interno, sem nova janela', async ({ page, isMo
     recorder.ondataavailable = (e) => chunks.push(e.data);
     const done = new Promise<void>((resolve) => (recorder.onstop = () => resolve()));
     recorder.start();
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 40; i++) {
       ctx.fillStyle = `hsl(${i * 36}, 80%, 50%)`;
       ctx.fillRect(0, 0, 320, 180);
       await new Promise((r) => setTimeout(r, 100));
@@ -97,8 +97,12 @@ test('vídeo abre no visualizador interno, sem nova janela', async ({ page, isMo
     .poll(
       () =>
         page.evaluate(() => {
-          const v = document.querySelector('video');
-          return Boolean(v && v.videoWidth > 0 && v.readyState >= 2);
+          // O vídeo do visualizador, não uma prévia: o maior na tela.
+          const v = [...document.querySelectorAll('video')]
+            .map((el) => ({ el, r: el.getBoundingClientRect() }))
+            .filter(({ r }) => r.width > 0 && r.height > 0)
+            .sort((a, b) => b.r.width * b.r.height - a.r.width * a.r.height)[0]?.el;
+          return Boolean(v && v.videoWidth > 0 && v.readyState >= 2 && !v.paused && v.currentTime > 0.3);
         }),
       { timeout: 30_000 }
     )

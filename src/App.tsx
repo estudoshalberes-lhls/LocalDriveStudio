@@ -3652,7 +3652,10 @@ function AppContent({
         // The video plays inside the program: the music gives way, exactly
         // as it did when the player window opened.
         silenceForPlayerRef.current();
-        setMediaLaunchOpts(opts ?? {});
+        // Opening a video means watching it: play on load unless the caller
+        // explicitly asked for a paused viewer. (The grid double-click passes
+        // no opts, and the viewer only plays when autoPlay is set.)
+        setMediaLaunchOpts({ autoPlay: true, ...opts });
       } else if (isAudioExtension(resolvedEntry.extension)) {
         const audioQueue = buildMediaQueue(resolvedEntry, 'audio');
         musicControls.playTrack(resolvedEntry, audioQueue, {
