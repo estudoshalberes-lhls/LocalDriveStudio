@@ -21,6 +21,7 @@ test.beforeAll(async () => {
     ['-c:v', 'flv', '-c:a', 'libmp3lame', '-ar', '44100'],
   ];
   EPISODES.forEach((name, i) => ffmpeg(...source, ...codecs[i], path.join(dir, name)));
+  fs.writeFileSync(path.join(dir, 'quebrado.mkv'), 'isto não é um vídeo');
   ffmpeg('-f', 'lavfi', '-i', 'sine=frequency=600', '-t', '120', '-c:a', 'libmp3lame', path.join(dir, 'musica.mp3'));
   program = await launch(path.join(work, 'perfil'), [hd]);
   program.win.on('request', (r) => {
@@ -96,4 +97,15 @@ test('o visualizador continua disponível pelo botão direito', async () => {
   await program.win.getByRole('button', { name: 'Abrir no visualizador (marcar e cortar)' }).click();
   await expect(program.win.getByTitle('Fechar (Esc)').first()).toBeVisible();
   expect(program.errors).toEqual([]);
+});
+
+test('o player é uma janela do programa e arquivo que não carrega cai no visualizador', async () => {
+  await program.win.getByTitle('Fechar (Esc)').first().click();
+  await entry(program.win, 'serie/quebrado.mkv').dblclick();
+  // Fallback: the viewer opens inside the program instead of a black window.
+  await expect(program.win.getByTitle('Fechar (Esc)').first()).toBeVisible({ timeout: 30_000 });
+  const windows = await program.app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows().map((w) => w.getTitle())
+  );
+  expect(windows.filter((t) => t.includes('quebrado'))).toEqual([]);
 });

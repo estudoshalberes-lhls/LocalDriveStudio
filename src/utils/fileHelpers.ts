@@ -72,6 +72,10 @@ const VIDEO_EXTENSIONS = new Set([
   'rm',
   'wtv',
   'mxf',
+  'm1v',
+  'm2v',
+  'ogm',
+  'y4m',
 ]);
 const TRANSCODE_VIDEO_EXTENSIONS = new Set([
   'avi',
@@ -92,6 +96,11 @@ const TRANSCODE_VIDEO_EXTENSIONS = new Set([
   'rm',
   'wtv',
   'mxf',
+  'm1v',
+  'm2v',
+  'ogm',
+  'y4m',
+  'ogg',
 ]);
 const AUDIO_EXTENSIONS = new Set([
   'mp3',

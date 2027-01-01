@@ -573,12 +573,18 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
     const [decoderMode, setDecoderMode] = useState<VideoDecoderMode>(() => {
       try {
         const stored = localStorage.getItem('localdrive_video_decoder_mode');
+        // In the installed app a mode saved once must not send every later
+        // video (even a plain MP4) to server decoding: start on auto, which
+        // plays what it can directly. Picking a mode in the menu still works
+        // for that viewing.
         if (
           stored === 'auto' ||
-          (!isDesktopApp() && (stored === 'wasm-transcode' || stored === 'wasm-remux')) ||
-          stored === 'mpegts' ||
-          stored === 'server' ||
-          stored === 'native'
+          (!isDesktopApp() &&
+            (stored === 'wasm-transcode' ||
+              stored === 'wasm-remux' ||
+              stored === 'mpegts' ||
+              stored === 'server' ||
+              stored === 'native'))
         ) {
           return stored;
         }
@@ -1286,11 +1292,19 @@ export const MediaViewer = forwardRef<EditorHandle, MediaViewerProps>(
             flashVideoOsd(`Sem som: não foi possível converter o áudio ${opts.silentSound}`);
             return;
           }
-          setUniversalError(
+          const message =
             err instanceof Error
               ? err.message
-              : 'Não foi possível decodificar este formato de vídeo.'
-          );
+              : 'Não foi possível decodificar este formato de vídeo.';
+          // A plain MP4/WebM/MOV usually plays as it is: decoding failing or
+          // timing out must not leave a stuck screen instead of the video.
+          if (original && ['mp4', 'm4v', 'webm', 'mov', 'ogv'].includes(ext)) {
+            const url = URL.createObjectURL(original);
+            nativeBlobUrlRef.current = url;
+            setSourceUrl(url);
+            setVideoEngine('native');
+          }
+          setUniversalError(message);
         } finally {
           if (!controller.signal.aborted) {
             setUniversalDecoding(false);

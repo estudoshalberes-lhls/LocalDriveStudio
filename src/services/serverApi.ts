@@ -226,20 +226,47 @@ export async function requestUniversalVideoStream(
   convertAll = false
 ): Promise<UniversalVideoStreamResult> {
   const apiBase = getMediaApiBaseUrl();
-  const post = (path: string) => {
-    const formData = new FormData();
-    if (playable.length > 0) formData.append('playable', playable.join(','));
-    // Only the installed app plays while converting: phones need the whole file.
-    if (isDesktopApp() && playWhileConverting) formData.append('live', '1');
-    if (audioStreamIndex) formData.append('audioStreamIndex', String(audioStreamIndex));
-    if (convertAll) formData.append('convertAll', '1');
-    if (path) formData.append('sourcePath', path);
-    else formData.append('file', file, fileName);
-    return fetch(`${apiBase}/api/media/video-preview`, { method: 'POST', body: formData, signal });
-  };
 
-  let res = await post(apiBase ? '' : sourcePath);
-  if (res.status === 403 && sourcePath) res = await post('');
+  // Never wait forever on "Solicitando decodificação...": the installed app
+  // points at the file on disk and plays while converting, so an answer is
+  // due in well under a minute. Uploading a whole film gets longer.
+  const timeoutMs = sourcePath && !apiBase ? 60_000 : 10 * 60_000;
+  const timed = async (path: string) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(new Error('timeout')), timeoutMs);
+    const onAbort = () => ctrl.abort(signal?.reason);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      const formData = new FormData();
+      if (playable.length > 0) formData.append('playable', playable.join(','));
+      if (isDesktopApp() && playWhileConverting) formData.append('live', '1');
+      if (audioStreamIndex) formData.append('audioStreamIndex', String(audioStreamIndex));
+      if (convertAll) formData.append('convertAll', '1');
+      if (path) formData.append('sourcePath', path);
+      else formData.append('file', file, fileName);
+      return await fetch(`${apiBase}/api/media/video-preview`, {
+        method: 'POST',
+        body: formData,
+        signal: ctrl.signal,
+      });
+    } catch (err) {
+      if (ctrl.signal.aborted && !signal?.aborted) {
+        throw new Error(
+          'A decodificação no servidor demorou demais e foi cancelada. O vídeo vai tentar tocar como está.'
+        );
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    }
+  };
+  let res = await timed(apiBase ? '' : sourcePath);
+  // The file on disk was refused: uploading the whole film instead would
+  // sit on "Solicitando decodificação..." for as long as the copy takes.
+  if (res.status === 403 && sourcePath) {
+    throw new Error('Este vídeo está fora das pastas conectadas, então não foi decodificado no servidor.');
+  }
 
   if (!res.ok) {
     const payload = (await res.json().catch(() => ({}))) as { error?: string };
