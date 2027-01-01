@@ -1317,6 +1317,8 @@ function AppContent({
     [LocalEntry, LocalEntry] | null
   >(null);
   const [folderOrganizerOpen, setFolderOrganizerOpen] = useState(false);
+  const [folderOrganizerInitialTab, setFolderOrganizerInitialTab] =
+    useState<'organize' | 'watched'>('organize');
   const [batchMacroEntries, setBatchMacroEntries] = useState<LocalEntry[]>([]);
   const [integrityModalEntries, setIntegrityModalEntries] = useState<
     LocalEntry[] | null
@@ -13528,6 +13530,65 @@ function AppContent({
     [addToast]
   );
 
+  // Sidebar (Este PC) right-click: open the folder organizer already
+  // pointed at that workspace's root (selecting it first if needed).
+  const handleOrganizeWorkspace = useCallback(
+    async (ws: WorkspaceRecord, tab: 'organize' | 'watched' = 'organize') => {
+      if (ws.id !== activeWorkspaceId) {
+        await handleSelectWorkspace(ws);
+      }
+      if (currentPathRef.current !== '') {
+        setActiveSection('drive');
+        await loadDirectoryContents('', ws.handle, null);
+      }
+      setActiveSection('drive');
+      setFolderOrganizerInitialTab(tab);
+      setFolderOrganizerOpen(true);
+    },
+    [activeWorkspaceId, handleSelectWorkspace, loadDirectoryContents]
+  );
+
+  // Automatic routine (watched rule) on a workspace root, for the sidebar
+  // menu: state read from the same store the organizer modal writes.
+  const getWorkspaceAutomaticState = useCallback(
+    (ws: WorkspaceRecord): { hasRule: boolean; enabled: boolean } => {
+      const rootRules = loadWatchedFolderRules(ws.id).filter(
+        (r) => !r.folderPath
+      );
+      return {
+        hasRule: rootRules.length > 0,
+        enabled: rootRules.some((r) => r.enabled),
+      };
+    },
+    []
+  );
+
+  const handleToggleWorkspaceAutomatic = useCallback(
+    (ws: WorkspaceRecord) => {
+      const all = loadWatchedFolderRules(ws.id);
+      const rootRules = all.filter((r) => !r.folderPath);
+      if (rootRules.length === 0) return;
+      const turnOn = !rootRules.some((r) => r.enabled);
+      const next = all.map((r) =>
+        !r.folderPath ? { ...r, enabled: turnOn } : r
+      );
+      saveWatchedFolderRules(ws.id, next);
+      if (ws.id === activeWorkspaceId) {
+        setWatchedRules(next);
+      }
+      addToast({
+        type: 'info',
+        title: turnOn
+          ? 'Rotina automática ligada'
+          : 'Rotina automática desligada',
+        description: turnOn
+          ? `Arquivos novos em "${ws.name}" serão organizados sozinhos.`
+          : `Arquivos novos em "${ws.name}" ficam onde chegarem.`,
+      });
+    },
+    [activeWorkspaceId, addToast]
+  );
+
   const handleConvertVideoToMp3 = useCallback(
     async (entry: LocalEntry) => {
       const baseName = entry.name.replace(/\.[^.]+$/, '') || entry.name;
@@ -15546,6 +15607,12 @@ function AppContent({
         onSelectWorkspace={handleSelectWorkspaceStable}
         onOpenWorkspaceInNewTab={(ws) => void handleOpenWorkspaceInNewTab(ws)}
         onRemoveWorkspace={(id) => void handleRemoveWorkspace(id)}
+        onOrganizeWorkspace={(ws, tab) => void handleOrganizeWorkspace(ws, tab)}
+        onToggleWorkspaceQuickAccess={(ws) =>
+          void pinDirectoryToQuickAccess(ws.handle, { toggleIfExists: true })
+        }
+        getWorkspaceAutomaticState={getWorkspaceAutomaticState}
+        onToggleWorkspaceAutomatic={handleToggleWorkspaceAutomatic}
         onSelectSection={(sec) => {
           setActiveSection(sec);
           setActiveSmartFolderId(null);
@@ -16329,7 +16396,7 @@ function AppContent({
                 }}
                 onPlayVideoPip={(entry) => void handlePlayVideoPipStable(entry)}
                 uiProfile={uiProfile}
-                onOpenFolderOrganizer={() => setFolderOrganizerOpen(true)}
+                onOpenFolderOrganizer={() => { setFolderOrganizerInitialTab('organize'); setFolderOrganizerOpen(true); }}
                 onOpenBatchMacro={() => setBatchMacroEntries(selectedEntries)}
                 onOpenIntegrityChecker={(items) =>
                   setIntegrityModalEntries(
@@ -17042,7 +17109,7 @@ function AppContent({
             const ic = 'w-4 h-4';
             const items: ToolsHubItem[] = [
               { id: 'batch-folders', category: 'Organizar', label: 'Criar várias pastas de uma vez', desc: 'Crie listas de pastas, subpastas aninhadas ou sequências numeradas em lote.', keywords: 'criar varias pastas lote multiplas subpastas sequencia', icon: <FolderPlus className={ic} />, unavailableReason: needWrite, onRun: () => { setActiveSection('drive'); setCreatingFolderMode('batch'); setCreatingFolder(true); } },
-              { id: 'organizer', category: 'Organizar', label: 'Organizar arquivos', desc: 'Cria pastas por tipo, extensão ou data e move os arquivos.', keywords: 'organizer regras pastas vigiadas', icon: <FolderTree className={ic} />, unavailableReason: needWrite, onRun: () => { setActiveSection('drive'); setFolderOrganizerOpen(true); } },
+              { id: 'organizer', category: 'Organizar', label: 'Organizar arquivos', desc: 'Cria pastas por tipo, extensão ou data e move os arquivos.', keywords: 'organizer regras pastas vigiadas', icon: <FolderTree className={ic} />, unavailableReason: needWrite, onRun: () => { setActiveSection('drive'); setFolderOrganizerInitialTab('organize'); setFolderOrganizerOpen(true); } },
               { id: 'rename', category: 'Organizar', label: 'Renomear vários arquivos', desc: 'Prefixo, sufixo, numeração e troca de texto nos nomes.', keywords: 'batch rename lote', icon: <Edit3 className={ic} />, unavailableReason: needWrite, onRun: handleLaunchBatchRename },
               { id: 'find-replace', category: 'Organizar', label: 'Buscar e substituir em vários arquivos', desc: 'Troca um texto ou regex dentro de muitos arquivos de uma vez.', keywords: 'batch find replace regex', icon: <Replace className={ic} />, unavailableReason: needWrite, onRun: handleLaunchBatchFindReplace },
               { id: 'sync', category: 'Organizar', label: 'Copiar alterações para outra pasta', desc: 'Backup incremental: só copia o que mudou.', keywords: 'sync backup espelhar', icon: <FolderSync className={ic} />, unavailableReason: needWrite, onRun: () => { setActiveSection('drive'); setFolderSyncOpen(true); } },
@@ -17109,6 +17176,7 @@ function AppContent({
           onOpenStorageAnalyzer={handleOpenStorageAnalyzerStable}
           onOpenFolderOrganizer={() => {
             setActiveSection('drive');
+            setFolderOrganizerInitialTab('organize');
             setFolderOrganizerOpen(true);
           }}
           onOpenIntegrityChecker={() =>
@@ -17268,6 +17336,7 @@ function AppContent({
             entries={currentEntries}
             allWorkspaceEntries={indexedEntries}
             selectedEntries={selectedEntries}
+            initialTab={folderOrganizerInitialTab}
             onClose={() => setFolderOrganizerOpen(false)}
             onOrganize={handleOrganizeCurrentFolder}
             onRevertHistoryRecord={handleRevertOrganizeHistory}

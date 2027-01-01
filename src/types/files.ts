@@ -524,7 +524,11 @@ export interface CustomOrganizeRule {
   minSizeMb?: number;
   /** Optional maximum size filter in MB */
   maxSizeMb?: number;
-  /** Target subfolder; supports dynamic tokens ({ano}, {mes}, {mes_nome}, {tipo}, {ext}, {primeira_letra}, {origem}) */
+  /**
+   * Target subfolder; supports dynamic tokens ({ano}, {mes}, {mes_nome},
+   * {dia}, {data} = ano-mês-dia do download/criação, {tipo}, {ext},
+   * {palavra} = palavra da regra capitalizada, {primeira_letra}, {origem}).
+   */
   targetFolder: string;
 }
 
@@ -536,6 +540,12 @@ export interface FolderOrganizeRoutine {
   modes?: OrganizeRuleMode[];
   minAgeDays: number;
   customRules?: CustomOrganizeRule[];
+  /**
+   * Name rules (tipo/extensão + palavra no nome → pasta), in priority
+   * order. They win over the routine's criterion/preset; files that match
+   * none follow the criterion normally.
+   */
+  nameRules?: CustomOrganizeRule[];
   baseSubfolder?: string;
   extensionFormat?: ExtensionFolderFormat;
   dateTemplate?: DateFolderTemplate;

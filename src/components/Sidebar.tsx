@@ -8,6 +8,11 @@ import {
   ChevronRight,
   Clock,
   Cloud,
+  Copy,
+  FolderTree as FolderTreeIcon,
+  Info,
+  Radio,
+  SquarePlus,
   FileCode2,
   FileSpreadsheet,
   FileText,
@@ -57,7 +62,17 @@ import type { ShortcutMap } from '../utils/appShortcuts';
 import { FolderSwitcher } from './FolderSwitcher';
 import { FolderTree } from './FolderTree';
 import { useWebHdHost } from '../services/webHdHost';
+import {
+  getFolderAbsolutePath,
+  isDesktopApp,
+  openInSystem,
+} from '../services/desktopBridge';
 import { compareNames } from '../utils/compareNames';
+import { formatBytes } from '../utils/fileHelpers';
+import {
+  collectFolderProperties,
+  type FolderProperties,
+} from '../utils/folderProperties';
 
 const StorageUsageChart = lazyNamed(
   () => import('./StorageUsageChart'),
@@ -91,6 +106,19 @@ interface SidebarProps {
   onSelectWorkspace: (workspace: WorkspaceRecord) => void;
   onOpenWorkspaceInNewTab?: (workspace: WorkspaceRecord) => void;
   onRemoveWorkspace: (workspaceId: string) => void;
+  /** Right-click "Organizar esta pasta": organizer pointed at the workspace root. */
+  onOrganizeWorkspace?: (
+    workspace: WorkspaceRecord,
+    tab?: 'organize' | 'watched'
+  ) => void;
+  /** Right-click pin/unpin this workspace in Acesso rápido. */
+  onToggleWorkspaceQuickAccess?: (workspace: WorkspaceRecord) => void;
+  /** Automatic-routine (watched rule) state on the workspace root. */
+  getWorkspaceAutomaticState?: (workspace: WorkspaceRecord) => {
+    hasRule: boolean;
+    enabled: boolean;
+  };
+  onToggleWorkspaceAutomatic?: (workspace: WorkspaceRecord) => void;
   onSelectSection: (section: SidebarSection) => void;
   onSelectFilter: (filter: FilterCategory) => void;
   onSelectTag: (tagId: string | null) => void;
@@ -231,6 +259,10 @@ export const Sidebar = memo(function Sidebar({
   onSelectWorkspace,
   onOpenWorkspaceInNewTab,
   onRemoveWorkspace,
+  onOrganizeWorkspace,
+  onToggleWorkspaceQuickAccess,
+  getWorkspaceAutomaticState,
+  onToggleWorkspaceAutomatic,
   onSelectSection,
   onSelectFilter,
   onSelectTag,
@@ -313,6 +345,35 @@ export const Sidebar = memo(function Sidebar({
       document.removeEventListener('keydown', onKey);
     };
   }, [qaMenu]);
+  // Right-click menu on an Este PC workspace folder (Abrir / Abrir em
+  // nova aba / Remover pasta do programa). Removal reuses
+  // onRemoveWorkspace — the same path as Mais ferramentas > FolderSwitcher:
+  // it only drops the saved shortcut (persisted), never deletes on disk.
+  const [wsMenu, setWsMenu] = useState<{
+    x: number;
+    y: number;
+    workspace: WorkspaceRecord;
+    view: 'menu' | 'confirm-remove' | 'properties';
+    /** Inline feedback (caminho copiado, erro do Explorador...). */
+    feedback?: string;
+    properties?: FolderProperties | 'loading' | 'error';
+  } | null>(null);
+  useEffect(() => {
+    if (!wsMenu) return;
+    const close = (e: PointerEvent) => {
+      if ((e.target as HTMLElement).closest('[data-ws-menu]')) return;
+      setWsMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setWsMenu(null);
+    };
+    document.addEventListener('pointerdown', close, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', close, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [wsMenu]);
   const favPanelRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!favPanelOpen) return;
@@ -1172,6 +1233,7 @@ export const Sidebar = memo(function Sidebar({
                 <button
                   key={ws.id}
                   type="button"
+                  data-workspace-name={ws.name}
                   onDragOver={(e) => handleFolderDragOver(e, '')}
                   onDragLeave={() => handleFolderDragLeave('')}
                   onDrop={(e) => handleFolderDrop(e, '')}
@@ -1180,8 +1242,17 @@ export const Sidebar = memo(function Sidebar({
                     onSelectWorkspace(ws);
                     onCloseMobile();
                   }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setWsMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      workspace: ws,
+                      view: 'menu',
+                    });
+                  }}
                   aria-current={active ? 'page' : undefined}
-                  title={`Abrir ${ws.name}`}
+                  title={`Abrir ${ws.name} (botão direito: mais ações)`}
                   className={`w-full flex items-start gap-2.5 px-2.5 py-2 rounded-lg text-[14px] ld-nav-item ${
                     active
                       ? 'ld-nav-item-active font-medium'
@@ -2205,6 +2276,389 @@ export const Sidebar = memo(function Sidebar({
             >
               Remover do Acesso rápido
             </button>
+          )}
+        </div>
+      )}
+
+      {wsMenu && (
+        <div
+          role="menu"
+          data-ws-menu="true"
+          aria-label={`Ações da pasta ${wsMenu.workspace.name} em Este PC`}
+          className="fixed z-[90] w-80 max-w-[calc(100vw-16px)] rounded-xl border ld-glass-popover shadow-xl p-1.5 text-[13px]"
+          style={{
+            left: Math.min(wsMenu.x, window.innerWidth - 330),
+            top: Math.min(wsMenu.y, Math.max(8, window.innerHeight - 430)),
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {wsMenu.view === 'confirm-remove' ? (
+            <div className="px-2.5 py-2 space-y-2">
+              <p className="leading-snug text-slate-700 dark:text-slate-200">
+                Remover <strong>“{wsMenu.workspace.name}”</strong> do
+                programa? Ela sai da lateral (Este PC), mas{' '}
+                <strong>não apaga nada do disco</strong> — os arquivos
+                continuam na pasta e dá para conectar de novo depois.
+              </p>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-medium"
+                  onClick={() => {
+                    const { workspace } = wsMenu;
+                    setWsMenu(null);
+                    onRemoveWorkspace(workspace.id);
+                    onCloseMobile();
+                  }}
+                >
+                  Remover do programa
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                  onClick={() => setWsMenu(null)}
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          ) : wsMenu.view === 'properties' ? (
+            <div className="px-2.5 py-2 space-y-2">
+              <p className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                Propriedades de “{wsMenu.workspace.name}”
+              </p>
+              {wsMenu.properties === 'loading' || !wsMenu.properties ? (
+                <p className="text-slate-500 dark:text-slate-400">
+                  Calculando tamanho e contando arquivos…
+                </p>
+              ) : wsMenu.properties === 'error' ? (
+                <p className="leading-snug text-slate-600 dark:text-slate-300">
+                  Sem permissão para ler esta pasta agora. Abra a pasta uma
+                  vez para autorizar e tente de novo.
+                </p>
+              ) : (
+                <dl className="space-y-1 text-slate-700 dark:text-slate-200 tabular-nums">
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-slate-500 dark:text-slate-400">Tamanho total</dt>
+                    <dd className="font-medium">{formatBytes(wsMenu.properties.totalBytes)}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-slate-500 dark:text-slate-400">Arquivos</dt>
+                    <dd className="font-medium">{wsMenu.properties.fileCount.toLocaleString('pt-BR')}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <dt className="text-slate-500 dark:text-slate-400">Subpastas</dt>
+                    <dd className="font-medium">{wsMenu.properties.folderCount.toLocaleString('pt-BR')}</dd>
+                  </div>
+                  {wsMenu.properties.unreadable > 0 && (
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-slate-500 dark:text-slate-400">Não lidos</dt>
+                      <dd className="font-medium">{wsMenu.properties.unreadable.toLocaleString('pt-BR')}</dd>
+                    </div>
+                  )}
+                </dl>
+              )}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                  onClick={() =>
+                    setWsMenu((prev) =>
+                      prev ? { ...prev, view: 'menu', properties: undefined } : prev
+                    )
+                  }
+                >
+                  Voltar
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                  onClick={() => setWsMenu(null)}
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+                onClick={() => {
+                  const { workspace } = wsMenu;
+                  setWsMenu(null);
+                  onSelectTag(null);
+                  onSelectWorkspace(workspace);
+                  onCloseMobile();
+                }}
+              >
+                <FolderOpen className="w-4 h-4 shrink-0 text-slate-500" />
+                <span>Abrir</span>
+              </button>
+              {onOpenWorkspaceInNewTab && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+                  onClick={() => {
+                    const { workspace } = wsMenu;
+                    setWsMenu(null);
+                    onOpenWorkspaceInNewTab(workspace);
+                    onCloseMobile();
+                  }}
+                >
+                  <SquarePlus className="w-4 h-4 shrink-0 text-slate-500" />
+                  <span>Abrir em nova guia</span>
+                </button>
+              )}
+              {onToggleWorkspaceQuickAccess && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+                  onClick={() => {
+                    const { workspace } = wsMenu;
+                    setWsMenu(null);
+                    onToggleWorkspaceQuickAccess(workspace);
+                    onCloseMobile();
+                  }}
+                >
+                  {quickAccessFolders.some(
+                    (qa) =>
+                      qa.handle === wsMenu.workspace.handle ||
+                      (qa.name === wsMenu.workspace.name && !qa.relativePath)
+                  ) ? (
+                    <>
+                      <PinOff className="w-4 h-4 shrink-0 text-slate-500" />
+                      <span>Desafixar do Acesso rápido</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pin className="w-4 h-4 shrink-0 text-slate-500" />
+                      <span>Fixar no Acesso rápido</span>
+                    </>
+                  )}
+                </button>
+              )}
+              {onOrganizeWorkspace && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+                  onClick={() => {
+                    const { workspace } = wsMenu;
+                    setWsMenu(null);
+                    onOrganizeWorkspace(workspace, 'organize');
+                    onCloseMobile();
+                  }}
+                >
+                  <FolderTreeIcon className="w-4 h-4 shrink-0 text-slate-500" />
+                  <span>Organizar esta pasta</span>
+                </button>
+              )}
+              {getWorkspaceAutomaticState &&
+                (() => {
+                  const auto = getWorkspaceAutomaticState(wsMenu.workspace);
+                  if (!auto.hasRule) {
+                    return onOrganizeWorkspace ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+                        onClick={() => {
+                          const { workspace } = wsMenu;
+                          setWsMenu(null);
+                          onOrganizeWorkspace(workspace, 'watched');
+                          onCloseMobile();
+                        }}
+                      >
+                        <Radio className="w-4 h-4 shrink-0 text-slate-500" />
+                        <span>
+                          Rotina automática: ativar…
+                          <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                            Nenhuma nesta pasta ainda — abre o organizador na vigia
+                          </span>
+                        </span>
+                      </button>
+                    ) : null;
+                  }
+                  return (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-checked={auto.enabled}
+                      className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+                      onClick={() => {
+                        const { workspace } = wsMenu;
+                        setWsMenu(null);
+                        onToggleWorkspaceAutomatic?.(workspace);
+                        onCloseMobile();
+                      }}
+                    >
+                      <Radio
+                        className={`w-4 h-4 shrink-0 ${
+                          auto.enabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500'
+                        }`}
+                      />
+                      <span>
+                        Rotina automática: {auto.enabled ? 'desligar' : 'ligar'}
+                        <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                          {auto.enabled
+                            ? 'Ligada — arquivo novo se organiza sozinho'
+                            : 'Desligada — arquivo novo fica onde chegar'}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })()}
+              <div className="my-1 border-t border-slate-200/70 dark:border-white/[0.07]" />
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!isDesktopApp()}
+                title={
+                  isDesktopApp()
+                    ? 'Copiar o caminho da pasta no disco'
+                    : 'O navegador não revela o caminho no disco; disponível no aplicativo instalado'
+                }
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100 disabled:opacity-50 disabled:hover:bg-transparent"
+                onClick={() => {
+                  const { workspace } = wsMenu;
+                  void (async () => {
+                    const abs = await getFolderAbsolutePath(workspace.handle);
+                    if (!abs) {
+                      setWsMenu((prev) =>
+                        prev
+                          ? { ...prev, feedback: 'Não consegui localizar o caminho desta pasta.' }
+                          : prev
+                      );
+                      return;
+                    }
+                    try {
+                      await navigator.clipboard.writeText(abs);
+                      setWsMenu((prev) =>
+                        prev ? { ...prev, feedback: `Caminho copiado: ${abs}` } : prev
+                      );
+                    } catch {
+                      setWsMenu((prev) =>
+                        prev ? { ...prev, feedback: `Caminho: ${abs}` } : prev
+                      );
+                    }
+                  })();
+                }}
+              >
+                <Copy className="w-4 h-4 shrink-0 text-slate-500" />
+                <span>
+                  Copiar caminho
+                  {!isDesktopApp() && (
+                    <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      Só no aplicativo instalado — o navegador não revela o caminho
+                    </span>
+                  )}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!isDesktopApp()}
+                title={
+                  isDesktopApp()
+                    ? 'Abrir a pasta no Explorador do Windows'
+                    : 'Disponível apenas no aplicativo instalado'
+                }
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100 disabled:opacity-50 disabled:hover:bg-transparent"
+                onClick={() => {
+                  const { workspace } = wsMenu;
+                  void (async () => {
+                    const { result, message } = await openInSystem(
+                      workspace.handle,
+                      '',
+                      'open'
+                    );
+                    if (result === 'ok' || result === 'cancelled') {
+                      setWsMenu(null);
+                      onCloseMobile();
+                    } else {
+                      setWsMenu((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              feedback:
+                                message ??
+                                'Não consegui localizar esta pasta no disco.',
+                            }
+                          : prev
+                      );
+                    }
+                  })();
+                }}
+              >
+                <Monitor className="w-4 h-4 shrink-0 text-slate-500" />
+                <span>
+                  Abrir no Explorador do Windows
+                  {!isDesktopApp() && (
+                    <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      Só no aplicativo instalado
+                    </span>
+                  )}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-black/[0.05] dark:hover:bg-white/[0.06] text-slate-800 dark:text-slate-100"
+                onClick={() => {
+                  const { workspace } = wsMenu;
+                  setWsMenu((prev) =>
+                    prev ? { ...prev, view: 'properties', properties: 'loading' } : prev
+                  );
+                  void collectFolderProperties(
+                    workspace.handle as Parameters<typeof collectFolderProperties>[0]
+                  )
+                    .then((properties) =>
+                      setWsMenu((prev) =>
+                        prev && prev.workspace.id === workspace.id
+                          ? { ...prev, view: 'properties', properties }
+                          : prev
+                      )
+                    )
+                    .catch(() =>
+                      setWsMenu((prev) =>
+                        prev && prev.workspace.id === workspace.id
+                          ? { ...prev, view: 'properties', properties: 'error' }
+                          : prev
+                      )
+                    );
+                }}
+              >
+                <Info className="w-4 h-4 shrink-0 text-slate-500" />
+                <span>Propriedades</span>
+              </button>
+              {wsMenu.feedback && (
+                <p className="px-2.5 py-1.5 text-[11.5px] leading-snug text-slate-600 dark:text-slate-300 break-all">
+                  {wsMenu.feedback}
+                </p>
+              )}
+              <div className="my-1 border-t border-slate-200/70 dark:border-white/[0.07]" />
+              <button
+                type="button"
+                role="menuitem"
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left hover:bg-red-50 dark:hover:bg-red-950/40 text-red-600 dark:text-red-400"
+                onClick={() =>
+                  setWsMenu((prev) =>
+                    prev ? { ...prev, view: 'confirm-remove' } : prev
+                  )
+                }
+              >
+                <Trash2 className="w-4 h-4 shrink-0" />
+                <span>Remover pasta do programa (não apaga do disco)</span>
+              </button>
+            </>
           )}
         </div>
       )}

@@ -9,13 +9,24 @@ test('abrir o mesmo arquivo duas vezes foca a guia existente', async ({
   await openReal(page);
 
   await page.locator('[data-entry-path="Resumo.md"]').first().dblclick();
-  await expect(page.getByText('Resumo.md').first()).toBeVisible();
-  // Fecha o visualizador/editor e abre de novo: uma guia só.
-  await page.keyboard.press('Escape');
+  await expect(
+    page.getByRole('dialog', { name: 'Editor de Resumo.md' }),
+  ).toBeVisible();
+  // Minimiza mantendo a guia aberta e clica de novo no arquivo:
+  // tem que focar a guia existente, nunca abrir outra.
+  await page
+    .getByTitle(
+      'Minimizar janela do arquivo e manter a barra de guias aberta no explorador',
+    )
+    .click();
   await page.locator('[data-entry-path="Resumo.md"]').first().dblclick();
-  await page.keyboard.press('Escape');
-  const tabs = page.locator('[data-editor-tab="Resumo.md"]');
-  if ((await tabs.count()) > 0) await expect(tabs).toHaveCount(1);
+  await expect(
+    page.getByRole('dialog', { name: 'Editor de Resumo.md' }),
+  ).toBeVisible();
+  const tabs = page
+    .getByRole('dialog', { name: 'Editor de Resumo.md' })
+    .getByRole('button', { name: 'Fechar guia Resumo.md' });
+  await expect(tabs).toHaveCount(1);
 });
 
 test('imagem: próxima/anterior no visualizador e prateleira não abre sozinha', async ({
